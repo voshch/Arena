@@ -1079,7 +1079,10 @@ seconds on a goto), `signal`
 (the robot ends the goto itself by sending that signal, such as `arrived`, and
 is judged against the tolerance at that moment), `conditions:` (clauses judged
 over this phase only), `text:` (the instruction handed to language-conditioned
-planners, `instruction:` is accepted as the same key) and `on_failure`. A robot
+planners, `instruction:` is accepted as the same key), `on_failure` and `ref:`
+(the reference behavior a scripted driver realizes for the phase, see
+[worlds/README.md](worlds/README.md), ignored by every cap not launched with
+`robot.<cap>:=scripted`, not allowed on a `loop:` entry). A robot
 entry may also carry `level` (the level it starts on), `goal_level` (the level
 its goto phases aim at), `conditions:` judged over its whole phase list, and
 `name` and `model`. When every entry has a `model`, the scenario declares the
@@ -1107,8 +1110,10 @@ Atoms are the `conditions:` grammar of [worlds/README.md](worlds/README.md):
 <subject>`, `<subject> sees <subject> [within <r>]` (in range, default 12 m, with
 no wall of the rendered wall grid between them; when
 `task.scenario.sees.occluder_height` is set, objects reaching that height also
-block sight, default off), `<ped> plays <clip>`, `<robot> holds <object>` and `not
-<atom>`. Either `within` subject may also be a point `x,y` (no spaces), in the
+block sight, default off), `<robot> faces <subject> [cone <deg>]` (in front of the
+robot's heading, default cone 180, no wall check), `<ped> plays <clip>`, `<robot>
+holds <object>` and `not <atom>`. Either `within` subject and the right side of
+`faces` may also be a point `x,y` (no spaces), in the
 frame of a scenario pose without `level`, so `robot within 4.2 of 12.1,4.0`.
 A goto to a pedestrian by name is judged by `tolerance_radius` around the
 pedestrian.

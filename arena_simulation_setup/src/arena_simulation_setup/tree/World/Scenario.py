@@ -10,6 +10,7 @@ import yaml
 
 from arena_simulation_setup.shared import DynamicObstacle, EpisodeCondition, Light, Obstacle, Pose, Position, Sound, TaskPhase
 from arena_simulation_setup.shared.conditions import Node, check_fields, parse_node
+from arena_simulation_setup.shared.ref import CAPS, Ref, Stop
 from arena_simulation_setup.shared.task import LoopPhase
 from arena_simulation_setup.tree import Identifier, PathView
 from arena_simulation_setup.tree.assets.Animation import AnimationIdentifier, referenced_clips
@@ -206,8 +207,22 @@ def condition_sites(scenario: Scenario) -> Iterator[tuple[str, Node]]:
                 yield f"{prefix}[{index}].until", until
             for c_index, condition in enumerate(phase.conditions):
                 yield from clause(f"{prefix}[{index}].conditions[{c_index}]", condition)
+            if phase.ref is not None:
+                yield from ref(f"{prefix}[{index}].ref", phase.ref)
             if isinstance(phase, LoopPhase):
                 yield from phases(f"{prefix}[{index}].loop", phase.phases)
+
+    def ref(prefix: str, value: Ref) -> Iterator[tuple[str, Node]]:
+        for cap in CAPS:
+            blocks = value.blocks(cap)
+            for b_index, block in enumerate(blocks):
+                site = f"{prefix}.{cap}" if len(blocks) == 1 else f"{prefix}.{cap}[{b_index}]"
+                for e_index, event in enumerate(block.events):
+                    if event.when_node is not None:
+                        yield f"{site}.events[{e_index}].when", event.when_node
+                    for a_index, action in enumerate(event.do):
+                        if isinstance(action, Stop) and action.until_node is not None:
+                            yield f"{site}.events[{e_index}].do[{a_index}].until", action.until_node
 
     def clause(path: str, condition: EpisodeCondition) -> Iterator[tuple[str, Node]]:
         yield f"{path}.p", condition.p_node

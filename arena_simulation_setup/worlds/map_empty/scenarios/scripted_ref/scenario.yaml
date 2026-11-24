@@ -1,0 +1,36 @@
+format: arena-scenario/2
+robots:
+- start: [5.0, 12.0, 0.0]
+  phases:
+  - reach: wave_up
+    ref:
+      arm:
+        speed: 1.0
+        poses:
+        - {named: ready, duration: 1.5}
+        - {named: wave_up, duration: 2.0}
+        events:
+        - at: 2.0
+          do: [{stop: 0.5}]
+      gripper:
+        events:
+        - at: 1.0
+          do: [{set: close}, {go: 1.0}, {set: open}]
+      lift:
+        events:
+        - at: 0.5
+          do: [{set: 0.25}]
+        - at: 3.0
+          do: [{set: 0.0}]
+  - gesture: wave
+  - goto: [16.0, 12.0, 1.571]
+    tolerance_angle: 0.15
+    ref:
+      mobile:
+        speed: 0.6
+        path: {frame: start, points: [[3.0, 1.0]]}
+        events:
+        - at: 4.0
+          do: [{stop: 1.0}, {speed: 0.3}]
+        - when: robot within 3.0 of 16.0,12.0
+          do: [{speed: 0.4}]

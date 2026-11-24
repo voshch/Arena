@@ -50,6 +50,7 @@ class FollowObserver:
         self._pending: deque[tuple[float, tuple[float, float] | None]] = deque()
         self._stamp = -math.inf
         self._output: tuple[float, float] | None = None
+        self.goal: Pose | None = None
 
     def observe(self, sample: Sample, seen: bool) -> tuple[float, float] | None:
         now = sample.t

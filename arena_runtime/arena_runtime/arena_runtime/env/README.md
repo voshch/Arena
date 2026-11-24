@@ -414,6 +414,7 @@ One instance per spawned robot. Owns:
 - The bound `Adapter`, resolved from `robot.adapters` through `ADAPTERS`.
 - The current `TaskRequest` and phase index.
 - A goal-republish timer loop.
+- The latched `<robot_ns>/ref` topic (`std_msgs/String`, JSON `{episode, phase, kind, goal, ref, task, world, scenario, occluder_height}`): one message per active phase and per change of its goal, `phase` -1 at reset start and once the robot has no phase left. `ref` is the phase's serialized `ref` or null, `goal` its goto pose or the latest standoff goal of a follow in the scenario frame, or null.
 - A tf-backed `pose` property (reads the robot's base frame from `tf_buffer`).
 - The instance's effective caps (`caps`: parts, frames and the robot's cap overrides, computed once). Radius, climbs, odometry frame, adapter kwargs, the collision tracker, the DRL velocity clamp and the task server read it, never the model's static caps.
 - For a robot whose caps author `mobile.fall`, a fall tracker ([fall_tracker.py](robot_manager/fall_tracker.py)). It reads the base frame in `map` from TF every 0.1 s and fails the episode `fell` once per episode when the base sinks below `min_height` or rolls or pitches past `max_roll` or `max_pitch`. It stays disarmed from `reset_start` to `reset_end`, and `destroy()` removes it.

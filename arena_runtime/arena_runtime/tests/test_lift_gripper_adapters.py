@@ -69,8 +69,8 @@ def _build(cap: str, kind: str) -> tuple[object, _Node]:
 
 
 @pytest.mark.parametrize("cap", ["lift", "gripper"])
-def test_cap_registers_direct_and_none(cap: str):
-    assert sorted(ADAPTERS[cap].keys()) == ["direct", "none"]
+def test_cap_registers_direct_none_and_scripted(cap: str):
+    assert sorted(ADAPTERS[cap].keys()) == ["direct", "none", "scripted"]
 
 
 @pytest.mark.parametrize(("cap", "kind"), [(cap, kind) for cap in ("lift", "gripper") for kind in ("direct", "none")])
@@ -123,3 +123,18 @@ def test_direct_gripper_survives_a_rejected_command():
     _, node = _build("gripper", "direct")
     asyncio.run(node.subscriptions["/env_0/tiago/gripper/gripper/command"](control_msgs.msg.GripperCommand(position=float("nan"), max_effort=1.0)))
     assert node.action_clients["/env_0/tiago/gripper_controller/gripper_cmd"].goals == []
+
+
+@pytest.mark.parametrize(("cap", "mount"), [("lift", "torso"), ("gripper", "gripper")])
+def test_scripted_adapter_records_the_ref_and_the_status_of_its_sole_instance(cap: str, mount: str):
+    adapter, _ = _build(cap, "scripted")
+    assert list(getattr(adapter.bringup.caps, cap)) == [mount]
+    rows = adapter.recorded_topics()
+    assert [(row.key, row.topic) for row in rows] == [("robot_ref", "{ns}/ref"), (f"script_status_{cap}", f"{{ns}}/script/{cap}/status")]
+    assert all((row.msg_type, row.robot_scoped, row.throttled, row.qos_transient_local, row.reliable, row.recorded) == ("std_msgs/msg/String", True, False, True, True, True) for row in rows)
+
+
+@pytest.mark.parametrize("cap", ["lift", "gripper"])
+def test_direct_adapter_records_nothing(cap: str):
+    adapter, _ = _build(cap, "direct")
+    assert adapter.recorded_topics() == ()

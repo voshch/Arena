@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, ClassVar, NotRequired, TypedDict, Unpack
 import attrs
 from arena_rclpy_mixins.registry import ClassRegistry
 from arena_robots.Sensor import SensorSpec, SensorType, SensorTypeOrStr
+from arena_runtime_msgs.msg import RecordedTopic
 from arena_viz.kinds import DisplayKind
 from launch.actions import GroupAction
 
@@ -29,6 +30,28 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 CANCEL_TIMEOUT = 5.0
+
+INTEGRITY_REASON = "scripted_driver"
+
+
+def scripted_recorded_topics(cap: str, instances: Iterable[str]) -> tuple[RecordedTopic, ...]:
+    """The ref topic and one status topic per driver instance of a scripted cap, latched strings the recorder keeps whole."""
+    rows = [RecordedTopic(key="robot_ref", topic="{ns}/ref", msg_type="std_msgs/msg/String", robot_scoped=True, throttled=False, qos_transient_local=True, reliable=True, depth=0, recorded=True)]
+    for instance in instances:
+        rows.append(
+            RecordedTopic(
+                key=f"script_status_{cap}_{instance}" if instance else f"script_status_{cap}",
+                topic=f"{{ns}}/script/{cap}/{instance}/status" if instance else f"{{ns}}/script/{cap}/status",
+                msg_type="std_msgs/msg/String",
+                robot_scoped=True,
+                throttled=False,
+                qos_transient_local=True,
+                reliable=True,
+                depth=0,
+                recorded=True,
+            )
+        )
+    return tuple(rows)
 
 
 @attrs.frozen
@@ -325,6 +348,10 @@ class Adapter(ABC):
         """Called once per robot bring-up after every spawned controller reports active."""
         return None
 
+    def recorded_topics(self) -> tuple[RecordedTopic, ...]:
+        """Topics this adapter adds to the env's recorded-topics manifest."""
+        return ()
+
     async def teardown(self) -> None:
         """Release any out-of-band resources this adapter owns (subprocesses, threads). Called on robot destroy and env shutdown."""
         return None
@@ -338,8 +365,10 @@ __all__ = [
     "AdapterDisplayHint",
     "AdapterMeta",
     "Cap",
+    "INTEGRITY_REASON",
     "DisplayKind",
     "ResetContext",
+    "scripted_recorded_topics",
     "SensorSpec",
     "SensorType",
     "SensorTypeOrStr",
