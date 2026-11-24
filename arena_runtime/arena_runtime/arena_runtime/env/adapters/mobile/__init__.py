@@ -179,6 +179,13 @@ def _load_external() -> type[Adapter]:
     return ExternalAdapter
 
 
+@ADAPTERS["mobile"].register("scripted")
+def _load_scripted() -> type[Adapter]:
+    from .scripted import ScriptedAdapter
+
+    return ScriptedAdapter
+
+
 @ADAPTERS["mobile"].register("manual")
 def _load_manual() -> type[Adapter]:
     from .manual import ManualAdapter

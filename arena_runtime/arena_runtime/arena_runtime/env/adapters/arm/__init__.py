@@ -31,6 +31,13 @@ def _load_moveit() -> type[Adapter]:
     return MoveItArmAdapter
 
 
+@ADAPTERS["arm"].register("scripted")
+def _load_scripted() -> type[Adapter]:
+    from .scripted import ScriptedArmAdapter
+
+    return ScriptedArmAdapter
+
+
 @ADAPTERS["arm"].register("none")
 def _load_none() -> type[Adapter]:
     from .none import NoneArmAdapter

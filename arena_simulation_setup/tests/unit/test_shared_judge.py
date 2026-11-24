@@ -484,6 +484,28 @@ def test_sees_needs_range_and_sight():
     assert atom_holds(parse_atom("robot sees caller"), open_space, ZONES, "robot_0") is True
 
 
+def test_faces_checks_the_bearing_against_the_robot_heading():
+    east = Sample(t=0.0, robots={"robot_0": (1.0, 5.0, 0.0)}, peds={"ahead": (3.0, 5.5), "behind": (-1.0, 5.0), "side": (1.0, 7.0)})
+    assert atom_holds(parse_atom("robot faces ahead"), east, ZONES, "robot_0") is True
+    assert atom_holds(parse_atom("robot faces behind"), east, ZONES, "robot_0") is False
+    assert atom_holds(parse_atom("robot faces side"), east, ZONES, "robot_0") is True
+    assert atom_holds(parse_atom("robot faces side cone 90"), east, ZONES, "robot_0") is False
+    assert atom_holds(parse_atom("robot faces ahead cone 60"), east, ZONES, "robot_0") is True
+    assert atom_holds(parse_atom("robot faces 1.0,3.0 cone 179"), east, ZONES, "robot_0") is False
+    north = Sample(t=0.0, robots={"robot_0": (1.0, 5.0, math.pi / 2)}, peds={"side": (1.0, 7.0)})
+    assert atom_holds(parse_atom("robot faces side cone 10"), north, ZONES, "robot_0") is True
+    assert atom_holds(parse_atom("robot faces 1.0,5.0"), east, ZONES, "robot_0") is False
+
+
+def test_faces_unknown_for_a_pedestrian_subject_or_an_unknown_other():
+    sample = Sample(t=0.0, robots={"robot_0": (1.0, 5.0, 0.0)}, peds={"caller": (3.0, 5.0)}, known=frozenset({"caller", "gone"}))
+    assert atom_holds(parse_atom("caller faces robot"), sample, ZONES, "robot_0") is None
+    assert atom_holds(parse_atom("robot faces bob"), sample, ZONES, "robot_0") is None
+    assert atom_holds(parse_atom("robot faces gone"), sample, ZONES, "robot_0") is False
+    assert atom_holds(parse_atom("robot_9 faces caller"), Sample(t=0.0, robots={"robot_0": (1.0, 5.0, 0.0)}, peds={"caller": (3.0, 5.0)}, known=frozenset({"robot_9"})), ZONES, "robot_0") is False
+    assert atom_holds(parse_atom("not robot faces caller"), sample, ZONES, "robot_0") is False
+
+
 def test_sees_unknown_without_walls_or_subject():
     no_walls = Sample(t=0.0, robots={"robot_0": (1.0, 5.0, 0.0)}, peds={"caller": (3.0, 5.0)})
     assert atom_holds(parse_atom("robot sees caller"), no_walls, ZONES, "robot_0") is None

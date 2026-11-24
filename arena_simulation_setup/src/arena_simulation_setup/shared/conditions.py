@@ -16,6 +16,7 @@ _WITHIN_ATOM = re.compile(r'^(\S+) within (\S+) of (\S+)$')
 _SEES_ATOM = re.compile(r'^(\S+) sees (\S+?)(?: within (\S+))?$')
 _PLAYS_ATOM = re.compile(r'^(\S+) plays (\S+)$')
 _HOLDS_ATOM = re.compile(r'^(\S+) holds (\S+)$')
+_FACES_ATOM = re.compile(r'^(\S+) faces (\S+?)(?: cone (\S+))?$')
 _NUMBER = r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?'
 _POINT = re.compile(rf'^({_NUMBER}),({_NUMBER})$')
 _FOR_SUFFIX = re.compile(r'^(.*\S) for (\S+)$')
@@ -25,6 +26,7 @@ _OR = ' or '
 _NOT_PREFIX = 'not '
 
 SEES_RANGE_M = 12.0
+FACES_CONE_DEG = 180.0
 
 _OPS: frozenset[str] = frozenset({'always', 'never', 'eventually', 'before', 'never_during'})
 _BINARY_OPS: frozenset[str] = frozenset({'before', 'never_during'})
@@ -39,7 +41,7 @@ ConditionSource = str | dict[str, typing.Any]
 COMPARE_OPS: tuple[str, ...] = ('eq', 'ne', 'lt', 'le', 'gt', 'ge', 'within')
 _ORDER_OPS: frozenset[str] = frozenset({'lt', 'le', 'gt', 'ge'})
 _COMPARE_SYMBOLS: dict[str, str] = {'eq': '==', 'ne': '!=', 'lt': '<', 'le': '<=', 'gt': '>', 'ge': '>='}
-_SUBJECT_FORMS: tuple[str, ...] = ('in', 'near', 'sees', 'plays', 'holds')
+_SUBJECT_FORMS: tuple[str, ...] = ('in', 'near', 'sees', 'plays', 'holds', 'faces')
 _HEADS: tuple[str, ...] = ('field', 'some', 'each', 'all', 'any', 'not', 'subject')
 _HEAD_KEYS: dict[str, frozenset[str]] = {
     'field': frozenset({'field', *COMPARE_OPS}),
@@ -48,7 +50,7 @@ _HEAD_KEYS: dict[str, frozenset[str]] = {
     'all': frozenset({'all'}),
     'any': frozenset({'any'}),
     'not': frozenset({'not'}),
-    'subject': frozenset({'subject', 'in', 'near', 'radius', 'sees', 'range', 'plays', 'holds'}),
+    'subject': frozenset({'subject', 'in', 'near', 'radius', 'sees', 'range', 'plays', 'holds', 'faces', 'cone'}),
 }
 _KNOWN_KEYS: frozenset[str] = frozenset().union(*_HEAD_KEYS.values(), {'for'})
 
@@ -105,14 +107,23 @@ class HoldsAtom:
 
 
 @attrs.frozen
+class FacesAtom:
+    """Heading test, `<robot> faces <other> [cone <degrees>]`: the bearing to the other lies within half the cone of the robot's heading."""
+
+    subject: str
+    other: str
+    cone: float = FACES_CONE_DEG
+
+
+@attrs.frozen
 class NotAtom:
     """Negation, `not <atom>`."""
 
-    atom: EntityAtom | MembershipAtom | WithinAtom | SeesAtom | PlaysAtom | HoldsAtom
+    atom: EntityAtom | MembershipAtom | WithinAtom | SeesAtom | PlaysAtom | HoldsAtom | FacesAtom
 
 
-Atom = EntityAtom | MembershipAtom | WithinAtom | SeesAtom | PlaysAtom | HoldsAtom | NotAtom
-ATOM_TYPES: tuple[type, ...] = (EntityAtom, MembershipAtom, WithinAtom, SeesAtom, PlaysAtom, HoldsAtom, NotAtom)
+Atom = EntityAtom | MembershipAtom | WithinAtom | SeesAtom | PlaysAtom | HoldsAtom | FacesAtom | NotAtom
+ATOM_TYPES: tuple[type, ...] = (EntityAtom, MembershipAtom, WithinAtom, SeesAtom, PlaysAtom, HoldsAtom, FacesAtom, NotAtom)
 
 
 def _check_compare(op: str, value: object) -> None:
@@ -232,6 +243,16 @@ def _sees_atom(subject: str, other: str, range_value: object, value: object) -> 
     return SeesAtom(subject=subject, other=other, range=_non_negative(range_value, 'range', value) if range_value is not None else SEES_RANGE_M)
 
 
+def _faces_atom(subject: str, other: str, cone: object, value: object) -> FacesAtom:
+    _reject_env_prefix(subject, 'subject')
+    _reject_env_prefix(other, 'subject')
+    _reject_point(subject, value)
+    degrees = _non_negative(cone, 'cone', value) if cone is not None else FACES_CONE_DEG
+    if not 0.0 < degrees <= 360.0:
+        raise ValueError(f'atom cone must be in (0, 360] degrees: {value!r}')
+    return FacesAtom(subject=subject, other=other, cone=degrees)
+
+
 def _plays_atom(subject: str, clip: str, value: object) -> PlaysAtom:
     _reject_env_prefix(subject, 'subject')
     _reject_point(subject, value)
@@ -276,6 +297,11 @@ def parse_atom(value: str) -> Atom:
     if match:
         subject, other, range_text = match.groups()
         return _sees_atom(subject, other, range_text, value)
+
+    match = _FACES_ATOM.match(text)
+    if match:
+        subject, other, cone_text = match.groups()
+        return _faces_atom(subject, other, cone_text, value)
 
     match = _PLAYS_ATOM.match(text)
     if match:
@@ -374,7 +400,7 @@ def _subject_node(data: dict[str, object], value: object) -> Node:
     if len(forms) != 1:
         raise ValueError(f"'subject' condition takes exactly one of {list(_SUBJECT_FORMS)}, got {forms}")
     form = forms[0]
-    stray = [key for key in ('radius', 'range') if key in data and not (key == 'radius' and form == 'near') and not (key == 'range' and form == 'sees')]
+    stray = [key for key in ('radius', 'range', 'cone') if key in data and not (key == 'radius' and form == 'near') and not (key == 'range' and form == 'sees') and not (key == 'cone' and form == 'faces')]
     if stray:
         raise ValueError(f"'subject' condition with {form!r} takes no keys {stray}")
     subject = _name(data['subject'], 'subject')
@@ -389,6 +415,9 @@ def _subject_node(data: dict[str, object], value: object) -> Node:
         return _sees_atom(subject, _name(data['sees'], 'sees'), None if range_value is None else _non_negative_number(range_value, 'range'), value)
     if form == 'holds':
         return _holds_atom(subject, _name(data['holds'], 'holds'), value)
+    if form == 'faces':
+        cone = data.get('cone')
+        return _faces_atom(subject, _name(data['faces'], 'faces'), None if cone is None else _non_negative_number(cone, 'cone'), value)
     return _plays_atom(subject, _name(data['plays'], 'plays'), value)
 
 
@@ -454,6 +483,8 @@ def render_atom(atom: Atom) -> str:
         return f'{atom.subject} plays {atom.clip}'
     if isinstance(atom, HoldsAtom):
         return f'{atom.subject} holds {atom.object}'
+    if isinstance(atom, FacesAtom):
+        return f'{atom.subject} faces {atom.other}' if atom.cone == FACES_CONE_DEG else f'{atom.subject} faces {atom.other} cone {atom.cone:g}'
     return f'{atom.subject} within {atom.radius:g} of {atom.other}'
 
 
@@ -664,6 +695,7 @@ class EpisodeCondition(Parseable, Serializable):
 __all__ = [
     'ATOM_TYPES',
     'COMPARE_OPS',
+    'FACES_CONE_DEG',
     'SEES_RANGE_M',
     'AllNode',
     'AnyNode',
@@ -673,6 +705,7 @@ __all__ = [
     'ConditionSource',
     'EntityAtom',
     'EpisodeCondition',
+    'FacesAtom',
     'FamilyTest',
     'FieldTest',
     'HoldNode',

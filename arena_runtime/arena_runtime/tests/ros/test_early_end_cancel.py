@@ -93,7 +93,11 @@ def _manager(events: list[str]) -> RobotManager:
     manager._phase_failure = None
     manager._cabin_to_clear = ""
     manager._abort_episode = lambda reason: events.append("abort")
-    manager._NodeInterface__node = SimpleNamespace(tf_buffer=tf2_ros.Buffer(), on_task_submitted=lambda _: None, get_logger=lambda: rclpy.logging.get_logger("test_early_end_cancel"))
+    manager._ref_pub = SimpleNamespace(publish=lambda _: None)
+    manager._ref_key = None
+    manager._NodeInterface__node = SimpleNamespace(
+        tf_buffer=tf2_ros.Buffer(), episode_id=0, _episodes=SimpleNamespace(current=SimpleNamespace(world="")), rosparam={str: SimpleNamespace(get_unsafe=lambda name, default: default)}, on_task_submitted=lambda _: None, get_logger=lambda: rclpy.logging.get_logger("test_early_end_cancel")
+    )
     manager.begin_episode()
     transform = geometry_msgs.msg.TransformStamped()
     transform.header.stamp.sec = 1

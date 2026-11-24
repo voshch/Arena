@@ -16,6 +16,7 @@ from arena_simulation_setup.shared.conditions import (
     CompareValue,
     EntityAtom,
     EpisodeCondition,
+    FacesAtom,
     FamilyTest,
     FieldTest,
     HoldNode,
@@ -165,6 +166,8 @@ def atom_holds(atom: Atom, sample: Sample, zones: Zones, robot: str = 'robot') -
         return False if atom.subject in sample.known and atom.subject not in sample.peds else None
     if isinstance(atom, HoldsAtom):
         return holds(sample, robot if atom.subject == 'robot' else atom.subject, atom.object)
+    if isinstance(atom, FacesAtom):
+        return _faces(atom, sample, robot)
     a = sample.point(atom.subject, robot)
     b = sample.point(atom.other, robot)
     if a is None or b is None:
@@ -183,6 +186,23 @@ def holds(sample: Sample, robot: str, obj: str) -> bool | None:
     if sample.holding is None:
         return None
     return obj in sample.holding.get(robot, frozenset())
+
+
+def _faces(atom: FacesAtom, sample: Sample, robot: str) -> bool | None:
+    name = robot if atom.subject == 'robot' else atom.subject
+    pose = sample.robots.get(name)
+    other = sample.point(atom.other, robot)
+    if other is None:
+        return None
+    if pose is None:
+        return False if name in sample.known and name not in sample.peds else None
+    if other is False:
+        return False
+    dx, dy = other[0] - pose[0], other[1] - pose[1]
+    if math.hypot(dx, dy) <= FLOAT_TOLERANCE:
+        return False
+    bearing = math.atan2(dy, dx) - pose[2]
+    return abs(math.atan2(math.sin(bearing), math.cos(bearing))) <= math.radians(atom.cone) / 2.0 + FLOAT_TOLERANCE
 
 
 def compare(recorded: str, op: str, value: CompareValue) -> bool | None:

@@ -342,7 +342,7 @@ belongs to its clause, ` and ` binds tightest; the phase completes once any
 clause has held, every atom together, for its dwell, after arrival for a goto),
 `hold_time: <s>` (park time at a goto goal), `dispatch: false` (a goto judged but never sent to a planner), `conditions:` (clauses judged
 over this phase only), `text:` (instruction for language-conditioned planners)
-and `on_failure: continue | stop_task | abort_episode`. A `loop:` entry repeats
+`on_failure: continue | stop_task | abort_episode` and `ref:` (below). A `loop:` entry repeats
 its phases in order; its `until` is judged on every tick, drops the running
 phase the moment it holds and continues with the entry after the loop (without
 `until` the loop runs until the episode ends). A loop takes only `until` and
@@ -353,6 +353,74 @@ distance to the sampled point. Which robot model and adapter runs is not part of
 the scenario, see
 [arena_robots setup](../../arena_robots/arena_robots/config/setup/README.md).
 Schema: [tree/World/Scenario.py](../src/arena_simulation_setup/tree/World/Scenario.py).
+
+`ref:` on a phase states the reference behavior a scripted driver realizes for
+it, one block per cap (`mobile`, `arm`, `gripper`, `lift`). Only caps launched
+with `robot.<cap>:=scripted` read their block, every other cap and the judge
+ignore it, and a `loop:` entry takes none. The grammar is
+[shared/ref.py](../src/arena_simulation_setup/shared/ref.py).
+
+```yaml
+phases:
+- goto: [25.875, 73.516, -1.571]
+  dispatch: false
+  ref:
+    mobile:
+      speed: 0.75                # cruise m/s, > 0, default 0.5
+      lookahead: 0.8             # > 0, default 0.8
+      path: {frame: world, points: [[25.9, 80.0]]}   # frame world|start|goal, the goal is appended
+      track: walk.csv            # t,x,y,yaw CSV next to scenario.yaml, exclusive with path
+      timing: arc                # arc|time, only with track
+      events:
+      - when: robot faces ped_0 and robot within 2.5 of ped_0
+        do: [{stop: 2.0}]
+    gripper:
+      events: [{at: 3.0, do: [{set: close}]}]
+- reach: handover
+  ref:
+    arm:
+      speed: 1.0                 # time scale of the reference clock, > 0
+      poses:                     # or track: <t,joint...> CSV, exclusive
+      - {named: ready, duration: 2.0}
+      - {joints: {fr3_joint1: 0.3}, duration: 1.5}   # omitted joints keep the previous value
+    lift:
+      events: [{when: "robot within 1.0 of ped_0", do: [{set: 0.3}]}]
+```
+
+`arm`, `gripper` and `lift` take `instance:` (the mount name, empty for the only
+one) and take either one block or a list of blocks, at most one per instance,
+the instance named in every block of a list:
+
+```yaml
+ref:
+  arm:
+  - {instance: left, poses: [{named: ready, duration: 2.0}]}
+  - {instance: right, track: wave.csv}
+```
+
+A cap with no block of its own acts from the task itself. A scripted base
+drives straight to the goal of a `goto` and, when the judge checks a heading
+(`tolerance_angle` above 0), turns in place to the goal yaw. A scripted arm
+moves to the named pose of a `reach: <pose>` over the larger of 1 s and the
+largest joint distance at 0.5 rad/s, and plays the keyframes of a `gesture:`
+(the arm's own override or the library gesture). A Cartesian reach needs
+`ref.arm`. A complete scenario with all three is
+[map_empty/scenarios/scripted_ref](map_empty/scenarios/scripted_ref/scenario.yaml).
+
+An event has exactly one of `when:` (a condition, string or structured) and
+`at:` (seconds since the phase began) plus a non-empty `do:`, fires at most once
+per phase, and queues its actions first in, first out. Actions per cap:
+
+| Action | Caps | Meaning |
+| --- | --- | --- |
+| `{stop: <s>}`, `{stop: {until: <condition>}}` | all | mobile: brake and hold. arm: hold the reference clock. gripper, lift: wait before the next action |
+| `{go: <s>}` | all | run for s seconds before the next action |
+| `{speed: <x>}` | mobile, arm | cruise m/s, time scale, > 0 |
+| `{offset: <m>, toward or away: <ped>, over: <m>}` | mobile | lateral path offset ramped over a travel distance |
+| `{set: <value>}` | gripper, lift | gripper: `open`, `close` or a position. lift: a height |
+
+An action a cap does not take is a parse error naming its location.
+
 
 A scenario without `format:` is format 1 (`static:`/`dynamic:`, the older
 `obstacles:` wrapper, `goal:`, `start_floor`/`goal_floor`) and loads through
@@ -466,13 +534,17 @@ An atom is one of these bare forms (no `env_N/` prefix): `<entity>.<field> ==
 <value>` (an entity field test), `<subject> in <zone>` (zone membership),
 `<subject> within <r> of <subject>` (planar distance), `<subject> sees <subject>
 [within <r>]` (planar distance at most `r`, default 12, and no wall cell of the
-world's rendered wall grid on the segment between them, doors open), `<ped>
-plays <clip>` (the pedestrian publishes that gesture clip), `<robot> holds
-<object>` (the robot's gripper holds that entity, unresolved while the simulator
-does not measure holding, which is every simulator but MuJoCo) and `not <atom>`. A
-subject is `robot` (the robot being judged), another robot's name or a
-pedestrian's name, and a `within` subject may also be a point `x,y` (no
-spaces).
+world's rendered wall grid on the segment between them, doors open), `<robot>
+faces <subject> [cone <deg>]` (the bearing from the robot to the subject lies
+within half the cone of the robot's heading, default 180, the half-plane in
+front, false at zero distance, no wall check), `<ped> plays <clip>` (the
+pedestrian publishes that gesture clip), `<robot> holds <object>` (the robot's
+gripper holds that entity, unresolved while the simulator does not measure
+holding, which is every simulator but MuJoCo) and `not <atom>`. A subject is
+`robot` (the robot being judged), another robot's name or a pedestrian's name. A
+`within` subject and the right side of `faces` may also be a point `x,y` (no
+spaces). The left side of `faces` is a robot, a pedestrian there leaves the atom
+undecided.
 Every robot is also an entity of kind `robot` with the fields `phase`, `met`,
 `failed`, `dropped` and `violated`, so `robot_1.phase == 2` is a valid atom,
 and `holding` (the comma-joined objects its gripper carries) where the simulator
@@ -493,7 +565,7 @@ saved back in the form it was read:
 | `{some: <entity>.<family>, <op>: <value>}` | any member of the family compares true |
 | `{each: <entity>.<family>, <op>: <value>}` | every member compares true |
 | `{all: [<node>, ...]}`, `{any: [<node>, ...]}`, `{not: <node>}` | every, any, or not the inner node |
-| `{subject: s, in: zone}`, `{subject: s, near: other, radius: r}`, `{subject: s, sees: other, range: r}`, `{subject: s, plays: clip}`, `{subject: s, holds: object}` | as the text atoms of the same meaning |
+| `{subject: s, in: zone}`, `{subject: s, near: other, radius: r}`, `{subject: s, sees: other, range: r}`, `{subject: s, faces: other, cone: deg}`, `{subject: s, plays: clip}`, `{subject: s, holds: object}` | as the text atoms of the same meaning |
 | a text string | as the text grammar, `a and b for 3 or c` included |
 
 Any node takes `for: <seconds>`: it holds once its inner node has held that

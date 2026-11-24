@@ -383,7 +383,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
             node=self,
             namespace=self._namespace,
         )
-        self._pub_state_recorded_topics.publish(RecordedTopics(topics=[*self._acoustics_simulator.recorded_topics(), *self._hearing.recorded_topics()]))
+        self._publish_recorded_topics()
         self._pub_state_viz_manifest.publish(AdapterVizManifest(plugins=list(self._acoustics_simulator.plugins())))
 
     async def _set_up_managers(self):
@@ -801,10 +801,20 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                 return self._robot_fields(manager).get(field)
         return None
 
+    def _publish_recorded_topics(self) -> None:
+        """Publish the backends' and the robots' adapters' recorder rows, one per key."""
+        rows = [*self._acoustics_simulator.recorded_topics(), *self._hearing.recorded_topics()]
+        if self._robots_manager is not None:
+            for mgr in self._robots_manager.managers.values():
+                for adapter in mgr._adapter_instances:
+                    rows.extend(adapter.recorded_topics())
+        self._pub_state_recorded_topics.publish(RecordedTopics(topics=list({row.key: row for row in rows}.values())))
+
     # VIZ MANIFEST
 
     def _publish_viz_manifest(self) -> None:
         """Publish the env-level and per-robot display manifest."""
+        self._publish_recorded_topics()
         _SENSOR_KIND: dict[str, DisplayKind] = {
             SensorType.LASERSCAN: DisplayKind.LASER_SCAN,
             SensorType.POINTCLOUD: DisplayKind.POINTS_3D,

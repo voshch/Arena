@@ -408,6 +408,9 @@ def _robot_manager(wm: WorldManager, env_offset: tuple[float, float] = (100.0, 0
         ped_names=lambda: [],
         _known_subjects=set(),
         conf=SimpleNamespace(Robot=robot_conf),
+        episode_id=0,
+        _episodes=SimpleNamespace(current=SimpleNamespace(world="")),
+        rosparam={str: SimpleNamespace(get_unsafe=lambda name, default: default)},
     )
 
     class _RM(RobotManager):
@@ -432,6 +435,8 @@ def _robot_manager(wm: WorldManager, env_offset: tuple[float, float] = (100.0, 0
     rm._phase_failure = None
     rm._cabin_to_clear = ""
     rm._publish_goal_task = None
+    rm._ref_pub = SimpleNamespace(publish=lambda _: None)
+    rm._ref_key = None
     rm._watchers = []
     rm._robot = SimpleNamespace(name="jackal")
     rm._robot_radius = 0.3

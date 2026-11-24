@@ -12,6 +12,7 @@ members = [
     "arena_simulation_setup/src",
     "task_generator",
     "utils/arena_cam",
+    "utils/arena_script",
     "utils/arena_viz",
     "utils/human_steering",
     "utils/rerun_utils",
@@ -98,6 +99,7 @@ src = [
     "utils/rviz_utils/rviz_utils",
     "utils/human_steering/human_steering",
     "utils/arena_cam/arena_cam",
+    "utils/arena_script/arena_script",
 ]
 extend-exclude = [
     "arena_tools",

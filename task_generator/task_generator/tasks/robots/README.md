@@ -156,8 +156,11 @@ share one definition. [`request.py`](../../../../arena_runtime/arena_runtime/are
   or a structured condition node with `for:` holds, numeric comparisons and
   `some`/`each` over a field family, see
   [worlds/README.md](../../../../arena_simulation_setup/worlds/README.md)),
-  `conditions` (clauses judged over the phase only)
-  and `text` (an authored instruction overriding the rendered one).
+  `conditions` (clauses judged over the phase only),
+  `text` (an authored instruction overriding the rendered one) and `ref`
+  (the reference behavior per cap that `robot.<cap>:=scripted` drivers realize,
+  ignored by every other adapter, see
+  [worlds/README.md](../../../../arena_simulation_setup/worlds/README.md)).
 - `LoopPhase(phases, until?)`: the phases repeated in order; the `until` is
   judged on every tick and, once it holds, drops the running phase and
   continues with the phase after the loop.

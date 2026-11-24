@@ -706,3 +706,38 @@ def test_record_to_msg_carries_the_axes_of_a_runtime_with_other_axes() -> None:
     msg = EpisodeNode._record_to_msg(stub, record, {})
 
     assert decode_modes(msg.modes) == {"patrol": ["loop"]}
+
+
+def test_timeline_waits_for_the_episode_to_run() -> None:
+    import asyncio
+
+    import arena_runtime_msgs.action
+    import arena_runtime_msgs.msg
+    from arena_simulation_setup.shared.judge import Sample
+
+    from arena_runtime.env.episode_node import EpisodeNode
+
+    running = arena_runtime_msgs.action.RunEpisode.Result.RUNNING
+    evaluated: list[float] = []
+    stub = type("Node", (), {})()
+    stub._task = None
+    stub._reset_lock = asyncio.Lock()
+    stub._advance_run_tasks = lambda: None
+    stub._publish_task_overlay = lambda: None
+    stub._evaluate_timeline = evaluated.append
+    stub._episodes = type("Episodes", (), {})()
+    stub._episodes.current = type("Record", (), {"outcome_state": arena_runtime_msgs.msg.EpisodeRecord.QUEUED})()
+
+    async def tick(t: float) -> None:
+        stub._sample = Sample(t=t)
+        await EpisodeNode._on_tick(stub, {})
+
+    async def main() -> None:
+        await tick(1.0)
+        stub._episodes.current.outcome_state = running
+        async with stub._reset_lock:
+            await tick(2.0)
+        await tick(3.0)
+
+    asyncio.run(main())
+    assert evaluated == [3.0]

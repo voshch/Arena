@@ -409,6 +409,7 @@ One instance per spawned robot. Owns:
 - The bound `Adapter`, resolved from `robot.adapters` through `ADAPTERS`.
 - The current `TaskRequest` and phase index.
 - A goal-republish timer loop.
+- The latched `<robot_ns>/ref` topic (`std_msgs/String`, JSON `{episode, phase, kind, goal, ref, world, scenario}`): one message per active phase and per change of its dispatch pose, `phase` -1 at reset start and once the robot has no phase left. `ref` is the phase's serialized `ref` or null, `goal` its goto pose in the scenario frame or null.
 - A tf-backed `pose` property (reads the robot's base frame from `tf_buffer`).
 - The instance's effective caps (`caps`: parts, frames and the robot's cap overrides, computed once). Radius, climbs, odometry frame, adapter kwargs, the collision tracker, the DRL velocity clamp and the task server read it, never the model's static caps.
 

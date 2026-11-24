@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping, Sequence
 import attrs
 
 from arena_simulation_setup.shared.conditions import ConditionSource, EpisodeCondition, Node, OnFailure, parse_node
+from arena_simulation_setup.shared.ref import Ref
 from arena_simulation_setup.utils.cattrs import converter
 from arena_simulation_setup.utils.geometry import Pose
 
@@ -66,6 +67,7 @@ class TaskPhase(ABC):
     until: ConditionSource | None = attrs.field(default=None, kw_only=True)
     conditions: list[EpisodeCondition] = attrs.field(factory=list, kw_only=True)
     text: str = attrs.field(default="", kw_only=True)
+    ref: Ref | None = attrs.field(default=None, kw_only=True)
 
     def __attrs_post_init__(self) -> None:
         if self.until is not None:
@@ -98,6 +100,7 @@ class TaskPhase(ABC):
             "until": until,
             "conditions": [EpisodeCondition.parse(c) for c in conditions],
             "text": str(data.pop("text", "")) or instruction,
+            "ref": Ref.parse(typing.cast("Mapping[str, object]", data.pop("ref"))) if "ref" in data else None,
         }
         if "gesture" in data:
             phase: TaskPhase = PlayGesturePhase(gesture=str(data.pop("gesture")), instance=str(data.pop("instance", "")), **common)
@@ -121,6 +124,8 @@ class TaskPhase(ABC):
             result["conditions"] = [c.serialize() for c in self.conditions]
         if self.text:
             result["text"] = self.text
+        if self.ref is not None:
+            result["ref"] = self.ref.serialize()
         return result
 
 

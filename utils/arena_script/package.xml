@@ -1,0 +1,31 @@
+<?xml version='1.0' encoding='utf-8'?>
+<package format="3">
+  <name>arena_script</name>
+  <version>0.0.0</version>
+  <description>Scripted drivers: realize the ref blocks of task phases per cap.</description>
+  <maintainer email="dev@voshch.dev">voshch</maintainer>
+  <license>TODO</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>arena_mcp</exec_depend>
+  <exec_depend>arena_rclpy_mixins</exec_depend>
+  <exec_depend>arena_simulation_setup</exec_depend>
+  <exec_depend>arena_people_msgs</exec_depend>
+  <exec_depend>arena_runtime_msgs</exec_depend>
+  <exec_depend>arena_robots</exec_depend>
+  <exec_depend>control_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>trajectory_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-attrs</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

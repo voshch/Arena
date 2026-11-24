@@ -5,11 +5,13 @@ import re
 import pytest
 
 from arena_simulation_setup.shared.conditions import (
+    FACES_CONE_DEG,
     SEES_RANGE_M,
     AllNode,
     AnyNode,
     EntityAtom,
     EpisodeCondition,
+    FacesAtom,
     FamilyTest,
     FieldTest,
     HoldNode,
@@ -73,6 +75,29 @@ def test_parse_atom_strips_outer_whitespace():
 def test_atom_subjects_of_membership_is_its_subject():
     assert atom_subjects(parse_atom("blocker_1 in ward_a_doorway")) == {"blocker_1"}
     assert atom_subjects(parse_atom("not robot in pharmacy")) == {"robot"}
+
+
+def test_parse_atom_faces_form_takes_an_optional_cone():
+    assert parse_atom("robot faces caller") == FacesAtom("robot", "caller", FACES_CONE_DEG)
+    assert parse_atom("robot faces caller cone 60") == FacesAtom("robot", "caller", 60.0)
+    assert parse_atom("robot faces 4.0,2.5") == FacesAtom("robot", "4.0,2.5", FACES_CONE_DEG)
+    assert parse_atom("not robot_1 faces caller cone 90") == NotAtom(FacesAtom("robot_1", "caller", 90.0))
+    assert atom_subjects(parse_atom("robot faces 4.0,2.5")) == {"robot"}
+
+
+@pytest.mark.parametrize("text", ["robot faces caller cone 0", "robot faces caller cone 400", "robot faces caller cone wide", "4.0,2.5 faces caller"])
+def test_parse_atom_faces_rejects_bad_cones_and_point_subjects(text):
+    with pytest.raises(ValueError):
+        parse_atom(text)
+
+
+def test_faces_round_trips_through_text_and_structured_forms():
+    assert render_atom(parse_atom("robot faces caller")) == "robot faces caller"
+    assert render_atom(parse_atom("robot faces caller cone 45")) == "robot faces caller cone 45"
+    assert parse_node({"subject": "robot", "faces": "caller", "cone": 45}) == FacesAtom("robot", "caller", 45.0)
+    assert parse_node({"subject": "robot", "faces": "caller"}) == FacesAtom("robot", "caller", FACES_CONE_DEG)
+    with pytest.raises(ValueError):
+        parse_node({"subject": "robot", "near": "caller", "radius": 2.0, "cone": 45})
 
 
 def test_parse_atom_sees_form_takes_an_optional_range():

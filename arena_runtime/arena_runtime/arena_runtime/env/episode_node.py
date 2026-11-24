@@ -306,10 +306,12 @@ class EpisodeNode(EnvNode):
         self._publish_queue_state()
 
     async def _on_tick(self, ended: Mapping[str, "PhaseState"]) -> None:
-        self._evaluate_timeline(self._sample.t)
+        running = self._episodes.current.outcome_state == arena_runtime_msgs.action.RunEpisode.Result.RUNNING and not self._reset_lock.locked()
+        if running:
+            self._evaluate_timeline(self._sample.t)
         self._advance_run_tasks()
         self._publish_task_overlay()
-        if self._task is not None and self._episodes.current.outcome_state == arena_runtime_msgs.action.RunEpisode.Result.RUNNING and not self._reset_lock.locked():
+        if self._task is not None and running:
             assigned, self._assigned = self._assigned, set()
             await self._task.tick(ended, assigned)
 

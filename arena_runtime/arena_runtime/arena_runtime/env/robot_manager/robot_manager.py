@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import os
 import time
@@ -17,9 +18,11 @@ import rclpy
 import rclpy.logging
 import rclpy.node
 import rclpy.publisher
+import rclpy.qos
 import rclpy.time
 import rclpy.timer
 import shapely
+import std_msgs.msg
 import tf2_ros
 from arena_rclpy_mixins.Async import LaunchHandle
 from arena_rclpy_mixins.params import declare
@@ -238,6 +241,12 @@ class RobotManager(NodeInterface):
         self._publish_goal_task: asyncio.Task | None = None
         self._watchers: list[Callable[[RobotManager], None]] = []
         self._launch_handle = None
+        self._ref_pub = self.node.create_publisher(
+            std_msgs.msg.String,
+            str(self.namespace("ref")),
+            rclpy.qos.QoSProfile(depth=1, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL),
+        )
+        self._ref_key: tuple | None = None
 
         # Deferred to break the import cycle between this module and the adapters.
         from arena_runtime.env.adapters import ADAPTERS
@@ -436,6 +445,8 @@ class RobotManager(NodeInterface):
 
     def begin_episode(self) -> None:
         self._runner.begin_episode()
+        self._ref_key = None
+        self._publish_ref(None)
         self._placed = False
         self._phase_failure = None
         self._cabin_to_clear = ""
@@ -471,6 +482,51 @@ class RobotManager(NodeInterface):
         ped = self.node._sample.peds.get(phase.target)
         return None if ped is None else standoff_pose((here.position.x, here.position.y), ped)
 
+    @staticmethod
+    def _ref_task(phase: TaskPhase) -> dict[str, object]:
+        """What a scripted driver needs of a phase to default its reference, `yaw_tolerance` null when the judge checks no heading."""
+        from arena_runtime.env.request import GoToPhase, PlayGesturePhase, ReachPhase
+
+        if isinstance(phase, GoToPhase):
+            angle = phase.tolerance_angle
+            judged = phase.pose is not None and phase.target is None and angle is not None and angle > 0.0
+            return {"yaw_tolerance": float(angle) if judged and angle is not None else None}
+        if isinstance(phase, ReachPhase):
+            return {"named": phase.named_target, "instance": phase.instance}
+        if isinstance(phase, PlayGesturePhase):
+            return {"gesture": phase.gesture, "instance": phase.instance}
+        return {}
+
+    def _publish_ref(self, state: PhaseState | None) -> None:
+        """Publish the active phase's ref on `<ns>/ref`, once per phase and dispatch pose, the idle message for no phase."""
+        from arena_runtime.env.request import GoToPhase
+
+        episode = self.node.episode_id
+        goal = None
+        if state is not None and isinstance(state.phase, GoToPhase):
+            phase = state.phase
+            pose = phase.pose if phase.pose is not None or phase.hold else self._dispatch_pose(phase)
+            if pose is not None:
+                x, y, yaw = pose.to_2d()
+                goal = [x, y, yaw]
+        key = (episode, -1 if state is None else state.index, None if goal is None else tuple(round(v, 1) for v in goal))
+        if key == self._ref_key:
+            return
+        self._ref_key = key
+        if state is None:
+            payload = {"phase": -1, "kind": "", "goal": None, "ref": None, "task": None}
+        else:
+            phase = state.phase
+            payload = {
+                "phase": state.index,
+                "kind": "hold" if isinstance(phase, GoToPhase) and phase.hold else phase.kind,
+                "goal": goal,
+                "ref": None if phase.ref is None else phase.ref.serialize(),
+                "task": self._ref_task(phase),
+            }
+        message = {"episode": episode, **payload, "world": self.node._episodes.current.world, "scenario": self.node.rosparam[str].get_unsafe("task.scenario.file", None) or ""}
+        self._ref_pub.publish(std_msgs.msg.String(data=json.dumps(message)))
+
     async def _dispatch(self, state_index: int) -> None:
         """Dispatch one phase to its adapter, a hold or ped-target phase first taking its pose from the live state, a judge-only goto to none."""
         from arena_runtime.env.adapters.mobile import MobileAdapter
@@ -478,6 +534,7 @@ class RobotManager(NodeInterface):
 
         state = self._runner.phases[state_index]
         phase = state.phase
+        self._publish_ref(state)
         if isinstance(phase, GoToPhase) and not phase.dispatch:
             state.dispatched = True
             return
@@ -491,6 +548,7 @@ class RobotManager(NodeInterface):
             state.phase = phase
             state.monitor.phase = phase
             self.node.on_task_submitted(self)
+            self._publish_ref(state)
         state.dispatched = True
         if isinstance(phase, ElevatorRidePhase):
             self._set_elevator_target(phase)
@@ -532,7 +590,9 @@ class RobotManager(NodeInterface):
             return Transition()
         await self._clear_on_cabin_open()
         if state is None:
+            self._publish_ref(None)
             return self._runner.step(sample, zones, None, (None, None))
+        self._publish_ref(state)
         if not state.dispatched:
             await self._dispatch(state.index)
             state = self._runner.active_state

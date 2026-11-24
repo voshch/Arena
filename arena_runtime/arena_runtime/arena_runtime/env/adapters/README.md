@@ -106,6 +106,10 @@ appears, at most 10 s of wall time later. A cancel or the next dispatch drops th
 | `meshnav.py` | `MeshNavBringup` | `GotoPoseClient` |
 | `none.py` | `NoneBringup` | `GotoPoseClient` |
 | `external.py` | `ExternalBringup` | `GotoPoseClient` |
+| `scripted.py` | `ScriptedBringup` | `GotoPoseClient` |
+| `arm/scripted.py` | `ScriptedArmBringup` | `ReachPoseClient`, `PlayGestureClient` |
+| `gripper/scripted.py` | `ScriptedGripperBringup` | none |
+| `lift/scripted.py` | `ScriptedLiftBringup` | none |
 | `drl.py` | `DrlBringup` | `GotoPoseClient` |
 | `vla.py` | `DrlBringup` | `GotoPoseClient` |
 
@@ -143,6 +147,25 @@ cannot send.
 `ExternalBringup` reads `goal_topic`, `cmd_vel_topic`, `launch_file`,
 `requires`, and `extra` from `caps.yaml > mobile > external:`, configure them
 there, not as constructor arguments.
+
+The `scripted` kind of each cap (`robot.mobile:=scripted`, `robot.arm:=scripted`,
+`robot.gripper:=scripted`, `robot.lift:=scripted`) is realized by an
+[arena_script](../../../../../utils/arena_script/README.md) driver node that its bringup
+launches. The driver reads the `ref:` block of the active task phase for its cap from the
+latched `<robot_ns>/ref` topic, which `RobotManager` publishes for every phase kind, also
+for `dispatch: false` phases, and commands the cap from it. `ScriptedAdapter` (mobile)
+forwards the phase goal through the goal-window passthrough as for `external`.
+`ScriptedArmAdapter` sends reach and gesture phases to the task server's actions, which
+hold them open until the driver reports the reference done. `ScriptedGripperAdapter` and
+`ScriptedLiftAdapter` extend the `direct` adapters and accept no phase. Every episode a
+scripted adapter drives carries the integrity reason `scripted_driver`
+(`arena_runtime.env.adapters.INTEGRITY_REASON`), contest preflight refuses a scripted
+contestant, and the benchmark runner fails a contestant step as soon as one of its episode
+records carries that reason. Each scripted adapter returns the `<robot_ns>/ref` topic and the
+status topic of each of its cap's drivers (`<robot_ns>/script/<cap>/status`, or
+`<robot_ns>/script/<cap>/<mount>/status` per mount when the cap has several) from
+`Adapter.recorded_topics()`, and the env node publishes them with the backends' rows on the
+latched `state/recorded_topics` manifest, again whenever the fleet changes.
 
 `MeshNavAdapter` (`robot.mobile_adapter:=meshnav`, needs `arena feature meshnav
 install`) plans with MeshNav (Move Base Flex mesh navigation) on a triangle mesh
@@ -191,6 +214,7 @@ advertising the cap, `adapters: {lift: none}` in a robot setup file overrides on
 |---|---|---|---|---|
 | `lift` | `direct` | `lift/<instance>/command` | `std_msgs/Float64` | height clamped to the instance's `limits: [lower, upper]` (unclamped without it), published on `<controller>/commands` (`Float64MultiArray`) |
 | `gripper` | `direct` | `gripper/<instance>/command` | `control_msgs/GripperCommand` | position clamped between `positions.open` and `positions.close`, `max_effort` capped at the instance's (0 = the instance's), sent as a `GripperCommand` goal to `<controller>/gripper_cmd` |
+| both | `scripted` | as `direct` | as `direct` | `direct` with the driver commanding the cap from the phase `ref` |
 | both | `none` | - | - | binds nothing |
 
 `direct` echoes the clamped command on `lift/<instance>/applied` and `gripper/<instance>/applied`

@@ -10,6 +10,13 @@ def _load_direct() -> type[Adapter]:
     return DirectLiftAdapter
 
 
+@ADAPTERS["lift"].register("scripted")
+def _load_scripted() -> type[Adapter]:
+    from .scripted import ScriptedLiftAdapter
+
+    return ScriptedLiftAdapter
+
+
 @ADAPTERS["lift"].register("none")
 def _load_none() -> type[Adapter]:
     from .none import NoneLiftAdapter
