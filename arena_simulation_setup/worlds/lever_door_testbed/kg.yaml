@@ -1,7 +1,8 @@
 format: arena-kg/1
 uses: [core@2]
 entities:
-- {id: 'room:room', props: {description: Phòng thử nghiệm cửa có tay gạt}}
-- {id: 'obj:lever_door', props: {label: Cửa có tay gạt}}
+- {id: 'room:room', props: {description: Test room with a latched lever door}}
+- {id: 'room:hall', props: {description: Hall behind the lever door}}
+- {id: 'obj:lever_door', props: {label: Lever door}}
 facts: []
 constraints: []
