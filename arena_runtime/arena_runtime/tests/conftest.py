@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import configparser
+import fcntl
 import functools
 import importlib.util
 import os
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -30,10 +32,21 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 @pytest.fixture(scope="session")
-def point_table() -> None:
+def point_table(tmp_path_factory: pytest.TempPathFactory) -> None:
+    from arena_runtime.humans.pointing.generator import DEFAULT_TEMPLATE
     from arena_runtime.humans.pointing.table import bake
+    from arena_simulation_setup.tree import DynamicPaths
 
-    bake(az_step=30.0, el_step=15.0, el_max=75.0, workers=4)
+    if os.environ.get("PYTEST_XDIST_WORKER") is None:
+        bake(az_step=30.0, el_step=15.0, el_max=75.0, workers=4)
+        return
+    shared = tmp_path_factory.getbasetemp().parent / "point_table"
+    with open(shared.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if shared.is_dir():
+            shutil.copytree(shared, DynamicPaths.ARENA.path / "Common" / "Animation" / DEFAULT_TEMPLATE, dirs_exist_ok=True)
+        else:
+            shutil.copytree(Path(bake(az_step=30.0, el_step=15.0, el_max=75.0, workers=4)).parent, shared)
 
 
 @pytest.fixture(autouse=True)
