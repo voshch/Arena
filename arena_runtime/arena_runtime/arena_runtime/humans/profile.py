@@ -397,10 +397,12 @@ def _parse_hold(raw: object) -> dict[str, Grip]:
 
 
 def resolve_pose_profile(pose_section: Mapping[str, Any] | None, library_dir: Path = LIBRARY_DIR) -> PoseProfile:
-    """Build an agent type's PoseProfile from its `pose:` section (walk, run, idle, hold, while), missing gaits take the library defaults.
+    """Build an agent type's PoseProfile from its `pose:` section (walk, run, idle, hold, while), missing gaits take the library defaults, each gait's head steadied.
 
     `while: {<interaction>: <pose section>}` gives the whole profile the agent takes while in that interaction (humansim's
     InteractionType name), resolved on its own: nothing of the outer section carries into it."""
+    from .steady import steady_head
+
     section = dict(pose_section or {})
     if not set(section) <= {*GAITS, "hold", "while"}:
         raise ValueError(f"pose takes {(*GAITS, 'hold', 'while')}, got {sorted(section)}")
@@ -411,7 +413,8 @@ def resolve_pose_profile(pose_section: Mapping[str, Any] | None, library_dir: Pa
     hold = _parse_hold(section.pop("hold") or {}) if "hold" in section else {}
     library = load_library(Path(library_dir))
     walk = _resolve_gait("walk", section.get("walk"), library, None)
-    run = _resolve_gait("run", section.get("run"), library, walk)
+    run = steady_head(_resolve_gait("run", section.get("run"), library, walk))
+    walk = steady_head(walk)
     idle_spec = section.get("idle") or {}
     if not isinstance(idle_spec, Mapping):
         raise ValueError(f"pose.idle takes {{base: {IDLE} | <library name>, ...}}, got {idle_spec!r}")
@@ -419,7 +422,7 @@ def resolve_pose_profile(pose_section: Mapping[str, Any] | None, library_dir: Pa
         if set(idle_spec) - {"base"}:
             raise ValueError(f"pose.idle: the builtin {IDLE} takes no overrides, got {sorted(set(idle_spec) - {'base'})}")
         return PoseProfile(walk=walk, run=run, idle=None, hold=hold, during=during)
-    return PoseProfile(walk=walk, run=run, idle=_resolve_gait("idle", idle_spec, library, None), hold=hold, during=during)
+    return PoseProfile(walk=walk, run=run, idle=steady_head(_resolve_gait("idle", idle_spec, library, None)), hold=hold, during=during)
 
 
 @functools.cache

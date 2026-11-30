@@ -23,10 +23,15 @@ from arena_runtime.humans.profile import (
     load_library,
     resolve_pose_profile,
 )
+from arena_runtime.humans.steady import HEAD_JOINTS, steady_head
 
 _WALKING = 1
 _RUNNING = 2
 PAIRS = (("l_r_hip", "r_r_hip"), ("l_knee", "r_knee"), ("l_p_shoulder", "r_p_shoulder"), ("l_elbow", "r_elbow"))
+
+
+def _body(gait) -> dict:
+    return {joint: js for joint, js in gait.joints.items() if joint not in HEAD_JOINTS}
 
 
 def _walk(profile, phi: float = 0.7, speed: float = 1.2) -> dict[str, float]:
@@ -40,7 +45,7 @@ def test_library_ships_walk_and_run() -> None:
     walk, run = library[DEFAULT_WALK], library["run"]
     assert run.joints == walk.joints
     assert run.gain.factor == 1.6 and walk.gain.factor == 1.0
-    assert default_profile().walk == walk and default_profile().run == run
+    assert default_profile().walk == steady_head(walk) and default_profile().run == steady_head(run)
 
 
 def test_default_laws_match_the_frozen_gait_formulas() -> None:
@@ -165,7 +170,7 @@ def test_unknown_joint_op_and_base_are_rejected() -> None:
 
 def test_run_same_as_walk_inherits_ops_at_the_run_gain() -> None:
     profile = resolve_pose_profile({"walk": {"joints": {"knee": {"scale": 0.5}}}, "run": {"same_as": "walk"}})
-    assert profile.run.joints == profile.walk.joints
+    assert _body(profile.run) == _body(profile.walk)
     assert profile.run.gain == GainLaw(factor=1.6)
     gen = GaitGenerator()
     walk = gen.compute(0, _WALKING, 1.0, 0.0, phase=0.3, profile=profile)
@@ -387,7 +392,7 @@ def test_run_same_as_walk_takes_law_overrides_over_the_resolved_walk() -> None:
         assert gen.compute(0, _RUNNING, speed, 0.0, phase=0.8, profile=unscaled) == gen.compute(0, _WALKING, speed, 0.0, phase=0.8, profile=unscaled)
 
     tuned = resolve_pose_profile({"walk": walk, "run": {"same_as": "walk", "cadence": {"max": 3.0}, "phase_warp": {"split": 0.4}, "limits": {"l_knee": [-3.0, 0.0]}, "gain": {"min": 0.5}}})
-    assert tuned.run.joints == tuned.walk.joints
+    assert _body(tuned.run) == _body(tuned.walk)
     assert tuned.run.cadence == CadenceLaw(base=0.3, hi=3.0)
     assert tuned.run.gain == GainLaw(lo=0.5, factor=1.6)
     assert tuned.run.phase_warp == PhaseWarp(0.4) and tuned.walk.phase_warp == PhaseWarp(0.5)
@@ -524,7 +529,7 @@ def test_pose_while_gives_an_interaction_its_own_profile(tmp_path: Path) -> None
 
     assert profile.while_in(None) is profile and profile.while_in("TALK_TO") is profile
     assert profile.hold == {} and pushing.hold == {"r": Grip(0.014)}
-    assert pushing.walk.joints == library["walk_pushwheelchair"].joints and pushing.idle is not None
+    assert pushing.walk.joints == steady_head(library["walk_pushwheelchair"]).joints and pushing.idle is not None
     assert profile.walk.gain.factor == pytest.approx(0.9) and pushing.walk.gain.factor == library["walk_pushwheelchair"].gain.factor
     assert pushing.during == {}
 
@@ -538,7 +543,7 @@ def test_pose_while_merges_an_interaction_section_along_extends(tmp_path: Path) 
     library = load_library()
 
     assert pushing.hold == {"l": Grip(0.014), "r": Grip(0.016)}
-    assert pushing.walk.joints == library["walk_pushwheelchair"].joints and pushing.walk.gain.factor == pytest.approx(0.8)
+    assert pushing.walk.joints == steady_head(attrs.evolve(library["walk_pushwheelchair"], gain=pushing.walk.gain)).joints and pushing.walk.gain.factor == pytest.approx(0.8)
     assert pushing.idle is not None and pushing.idle.joints == library["stand_pushwheelchair"].joints
 
 
