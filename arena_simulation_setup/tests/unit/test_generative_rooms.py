@@ -88,3 +88,12 @@ def test_rooms_too_deep_for_max_depth_fail_the_world():
 def test_a_door_wider_than_a_room_side_is_refused():
     with pytest.raises(pydantic.ValidationError, match="does not fit"):
         WorldGeneratorRooms({"room_min": 2.0, "room_max": 3.0, "door_width": 2.0}, random.Random(0))
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_without_doors_the_doorways_stay_open_in_the_same_rooms(seed: int):
+    with_doors, without = build(seed, loops=1)[1].all_levels[0], build(seed, loops=1, doors=False)[1].all_levels[0]
+    assert with_doors.doors
+    assert not without.doors
+    assert [zone.polygon for zone in without.zones] == [zone.polygon for zone in with_doors.zones]
+    assert [(wall.start, wall.end) for wall in without.all_walls] == [(wall.start, wall.end) for wall in with_doors.all_walls]

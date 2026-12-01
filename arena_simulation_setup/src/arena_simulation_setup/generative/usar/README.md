@@ -14,6 +14,7 @@ ros2 run arena_simulation_setup generate_usar configs/usar/mvp.yaml             
 ros2 run arena_simulation_setup generate_usar configs/usar/mvp.yaml --write --out data/usar_mvp
 ros2 run arena_simulation_setup generate_usar configs/usar/mvp.yaml --write --suite usar_mvp   # benchmark suite bundles
 ros2 run arena_simulation_setup generate_usar configs/usar/tune.yaml --write --suite usar --robot jackal   # usar_tune on another robot
+ros2 run arena_simulation_setup generate_usar configs/usar/tune_open.yaml --write --suite usar_open   # usar_open_tune, open doorways
 ```
 
 | Option | Effect |
@@ -35,7 +36,7 @@ arena launch world:=<world> task.robots:=search task.obstacles:=scenario task.sc
 
 ## Manifest
 
-[`configs/usar/mvp.yaml`](../../../../configs/usar/mvp.yaml) is the MVP study: 10 worlds, 6 spots each at both call levels (120 scenarios), 2 worlds held out. [`configs/usar/study.yaml`](../../../../configs/usar/study.yaml) is the held-out test set of the study: 25 worlds in four groups (3 x 3 and 3 x 4 rooms, chains of six rooms, rings of six rooms, a hall of two wide rooms), 5 spots each at both call levels (250 scenarios), all held out, written as the bundle `usar_test` with `--suite usar`. [`configs/usar/tune.yaml`](../../../../configs/usar/tune.yaml) is the tuning set on seed 7: a 3 x 3 and a 3 x 4 rooms world, 2 spots each at both call levels (8 scenarios), on the turtlebot, written as the bundle `usar_tune` with `--suite usar`.
+[`configs/usar/mvp.yaml`](../../../../configs/usar/mvp.yaml) is the MVP study: 10 worlds, 6 spots each at both call levels (120 scenarios), 2 worlds held out. [`configs/usar/study.yaml`](../../../../configs/usar/study.yaml) is the held-out test set of the study: 25 worlds in four groups (3 x 3 and 3 x 4 rooms, chains of six rooms, rings of six rooms, a hall of two wide rooms), 5 spots each at both call levels (250 scenarios), all held out, written as the bundle `usar_test` with `--suite usar`. [`configs/usar/tune.yaml`](../../../../configs/usar/tune.yaml) is the tuning set on seed 7: a 3 x 3 and a 3 x 4 rooms world, 2 spots each at both call levels (8 scenarios), on the turtlebot, written as the bundle `usar_tune` with `--suite usar`. [`configs/usar/tune_open.yaml`](../../../../configs/usar/tune_open.yaml) is the same tuning set with `doors: false`, open doorways without leaves, on the Jackal, written as the bundle `usar_open_tune` with `--suite usar_open`. `doors` enters the world keys, so its worlds and spots are its own.
 
 | Key | Meaning |
 |---|---|
