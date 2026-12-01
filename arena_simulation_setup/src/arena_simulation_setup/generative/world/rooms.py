@@ -34,6 +34,7 @@ class WorldGeneratorRooms(WorldGeneratorImpl):
         max_depth: int = pydantic.Field(0, ge=0, description='Maximum number of doors from the entrance to any room (0 = unbounded).')
         deep: float = pydantic.Field(0.5, ge=0.0, le=1.0, description='Probability of growing the tree from the newest room, where high values give long chains.')
         loops: int = pydantic.Field(0, ge=0, description='Number of extra doors beyond the spanning tree, each closing a cycle.')
+        doors: bool = pydantic.Field(True, description='Hang a sliding door leaf in each doorway, false leaves the doorways open.')
 
         @pydantic.model_validator(mode="after")
         def _sized(self) -> WorldGeneratorRooms.Configuration:
@@ -128,6 +129,8 @@ class WorldGeneratorRooms(WorldGeneratorImpl):
                 mid = round(self.rng.uniform(xs[col] + c.wall + c.door_width / 2, xs[col + 1] - c.wall - c.door_width / 2), 2)
                 start, end = (mid - c.door_width / 2, y), (mid + c.door_width / 2, y)
                 areas.append(Area(polygon=shapely.box(start[0], y - half, end[0], y + half)))
+            if not c.doors:
+                continue
             name = f"door_{room_name(a, self.entrance)}__{room_name(b, self.entrance)}"
             doors.append(Door(name=name, start=Position(x=start[0], y=start[1]), end=Position(x=end[0], y=end[1])))
 

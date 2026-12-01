@@ -1,0 +1,12 @@
+# USAR tuning without door leaves: the rooms of configs/usar/tune.yaml with open doorways (8 scenarios).
+# Write the suite bundle usar_open_tune with `generate_usar configs/usar/tune_open.yaml --suite usar_open --write`.
+name: usar_tune_open
+seed: 7
+world: {rows: 3, cols: [3, 4], max_depth: 6, deep: 0.6, loops: 1, doors: false}
+world_variants: 1
+spots_per_world: 2
+corners: [0, 1, 2]
+call_levels: [weak, loud]
+hiding: [random, adversarial]
+suite:
+  robot: jackal
