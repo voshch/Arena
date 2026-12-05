@@ -299,8 +299,8 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         """Fire-once, best-effort registration of this adapter's lockstep channels in its env."""
         await register_channels(self.node, channels, env=str(self._namespace))
 
-    def publish_arena_peds(self, msg: Pedestrians) -> None:
-        """Stamp the header, substitute possessed peds, fill the joint angles of peds missing them, compile them into body poses, then publish."""
+    def publish_arena_peds(self, msg: Pedestrians) -> Pedestrians:
+        """Stamp the header, substitute possessed peds, fill the joint angles of peds missing them, compile them into body poses, publish and return the result."""
         now = self.node.sim_time
         now_sec = now.to_seconds()
         stamp = now.to_msg()
@@ -405,6 +405,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         self._arena_peds_publisher.publish(out)
         self._sim_peds_publisher.publish(placed_peds(out, self._realizer.placement()))
         self._animation_states_publisher.publish(animation)
+        return out
 
     def _animation_state(self, ped: Pedestrian) -> AnimationState:
         state = AnimationState(id=ped.id, name=ped.name, base_phase=float(ped.gait_phase))

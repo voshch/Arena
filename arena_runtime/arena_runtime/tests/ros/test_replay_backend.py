@@ -137,6 +137,7 @@ def _on_stage(body: Callable[[Stage], Awaitable[None]]) -> None:
             self.spawned: list[dict[str, tuple[float, float]]] = []
             self.deleted: list[list[str]] = []
             self.updated: list[dict[str, tuple[float, float]]] = []
+            self.bodies: list[dict[str, tuple[str, ...]]] = []
 
         async def pedestrian_spawn(self, pedestrians):
             self.spawned.append({ped.sim_path: (ped.pose.position.x, ped.pose.position.y) for ped in pedestrians})
@@ -148,6 +149,7 @@ def _on_stage(body: Callable[[Stage], Awaitable[None]]) -> None:
 
         async def pedestrian_update(self, pedestrians):
             self.updated.append({ped.name: (ped.pose.position.x, ped.pose.position.y) for ped in pedestrians.pedestrians})
+            self.bodies.append({ped.name: tuple(ped.body.joints) for ped in pedestrians.pedestrians})
             return await super().pedestrian_update(pedestrians)
 
     suffix = f"t_{uuid.uuid4().hex[:8]}"
@@ -242,6 +244,7 @@ def test_imported_recording_plays_on_the_bus_and_in_the_sim(rclpy_context, tmp_p
                 assert tuple(ped.body.joints) == BODY_JOINTS + DIGIT_JOINTS
                 assert len(ped.body.rotations) == len(ped.body.joints)
             assert sorted(stage.simulator.updated[-1]) == names
+            assert all(joints == BODY_JOINTS + DIGIT_JOINTS for joints in stage.simulator.bodies[-1].values())
             for name, xy in stage.simulator.updated[-1].items():
                 assert xy == pytest.approx(expected(t)[name.removeprefix(f"{PREFIX}/")], abs=2e-3)
         assert not any(stage.simulator.deleted)

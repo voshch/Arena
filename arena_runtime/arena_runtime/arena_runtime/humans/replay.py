@@ -77,8 +77,7 @@ class ReplayHumanSimulator(DummyHumanSimulator):
         if not self._recorded:
             self._publish_roster()
             return
-        batch = Pedestrians()
-        batch.header.frame_id = "map"
+        playing: set[str] = set()
         entered: dict[str, DynamicObstacle] = {}
         left: dict[str, DynamicObstacle] = {}
         for name, recorded in self._recorded.items():
@@ -92,7 +91,7 @@ class ReplayHumanSimulator(DummyHumanSimulator):
                 continue
             ped = pedestrian(name, state)
             self._cache[name] = ped
-            batch.pedestrians.append(ped)  # pyright: ignore[reportAttributeAccessIssue]
+            playing.add(name)
             if name not in self._in_sim:
                 entered[name] = attrs.evolve(recorded.obstacle, pose=Pose.from_msg(ped.pose))
         if left:
@@ -101,9 +100,11 @@ class ReplayHumanSimulator(DummyHumanSimulator):
         if entered:
             await self._simulator.pedestrian_spawn(await self._ensure_spawnable(list(entered.values())))
             self._in_sim.update(entered)
-        self._publish_roster()
-        if batch.pedestrians:
-            await self.relay_pedestrian_update(batch)
+        roster = self._publish_roster()
+        relay = Pedestrians(header=roster.header)
+        relay.pedestrians = [ped for ped in roster.pedestrians if ped.name in playing]
+        if relay.pedestrians:
+            await self.relay_pedestrian_update(relay)
 
     async def _spawn_dynamic_obstacles_impl(
         self,
