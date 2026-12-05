@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import functools
 import math
 
 import attrs
 import numpy as np
+from arena_simulation_setup.shared.body import head_rotations, rotation_vectors
 
+from arena_assets.utils.geom import axis_rotation
 from arena_runtime.humans.pointing import skeleton as S
 from arena_runtime.humans.pointing.contract import LIMITS, ROS_JOINT_ORDER
 
@@ -20,6 +23,10 @@ HEAD = ("r_head", "y_head", "p_head")
 FOLLOW_OMEGA_RAD_S = 7.0
 PEAK_RAD_S = math.radians(200.0)
 GAIT_HEAD_MAX_RAD = 0.3
+LEVEL_STEP_RAD = 0.05
+LEVEL_ITERATIONS = 8
+LEVEL_PROBE_RAD = 1e-6
+LEVEL_MIN_WEIGHT = 1e-3
 
 
 @attrs.frozen
@@ -30,6 +37,33 @@ class LookHold:
 
 def _ease(n: int) -> list[float]:
     return [0.5 - 0.5 * math.cos(math.pi * (i + 1) / n) for i in range(n)]
+
+
+@functools.cache
+def _level_table() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Yaw grid, pitch grid and the head DOFs (yaw, pitch, 3) that turn the head by that yaw, then that pitch, eyes level."""
+    yaws = np.arange(LIMITS["y_head"][0], LIMITS["y_head"][1] + LEVEL_STEP_RAD, LEVEL_STEP_RAD)
+    pitches = np.arange(LIMITS["p_head"][0], LIMITS["p_head"][1] + LEVEL_STEP_RAD, LEVEL_STEP_RAD)
+    yaw, pitch = np.meshgrid(yaws, pitches, indexing="ij")
+    target = axis_rotation((0.0, 0.0, 1.0), yaw) @ axis_rotation((0.0, -1.0, 0.0), pitch)
+    x = np.stack([np.zeros_like(yaw), yaw, pitch], axis=-1)
+    for _ in range(LEVEL_ITERATIONS):
+        now = np.swapaxes(head_rotations(x[..., 0], x[..., 1], x[..., 2]), -1, -2)
+        probes = [x + LEVEL_PROBE_RAD * np.eye(3)[i] for i in range(3)]
+        jac = np.stack([rotation_vectors(now @ head_rotations(p[..., 0], p[..., 1], p[..., 2])) / LEVEL_PROBE_RAD for p in probes], axis=-1)
+        x = x + np.linalg.solve(jac, rotation_vectors(now @ target)[..., None])[..., 0]
+    return yaws, pitches, x
+
+
+def level_head(yaw: float, pitch: float) -> tuple[float, float, float]:
+    """r_head, y_head and p_head turning the head by `yaw`, then `pitch`, with the eyes level."""
+    yaws, pitches, table = _level_table()
+    fy = min(max((yaw - yaws[0]) / LEVEL_STEP_RAD, 0.0), len(yaws) - 1.000001)
+    fp = min(max((pitch - pitches[0]) / LEVEL_STEP_RAD, 0.0), len(pitches) - 1.000001)
+    i, j = int(fy), int(fp)
+    a, b = fy - i, fp - j
+    v = (1 - a) * (1 - b) * table[i, j] + a * (1 - b) * table[i + 1, j] + (1 - a) * b * table[i, j + 1] + a * b * table[i + 1, j + 1]
+    return float(v[0]), float(v[1]), float(v[2])
 
 
 def _critical(x: float, v: float, target: float, dt: float) -> tuple[float, float]:
@@ -46,6 +80,7 @@ class LookGesture:
     def __init__(self, height: float = BODY_HEIGHT) -> None:
         pos, _ = S.fk(dict.fromkeys(ROS_JOINT_ORDER, 0.0), S.Body(height))
         self.anchor = np.asarray(pos["eye"], dtype=float)
+        _level_table()
 
     def joints(self, side: str, moving: bool) -> set[str]:
         return set(HEAD)
@@ -68,8 +103,10 @@ class LookGesture:
         return min(hi, max(lo, value))
 
     @staticmethod
-    def _frame(yaw: float, pitch: float) -> dict:
-        return {"angles": {"r_head": 0.0, "y_head": yaw, "p_head": pitch}}
+    def _frame(yaw: float, pitch: float, weight: float = 1.0) -> dict:
+        """The frame whose `weight` share turns the head by that share of the yaw and pitch with the eyes level."""
+        w = max(weight, LEVEL_MIN_WEIGHT)
+        return {"angles": {dof: LookGesture._clamp(dof, value / w) for dof, value in zip(HEAD, level_head(w * yaw, w * pitch), strict=True)}}
 
     def _clip(self, start: LookHold, end: LookHold) -> GestureClip:
         n_in = max(1, int(round(EASE_IN_S * FPS)))
@@ -126,4 +163,4 @@ class HeadFollower:
         self.weight, self.weight_rate = min(1.0, max(0.0, w)), w_rate
 
     def frame(self) -> dict:
-        return LookGesture._frame(LookGesture._clamp("y_head", self.yaw), LookGesture._clamp("p_head", self.pitch))
+        return LookGesture._frame(LookGesture._clamp("y_head", self.yaw), LookGesture._clamp("p_head", self.pitch), self.weight)

@@ -53,7 +53,7 @@ def test_dump_reproduces_the_shipped_library_files(name: str) -> None:
 def test_round_trip_recovers_the_walk_profile_and_reloads_from_yaml(tmp_path: Path) -> None:
     frames, phases = _walk_clip()
     profile, report = fit_clip(frames, FPS, name="walk_fit")
-    walk = load_library()[DEFAULT_WALK]
+    walk = resolve_pose_profile({}).walk
 
     assert profile.symmetric and report.symmetric
     assert profile.phase_warp.split == 0.5 and report.split == 0.5
@@ -110,7 +110,7 @@ def test_noisy_clip_recovers_coefficients_within_the_noise() -> None:
 
     assert profile.symmetric and profile.phase_warp.split == 0.5
     assert report.cadence_hz == pytest.approx(1.0, abs=0.002)
-    for joint, expected in load_library()[DEFAULT_WALK].joints.items():
+    for joint, expected in resolve_pose_profile({}).walk.joints.items():
         fitted = profile.joints[joint]
         assert (fitted.key, fitted.shift) == (expected.key, expected.shift)
         assert _linear(fitted.signal) == pytest.approx(_linear(expected.signal), abs=0.01)
@@ -124,7 +124,7 @@ def test_non_integer_period_recovers_the_walk_profile() -> None:
     assert profile.symmetric and profile.phase_warp.split == 0.5
     assert report.period_s * FPS == pytest.approx(23.7, abs=1e-3)
     assert report.cycles == 5 and report.frames_used == 119
-    for joint, expected in load_library()[DEFAULT_WALK].joints.items():
+    for joint, expected in resolve_pose_profile({}).walk.joints.items():
         assert _linear(profile.joints[joint].signal) == pytest.approx(_linear(expected.signal), abs=1e-3)
     assert max(abs(e) for e in _errors(profile, frames, phases)) < 1e-3
 

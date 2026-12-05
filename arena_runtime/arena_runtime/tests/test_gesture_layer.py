@@ -4,6 +4,7 @@ import math
 
 import numpy as np
 import pytest
+from arena_simulation_setup.shared.body import head_rotations
 
 from arena_runtime.humans.animation_manager import JOINT_NAMES, AnimationManager
 from arena_runtime.humans.gestures import (
@@ -502,8 +503,28 @@ def test_channel_opts_default_empty():
 
 
 def head_dir(angles: dict[str, float]) -> np.ndarray:
-    y, p = angles["y_head"], angles["p_head"]
-    return np.array([math.cos(p) * math.cos(y), math.cos(p) * math.sin(y), math.sin(p)])
+    return head_rotations(angles["r_head"], angles["y_head"], angles["p_head"])[:, 0]
+
+
+def aim_dir(yaw: float, pitch: float) -> np.ndarray:
+    return np.array([math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch)])
+
+
+@pytest.mark.parametrize("yaw_deg", [-80, -45, 0, 30, 60, 80])
+@pytest.mark.parametrize("pitch_deg", [-45, -25, 0, 20])
+def test_look_turns_the_head_with_the_eyes_level(yaw_deg: int, pitch_deg: int):
+    yaw, pitch = math.radians(yaw_deg), math.radians(pitch_deg)
+    angles = LookGesture._frame(yaw, pitch)["angles"]
+    m = head_rotations(angles["r_head"], angles["y_head"], angles["p_head"])
+    assert math.degrees(math.asin(m[2, 1])) == pytest.approx(0.0, abs=0.01)
+    assert math.degrees(math.acos(min(1.0, float(m[:, 0] @ aim_dir(yaw, pitch))))) < 0.01
+
+
+@pytest.mark.parametrize("weight", [0.05, 0.3, 0.5, 0.8])
+def test_a_partly_blended_look_keeps_the_eyes_level(weight: float):
+    angles = LookGesture._frame(math.radians(70), math.radians(-35), weight)["angles"]
+    m = head_rotations(*(weight * angles[dof] for dof in HEAD))
+    assert math.degrees(math.asin(m[2, 1])) == pytest.approx(0.0, abs=0.01)
 
 
 def test_look_frames_aim_within_limits_and_release_to_zero():
@@ -526,7 +547,7 @@ def test_look_frames_aim_within_limits_and_release_to_zero():
     again = g.retarget(clip.hold, np.array([2.0, -1.5, 2.5]), {})
     assert again.hold.yaw < 0 and again.hold.pitch > 0
     assert abs(again.frames[0]["angles"]["y_head"] - clip.hold.yaw) < 0.2 * abs(again.hold.yaw - clip.hold.yaw)
-    assert again.frames[-1]["angles"]["y_head"] == again.hold.yaw
+    assert head_dir(again.frames[-1]["angles"]) @ aim_dir(again.hold.yaw, again.hold.pitch) == pytest.approx(1.0, abs=1e-8)
     far = g.start(np.array([0.5, 3.0, 5.0]), {})
     assert far.hold.yaw <= LIMITS["y_head"][1] and far.hold.pitch <= LIMITS["p_head"][1]
     assert g.bind("head", local, {"x": 1}) == {"x": 1}
