@@ -53,6 +53,8 @@
   <exec_depend>visualization_msgs</exec_depend>
   <exec_depend>arena_humansim</exec_depend>
   <exec_depend>arena_humansim_msgs</exec_depend>
+  <exec_depend>pose_to_tf</exec_depend>
+  <exec_depend>ros_gz_bridge</exec_depend>
   <exec_depend>rosidl_runtime_py</exec_depend>
 
   <test_depend>python3-hypothesis</test_depend>
