@@ -311,6 +311,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         out.pedestrians = self._possession.substitute(msg.pedestrians, now_sec)
         if out.header.stamp.sec == 0 and out.header.stamp.nanosec == 0:
             out.header.stamp = stamp
+        pose_sec = out.header.stamp.sec + out.header.stamp.nanosec * 1e-9
 
         current_ids: set[int] = {ped.id for ped in out.pedestrians}
         for stale in self._joystick.known() - current_ids:
@@ -337,8 +338,8 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             if prev is None:
                 dt = 0.05
             else:
-                dt = max(0.0, now_sec - prev)
-            self._gait_prev_stamp[ped.id] = now_sec
+                dt = max(0.0, pose_sec - prev)
+            self._gait_prev_stamp[ped.id] = pose_sec
             yaw = Orientation.from_msg(ped.pose.orientation).to_yaw()
             speed = ped.twist.linear.x * math.cos(yaw) + ped.twist.linear.y * math.sin(yaw)
             support = self._support(ped)
@@ -353,9 +354,9 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             angles = self._gait.compute(ped.id, ped.animation_state, speed, dt, gesture=gesture, phase=phase, profile=profile)
             state = self._gait.joint_state(angles, stamp=stamp)
             if state is not None:
-                hands = self._hands(ped.id, now_sec, profile.hold)
+                hands = self._hands(ped.id, pose_sec, profile.hold)
                 if (fade := self._gait.profile_fade(ped.id)) is not None and fade[0].hold != profile.hold:
-                    before = self._hands(ped.id, now_sec, fade[0].hold)
+                    before = self._hands(ped.id, pose_sec, fade[0].hold)
                     hands = {name: before.get(name, 0.0) * (1.0 - fade[1]) + hands.get(name, 0.0) * fade[1] for name in {*before, *hands}}
                 state.name = [*state.name, *hands]
                 state.position = [*state.position, *hands.values()]
@@ -366,7 +367,6 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
                 tilts[ped.id] = tilt
             animation.peds.append(self._animation_state(ped))  # pyright: ignore[reportAttributeAccessIssue]
 
-        pose_sec = out.header.stamp.sec + out.header.stamp.nanosec * 1e-9
         for ped in out.pedestrians:
             ped.pose.position.z = self.footing(ped.pose.position.x, ped.pose.position.y)
             drivers = self._drivers_for(ped.model_uri)
