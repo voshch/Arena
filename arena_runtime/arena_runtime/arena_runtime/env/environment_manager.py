@@ -168,6 +168,10 @@ class EnvironmentManager(NodeInterface):
         )
         self._human_simulator.on_held_seats_change(self._publish_affordance_markers)
         self._attached_semantic_entities: set[str] = set()
+        self._world_objects: dict[str, Obstacle] = {}
+        self._taken_over: set[str] = set()
+        self._withdrawn: set[str] = set()
+        self._held: set[str] | None = None
         self._world_light_names: set[str] = set()
         self._episode_lights: dict[str, dict[str, str]] = {}
         self._episode_light_owners: set[str] | None = None
@@ -465,6 +469,8 @@ class EnvironmentManager(NodeInterface):
         statics = tuple(self._on_footing(self._realizer.realize(s, fid)) for fid, level in _world.levels.items() if _match_level_id(fid) for s in level.all_static_entities)
         if self._skip_obstacles:
             statics = ()
+        self._world_objects.update({static.name.removeprefix(WORLD_ENTITY_PREFIX): static for static in statics})
+        statics = tuple(static for static in statics if static.name.removeprefix(WORLD_ENTITY_PREFIX) not in self._withdrawn)
         for static in statics:
             self.node._register_semantic_entity(static.name.removeprefix(WORLD_ENTITY_PREFIX), self._realizer.prefix(static.name))
 
@@ -522,12 +528,51 @@ class EnvironmentManager(NodeInterface):
         if self._skip_obstacles:
             return
         realized = tuple(self._on_footing(self._realizer.realize(obstacle, obstacle.level)) for obstacle in setups)
+        own: list[Obstacle] = []
+        worn: list[Obstacle] = []
+        withdrawn: list[str] = []
         for obstacle in realized:
+            world = self._world_objects.get(obstacle.name)
+            if world is None:
+                own.append(obstacle)
+                continue
+            self._taken_over.add(obstacle.name)
+            if self._held is not None:
+                self._held.add(obstacle.name)
+            if obstacle.name not in self._withdrawn and (obstacle.model.name, obstacle.scale) == (world.model.name, world.scale):
+                worn.append(attrs.evolve(obstacle, name=world.name))
+                continue
+            if obstacle.name not in self._withdrawn:
+                self._withdrawn.add(obstacle.name)
+                withdrawn.append(world.name)
+            own.append(obstacle)
+        for obstacle in own:
             if not obstacle.name.startswith(WORLD_ENTITY_PREFIX):
                 self.node._register_semantic_entity(obstacle.name, self._realizer.prefix(obstacle.name))
-        await self._cache_polygons(realized)
-        await self._human_simulator.spawn_obstacles(realized)
-        await self._spawn_episode_lights(setups)
+        for obstacle in worn:
+            self.node._register_semantic_entity(obstacle.name.removeprefix(WORLD_ENTITY_PREFIX), self._realizer.prefix(obstacle.name))
+        if withdrawn:
+            await self._human_simulator.withdraw_obstacles(withdrawn)
+            self._sync_static_polygons()
+        await self._cache_polygons([*own, *worn])
+        await self._human_simulator.spawn_obstacles(own)
+        if worn:
+            await self._human_simulator.spawn_obstacles(worn, layer=ObstacleLayer.WORLD)
+        worn_names = {obstacle.name.removeprefix(WORLD_ENTITY_PREFIX) for obstacle in worn}
+        await self._spawn_episode_lights([setup for setup in setups if setup.name not in worn_names])
+
+    async def _release_world_objects(self, held: Collection[str]) -> None:
+        """Put the world objects whose authored name no episode obstacle holds any more back at their world pose and joints."""
+        released = sorted(self._taken_over.difference(held))
+        if not released:
+            return
+        self._taken_over.difference_update(released)
+        self._withdrawn.difference_update(released)
+        restored = [self._world_objects[name] for name in released]
+        for name, obstacle in zip(released, restored, strict=True):
+            self.node._register_semantic_entity(name, self._realizer.prefix(obstacle.name))
+        await self._cache_polygons(restored)
+        await self._human_simulator.spawn_obstacles(restored, layer=ObstacleLayer.WORLD)
 
     async def _spawn_episode_lights(self, setups: Collection[Obstacle]) -> None:
         """Spawn the lights the objects of episode obstacles carry, replacing those of an obstacle spawned before."""
@@ -654,12 +699,15 @@ class EnvironmentManager(NodeInterface):
         """
         await self._human_simulator.unuse_obstacles()
         self._episode_light_owners = set()
+        self._held = set()
         try:
             await callback()
         finally:
             owners, self._episode_light_owners = self._episode_light_owners, None
+            held, self._held = self._held, None
         await self._remove_episode_lights([owner for owner in self._episode_lights if owner not in owners])
         await self._human_simulator.remove_obstacles(purge=ObstacleLayer.UNUSED)
+        await self._release_world_objects(held)
         self._sync_static_polygons()
 
     async def respawn_world(self, world: World, detected_walls: dict[str, Sequence[Wall]] | None = None):
@@ -670,7 +718,10 @@ class EnvironmentManager(NodeInterface):
         old_walls, old_doors = self._human_simulator.unuse_world()
         await self._simulator.remove_mechanisms()
         await self._simulator.remove_world()
+        self._world_objects = {}
         await self.spawn_world_obstacles(world, detected_walls=detected_walls)
+        self._taken_over &= self._world_objects.keys()
+        self._withdrawn &= self._world_objects.keys()
         self._human_simulator.remove_stale_world(old_walls, old_doors)
         await self._human_simulator.remove_obstacles(purge=ObstacleLayer.UNUSED)
 
@@ -707,6 +758,12 @@ class EnvironmentManager(NodeInterface):
         """
         await self._human_simulator.remove_obstacles(purge=purge)
         await self._remove_episode_lights(list(self._episode_lights))
+        if purge >= ObstacleLayer.WORLD:
+            self._world_objects = {}
+            self._taken_over = set()
+            self._withdrawn = set()
+        else:
+            await self._release_world_objects(())
         self._sync_static_polygons()
         if purge >= ObstacleLayer.WORLD:
             self._collision_grid = None

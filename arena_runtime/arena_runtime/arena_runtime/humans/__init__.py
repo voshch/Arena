@@ -7,7 +7,7 @@ import copy
 import itertools
 import math
 import typing
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 
 import attrs
@@ -1256,6 +1256,14 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         regions = tuple(self._known_regions.values())
         self._known_regions.clear()
         return await self._remove_regions_impl(regions)
+
+    async def withdraw_obstacles(self, names: Collection[str]) -> None:
+        """Remove the named static obstacles from both simulators now, whatever their layer."""
+        static = [known.obstacle for name in names if (known := self._known_obstacles.get(name)) is not None and not isinstance(known.obstacle, DynamicObstacle)]
+        for obstacle in static:
+            self._known_obstacles.forget(name=obstacle.name)
+        if static:
+            await asyncio.gather(self._remove_obstacles_impl(static), self._simulator.delete_objects(static))
 
     async def remove_obstacles(self, purge: ObstacleLayer = ObstacleLayer.UNUSED):
         """Removes obstacles from simulator.

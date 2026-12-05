@@ -136,7 +136,8 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
    the obstacles, dynamic obstacles and lights to spawn.
 6. `environment_manager.respawn(callback)` marks all current `INUSE` obstacles
    as `UNUSED`, runs the callback (which spawns the plan), then removes
-   everything still `UNUSED`.
+   everything still `UNUSED` and puts the world static entities whose authored
+   name no obstacle holds any more back at their world pose.
 7. Every `RobotManager.reset(...)` runs, placed at the `start_pose` of its entry. Failures are classified: the episode
    fails with the reasons, and a run of consecutive reset failures raises.
 8. `Task.after_reset()` calls `module.after_reset()` for every active module.
@@ -149,7 +150,10 @@ the same way for the env's one-time setup.
 
 **WORLD layer invariant:** entities spawned with `ObstacleLayer.WORLD` (walls,
 doors, floors, world static entities) are never touched during `respawn`. They
-survive all episode resets for the lifetime of the world.
+survive all episode resets for the lifetime of the world. A world static entity
+whose authored name an episode obstacle takes over stays one object: an obstacle
+of the same model and scale moves it (pose and joints), another model replaces it
+in the simulator while it holds the name.
 
 ### Task runtimes
 

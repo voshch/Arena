@@ -480,7 +480,10 @@ measures holding.
 A world entity (zone, door, elevator, schedule, sound) is named
 `<name>/<level>`, or `<name>` alone when no other level has one. An object,
 of a level or of the scenario, is named as authored, and a scenario object
-takes the name over from a level object of the same name.
+takes the name over from a level object of the same name: one of the same
+model and scale moves the level object, another model replaces it in the
+simulator, and the level object returns to its own pose once no episode object
+holds the name.
 An entity field test splits `<entity>.<field>` at the first dot, so dotted
 fields such as `fridge.openness.door == 1` work.
 

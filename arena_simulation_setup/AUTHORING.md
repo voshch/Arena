@@ -599,7 +599,8 @@ with friction, so robots push its doors and drawers and the fields read the
 joints the simulator measures. flatsim and dummy spawn one static obstacle
 per link and move the links to the joint values. Conditions and timelines name it as authored, a level
 object of world.yaml as much as a scenario object, and a scenario object
-takes the name over from a world object of the same name. Its `joints:` key
+takes the name over from a world object of the same name: the same model
+moves it, another model replaces it while the scenario holds the name. Its `joints:` key
 sets the joint values every episode starts from (see the objects keys in
 [worlds/README.md](worlds/README.md)).
 

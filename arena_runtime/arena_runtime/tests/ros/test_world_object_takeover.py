@@ -1,0 +1,129 @@
+"""An episode object with a world object's authored name takes it over: the same model moves the world object, another model replaces it."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+import yaml
+
+pytest.importorskip("rclpy")
+
+from arena_simulation_setup.shared import Obstacle
+from arena_simulation_setup.tree.assets.Object import ObjectIdentifier, ObjectView
+from arena_simulation_setup.tree.World import Level
+from arena_simulation_setup.utils.geometry import Pose, Position
+
+from arena_runtime.shared import WORLD_ENTITY_PREFIX
+
+if TYPE_CHECKING:
+    from arena_runtime.env.environment_manager import EnvironmentManager
+
+WORLD_NAME = f"{WORLD_ENTITY_PREFIX}crate"
+
+
+def _run(level: Level, check: Callable[[EnvironmentManager, dict[str, float]], Awaitable[None]]) -> None:
+    """Spawn a level on the dummy simulator and run `check` with the x of every obstacle the simulator holds, by name."""
+    from arena_rclpy_mixins.spin import create_executor
+    from arena_runtime.acoustics import AcousticsSimulatorRegistry
+    from arena_runtime.env.constants import Constants
+    from arena_runtime.env.environment_manager import EnvironmentManager
+    from arena_runtime.env.realizer import Realizer
+    from arena_runtime.humans.noop import NoopHumanSimulator
+    from arena_runtime.sim.dummy_simulator import DummySimulator
+    from arena_runtime.testing.env_host import env_host
+
+    alive: dict[str, float] = {}
+
+    class Simulator(DummySimulator):
+        async def obstacle_spawn(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
+            assert not alive.keys() & {obstacle.name for obstacle in obstacles}
+            alive.update({obstacle.name: obstacle.pose.position.x for obstacle in obstacles})
+            return await super().obstacle_spawn(obstacles)
+
+        async def obstacle_move(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
+            alive.update({obstacle.name: obstacle.pose.position.x for obstacle in obstacles if obstacle.name in alive})
+            return await super().obstacle_move(obstacles)
+
+        async def obstacle_delete(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
+            for obstacle in obstacles:
+                alive.pop(obstacle.name, None)
+            return await super().obstacle_delete(obstacles)
+
+    async def main() -> None:
+        executor = create_executor()
+        node = env_host()
+        executor.add_node(node)
+        spin = asyncio.get_running_loop().run_in_executor(None, executor.spin)
+        try:
+            realizer = Realizer(Realizer._Configuration(x=0.0, y=0.0, prefix="env_0"), level_origins={"0": (0.0, 0.0)})
+            sim = Simulator(node=node, namespace=node._namespace, realizer=realizer)
+            acoustics = await AcousticsSimulatorRegistry.get(Constants.AcousticsSimulator.NONE, node=node, namespace=node._namespace)
+            human = NoopHumanSimulator(node=node, namespace=node._namespace, simulator=sim, realizer=realizer, acoustics=acoustics)
+            env = EnvironmentManager(node=node, simulator=sim, human_simulator=human, realizer=realizer)
+            await env.spawn_world_obstacles(level)
+            await check(env, alive)
+        finally:
+            node._heartbeat_stop.set()
+            executor.shutdown()
+            await spin
+            node.destroy_node()
+
+    asyncio.run(main())
+
+
+def _box(tmp_path: Path, model: str, name: str, x: float) -> Obstacle:
+    bundle = tmp_path / model
+    bundle.mkdir(exist_ok=True)
+    (bundle / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": [[-0.2, 0.2], [-0.2, 0.2], [0.0, 0.4]]}))
+    return Obstacle(name=name, model=ObjectIdentifier.inline(ObjectView(bundle), name=model), pose=Pose(position=Position(x, 2.0, 0.0)))
+
+
+def test_same_model_moves_the_world_object_and_puts_it_back(tmp_path: Path) -> None:
+    scenario = _box(tmp_path, "crate", "crate", 3.0)
+
+    async def check(env: EnvironmentManager, alive: dict[str, float]) -> None:
+        assert alive == {WORLD_NAME: 1.0}
+        await env.respawn(lambda: env.spawn_obstacles([scenario]))
+        assert alive == {WORLD_NAME: 3.0}
+        assert env.node._resolve_semantic_entity("crate") == str(env._realizer.prefix(WORLD_NAME))
+        await env.respawn(lambda: env.spawn_obstacles([scenario]))
+        assert alive == {WORLD_NAME: 3.0}
+        await env.respawn(lambda: env.spawn_obstacles([]))
+        assert alive == {WORLD_NAME: 1.0}
+
+    _run(Level(objects=[_box(tmp_path, "crate", WORLD_NAME, 1.0)]), check)
+
+
+def test_other_model_replaces_the_world_object_while_it_holds_the_name(tmp_path: Path) -> None:
+    scenario = _box(tmp_path, "barrel", "crate", 3.0)
+
+    async def check(env: EnvironmentManager, alive: dict[str, float]) -> None:
+        await env.respawn(lambda: env.spawn_obstacles([scenario]))
+        assert alive == {"crate": 3.0}
+        assert env.node._resolve_semantic_entity("crate") == str(env._realizer.prefix("crate"))
+        await env.respawn(lambda: env.spawn_obstacles([scenario]))
+        assert alive == {"crate": 3.0}
+        await env.respawn(lambda: env.spawn_obstacles([]))
+        assert alive == {WORLD_NAME: 1.0}
+        assert env.node._resolve_semantic_entity("crate") == str(env._realizer.prefix(WORLD_NAME))
+
+    _run(Level(objects=[_box(tmp_path, "crate", WORLD_NAME, 1.0)]), check)
+
+
+def test_world_purge_forgets_the_taken_names(tmp_path: Path) -> None:
+    from arena_runtime.humans.utils import ObstacleLayer
+
+    world = _box(tmp_path, "crate", WORLD_NAME, 1.0)
+
+    async def check(env: EnvironmentManager, alive: dict[str, float]) -> None:
+        await env.respawn(lambda: env.spawn_obstacles([_box(tmp_path, "barrel", "crate", 3.0)]))
+        await env.reset(purge=ObstacleLayer.WORLD)
+        assert alive == {}
+        await env.spawn_world_obstacles(Level(objects=[world]))
+        assert alive == {WORLD_NAME: 1.0}
+
+    _run(Level(objects=[world]), check)
