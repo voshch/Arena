@@ -132,6 +132,7 @@ _DEFERRED_ID_BASE = 1 << 24
 
 _QUEUE_FRONT_OFFSET = 0.7
 TELEPORT_JUMP_M = 2.0
+RENDER_LAG_FRAMES = 2
 THIN_WALL_M = 0.1
 BODY_HEIGHT_M = 2.0
 STAIRS_QUEUE_M = 0.8
@@ -449,6 +450,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         self._gesture_config: str = "enabled"
 
         self._agents_lock: asyncio.Lock = asyncio.Lock()
+        self._older_agent_states: AgentFrameMsg | None = None
         self._prev_agent_states: AgentFrameMsg | None = None
         self._curr_agent_states: AgentFrameMsg | None = None
         self._engine_stamp_ns: int | None = None
@@ -619,9 +621,10 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         return {object_id: seats for object_id, seats in self._held_seats.items() if object_id in self._seat_slots}
 
     def _agent_states_callback(self, msg: AgentFrameMsg):
-        """Cache prev/curr snapshots from arena_humansim for local interpolation, a frame repeating curr's stamp only republishes the roster."""
+        """Cache the three newest snapshots from arena_humansim for local interpolation, a frame repeating curr's stamp only republishes the roster."""
         curr = self._curr_agent_states
         if curr is None or msg.header.stamp != curr.header.stamp:
+            self._older_agent_states = self._prev_agent_states
             self._prev_agent_states = curr
             self._curr_agent_states = msg
             self._engine_stamp_ns = msg.header.stamp.sec * int(1e9) + msg.header.stamp.nanosec
@@ -677,15 +680,13 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             self._viz_config = cfg
 
     def _render_ns(self, now_ns: int) -> int:
-        """Sim time shown to receivers: one engine frame behind now, at most one engine dt, so it falls between the two newest frames."""
-        curr, prev = self._curr_agent_states, self._prev_agent_states
-        if curr is None or prev is None:
+        """Sim time shown to receivers: a constant RENDER_LAG_FRAMES engine dt behind now, so it advances with the clock and stays inside the buffered frames while the next one is in flight."""
+        if self._curr_agent_states is None or self._prev_agent_states is None:
             return now_ns
-        frame_ns = (curr.header.stamp.sec - prev.header.stamp.sec) * int(1e9) + curr.header.stamp.nanosec - prev.header.stamp.nanosec
-        return now_ns - min(max(frame_ns, 0), self._engine_dt_ns)
+        return now_ns - RENDER_LAG_FRAMES * self._engine_dt_ns
 
     async def _publish_interpolated(self) -> None:
-        """Interpolate one engine frame behind the current sim time and publish the roster."""
+        """Interpolate the buffered engine frames at the render time and publish the roster."""
         now = self.node.sim_time
         states = self._interpolate_agent_states(self._render_ns(now.sec * int(1e9) + now.nanosec))
         if states is None:
@@ -696,7 +697,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         self.publish_arena_peds(peds)
 
     def _interpolate_agent_states(self, now_ns: int) -> AgentFrameMsg | None:
-        """Lerp between prev and curr agent states at the given timestamp, an empty frame at the engine's latest stamp once its agents are removed."""
+        """Lerp between the two buffered agent states around the given timestamp, an empty frame at the engine's latest stamp once its agents are removed."""
         curr = self._curr_agent_states
         if curr is None:
             if self._engine_stamp_ns is None:
@@ -708,6 +709,9 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         prev = self._prev_agent_states
         if prev is None:
             return curr
+        older = self._older_agent_states
+        if older is not None and now_ns < prev.header.stamp.sec * int(1e9) + prev.header.stamp.nanosec:
+            prev, curr = older, prev
 
         prev_ns = prev.header.stamp.sec * int(1e9) + prev.header.stamp.nanosec
         curr_ns = curr.header.stamp.sec * int(1e9) + curr.header.stamp.nanosec
@@ -853,7 +857,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                     name="peds",
                     topic=str(self._namespace("arena_peds")),
                     type="arena_people_msgs/msg/Pedestrians",
-                    period_s=2 * engine_dt,
+                    period_s=(RENDER_LAG_FRAMES + 1) * engine_dt,
                     hard=True,
                 ),
             ]
@@ -1757,6 +1761,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             self._agent_names.clear()
             self._teleport_stamps.clear()
             self._ped_model_uris.clear()
+            self._older_agent_states = None
             self._prev_agent_states = None
             self._curr_agent_states = None
             self._agent_gestures = {}

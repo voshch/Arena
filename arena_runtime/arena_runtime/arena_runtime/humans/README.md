@@ -492,6 +492,10 @@ the engine does not recognize become transient external obstacles in its
 force pool instead. Either way the crowd sees and avoids a possessed ped,
 walking or parked.
 
+The roster goes out on every engine frame and at `TICK_RATE` (50 Hz) of sim time, stamped with its render time:
+`RENDER_LAG_FRAMES` (2) engine dt behind the sim clock, lerped between the three newest engine frames, so the pose
+times of successive rosters advance with the clock.
+
 Every tracked robot goes out twice under one agent id: under its own name
 (`jackal`, `jackal_1`) and under `robot_<i>`, its index in spawn order. The
 engine binds both names to the same agent, so an agent-type file reaches the

@@ -29,9 +29,17 @@ def _frame(sec: int, nanosec: int = 0, **columns: list) -> AgentFrame:
     return msg
 
 
-def _adapter(prev: AgentFrame | None = None, curr: AgentFrame | None = None, origin: tuple[float, float] = (0.0, 0.0), engine_stamp_ns: int | None = None, teleport_stamps: dict[int, int] | None = None) -> ArenaHumanSimulator:
+def _adapter(
+    prev: AgentFrame | None = None,
+    curr: AgentFrame | None = None,
+    origin: tuple[float, float] = (0.0, 0.0),
+    engine_stamp_ns: int | None = None,
+    teleport_stamps: dict[int, int] | None = None,
+    older: AgentFrame | None = None,
+) -> ArenaHumanSimulator:
     adapter = object.__new__(ArenaHumanSimulator)
     adapter._teleport_stamps = dict(teleport_stamps or {})
+    adapter._older_agent_states = older
     adapter._prev_agent_states = prev
     adapter._curr_agent_states = curr
     adapter._engine_stamp_ns = engine_stamp_ns
@@ -143,30 +151,66 @@ def test_lerp_stamps_the_lerped_pose_time() -> None:
     assert (clamped.header.stamp.sec, clamped.header.stamp.nanosec) == (5, 50_000_000)
 
 
-def test_render_time_trails_now_by_one_engine_frame_so_every_sample_advances() -> None:
+def test_render_time_trails_now_by_two_engine_dt_so_every_sample_advances() -> None:
     columns = {"agent_id": [1], "y": [0.0], "theta": [0.0], "vx": [1.0], "vy": [0.0]}
-    prev = _frame(10, 0, x=[0.0], **columns)
-    curr = _frame(10, 50_000_000, x=[0.05], **columns)
-    adapter = _adapter(prev, curr, engine_stamp_ns=10 * 10**9 + 50_000_000)
+    older = _frame(10, 0, x=[0.0], **columns)
+    prev = _frame(10, 50_000_000, x=[0.05], **columns)
+    curr = _frame(10, 100_000_000, x=[0.1], **columns)
+    adapter = _adapter(prev, curr, engine_stamp_ns=10 * 10**9 + 100_000_000, older=older)
 
     xs = []
-    for now_ns in range(10 * 10**9 + 50_000_000, 10 * 10**9 + 100_000_000, 10_000_000):
+    for now_ns in range(10 * 10**9 + 100_000_000, 10 * 10**9 + 200_000_000, 20_000_000):
         lerped = adapter._interpolate_agent_states(adapter._render_ns(now_ns))
         xs.append(lerped.x[0])
 
-    assert xs == pytest.approx([0.0, 0.01, 0.02, 0.03, 0.04])
+    assert xs == pytest.approx([0.0, 0.02, 0.04, 0.06, 0.08])
 
 
-def test_render_time_trails_a_coalesced_frame_by_one_engine_dt_only() -> None:
+def test_render_time_trails_a_coalesced_frame_by_the_same_lag() -> None:
     columns = {"agent_id": [1], "y": [0.0], "theta": [0.0], "vx": [1.0], "vy": [0.0]}
     prev = _frame(10, 0, x=[0.0], **columns)
     curr = _frame(10, 100_000_000, x=[0.1], **columns)
     adapter = _adapter(prev, curr, engine_stamp_ns=10 * 10**9 + 100_000_000)
 
-    render_ns = adapter._render_ns(10 * 10**9 + 100_000_000)
+    render_ns = adapter._render_ns(10 * 10**9 + 150_000_000)
 
     assert render_ns == 10 * 10**9 + 50_000_000
     assert adapter._interpolate_agent_states(render_ns).x[0] == pytest.approx(0.05)
+
+
+def test_rosters_step_with_the_clock_while_engine_frames_land_late() -> None:
+    """Engine frames every 50 ms land on the first 30 Hz clock tick after their stamp, after that tick's roster, and on every landing a roster goes out again."""
+    columns = {"agent_id": [1], "y": [0.0], "theta": [0.0], "vx": [1.0], "vy": [0.0]}
+    adapter = _adapter(engine_stamp_ns=0)
+    adapter._publish_pending = True
+    tick_ns, frame_ns = 33_333_333, 50_000_000
+    frames = [k * frame_ns for k in range(40)]
+    stamps: list[int] = []
+    landed = 0
+    for tick in range(1, 60):
+        now_ns = tick * tick_ns
+        lerped = adapter._interpolate_agent_states(adapter._render_ns(now_ns))
+        if tick > 6:
+            stamps.append(lerped.header.stamp.sec * 10**9 + lerped.header.stamp.nanosec)
+            assert lerped.x[0] == pytest.approx(stamps[-1] / 1e9)
+        while landed < len(frames) and frames[landed] < now_ns:
+            stamp = frames[landed]
+            adapter._agent_states_callback(_frame(stamp // 10**9, stamp % 10**9, x=[stamp / 1e9], **columns))
+            landed += 1
+            lerped = adapter._interpolate_agent_states(adapter._render_ns(now_ns))
+            if tick > 6:
+                stamps.append(lerped.header.stamp.sec * 10**9 + lerped.header.stamp.nanosec)
+
+    assert sorted({round(stamp, -3) for stamp in stamps}) == [round(tick * tick_ns - 2 * frame_ns, -3) for tick in range(7, 60)]
+
+
+def test_a_render_time_before_prev_lerps_between_the_older_pair() -> None:
+    columns = {"agent_id": [1], "y": [0.0], "theta": [0.0], "vx": [1.0], "vy": [0.0]}
+    older, prev, curr = _frame(1, x=[0.0], **columns), _frame(2, x=[1.0], **columns), _frame(3, x=[2.0], **columns)
+    lerped = _adapter(prev, curr, older=older)._interpolate_agent_states(int(1.25e9))
+
+    assert lerped.x[0] == pytest.approx(0.25)
+    assert (lerped.header.stamp.sec, lerped.header.stamp.nanosec) == (1, 250_000_000)
 
 
 def test_render_time_without_two_frames_is_now() -> None:
@@ -328,10 +372,12 @@ def test_a_repeated_frame_republishes_without_shifting_the_interpolation_pair() 
     adapter = _adapter(prev, curr, engine_stamp_ns=2_000_000_000)
     adapter._publish_pending = True
     adapter._agent_states_callback(_frame(2, x=[1.0], **columns))
+    assert adapter._older_agent_states is None
     assert adapter._prev_agent_states is prev
     assert adapter._curr_agent_states is curr
     newer = _frame(3, x=[2.0], **columns)
     adapter._agent_states_callback(newer)
+    assert adapter._older_agent_states is prev
     assert adapter._prev_agent_states is curr
     assert adapter._curr_agent_states is newer
     assert adapter._engine_stamp_ns == 3_000_000_000
