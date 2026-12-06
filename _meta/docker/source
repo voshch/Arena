@@ -148,9 +148,9 @@ do_uninstall(){
     fi
 
     if [ "$cache" -eq 1 ]; then
-        arena_docker_compose down --volumes --remove-orphans --timeout 0
+        arena_docker_compose down --volumes --timeout 0
     else
-        arena_docker_compose down --remove-orphans --timeout 0
+        arena_docker_compose down --timeout 0
     fi
     if [ -n "$container_ids" ]; then
         printf '%s\n' "$container_ids" | xargs -r docker rm -f > /dev/null 2>&1
@@ -237,7 +237,7 @@ do_run(){
             || arena_compose_build "$arena_service" || return 1
     fi
     arena_docker_compose \
-        up -d --remove-orphans --timeout 0 $nobuild \
+        up -d --timeout 0 $nobuild \
         "$arena_service"
 
     local ID

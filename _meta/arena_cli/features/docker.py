@@ -20,14 +20,16 @@ def build(argv: list[str]) -> None:
 
 
 def commit(argv: list[str]) -> None:
-    """Commit the running arena container back to its image."""
+    """Commit the running arena container back to its image, with its compose labels emptied."""
     if argv:
         raise CLIError("unexpected arguments")
     ids = features.containers("arena", all_states=True)
     container_id = ids[0] if ids else ""
     image = os.environ.get("ARENA_IMAGE", "")
+    labels = features.engine_output(["inspect", "--format", "{{range $k, $v := .Config.Labels}}{{println $k}}{{end}}", container_id]) or ""
+    changes = [arg for key in labels.split() if key.startswith("com.docker.compose.") for arg in ("--change", f"LABEL {key}=")]
     print(f"committing container {container_id} to image {image}...")
-    rc = features.engine(["commit", "--no-pause", container_id, image])
+    rc = features.engine(["commit", "--no-pause", *changes, container_id, image])
     if rc:
         sys.exit(rc)
     print("done")

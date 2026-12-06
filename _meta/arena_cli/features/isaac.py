@@ -121,7 +121,7 @@ def _update_container() -> int:
     rc = features.build(["isaac"])
     if rc:
         return rc
-    return features.compose(["up", "-d", "--remove-orphans", "--no-start", "isaac"])
+    return features.compose(["up", "-d", "--no-start", "isaac"])
 
 
 def launch_host(argv: list[str]) -> None:
@@ -183,7 +183,7 @@ def launch_container(argv: list[str]) -> None:
     if rc:
         sys.exit(rc)
     versions = _arena_ros_versions()
-    rc = features.compose(["up", "-d", "--remove-orphans", "isaac"])
+    rc = features.compose(["up", "-d", "isaac"])
     if rc:
         sys.exit(rc)
     signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(143))
