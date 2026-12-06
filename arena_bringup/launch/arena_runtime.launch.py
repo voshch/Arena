@@ -12,6 +12,7 @@ from arena_simulation_setup import params as world_params
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 
+_LOOP_KEYS = ('sim.dt', 'sim.dt.physics', 'sim.dt.render', 'sim.dt.ros')
 _RUNTIME_OWNED = frozenset(
     {
         'log_level',
@@ -19,6 +20,7 @@ _RUNTIME_OWNED = frozenset(
         'sim.flatsim.dynamics',
         'sim.flatsim.physics',
         'sim.isaac.physics',
+        *_LOOP_KEYS,
         'sim.viewport.resolution',
         *(f'sim.isaac.viewport.{k}' for k in ('preset', 'scale', 'dlss', 'lighting', 'overlays', 'ceilings')),
         'use_sim_time',
@@ -82,6 +84,14 @@ def generate_launch_description():
         default_value='true',
         description='Spawn the data recorder per env when record.dir is set.',
     )
+
+    for key, description in (
+        ('sim.dt', 'Period in seconds of every simulator loop a sim.dt.<loop> key leaves unset. Empty keeps the simulator defaults.'),
+        ('sim.dt.physics', 'Physics step of the simulator in seconds, overrides sim.dt.'),
+        ('sim.dt.render', 'Render frame period of the simulator in seconds (camera frames), overrides sim.dt.'),
+        ('sim.dt.ros', 'ROS exchange period of the simulator in seconds (joint states, sensors, commands), overrides sim.dt.'),
+    ):
+        LaunchArgument(name=key, default_value='', description=description)
 
     LaunchArgument(
         name='lockstep',
@@ -153,6 +163,9 @@ def generate_launch_description():
     def _arena_runtime_node(context: launch.LaunchContext) -> list[launch.Action]:
         env_args = [f'{k}:={v}' for k, v in given_args.items() if k not in _RUNTIME_OWNED]
         params: dict = {'sim': sim.substitution}
+        params.update({key: float(value) for key in _LOOP_KEYS if (value := context.launch_configurations.get(key, ''))})
+        if isaac_physics := context.launch_configurations.get('sim.isaac.physics', ''):
+            params['sim.isaac.physics'] = isaac_physics
         if env_args:
             params['env_args'] = env_args
         if context.launch_configurations.get('lockstep', 'false').lower() in ('true', '1'):

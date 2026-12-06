@@ -404,6 +404,23 @@ Default is `arena settings sim [auto|dummy|<simulator>]`, read by every launch w
 | `sim.flatsim.dynamics` | `rigid` | Runtime argument. `rigid`: walls and obstacles stop or push the robot, pedestrians touch it without pushing. `kinematic`: the robot passes through and only the collision tracker reports. |
 | `sim.flatsim.physics` | `auto` | Runtime argument. `box2d`: the world steps on the CPU. `warp`: physics and ray casts run on the GPU, on the CPU without one. `auto`: `warp` when GPU passthrough is on (`arena feature docker gpu on`), else `box2d`. |
 
+### sim.dt
+
+Loop periods of the simulator in seconds, runtime arguments resolved by
+`arena_runtime_node` best effort against what the simulator can run, with a
+warning for every period it moves (see
+[Loop periods](../arena_runtime/arena_runtime/arena_runtime/sim/README.md#loop-periods)).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sim.dt` | simulator default | Period of every loop the keys below leave unset. |
+| `sim.dt.physics` | `sim.dt` | Physics step. |
+| `sim.dt.render` | `sim.dt` | Render frame, the camera frame period. |
+| `sim.dt.ros` | `sim.dt` | ROS exchange: joint states, sensors, commands and `/clock`. |
+
+`sim.dt.physics:=0.005 sim.dt.ros:=0.02` runs MuJoCo or Isaac at the 200 Hz
+physics and 50 Hz exchange of an Isaac Lab locomotion policy.
+
 ### sim.viewport.resolution
 
 Render size of the simulator viewport, `WxH` (for example `1920x1080`), a

@@ -1,11 +1,15 @@
 import rclpy
 from arena_bringup.constants import SimSimulator
-from arena_rclpy_mixins.params import Param, ParamGroup
+from arena_rclpy_mixins.params import Choices, Param, ParamGroup, Range
 
 
 class RuntimeParams(ParamGroup):
     SIM = Param[SimSimulator]('sim', SimSimulator.DUMMY, 'Simulator backend the runtime drives.')
-    PHYSICS_DT = Param[float]('physics_dt', 0.0333, 'Physics step of the simulator in seconds.')
+    DT = Param[float]('sim.dt', 0.0, 'Period in seconds of every simulator loop a sim.dt.<loop> key leaves at 0 (0 = the simulator default).', constraint=Range(lo=0.0))
+    DT_PHYSICS = Param[float]('sim.dt.physics', 0.0, 'Physics step of the simulator in seconds (0 = sim.dt).', constraint=Range(lo=0.0))
+    DT_RENDER = Param[float]('sim.dt.render', 0.0, 'Render frame period of the simulator in seconds (0 = sim.dt).', constraint=Range(lo=0.0))
+    DT_ROS = Param[float]('sim.dt.ros', 0.0, 'ROS exchange period of the simulator in seconds (0 = sim.dt).', constraint=Range(lo=0.0))
+    ISAAC_PHYSICS = Param[str]('sim.isaac.physics', 'physx', 'Physics engine of Isaac Sim.', constraint=Choices('physx', 'newton'))
     HEARTBEAT_PERIOD = Param[float]('heartbeat_period_sec', 1.0, 'Seconds between sweeps of the env heartbeats.')
     HEARTBEAT_TIMEOUT = Param[float]('heartbeat_timeout_sec', 30.0, 'Seconds without a heartbeat before an env is evicted.')
     RESET_HOLD_TIMEOUT = Param[float]('reset_hold_timeout_sec', 30.0, 'Seconds without a heartbeat an env may take while it holds the reset before it is evicted.')

@@ -141,11 +141,11 @@ async def lazy_dummy(**kwargs: typing.Unpack[SimKwargs]) -> BaseSim:
 
 
 @LifecycleRegistry.register(SimSimulator.DUMMY)
-async def lazy_dummy_lifecycle(physics_dt: float = 0.0333, **kwargs: object) -> SimLifecycle:
+async def lazy_dummy_lifecycle(**kwargs: object) -> SimLifecycle:
     del kwargs
     from .dummy_simulator import DummyHost
 
-    return DummyHost(physics_dt)
+    return DummyHost()
 
 
 def _flatsim_missing(e: ModuleNotFoundError) -> typing.NoReturn:
@@ -166,7 +166,7 @@ async def lazy_flatsim(**kwargs: typing.Unpack[SimKwargs]) -> BaseSim:
 
 
 @LifecycleRegistry.register(SimSimulator.FLATSIM)
-async def lazy_flatsim_lifecycle(node: object, physics_dt: float = 0.0333, **kwargs: object) -> SimLifecycle:
+async def lazy_flatsim_lifecycle(node: object, **kwargs: object) -> SimLifecycle:
     from arena_rclpy_mixins import ArenaMixinNode
 
     try:
@@ -176,7 +176,7 @@ async def lazy_flatsim_lifecycle(node: object, physics_dt: float = 0.0333, **kwa
 
     del kwargs
     assert isinstance(node, ArenaMixinNode)
-    return FlatsimHost(physics_dt, node)
+    return FlatsimHost(node)
 
 
 # @SimulatorRegistry.register(SimSimulator.FLATLAND)
@@ -193,7 +193,7 @@ async def lazy_gazebo(**kwargs: typing.Unpack[SimKwargs]) -> BaseSim:
 
 
 @LifecycleRegistry.register(SimSimulator.GAZEBO)
-async def lazy_gazebo_lifecycle(node: object, physics_dt: float = 0.0333, **kwargs: object) -> SimLifecycle:
+async def lazy_gazebo_lifecycle(node: object, **kwargs: object) -> SimLifecycle:
     import asyncio
 
     from arena_rclpy_mixins import ArenaMixinNode
@@ -210,7 +210,6 @@ async def lazy_gazebo_lifecycle(node: object, physics_dt: float = 0.0333, **kwar
         service_control_world=node.create_client_wrapper(ControlWorld, "/world/default/control"),
         service_delete_entity=node.create_client_wrapper(DeleteEntity, "/world/default/remove"),
         logger=node.get_logger().get_child("GazeboHost"),
-        physics_dt=physics_dt,
     )
 
 
@@ -228,14 +227,14 @@ async def lazy_isaac(**kwargs: typing.Unpack[SimKwargs]) -> BaseSim:
 
 
 @LifecycleRegistry.register(SimSimulator.ISAAC)
-async def lazy_isaac_lifecycle(node: object, **kwargs: object) -> SimLifecycle:
+async def lazy_isaac_lifecycle(node: object, isaac_physics: str = 'physx', **kwargs: object) -> SimLifecycle:
     from arena_rclpy_mixins import ArenaMixinNode
 
     from .isaac_simulator import IsaacHost
 
     del kwargs
     assert isinstance(node, ArenaMixinNode)
-    return IsaacHost(node=node)
+    return IsaacHost(node=node, newton=isaac_physics == 'newton')
 
 
 @SimulatorRegistry.register(SimSimulator.MUJOCO)

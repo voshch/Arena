@@ -112,7 +112,7 @@ async def _run(scenario: typing.Callable[..., typing.Awaitable[None]], *, follow
 
     executor = create_executor()
     arena = ArenaRuntimeNode()
-    arena.declare_parameter("physics_dt", DT)
+    arena.declare_parameter("sim.dt", DT)
     arena.declare_parameter("sim", "dummy")
     body = Body()
     bench = Bench()

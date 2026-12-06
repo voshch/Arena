@@ -351,7 +351,7 @@ class LockstepScheduler:
         return idled
 
     async def _run(self, config: LockstepConfig) -> None:
-        dt = self._node._lifecycle.physics_dt
+        dt = self._node._lifecycle.step_dt
         await self._await_quiet_clock()
         ledger = GateLedger(dt=dt, base=self._node.sim_time.to_seconds())
         self._ledger = ledger

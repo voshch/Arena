@@ -59,6 +59,7 @@ from isaacsim_msgs.srv import (
     EditPrims,
     ResetWorld,
     SetLights,
+    SetLoopRates,
     SetMapOffset,
     SpawnArticulated,
     SpawnCeilings,
@@ -101,6 +102,7 @@ from arena_runtime.sim._interface import offset_pose, resolve_obstacle_box
 from arena_runtime.sim._robot import render_robot
 from arena_runtime.sim._urdf import transform_urdf_for_bridge
 from arena_runtime.sim._walls import realize_renderable, sloped_box
+from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
 
 if typing.TYPE_CHECKING:
     from arena_runtime.sim._carry import Carry
@@ -111,8 +113,6 @@ IsaacSimulator is per-env on arena_env_node and adapts env-namespace state (per-
 """
 
 
-# one step is one rendered frame, matches rendering_dt in run_isaacsim.py
-_ISAAC_FRAME_HZ = 50.0
 _ISAAC_EXPOSURE_GAIN = 5.0
 _TILT_EPS = 1e-9
 _MAP_OFFSET_TIMEOUT_S = 10.0
@@ -125,10 +125,12 @@ def world_roots(env_id: int | str) -> list[str]:
 
 
 class IsaacHost(SimLifecycle):
-    physics_dt = 1.0 / _ISAAC_FRAME_HZ
+    DEFAULTS = LoopRates(physics=0.004, render=0.02, ros=0.02)
 
-    def __init__(self, node: ArenaMixinNode) -> None:
+    def __init__(self, node: ArenaMixinNode, newton: bool) -> None:
         self._node = node
+        self._newton = newton
+        self.rates = self.DEFAULTS
         self._logger = node.get_logger().get_child(type(self).__name__)
         self._pause_client: ClientWrapper = node.create_client_wrapper(
             std_srvs.srv.Trigger,
@@ -146,6 +148,10 @@ class IsaacHost(SimLifecycle):
             StepSimulation,
             "/isaac/StepSimulationN",
         )
+        self._loop_rates_client: ClientWrapper = node.create_client_wrapper(
+            SetLoopRates,
+            "/isaac/SetLoopRates",
+        )
         self._clock_skew_logged = False
 
     async def ensure_ready(self) -> None:
@@ -154,7 +160,22 @@ class IsaacHost(SimLifecycle):
             self._unpause_client.ensure(),
             self._delete_prims_client.ensure(),
             self._step_client.ensure(),
+            self._loop_rates_client.ensure(),
         )
+
+    @property
+    def step_dt(self) -> float:
+        """One rendered frame, the unit of isaac/StepSimulationN."""
+        return self.rates.render
+
+    def loop_constraints(self) -> LoopConstraints:
+        return LoopConstraints(defaults=self.DEFAULTS, chain=('physics', 'render', 'ros'), odd_frame=self._newton)
+
+    async def apply_loop_rates(self, rates: LoopRates) -> None:
+        res = await self._loop_rates_client.call_forever(SetLoopRates.Request(physics=rates.physics, render=rates.render, ros=rates.ros))
+        if not res.success:
+            raise RuntimeError(f"isaac/SetLoopRates refused {rates}: {res.message}")
+        self.rates = rates
 
     async def pause(self) -> bool:
         res = await self._pause_client.call_forever(std_srvs.srv.Trigger.Request())
@@ -171,16 +192,16 @@ class IsaacHost(SimLifecycle):
         return 1 if res.ret[0] else 0
 
     async def step_seconds(self, seconds: float) -> float:
-        n = max(1, round(seconds * _ISAAC_FRAME_HZ))
+        n = max(1, round(seconds / self.step_dt))
         start = self._node.sim_time
         res = await self._step_client.call_forever(StepSimulation.Request(steps=n))
         if not res.success:
             raise RuntimeError(res.error_msg)
-        reported = res.target_sim_time - n / _ISAAC_FRAME_HZ
-        if not self._clock_skew_logged and abs(reported - start.to_seconds()) > 1.0 / _ISAAC_FRAME_HZ:
+        reported = res.target_sim_time - n * self.step_dt
+        if not self._clock_skew_logged and abs(reported - start.to_seconds()) > self.step_dt:
             self._clock_skew_logged = True
             self._logger.warning(f"isaac sim time {reported:.3f}s vs /clock {start.to_seconds():.3f}s, stepping on /clock")
-        target = start + Time.from_float((n - 0.5) / _ISAAC_FRAME_HZ)
+        target = start + Time.from_float((n - 0.5) * self.step_dt)
         while not await self._node.await_sim_time(target, freeze_timeout=10.0):
             self._node.get_logger().warning(f"waiting on isaac sim clock >= {target.to_seconds():.3f}s (at {self._node.sim_time.to_seconds():.3f}s)")
         return (self._node.sim_time - start).to_seconds()

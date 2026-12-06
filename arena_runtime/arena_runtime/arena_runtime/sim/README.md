@@ -345,10 +345,10 @@ Gazebo, Isaac and MuJoCo launch each robot's stack (robot_state_publisher, contr
 ## Lockstep
 
 `SimLifecycle.step_seconds(seconds) -> float` advances a held sim by an exact
-sim-time delta, quantized to whole physics steps of `SimLifecycle.physics_dt`,
-the sim's own step: MuJoCo 0.002 s, Isaac one rendered frame of 0.02 s, and for Gazebo, flatsim and
-dummy the `physics_dt` rosparam (default 0.0333, matching `empty.sdf`). The
-lockstep ledger steps in the same quantum. The base raises `NotImplementedError`.
+sim-time delta, quantized to whole steps of `SimLifecycle.step_dt`, the sim's
+own step: the physics step in MuJoCo, Gazebo, flatsim and dummy, one rendered
+frame in Isaac (see [Loop periods](#loop-periods)). The lockstep ledger steps
+in the same quantum. The base raises `NotImplementedError`.
 Gazebo sends one `ControlWorld` request with `pause=True` and `multi_step=n`
 (both fields in the same message, else gz free-runs). A step of more than one
 tick first raises gz `real_time_factor` so the limiter does not pace it, and
@@ -362,9 +362,9 @@ iterations, and gz pauses itself when they run out, so after an unpause the host
 watches the stats until the clock has run 10 s and unpauses gz again whenever
 two reports show it paused with no pause or step called since. Isaac calls
 `/isaac/StepSimulationN` and awaits `/clock` reaching the projected target.
-MuJoCo calls `/mujoco/Step` with `seconds / 0.002` physics steps (the server
-publishes `/clock` and drains its sensor and control pumps every 20 ms of sim
-time inside the call) and awaits `/clock` the same way. Its pause, unpause
+MuJoCo calls `/mujoco/Step` with `seconds / step_dt` physics steps (the server
+publishes `/clock` and drains its sensor and control pumps every ROS exchange
+tick of sim time inside the call) and awaits `/clock` the same way. Its pause, unpause
 and namespace cleanup calls are idempotent and are resent every 10 s until
 answered, so a request or reply lost in transit cannot hold an env forever.
 The dummy host adds the delta to its synthetic clock, so `sim:=dummy` runs the
@@ -501,18 +501,48 @@ with `{env}` expanded per env. CLI: `arena lockstep run [rtf:=N] [ungated]`
 `status`, and `arena lockstep gate [engine|peds|<spec> ...]` to register
 extra channels under caller `cli`.
 
+## Loop periods
+
+Every simulator runs up to three loops: the physics step, the render frame
+(camera images) and the ROS exchange (joint states, sensors, commands, `/clock`).
+`sim.dt:=<s>` asks for one period for all three, `sim.dt.physics`,
+`sim.dt.render` and `sim.dt.ros` override one each. `arena_runtime_node` takes
+them as the `sim.dt*` params and resolves them in
+[loop_rates.py](loop_rates.py) against the `LoopConstraints` of the simulator's
+lifecycle host (`loop_constraints()`), then runs the simulator at the result
+through `apply_loop_rates()`. Nothing given keeps the defaults below and calls
+nothing.
+
+The resolution is best effort. Each period the launch gives is kept unless it
+conflicts with one of higher priority, physics first, then render, then ros, and
+moves to the nearest period that fits. Each period it leaves out starts from the
+default and moves to fit the given ones. Every move is a warning of
+`arena_runtime_node` naming the period, the value used and the rule.
+
+| | default physics / render / ros | constraint | applied through |
+| --- | --- | --- | --- |
+| MuJoCo | 0.002 / 0.02 / 0.02 s | ros a whole multiple of physics, render of ros (cameras render on every n-th tick) | `/mujoco/SetLoopRates` |
+| Isaac | 0.004 / 0.02 / 0.02 s | render a whole multiple of physics, ros of render (the exchange graphs tick through an `IsaacSimulationGate` every n-th frame), an odd number of physics steps per frame under `sim.isaac.physics:=newton` | `/isaac/SetLoopRates` |
+| Gazebo | 0.0333 s for all | one loop, every period follows the first given one | gz `/world/default/set_physics` `max_step_size` |
+| flatsim | the server's `physics_dt` for all | fixed at server start, a different request only warns | none |
+| dummy | 0.0333 s for all | one loop | the synthetic clock |
+
+A ROS exchange faster than the render frame is not possible in Isaac: the ROS
+graphs tick on the app frame, so a faster exchange would need them driven from
+the physics step (`OnPhysicsStep`), outside the render.
+
 ## Robot control and physics per simulator
 
 | | MuJoCo | Isaac | Gazebo |
 | --- | --- | --- | --- |
-| physics step | 0.002 s (`scene.PHYSICS_DT`) | 0.004 s (`run_isaacsim.PHYSICS_DT`), five per rendered frame of 0.02 s (`RENDERING_DT`), one solver substep under newton | 0.0333 s (`empty.sdf` `max_step_size`) |
-| lockstep quantum | the physics step | the rendered frame (0.02 s) | the physics step |
+| physics step | `sim.dt.physics`, default 0.002 s | `sim.dt.physics`, default 0.004 s, five per rendered frame of 0.02 s (`sim.dt.render`), one solver substep under newton | `sim.dt.physics`, default 0.0333 s (`empty.sdf` `max_step_size`) |
+| lockstep quantum | the physics step | the rendered frame | the physics step |
 | position servo | PD with the `drives` kp and kd of the robot's caps (default revolute kp 100 N m/rad per N m of effort and kd kp/20, prismatic sized for a 2 mm sag and critically damped), force clamped to the effort | the same drive | gz_ros2_control position mode: velocity target `0.1 x update_rate x error`, force clamped to the effort |
 | servo rate (revolute) | 20 per s | 20 per s | 2 per s per 10 Hz of the controller manager's `update_rate` (20 per s at go1's 200 Hz, 5 per s at 50 Hz) |
 | gravity compensation | none | none | none |
 | joint armature | `max(URDF, min(0.2, effort / 50))` kg m^2 | URDF | URDF |
-| command and joint state exchange | every 0.02 s of sim time | every rendered frame (0.02 s) | every physics step |
-| camera rate | URDF `update_rate`, checked every 0.02 s tick | the divisor of the 50 Hz render rate nearest the URDF `update_rate` (a 30 Hz camera runs at 25 Hz) | URDF `update_rate` |
+| command and joint state exchange | every `sim.dt.ros` of sim time (default 0.02 s) | every `sim.dt.ros` (default one rendered frame, 0.02 s) | every physics step |
+| camera rate | URDF `update_rate`, checked every `sim.dt.render` | the divisor of the render rate nearest the URDF `update_rate` (a 30 Hz camera runs at 25 Hz at 50 Hz render) | URDF `update_rate` |
 | `odom` with `odom_topic: odom` | ground truth from the free joint | ground truth from the articulation | `pose_to_tf` from the model pose, twist differenced |
 | command interfaces | position, velocity, effort | position, velocity, effort | position, velocity, effort |
 | effort-commanded joint (`drives.<joint>.command: effort`) | motor actuator applying the commanded effort, a position servo with the joint's `drives` gains holds the spawn pose until the first finite effort command | zero-gain drive after the same spawn hold | effort command, gz_ros2_control's `hold_joints` until a controller claims the joint |

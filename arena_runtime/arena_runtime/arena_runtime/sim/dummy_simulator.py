@@ -15,6 +15,7 @@ from arena_simulation_setup.shared import Stairs
 
 from arena_runtime.shared import Door, DynamicObstacle, Elevator, Entity, Floor, Obstacle, Robot, Wall
 from arena_runtime.sim import BaseSim, SimLifecycle
+from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
 
 T = typing.TypeVar('T')
 
@@ -25,8 +26,10 @@ class DummyHost(SimLifecycle):
 
     CLOCK_PERIOD = 0.01
 
-    def __init__(self, physics_dt: float) -> None:
-        self.physics_dt = physics_dt
+    CONSTRAINTS = LoopConstraints(defaults=LoopRates(physics=0.0333, render=0.0333, ros=0.0333))
+
+    def __init__(self) -> None:
+        self.rates = self.CONSTRAINTS.defaults
         self.paused = False
         self._start = time.monotonic()
         self._paused_total = 0.0
@@ -52,14 +55,14 @@ class DummyHost(SimLifecycle):
         return True
 
     async def step_seconds(self, seconds: float) -> float:
-        n = round(seconds / self.physics_dt)
+        n = round(seconds / self.step_dt)
         if seconds > 0:
             n = max(1, n)
         if n <= 0:
             return 0.0
-        self._stepped += n * self.physics_dt
+        self._stepped += n * self.step_dt
         await asyncio.sleep(self.CLOCK_PERIOD)
-        return n * self.physics_dt
+        return n * self.step_dt
 
     async def cleanup_namespace(self, prefix: str) -> int:
         del prefix
@@ -67,6 +70,9 @@ class DummyHost(SimLifecycle):
 
     async def ensure_ready(self) -> None:
         return
+
+    def loop_constraints(self) -> LoopConstraints:
+        return self.CONSTRAINTS
 
 
 class DummySimulator(BaseSim):

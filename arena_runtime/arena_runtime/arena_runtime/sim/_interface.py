@@ -22,6 +22,7 @@ from arena_runtime.shared import (
     Robot,
     Wall,
 )
+from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
 
 if typing.TYPE_CHECKING:
     import arena_robots.caps
@@ -87,7 +88,21 @@ class SimUnavailable(RuntimeError):
 class SimLifecycle(abc.ABC):
     """Process-singleton hooks for sim-wide pause/unpause and namespace cleanup."""
 
-    physics_dt: float
+    rates: LoopRates
+
+    @property
+    def step_dt(self) -> float:
+        """Sim seconds of one step of step_seconds and of the lockstep."""
+        return self.rates.physics
+
+    @abc.abstractmethod
+    def loop_constraints(self) -> LoopConstraints:
+        """Default loop periods of the simulator and how they nest."""
+        ...
+
+    async def apply_loop_rates(self, rates: LoopRates) -> None:
+        """Run the simulator at rates, which meet loop_constraints."""
+        self.rates = rates
 
     @abc.abstractmethod
     async def pause(self) -> bool: ...

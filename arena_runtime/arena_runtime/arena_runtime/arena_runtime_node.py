@@ -38,8 +38,9 @@ from arena_runtime.holds import HoldRegistry
 from arena_runtime.lockstep import LockstepConfig, LockstepScheduler, _parse_channel_spec, spec_from_msg
 from arena_runtime.registry import EnvRegistry, _extent_eq, sweep_verdict
 from arena_runtime.runtime_params import RuntimeParams
-from arena_runtime.sim import LifecycleRegistry, SimLifecycle, SimUnavailable
+from arena_runtime.sim import LifecycleRegistry, SimLifecycle, SimUnavailable, loop_rates
 from arena_runtime.sim.dummy_simulator import DummyHost
+from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
 
 _LATCHED = rclpy.qos.QoSProfile(
     depth=1,
@@ -130,7 +131,16 @@ class _LifecycleLiveness(SimLifecycle):
         self._node = node
         self._inner = inner
         self._failures = 0
-        self.physics_dt = inner.physics_dt
+
+    @property
+    def step_dt(self) -> float:
+        return self._inner.step_dt
+
+    def loop_constraints(self) -> LoopConstraints:
+        return self._inner.loop_constraints()
+
+    async def apply_loop_rates(self, rates: LoopRates) -> None:
+        await self._inner.apply_loop_rates(rates)
 
     async def ensure_ready(self) -> None:
         await self._inner.ensure_ready()
@@ -199,13 +209,21 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         super().on_activate(state)
         return rclpy.lifecycle.TransitionCallbackReturn.SUCCESS
 
+    async def _apply_loop_rates(self, sim_name: str) -> None:
+        """Resolve the sim.dt periods against the simulator's constraints and run it at them when any was given."""
+        wanted = loop_rates.requested(self._params.DT.value, self._params.DT_PHYSICS.value, self._params.DT_RENDER.value, self._params.DT_ROS.value)
+        rates, notes = loop_rates.resolve(sim_name, wanted, self._lifecycle.loop_constraints())
+        for note in notes:
+            self.get_logger().warning(note)
+        if wanted:
+            await self._lifecycle.apply_loop_rates(rates)
+        self.get_logger().info(f"{sim_name} loop periods: physics {rates.physics:g} s, render {rates.render:g} s, ros {rates.ros:g} s")
+
     async def setup(self) -> None:
         self._params = RuntimeParams(self)
         sim_key = self._params.SIM.value
         sim_name = sim_key.value
-        physics_dt = self._params.PHYSICS_DT.value
-
-        raw_lifecycle = await LifecycleRegistry.get(sim_key, node=self, physics_dt=physics_dt)
+        raw_lifecycle = await LifecycleRegistry.get(sim_key, node=self, isaac_physics=self._params.ISAAC_PHYSICS.value)
         self._holds = HoldRegistry()
         self._lockstep = LockstepScheduler(self)
 
@@ -248,6 +266,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
 
         self.get_logger().info(f"waiting for {sim_name} services to come up")
         await self._lifecycle.ensure_ready()
+        await self._apply_loop_rates(sim_name)
         self.get_logger().info(f"{sim_name} services are up")
 
         register_env_name = str(self.service_namespace("register_env"))

@@ -162,7 +162,7 @@ async def _run(scenario: typing.Callable[[Rig], typing.Awaitable[None]], sim: st
         servers.append(FlatsimServer(parameter_overrides=[rclpy.parameter.Parameter("physics_dt", value=DT)]))
         executor.add_node(servers[0])
     arena = ArenaRuntimeNode()
-    arena.declare_parameter("physics_dt", DT)
+    arena.declare_parameter("sim.dt", DT)
     arena.declare_parameter("sim", sim)
     probe = Probe()
     executor.add_node(arena)

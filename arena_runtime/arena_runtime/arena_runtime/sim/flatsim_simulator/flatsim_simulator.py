@@ -31,6 +31,7 @@ from arena_simulation_setup.tree.Wall import WallSegment
 from flatsim_msgs.msg import Box, Disc, Discs, EntityPose, EntityPoses, Fan, Outline, Ring, SensorSpec
 from flatsim_msgs.msg import Floor as FloorMsg
 from flatsim_msgs.srv import AddFloors, AddOutlines, ControlWorld, DeleteEntities, DeletePrefix, DeleteRobot, Republish, SetRobotPose, SpawnBoxes, SpawnRobot
+from rcl_interfaces.srv import GetParameters
 
 from arena_runtime.humans import PED_RADIUS
 from arena_runtime.node_params import NodeParams
@@ -40,6 +41,7 @@ from arena_runtime.sim._control import effective_control_yaml, robot_controllers
 from arena_runtime.sim._interface import robot_footprint_radius
 from arena_runtime.sim._robot import render_robot
 from arena_runtime.sim._urdf import mock_arm_hardware
+from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
 
 from .planar import drive_model
 
@@ -49,6 +51,7 @@ if typing.TYPE_CHECKING:
     from rclpy.impl.rcutils_logger import RcutilsLogger
 
 SERVER = '/flatsim'
+_DEFAULT_DT = 0.0333
 SERVICE_QOS = rclpy.qos.QoSProfile(depth=100)
 
 _EPS = 1e-6
@@ -82,14 +85,24 @@ class FlatsimHost(SimLifecycle):
 
     CLOCK_TIMEOUT = 5.0
 
-    def __init__(self, physics_dt: float, node: ArenaMixinNode) -> None:
-        self.physics_dt = physics_dt
+    def __init__(self, node: ArenaMixinNode) -> None:
+        self.rates = LoopRates(physics=_DEFAULT_DT, render=_DEFAULT_DT, ros=_DEFAULT_DT)
         self._node = node
         self._control = node.create_client_wrapper(ControlWorld, f'{SERVER}/control_world', qos_profile=SERVICE_QOS)
         self._delete_prefix = node.create_client_wrapper(DeletePrefix, f'{SERVER}/delete_prefix', qos_profile=SERVICE_QOS)
+        self._get_parameters = node.create_client_wrapper(GetParameters, f'{SERVER}/get_parameters')
 
     async def ensure_ready(self) -> None:
-        await asyncio.gather(self._control.ensure(), self._delete_prefix.ensure())
+        await asyncio.gather(self._control.ensure(), self._delete_prefix.ensure(), self._get_parameters.ensure())
+        response = await self._get_parameters.call_timeout(GetParameters.Request(names=['physics_dt']))
+        if response is None or not response.values:
+            raise SimUnavailable(f'flatsim: no physics_dt from {SERVER}/get_parameters')
+        dt = response.values[0].double_value
+        self.rates = LoopRates(physics=dt, render=dt, ros=dt)
+
+    def loop_constraints(self) -> LoopConstraints:
+        """The server's physics_dt for every loop, set when the server starts."""
+        return LoopConstraints(defaults=self.rates, fixed=True)
 
     async def _send(self, pause: bool, steps: int = 0) -> Time:
         response = await self._control.call_timeout(ControlWorld.Request(pause=pause, multi_step=steps))
@@ -109,18 +122,18 @@ class FlatsimHost(SimLifecycle):
 
     async def step_seconds(self, seconds: float) -> float:
         """Take whole physics steps on the paused server, returns once /clock carries the last one."""
-        n = round(seconds / self.physics_dt)
+        n = round(seconds / self.step_dt)
         if seconds > 0:
             n = max(1, n)
         if n <= 0:
             return 0.0
-        chunk = max(1, round(1.0 / self.physics_dt))
+        chunk = max(1, round(1.0 / self.step_dt))
         reached = self._node.sim_time
         for start in range(0, n, chunk):
             reached = await self._send(True, min(chunk, n - start))
         if not await self._node.await_sim_time(reached - Time.from_float(_EPS), freeze_timeout=self.CLOCK_TIMEOUT):
             raise SimUnavailable(f'flatsim: /clock silent for {self.CLOCK_TIMEOUT}s after a step')
-        return n * self.physics_dt
+        return n * self.step_dt
 
     def env_prefix(self, env_id: int) -> str:
         return env_prefix(env_id)

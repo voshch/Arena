@@ -58,7 +58,7 @@ async def _run(dynamics: str, scenario: typing.Callable[..., typing.Awaitable[No
 
         def __init__(self) -> None:
             super().__init__("flatsim_bench", namespace="/flatsim_test/env_0")
-            self.host = FlatsimHost(DT, self)
+            self.host = FlatsimHost(self)
             self.odom: list[nav_msgs.msg.Odometry] = []
             self.scans: list[sensor_msgs.msg.LaserScan] = []
             self.clouds: list[sensor_msgs.msg.PointCloud2] = []

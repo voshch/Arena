@@ -42,6 +42,7 @@ from arena_mujoco_msgs.srv import (
     DriveArticulated,
     EditPrims,
     SetLights,
+    SetLoopRates,
     SetMapOffset,
     SpawnArticulated,
     SpawnCeilings,
@@ -102,13 +103,13 @@ from arena_runtime.sim._interface import offset_pose, resolve_obstacle_box
 from arena_runtime.sim._robot import render_robot
 from arena_runtime.sim._urdf import transform_urdf_for_bridge
 from arena_runtime.sim._walls import realize_renderable, sloped_box
+from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
 
 """
 MujocoHost is constructed once by arena_runtime_node and owns process-singleton resources for MuJoCo: the lifecycle (pause/unpause/cleanup/step) and its service clients.
 MujocoSimulator is per-env on arena_env_node and adapts env-namespace state (per-robot publishers, env-prefixed entity names) over those shared resources.
 """
 
-_MUJOCO_PHYSICS_DT = 0.002
 _MESH_MODEL_TYPES = (ModelType.SDF, ModelType.OBJ)
 _SPAWN_ASSETS_TIMEOUT_S = 300.0
 _RESEND_AFTER_S = 10.0
@@ -149,7 +150,7 @@ class _PrimBatch:
 
 
 class MujocoHost(SimLifecycle):
-    physics_dt = _MUJOCO_PHYSICS_DT
+    CONSTRAINTS = LoopConstraints(defaults=LoopRates(physics=0.002, render=0.02, ros=0.02), chain=('physics', 'ros', 'render'))
 
     def __init__(self, node: ArenaMixinNode) -> None:
         self._node = node
@@ -170,6 +171,11 @@ class MujocoHost(SimLifecycle):
             Step,
             "/mujoco/Step",
         )
+        self._loop_rates_client: ClientWrapper = node.create_client_wrapper(
+            SetLoopRates,
+            "/mujoco/SetLoopRates",
+        )
+        self.rates = self.CONSTRAINTS.defaults
 
     async def ensure_ready(self) -> None:
         await asyncio.gather(
@@ -177,7 +183,17 @@ class MujocoHost(SimLifecycle):
             self._unpause_client.ensure(),
             self._delete_prims_client.ensure(),
             self._step_client.ensure(),
+            self._loop_rates_client.ensure(),
         )
+
+    def loop_constraints(self) -> LoopConstraints:
+        return self.CONSTRAINTS
+
+    async def apply_loop_rates(self, rates: LoopRates) -> None:
+        res = await self._loop_rates_client.call_forever(SetLoopRates.Request(physics=rates.physics, render=rates.render, ros=rates.ros))
+        if not res.success:
+            raise RuntimeError(f"mujoco/SetLoopRates refused {rates}: {res.message}")
+        self.rates = rates
 
     async def pause(self) -> bool:
         """Pause, resending the request until it is answered."""
@@ -200,12 +216,12 @@ class MujocoHost(SimLifecycle):
         return 1 if res.ret[0] else 0
 
     async def step_seconds(self, seconds: float) -> float:
-        n = max(1, round(seconds / _MUJOCO_PHYSICS_DT))
+        n = max(1, round(seconds / self.step_dt))
         start = self._node.sim_time
         res = await self._step_client.call_forever(Step.Request(n=n))
         if not res.success:
             raise RuntimeError(f"mujoco/Step({n}) failed")
-        target = start + Time.from_float((n - 0.5) * _MUJOCO_PHYSICS_DT)
+        target = start + Time.from_float((n - 0.5) * self.step_dt)
         while not await self._node.await_sim_time(target, freeze_timeout=10.0):
             self._logger.warning(f"waiting on mujoco sim clock >= {target.to_seconds():.3f}s (at {self._node.sim_time.to_seconds():.3f}s)")
         return (self._node.sim_time - start).to_seconds()
