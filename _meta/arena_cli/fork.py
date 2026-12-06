@@ -35,6 +35,7 @@ _FORMAT = 2
 _PRUNE_GRACE_S = 600
 _DEV_SRC = "/opt/arena_ws/.dev-src"
 _SOURCED = 'source /opt/arena_ws/source >/dev/null; eval "$1"'
+_SOURCE_DIR = "/opt/arena_ws/.fork-source"
 
 
 @dataclasses.dataclass
@@ -184,84 +185,126 @@ def _release() -> str:
     """Build stale packages, then freeze this tree into a release unless its base matches it, returning its id.
 
     The base is the latest release in the dev container and the fork's own
-    release inside a fork. A fork's release keeps its git object stores, which
-    hold only the objects the fork added, and never becomes the latest.
+    release inside a fork.
     """
     source = os.environ.get("ARENA_FORK")
     ws = _ws()
-    root = _releases()
-    if source and not os.path.isdir(root):
-        raise CLIError(f"fork {source} does not see {root}, it was started by an Arena without fork-from-fork, fork from the dev container instead")
+    if source and not os.path.isdir(_releases()):
+        raise CLIError(f"fork {source} does not see {_releases()}, it was started by an Arena without fork-from-fork, fork it from the dev container with 'arena fork new <fork> --from {source}'")
     t0 = time.monotonic()
     print("release: arena build (stale packages only)", flush=True)
     if subprocess.run([sys.executable, "-m", "arena_cli", "build"], cwd=ws, check=False).returncode:
         raise CLIError(f"arena build failed, a fork needs {f'fork {source}' if source else 'a dev tree'} to build")
-    t_build = time.monotonic() - t0
-
+    print(f"release: build {time.monotonic() - t0:.0f}s", flush=True)
+    roots = {
+        "src": os.path.join(ws, "src"),
+        "build": os.path.join(ws, "build"),
+        "install": os.path.join(ws, "install"),
+        "venv": os.environ.get("ARENA_VENV_DIR", "/opt/venv"),
+        "uv-python": os.path.join(ws, ".uv-python"),
+    }
     with _releases_lock():
         base = _env("ARENA_RELEASE") if source else _latest()
-        prev = os.path.join(root, base) if base else None
-        src = os.path.join(ws, "src")
-        stores: list[str] = []
-        venv = os.environ.get("ARENA_VENV_DIR", "/opt/venv")
-        sources = {
-            "src": ("src", src, lambda: _without_git_stores(src, _walk(src, skip_top=frozenset({"Arena/_assets"})), stores, keep_objects=bool(source)), True),
-            "build": ("build", os.path.join(ws, "build"), lambda: _walk(os.path.join(ws, "build"), skip_top=frozenset({".forks", ".uv-cache"})), False),
-            "install": ("install", os.path.join(ws, "install"), lambda: _walk(os.path.join(ws, "install")), False),
-            "venv": (os.path.join("src", "Arena", ".venv"), venv, lambda: _walk(venv), True),
-            "uv-python": ("uv-python", os.path.join(ws, ".uv-python"), lambda: _walk(os.path.join(ws, ".uv-python")), True),
-        }
-        t1 = time.monotonic()
-        repos = _repos(src)
-        if base is not None and prev is not None and _meta(base).get("format") == _FORMAT and repos == _meta(base).get("repos"):
-            prev_parts = _meta(base).get("parts", {})
-            for name, (dest, path, entries, by_content) in sources.items():
-                p = _freeze(path, None, os.path.join(prev, dest), entries(), by_content)
-                if p.changed or p.files != prev_parts.get(name, {}).get("files"):
-                    break
-            else:
-                print(f"release: {base} matches {f'fork {source}' if source else 'the dev tree'} (build {t_build:.0f}s, compare {time.monotonic() - t1:.0f}s)", flush=True)
-                return base
-        for name in os.listdir(root):
-            if name.startswith(".tmp-"):
-                shutil.rmtree(os.path.join(root, name))
-        release = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        while os.path.exists(os.path.join(root, release)):
-            time.sleep(0.2)
-            release = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        tmp = os.path.join(root, f".tmp-{release}")
-        stores.clear()
-        parts: dict[str, _Part] = {}
-        for name, (dest, path, entries, by_content) in sources.items():
-            ts = time.monotonic()
-            parts[name] = _freeze(path, os.path.join(tmp, dest), os.path.join(prev, dest) if prev else None, entries(), by_content)
-            p = parts[name]
-            print(f"release: {name:<9} {p.files:>7} files, {p.changed:>6} changed, {p.bytes / 1e6:>9.1f} MB copied, {time.monotonic() - ts:5.1f}s", flush=True)
-        for store in stores:
-            os.makedirs(os.path.join(tmp, "src", store, "info"), exist_ok=True)
-            pathlib.Path(tmp, "src", store, "info", "alternates").write_text(f"{_DEV_SRC}/{store}\n")
-        os.makedirs(os.path.join(tmp, "src", "Arena", "_assets"), exist_ok=True)
-        pathlib.Path(tmp, ".built").touch()
-        meta = {
-            "id": release,
-            "format": _FORMAT,
-            "parent": base,
-            "created": datetime.datetime.now().isoformat(timespec="seconds"),
-            "parts": {n: dataclasses.asdict(p) for n, p in parts.items()},
-            "repos": repos,
-            **({"from": source} if source else {}),
-        }
-        with open(os.path.join(tmp, "release.json"), "w") as f:
-            json.dump(meta, f, indent=1)
-        os.rename(tmp, os.path.join(root, release))
-        if not source:
-            link = os.path.join(root, ".latest")
+        release = _snapshot(roots, base, source)
+        if not source and release != base:
+            link = os.path.join(_releases(), ".latest")
             os.symlink(release, link)
-            os.replace(link, os.path.join(root, "latest"))
+            os.replace(link, os.path.join(_releases(), "latest"))
             _prune()
-    copied = sum(p.bytes for p in parts.values())
-    print(f"release: {release}, {copied / 1e9:.2f} GB new, parent {base or 'none'} (build {t_build:.0f}s, freeze {time.monotonic() - t1:.0f}s)", flush=True)
     return release
+
+
+def _snapshot(roots: dict[str, str], base: str | None, source: str | None) -> str:
+    """Freeze the parts at roots into a release unless base matches them, returning its id. Caller holds the releases lock.
+
+    A fork's release (source set) keeps its git object stores, which hold only
+    the objects the fork added.
+    """
+    root = _releases()
+    prev = os.path.join(root, base) if base else None
+    src = roots["src"]
+    stores: list[str] = []
+    sources = {
+        "src": ("src", lambda: _without_git_stores(src, _walk(src, skip_top=frozenset({"Arena/_assets"})), stores, keep_objects=bool(source)), True),
+        "build": ("build", lambda: _walk(roots["build"], skip_top=frozenset({".forks", ".uv-cache"})), False),
+        "install": ("install", lambda: _walk(roots["install"]), False),
+        "venv": (os.path.join("src", "Arena", ".venv"), lambda: _walk(roots["venv"]), True),
+        "uv-python": ("uv-python", lambda: _walk(roots["uv-python"]), True),
+    }
+    t1 = time.monotonic()
+    repos = _repos(src)
+    if base is not None and prev is not None and _meta(base).get("format") == _FORMAT and repos == _meta(base).get("repos"):
+        prev_parts = _meta(base).get("parts", {})
+        for name, (dest, entries, by_content) in sources.items():
+            p = _freeze(roots[name], None, os.path.join(prev, dest), entries(), by_content)
+            if p.changed or p.files != prev_parts.get(name, {}).get("files"):
+                break
+        else:
+            print(f"release: {base} matches {f'fork {source}' if source else 'the dev tree'} (compare {time.monotonic() - t1:.0f}s)", flush=True)
+            return base
+    for name in os.listdir(root):
+        if name.startswith(".tmp-"):
+            shutil.rmtree(os.path.join(root, name))
+    release = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    while os.path.exists(os.path.join(root, release)):
+        time.sleep(0.2)
+        release = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    tmp = os.path.join(root, f".tmp-{release}")
+    stores.clear()
+    parts: dict[str, _Part] = {}
+    for name, (dest, entries, by_content) in sources.items():
+        ts = time.monotonic()
+        parts[name] = _freeze(roots[name], os.path.join(tmp, dest), os.path.join(prev, dest) if prev else None, entries(), by_content)
+        p = parts[name]
+        print(f"release: {name:<9} {p.files:>7} files, {p.changed:>6} changed, {p.bytes / 1e6:>9.1f} MB copied, {time.monotonic() - ts:5.1f}s", flush=True)
+    for store in stores:
+        os.makedirs(os.path.join(tmp, "src", store, "info"), exist_ok=True)
+        pathlib.Path(tmp, "src", store, "info", "alternates").write_text(f"{_DEV_SRC}/{store}\n")
+    os.makedirs(os.path.join(tmp, "src", "Arena", "_assets"), exist_ok=True)
+    pathlib.Path(tmp, ".built").touch()
+    meta = {
+        "id": release,
+        "format": _FORMAT,
+        "parent": base,
+        "created": datetime.datetime.now().isoformat(timespec="seconds"),
+        "parts": {n: dataclasses.asdict(p) for n, p in parts.items()},
+        "repos": repos,
+        **({"from": source} if source else {}),
+    }
+    with open(os.path.join(tmp, "release.json"), "w") as f:
+        json.dump(meta, f, indent=1)
+    os.rename(tmp, os.path.join(root, release))
+    copied = sum(p.bytes for p in parts.values())
+    print(f"release: {release}, {copied / 1e9:.2f} GB new, parent {base or 'none'} (freeze {time.monotonic() - t1:.0f}s)", flush=True)
+    return release
+
+
+def _snapshot_source(source: str, base: str) -> str:
+    """Freeze fork source, mounted part by part under _SOURCE_DIR, into a release on its release base. Runs in the helper container."""
+    with _releases_lock():
+        return _snapshot({part: os.path.join(_SOURCE_DIR, part) for part in _OVERLAYS}, base, source)
+
+
+def _snapshot_fork(source: str, base: str, fork: str) -> str:
+    """Freeze fork source as it stands into a release in a helper container that mounts its volumes read-only, returning its id."""
+    project = f"{_env('ARENA_IMAGE_TAG')}-{source}"
+    volumes = {part: f"{project}_fork_{part.replace('-', '_')}" for part in _OVERLAYS}
+    missing = [v for v in volumes.values() if features.engine_output(["volume", "inspect", "--format", "{{.Name}}", v]) is None]
+    if missing:
+        raise CLIError(f"fork {source} has no volume {missing[0]}, it never started, 'arena fork new {source}' starts it")
+    dev = features.containers("arena")
+    if not dev:
+        raise CLIError("no running dev container to snapshot from, run 'arena fork new' in the dev container")
+    code = "import contextlib, sys; from arena_cli import fork\nwith contextlib.redirect_stdout(sys.stderr): r = fork._snapshot_source(sys.argv[1], sys.argv[2])\nprint(r)"
+    argv = ["run", "--rm", "--name", f"{_env('ARENA_IMAGE_TAG')}-{fork}-snapshot", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}", "--volumes-from", dev[0]]
+    argv += [a for part, v in volumes.items() for a in ("-v", f"{v}:{_SOURCE_DIR}/{part}:ro,nocopy")]
+    argv += ["-v", f"{_env('HOST_ARENA_WS_DIR')}/src:{_DEV_SRC}:ro", "-e", f"ARENA_FORKS_DIR={_root()}", "-e", f"PYTHONPATH={os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}"]
+    argv += ["--entrypoint", sys.executable, _env("ARENA_IMAGE"), "-c", code, source, base]
+    print(f"release: snapshot of fork {source} on release {base}", flush=True)
+    out = subprocess.run(["bash", "-c", 'arena_docker "$@"', "arena_docker", *argv], stdout=subprocess.PIPE, text=True, check=False)
+    if out.returncode or not out.stdout.strip():
+        raise CLIError(f"snapshot of fork {source} failed (rc={out.returncode}), nothing created")
+    return out.stdout.strip().splitlines()[-1]
 
 
 def _prune() -> None:
@@ -454,8 +497,9 @@ def new(argv: list[str]) -> None:
     `arena fork new [<fork>] [--from <source>]`, the lowest free pN when no
     name is given. The source is the tree the verb runs in: the dev tree in
     the dev container, the fork itself inside a fork. `--from <source>` in the
-    dev container forks that fork, inside a fork it may name only the fork
-    itself, and it only creates. A fork is the dev image over an overlay of a
+    dev container snapshots that fork as it stands, on any release, read-only
+    and without building it, inside a fork it may name only the fork itself,
+    and it only creates. A fork is the dev image over an overlay of a
     hardlinked snapshot of the built source tree, so it starts with the
     source's robots, features, builds, commits and uncommitted edits, and its
     own edits, builds and commits land in build/.forks/<fork> without touching
@@ -477,13 +521,8 @@ def new(argv: list[str]) -> None:
     if source is not None and here is not None and source != here:
         raise CLIError(f"this is fork {here}, it forks only itself, run '{' '.join(['arena fork new', *([name] if name else []), '--from', source])}' in the dev container")
     forks = _forks()
-    if source is not None and source != here:
-        if source not in forks:
-            raise CLIError(f"no fork '{source}' to fork from, forks: {', '.join(forks) or 'none'}")
-        if name is not None and name in forks:
-            raise CLIError(f"fork {name} exists, --from only creates, 'arena fork down {name}' first")
-        exec_([source, "arena", "fork", "new", *([name] if name else [])])
-        return
+    if source is not None and source != here and source not in forks:
+        raise CLIError(f"no fork '{source}' to fork from, forks: {', '.join(forks) or 'none'}")
     fork = name if name is not None else next(f"p{i}" for i in range(1, len(forks) + 2) if f"p{i}" not in forks)
     if fork in forks and source is not None:
         raise CLIError(f"fork {fork} exists, --from only creates, 'arena fork down {fork}' first")
@@ -493,7 +532,7 @@ def new(argv: list[str]) -> None:
             return
         _start(fork, forks[fork]["release"])
         return
-    release = _release()
+    release = _snapshot_fork(source, forks[source]["release"], fork) if source not in (None, here) else _release()
     _create(fork, release, "kept")
     _start(fork, release)
 

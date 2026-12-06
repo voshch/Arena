@@ -3,6 +3,7 @@
 import json
 import os
 import pathlib
+import shutil
 import socket
 import subprocess
 import time
@@ -247,6 +248,44 @@ def test_release_inside_a_fork_without_the_forks_mount_is_refused(ws: pathlib.Pa
     os.environ["ARENA_FORKS_DIR"] = str(ws / "no-mount")
     with pytest.raises(CLIError, match="does not see"):
         fork._release()
+
+
+def mounted_parts(ws: pathlib.Path, at: pathlib.Path) -> dict[str, str]:
+    """Copy the workspace's parts to one root each under at, as the snapshot helper mounts a fork's volumes."""
+    parts = {"src": ws / "src", "build": ws / "build", "install": ws / "install", "venv": ws / "venv", "uv-python": ws / ".uv-python"}
+    for part, path in parts.items():
+        shutil.copytree(path, at / part, symlinks=True)
+    return {part: str(at / part) for part in parts}
+
+
+def test_snapshot_of_mounted_fork_parts_keeps_its_commits_and_edits(ws: pathlib.Path, tmp_path: pathlib.Path) -> None:
+    dev = fork._release()
+    roots = mounted_parts(ws, tmp_path / "mounted")
+    repo = pathlib.Path(roots["src"]) / "Arena"
+    write(repo / "pkg" / "a.py", "a = 10\n")
+    git(repo, "commit", "-q", "-am", "fork commit")
+    write(repo / "pkg" / "c.py", "c = 3\n")
+    with fork._releases_lock():
+        made = fork._snapshot(roots, dev, "old")
+    rel = releases(ws) / made
+    meta = json.loads((rel / "release.json").read_text())
+    assert (meta["from"], meta["parent"]) == ("old", dev)
+    assert meta["repos"] == {"Arena": {"head": git(repo, "rev-parse", "HEAD"), "dirty": False}}
+    assert fork._latest() == dev
+    assert git(rel / "src" / "Arena", "log", "-1", "--format=%s") == "fork commit"
+    assert (rel / "src" / "Arena" / "pkg" / "c.py").read_text() == "c = 3\n"
+    assert same_inode(rel / "build" / "plain" / "colcon_build.rc", releases(ws) / dev / "build" / "plain" / "colcon_build.rc")
+    assert (rel / "src" / "Arena" / ".venv" / "bin" / "python3").read_text() == "py\n"
+    assert not (rel / "build" / ".uv-cache").exists()
+    assert (rel / ".built").is_file()
+
+
+def test_snapshot_of_unchanged_mounted_fork_parts_is_the_fork_release(ws: pathlib.Path, tmp_path: pathlib.Path) -> None:
+    dev = fork._release()
+    roots = mounted_parts(ws, tmp_path / "mounted")
+    with fork._releases_lock():
+        assert fork._snapshot(roots, dev, "old") == dev
+    assert fork._release_ids() == [dev]
 
 
 def test_split_from_takes_the_source_out_of_the_arguments() -> None:
