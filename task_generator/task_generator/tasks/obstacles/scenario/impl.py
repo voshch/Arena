@@ -57,6 +57,8 @@ class TM_Scenario(TM_Obstacles):
 
         self._ctx.episode.register_timeline(scenario.timeline, seed)
         self._ctx.episode.register_conditions(scenario.conditions)
+        height = self._params.SEES_OCCLUDER_HEIGHT.value
+        self._ctx.episode.register_occluder_height(height if height >= 0.0 else None)
 
         return scenario.objects, [self._with_itinerary(obstacle) for obstacle in scenario.humans]
 

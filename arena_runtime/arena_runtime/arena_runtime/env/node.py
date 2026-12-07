@@ -124,6 +124,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._semantic_names: dict[str, str] = {}
         self._judge_zones: dict = {}
         self._judge_walls: WallGrid | None = None
+        self._occluder_height: float | None = None
         self._known_subjects: set[str] = set()
         self._sample = Sample(t=0.0)
         self._tick_loop_task: asyncio.Task | None = None
@@ -751,8 +752,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
 
     def _wall_grid(self, compacted: Level) -> WallGrid:
         """The loaded world's sight blockers rasterized the way the replay judge rasterizes them."""
-        height = self.rosparam[float].get_unsafe("task.scenario.sees.occluder_height", -1.0)
-        return WallGrid.of_level(compacted, occluder_height=height if height >= 0.0 else None)
+        return WallGrid.of_level(compacted, occluder_height=self._occluder_height)
 
     async def _tick_robots(self) -> dict[str, PhaseState]:
         if self._robots_manager is None:

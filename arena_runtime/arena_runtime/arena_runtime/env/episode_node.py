@@ -295,6 +295,7 @@ class EpisodeNode(EnvNode):
                     force_reset=self.force_reset,
                     register_timeline=self.register_timeline,
                     register_conditions=self.register_conditions,
+                    register_occluder_height=self.register_occluder_height,
                     register_sound_levels=self.register_sound_levels,
                     task_event=self.task_event,
                 ),
@@ -537,6 +538,7 @@ class EpisodeNode(EnvNode):
         self._stimulus_tasks.clear()
         self._stimuli_fired.clear()
         self._episode_conditions = []
+        self._occluder_height = None
         super().reset_timeline()
 
     def register_conditions(self, conditions: "Sequence[EpisodeCondition]") -> None:
@@ -545,6 +547,10 @@ class EpisodeNode(EnvNode):
         if self._robots_manager is not None:
             for manager in self._robots_manager.managers.values():
                 manager.set_episode_conditions(self._episode_conditions)
+
+    def register_occluder_height(self, height: float | None) -> None:
+        """Lowest object top in metres that blocks `sees` this episode, None for walls only."""
+        self._occluder_height = height
 
     def _resolve_timeline_value(self, raw: str, idx: int) -> str:
         """Draw a seeded value for 'random' or a 'lo..hi' range, else return the literal verbatim."""
