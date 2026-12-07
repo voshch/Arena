@@ -19,6 +19,7 @@ from arena_runtime.env.request import FollowPhase, GoToPhase, TaskPhase
 
 if TYPE_CHECKING:
     import asyncio
+    from collections.abc import Iterable
 
     import geometry_msgs.msg
     from arena_planners.bridge.edge_node import PlannerEdgeNode
@@ -365,6 +366,21 @@ class DrlAdapter(MobileAdapter):
 
     async def update_follow_goal(self, phase: FollowPhase, goal: Pose, robot: RobotManager) -> None:
         self.publish_follow_goal(goal)
+
+    def cancel_goals(self) -> None:
+        super().cancel_goals()
+        if isinstance(self._current_phase, FollowPhase):
+            self._current_phase = None
+            if self._edge_node is not None:
+                self.rm.node.event_loop.create_task(self._edge_node.request_cancel())
+
+    async def cancel_and_wait(self, kinds: Iterable[TaskKind] | None = None) -> None:
+        kinds = None if kinds is None else tuple(kinds)
+        await super().cancel_and_wait(kinds)
+        if isinstance(self._current_phase, FollowPhase) and (kinds is None or TaskKind.GOTO_POSE in kinds):
+            self._current_phase = None
+            if self._edge_node is not None:
+                await self._edge_node.request_cancel()
 
     def on_phase_tick(self, phase: TaskPhase, robot: RobotManager) -> None:
         """Zero the planner's commands while the phase holds at its goal, redispatch if the robot leaves the tolerance."""
