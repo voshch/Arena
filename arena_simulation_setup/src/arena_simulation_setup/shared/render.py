@@ -27,7 +27,7 @@ from arena_simulation_setup.shared.conditions import (
     needs_parentheses,
     parse_point,
 )
-from arena_simulation_setup.shared.task import GoToPhase, GraspPhase, LoopPhase, PlayGesturePhase, ReachPhase, TaskPhase
+from arena_simulation_setup.shared.task import FollowPhase, GoToPhase, GraspPhase, LoopPhase, PlayGesturePhase, ReachPhase, TaskPhase
 
 Nouns = Mapping[str, str]
 
@@ -157,6 +157,8 @@ def render_phase(phase: TaskPhase, nouns: Nouns | None = None) -> str:
         return _render_loop(phase, nouns)
     if isinstance(phase, GoToPhase):
         sentence = _render_goto(phase, nouns)
+    elif isinstance(phase, FollowPhase):
+        sentence = f"Follow the {noun(phase.target, nouns)}"
     elif isinstance(phase, PlayGesturePhase):
         sentence = f"Perform the {noun(phase.gesture, nouns)} gesture" if phase.gesture else "Perform a gesture"
     elif isinstance(phase, ReachPhase):
@@ -175,7 +177,8 @@ def render_phase(phase: TaskPhase, nouns: Nouns | None = None) -> str:
         sentence = "Carry out the step"
     until = phase.until_node
     if until is not None:
-        sentence += f" and wait until {render_until_text(until, nouns)}"
+        connector = " until " if isinstance(phase, FollowPhase) else " and wait until "
+        sentence += connector + render_until_text(until, nouns)
     for condition in phase.conditions:
         sentence += ", " + _condition_clause(condition, nouns)
     return sentence + "."
