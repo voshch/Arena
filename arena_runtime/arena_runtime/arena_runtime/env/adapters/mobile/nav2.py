@@ -91,6 +91,9 @@ class Nav2Adapter(MobileAdapter):
         for cli in self._service_clients.values():
             self.rm.node.destroy_client(cli.client)
         self._service_clients.clear()
+        if self._goal_update_pub is not None:
+            self.rm.node.destroy_publisher(self._goal_update_pub)
+            self._goal_update_pub = None
         await super().teardown()
 
     async def publish_goal_loop(self) -> None:
