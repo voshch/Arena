@@ -84,8 +84,6 @@ class Nav2Adapter(MobileAdapter):
         self._service_clients: dict[str, ClientWrapper] = {}
         self._last_redispatch: float = -_REDISPATCH_MIN_S
         self._goal_update_pub: rclpy.publisher.Publisher | None = None
-        self.follow_goal_updates = 0
-        self.follow_action_goals = 0
 
     async def teardown(self) -> None:
         for cli in self._service_clients.values():
@@ -136,9 +134,7 @@ class Nav2Adapter(MobileAdapter):
 
                 publisher = self._goal_update_pub = robot.node.create_publisher(geometry_msgs.msg.PoseStamped, str(robot.namespace(GOAL_UPDATE_TOPIC)), 10)
             publisher.publish(self.follow_target(goal))
-            self.follow_goal_updates += 1
             self.follow_method = "update"
-            robot.node.get_logger().debug(f"robot {robot.name!r} follow goal via {GOAL_UPDATE_TOPIC} (#{self.follow_goal_updates})")
             return
         if running:
             self.client.cancel()
@@ -146,9 +142,7 @@ class Nav2Adapter(MobileAdapter):
         message.target = self.follow_target(goal)
         message.pose_tolerance = FOLLOW_TOLERANCE
         message.yaw_tolerance = FOLLOW_TOLERANCE
-        self.follow_action_goals += 1
         self.follow_method = "resend"
-        robot.node.get_logger().debug(f"robot {robot.name!r} follow goal via navigate_to_pose (#{self.follow_action_goals})")
         await self.client.send_goal(message)
 
     def _phase_to_pose_stamped(
