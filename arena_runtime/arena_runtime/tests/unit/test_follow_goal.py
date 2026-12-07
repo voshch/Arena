@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 import pytest
-from arena_runtime.env.robot_manager.follow_goal import FollowGoalStream
+from arena_runtime.env.robot_manager.follow_goal import FollowGoalStream, ObservationNoise
 from arena_simulation_setup.shared.judge import Sample
 
 DT = 1 / 30
@@ -76,22 +76,19 @@ def test_noise_draws_do_not_depend_on_visibility() -> None:
     for k in range(300):
         t = k * DT
         a.observe(at(t, walker(t)), True)
-        seen = (k // 20) % 2 == 0
-        b.observe(at(t, walker(t)), seen)
-        if seen:
-            assert a._last_measurement == b._last_measurement
-        else:
-            assert b._last_measurement is None
+        b.observe(at(t, walker(t)), (k // 20) % 2 == 0)
+    t = 300 * DT
+    for stream in (a, b):
+        assert stream.observe(at(t, None), True) is None
+    t += DT
+    first_a, first_b = a.observe(at(t, walker(t)), True), b.observe(at(t, walker(t)), True)
+    assert first_a is not None and first_b is not None
+    assert first_a.position == first_b.position
 
 
 def _noise_series(tau: float, n: int = 20000) -> np.ndarray:
-    stream = make(noise=0.3, tau=tau, seed=3)
-    series = np.empty((n, 2))
-    for k in range(n):
-        stream.observe(at(k * DT, (0.0, 0.0)), True)
-        assert stream._last_measurement is not None
-        series[k] = stream._last_measurement
-    return series
+    noise = ObservationNoise(0.3, tau, np.random.default_rng(3))
+    return np.array([noise.sample(k * DT) for k in range(n)])
 
 
 def _lag1(series: np.ndarray) -> float:

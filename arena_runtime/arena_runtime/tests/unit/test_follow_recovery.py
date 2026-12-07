@@ -20,11 +20,17 @@ def sample(t: float, ped: tuple[float, float] | None, walls: WallGrid | None = O
 
 
 def walk(stream: FollowGoalStream, seconds: float = 4.0, speed: float = 1.0, start: float = 2.0) -> float:
-    t = 0.0
+    return walk_to(stream, seconds, speed, start)[0]
+
+
+def walk_to(stream: FollowGoalStream, seconds: float = 4.0, speed: float = 1.0, start: float = 2.0) -> tuple[float, float]:
+    t, last_x = 0.0, start
     while t < seconds:
-        stream.observe(sample(t, (start + speed * t, 5.0)), True)
+        observed = stream.observe(sample(t, (start + speed * t, 5.0)), True)
+        assert observed is not None
+        last_x = observed.position[0]
         t += DT
-    return t
+    return t, last_x
 
 
 def lose(stream: FollowGoalStream, t: float, walls: WallGrid | None = OPEN) -> float:
@@ -34,8 +40,7 @@ def lose(stream: FollowGoalStream, t: float, walls: WallGrid | None = OPEN) -> f
 
 def test_gated_loss_enters_seek_with_the_pushed_point() -> None:
     stream = make()
-    t = walk(stream)
-    last_x = stream._last_position[0]
+    t, last_x = walk_to(stream)
     t = lose(stream, t)
     assert stream.state == SEEK
     goal = stream.recovery_goal((0.0, 5.0, 0.0), t)
@@ -46,8 +51,7 @@ def test_gated_loss_enters_seek_with_the_pushed_point() -> None:
 
 def test_push_is_capped_at_two_metres() -> None:
     stream = make()
-    t = walk(stream, seconds=5.0, speed=3.0)
-    last_x = stream._last_position[0]
+    t, last_x = walk_to(stream, seconds=5.0, speed=3.0)
     lose(stream, t)
     x, _, _ = stream.recovery_goal((0.0, 5.0, 0.0), t).to_2d()
     assert 1.9 < x - last_x < 2.1
@@ -55,8 +59,7 @@ def test_push_is_capped_at_two_metres() -> None:
 
 def test_seek_point_in_a_wall_snaps_to_the_nearest_free_cell() -> None:
     stream = make()
-    t = walk(stream)
-    last_x = stream._last_position[0]
+    t, last_x = walk_to(stream)
     cells = np.zeros((400, 400), dtype=bool)
     wall = WallGrid(cells=cells, origin=(0.0, 0.0), resolution=0.05)
     row, col = wall.cell(last_x + 1.0, 5.0)
@@ -69,8 +72,7 @@ def test_seek_point_in_a_wall_snaps_to_the_nearest_free_cell() -> None:
 
 def test_seek_without_a_free_cell_uses_the_last_tracked_position() -> None:
     stream = make()
-    t = walk(stream)
-    last_x = stream._last_position[0]
+    t, last_x = walk_to(stream)
     full = WallGrid(cells=np.ones((400, 400), dtype=bool), origin=(0.0, 0.0), resolution=0.05)
     t = lose(stream, t, full)
     x, y, _ = stream.recovery_goal((0.0, 5.0, 0.0), t).to_2d()

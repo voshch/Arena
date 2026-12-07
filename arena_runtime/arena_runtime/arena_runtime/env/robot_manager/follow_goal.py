@@ -90,6 +90,26 @@ class _Tracker:
         return speed < max(_STANDING_FLOOR_MPS, self._standing_sigmas * sigma)
 
 
+class ObservationNoise:
+    """AR(1) Gaussian position noise per axis with standard deviation `std` and correlation time `correlation`."""
+
+    def __init__(self, std: float, correlation: float, rng: Generator) -> None:
+        self.std = std
+        self.correlation = correlation
+        self._rng = rng
+        self._state: np.ndarray | None = None
+        self._stamp = 0.0
+
+    def sample(self, now: float) -> tuple[float, float]:
+        if self._state is None:
+            self._state = self._rng.normal(0.0, self.std, size=2)
+        else:
+            rho = math.exp(-(now - self._stamp) / self.correlation) if self.correlation > 0.0 else 0.0
+            self._state = rho * self._state + math.sqrt(1.0 - rho * rho) * self.std * self._rng.normal(0.0, 1.0, size=2)
+        self._stamp = now
+        return float(self._state[0]), float(self._state[1])
+
+
 class FollowGoalStream:
     def __init__(self, *, target: str, rule: str, noise: float, correlation: float, acceleration: float, standing_sigmas: float, delay: float, translation: float, rotation: float, period: float, rng: Generator, recovery: bool = True) -> None:
         self.target = target
@@ -110,10 +130,8 @@ class FollowGoalStream:
         self._last_velocity = (0.0, 0.0)
         self._seek: tuple[tuple[float, float], float | None] | None = None
         self._spin_last = -math.inf
-        self._rng = rng
+        self._noise = ObservationNoise(noise, correlation, rng)
         self._tracker = _Tracker(acceleration, max(noise, _MEASUREMENT_FLOOR_M), standing_sigmas)
-        self._noise_state: np.ndarray | None = None
-        self._noise_stamp = 0.0
         self._pending: deque[tuple[float, object]] = deque()
         self._stamp = -math.inf
         self._output: FollowObservation | None = None
@@ -122,7 +140,6 @@ class FollowGoalStream:
         self._last_emit = -math.inf
         self._forced = False
         self._last_idle_force = -math.inf
-        self._last_measurement: tuple[float, float] | None = None
 
     def observe(self, sample: Sample, seen: bool) -> FollowObservation | None:
         """The target tracked from measurements `delay` sim seconds old, None without a fresh one."""
@@ -141,23 +158,12 @@ class FollowGoalStream:
     def _measure(self, sample: Sample, now: float, seen: bool) -> object:
         position = sample.peds.get(self.target)
         if position is None:
-            self._last_measurement = None
             return _MISSING
         x, y = position
         if self.noise:
-            self._advance_noise(now)
-            assert self._noise_state is not None
-            x, y = x + float(self._noise_state[0]), y + float(self._noise_state[1])
-        self._last_measurement = (x, y) if seen else None
-        return self._last_measurement
-
-    def _advance_noise(self, now: float) -> None:
-        if self._noise_state is None:
-            self._noise_state = self._rng.normal(0.0, self.noise, size=2)
-        else:
-            rho = math.exp(-(now - self._noise_stamp) / self.correlation) if self.correlation > 0.0 else 0.0
-            self._noise_state = rho * self._noise_state + math.sqrt(1.0 - rho * rho) * self.noise * self._rng.normal(0.0, 1.0, size=2)
-        self._noise_stamp = now
+            dx, dy = self._noise.sample(now)
+            x, y = x + dx, y + dy
+        return (x, y) if seen else None
 
     def _feed(self, stamp: float, measurement: object) -> FollowObservation | None:
         if measurement is _MISSING:
