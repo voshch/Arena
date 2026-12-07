@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, ClassVar
 import attrs
 from arena_robots.Sensor import SensorType
 from arena_simulation_setup.kg import Scene
+from arena_simulation_setup.shared.render import render_phase
 from arena_simulation_setup.shared.route import WORDINGS, instruct
 
 from arena_runtime.env.adapters.mobile.drl import DrlAdapter
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
     from arena_simulation_setup.tree.World import Level
     from rclpy.impl.rcutils_logger import RcutilsLogger
 
-    from arena_runtime.env.request import GoToPhase
+    from arena_runtime.env.request import FollowPhase, GoToPhase
     from arena_runtime.env.robot_manager.robot_manager import RobotManager
     from arena_runtime.shared import Pose
 
@@ -80,6 +81,11 @@ class VlaAdapter(DrlAdapter):
         world_manager = self.rm.node._world_manager  # pylint: disable=protected-access
         semantics = world_manager.world.kg
         return localized_instruction(phase, self.rm.pose, self.rm._environment_manager.ezilear, world_manager.world_compacted(), semantics if semantics is not None else Scene(), self._wording, self._fallback_instruction)  # pylint: disable=protected-access
+
+    def _follow_initial_state(self, phase: FollowPhase) -> dict | None:
+        text = render_phase(phase)
+        self._instruction = {"source": "follow", "text": text} if "instruction" in self._revealed else None
+        return {"instruction": text} if "instruction" in self._revealed else None
 
     def _initial_state(self, phase: GoToPhase) -> dict:
         from arena_planners import goal  # noqa: PLC0415

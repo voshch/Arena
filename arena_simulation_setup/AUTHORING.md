@@ -1063,7 +1063,10 @@ robots runs until `task.episode.timeout`. Phases run in order and are `{goto: <p
 `{reach: <named target | random | pose>}` (a pose in `frame:`, a robot link and the base link by default, or `map`,
 which the arm adapter re-expresses in the base link through TF when it sends the goal), `{grasp: close|open, object: <entity>, instance: <gripper>}` (closes or
 opens the gripper, met when the gripper action returns and, for a close with an
-`object`, the robot holds it), or a hold phase with neither (the robot
+`object`, the robot holds it), `{follow: <ped>, distance, lost_after, until}`
+(requires `until` and fails as `lost` after `lost_after` seconds unseen; see the
+[robot task reference](../task_generator/task_generator/tasks/robots/README.md)),
+or a hold phase with neither (the robot
 stays where it is), or `{loop: [<phases>], until: "<...>"}` (the phases repeated
 in order until the `until` holds, which drops the running phase and continues
 after the loop). Every phase takes `until: "<clause>[ or <clause>...]"`, a
@@ -1102,7 +1105,9 @@ robots:
 Atoms are the `conditions:` grammar of [worlds/README.md](worlds/README.md):
 `<entity>.<field> == <value>`, `<subject> in <zone>`, `<subject> within <r> of
 <subject>`, `<subject> sees <subject> [within <r>]` (in range, default 12 m, with
-no wall of the rendered wall grid between them), `<ped> plays <clip>`, `<robot> holds <object>` and `not
+no wall of the rendered wall grid between them; when
+`task.scenario.sees.occluder_height` is set, objects reaching that height also
+block sight, default off), `<ped> plays <clip>`, `<robot> holds <object>` and `not
 <atom>`. Either `within` subject may also be a point `x,y` (no spaces), in the
 frame of a scenario pose without `level`, so `robot within 4.2 of 12.1,4.0`.
 A goto to a pedestrian by name is judged by `tolerance_radius` around the
