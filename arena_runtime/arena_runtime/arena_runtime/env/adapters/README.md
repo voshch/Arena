@@ -48,6 +48,13 @@ of those task kinds (all by default) and waits for the servers to answer, at mos
 or an episode abort stops the task. A goto that ended by arriving keeps its planner goal.
 `Client.cancel()` returns the cancel future of the goal, None without one.
 
+For a `FollowPhase`, `MobileAdapter.begin_follow()` cancels a running goal and
+enables the stream. `update_follow_goal(phase, goal, robot)` receives map-frame
+poses; an adapter can publish live goal updates or cancel and resend an action.
+The base hook sends no command. `cancel_goals()` disables follow updates. The base
+`on_reset` moves the robot; an adapter that clears its goal on reset calls
+`robot.force_follow_goal()` to send the next follow goal after the move.
+
 ## MoveIt arm scene
 
 Before every `ReachPhase` dispatch the `moveit` arm adapter rebuilds the arena-owned collision
@@ -108,6 +115,17 @@ appears, at most 10 s of wall time later. A cancel or the next dispatch drops th
 | `external.py` | `ExternalBringup` | `GotoPoseClient` |
 | `drl.py` | `DrlBringup` | `GotoPoseClient` |
 | `vla.py` | `DrlBringup` | `GotoPoseClient` |
+
+Follow goals use the mobile adapter as follows:
+
+| Adapter | Follow behavior |
+|---|---|
+| `nav2` | Sends an action goal, then updates it through `GoalUpdater` on `<ns>/goal_update` with the `follow_point` interplanner; other interplanners cancel and resend. |
+| `drl` | Resets the planner once for the phase, then publishes live goals on `<ns>/goal_pose`. |
+| `meshnav` | Cancels and resends the action goal. |
+| `rosnav_rl`, `external` | Publish live goals on `<ns>/goal_pose`. |
+| `vla` | Supplies the follow instruction at reset when revealed; it inherits the DRL goal stream, subject to the planner's revealed inputs. |
+| `none`, `manual` | Judged only; no follow command is sent. |
 
 `VlaAdapter` is a `DrlAdapter` for planners that declare `goal_inputs`
 (see [arena_planners/planners/README.md](../../../../../arena_planners/planners/README.md)).
