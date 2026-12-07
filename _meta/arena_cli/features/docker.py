@@ -35,40 +35,36 @@ def commit(argv: list[str]) -> None:
     print("done")
 
 
-def _teardown(compose_verb: str) -> int:
-    """Run a compose teardown from a labeled sibling container so it survives this one's death."""
+def _teardown(remove: bool) -> int:
+    """Stop or remove the containers this tree's compose started, from a labeled sibling container so it survives this one's death."""
     project = os.environ.get("ARENA_PROJECT_NAME", "")
     sock = os.environ.get("ARENA_DOCKER_SOCK", "/var/run/docker.sock")
-    return features.engine(
-        [
-            "run",
-            "--rm",
-            "--label",
-            f"arena.down={project}",
-            "-v",
-            f"{sock}:/var/run/docker.sock",
-            "docker.io/library/docker:cli",
-            "sh",
-            "-lc",
-            f"docker compose --project-name '{project}' {compose_verb} --timeout 0",
-        ]
-    )
+    own = features.own_containers()
+    if not own:
+        print(f"no containers of {project} to {'remove' if remove else 'stop'}")
+        return 0
+    ids = " ".join(own)
+    if remove:
+        script = f"docker rm --force {ids}; rc=$?; docker network ls -q --filter label=com.docker.compose.project={project} | xargs -r docker network rm > /dev/null 2>&1; exit $rc"
+    else:
+        script = f"docker stop --time 0 {ids}"
+    return features.engine(["run", "--rm", "--label", f"arena.down={project}", "-v", f"{sock}:/var/run/docker.sock", "docker.io/library/docker:cli", "sh", "-c", script])
 
 
 def stop(argv: list[str]) -> None:
-    """Stop the project's containers."""
+    """Stop the containers this tree's compose started."""
     if argv:
         raise CLIError("unexpected arguments")
     print("Stopping containers...")
-    sys.exit(_teardown("stop"))
+    sys.exit(_teardown(remove=False))
 
 
 def down(argv: list[str]) -> None:
-    """Stop and remove the project's containers."""
+    """Stop and remove the containers this tree's compose started."""
     if argv:
         raise CLIError("unexpected arguments")
     print("Stopping and removing containers...")
-    sys.exit(_teardown("down"))
+    sys.exit(_teardown(remove=True))
 
 
 def compose(argv: list[str]) -> None:

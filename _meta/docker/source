@@ -68,7 +68,7 @@ do_uninstall(){
 
     local project_filter="label=com.docker.compose.project=$ARENA_PROJECT_NAME"
     local cid mounts origin
-    cid=$(docker ps -aq --filter "$project_filter" --filter "label=com.docker.compose.service=$arena_service" 2>/dev/null | head -n 1)
+    cid=$(arena_containers -a "$arena_service" 2>/dev/null | head -n 1)
     mounts=""
     if [ -n "$cid" ]; then
         mounts=$(docker inspect -f '{{range .Mounts}}{{printf "%s\t%s\n" .Destination .Source}}{{end}}' "$cid" 2>/dev/null)
@@ -99,11 +99,13 @@ do_uninstall(){
     if [ "$cache" -eq 1 ]; then
         image_filter="*:$ARENA_IMAGE_TAG"
     fi
-    local images image_rows containers container_ids volumes links
+    local images image_rows project_rows containers container_ids foreign volumes links
     images=$(docker image ls --filter reference="$image_filter" --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -v '<none>' | sort -u)
     image_rows=$(docker image ls --filter reference="$image_filter" --format '{{.Repository}}:{{.Tag}}  {{.Size}}' 2>/dev/null | sort -u)
-    containers=$(docker ps -a --filter "$project_filter" --format '{{.Names}}' 2>/dev/null)
-    container_ids=$(docker ps -aq --filter "$project_filter" 2>/dev/null)
+    project_rows=$(arena_project_containers 2>/dev/null)
+    containers=$(printf '%s\n' "$project_rows" | awk '$3 == "own" { print $2 }')
+    container_ids=$(printf '%s\n' "$project_rows" | awk '$3 == "own" { print $1 }')
+    foreign=$(printf '%s\n' "$project_rows" | awk '$3 == "foreign" { print $2 }')
     if [ "$cache" -eq 1 ]; then
         volumes=$(docker volume ls -q --filter "$project_filter" 2>/dev/null)
     else
@@ -121,6 +123,7 @@ do_uninstall(){
     _uninstall_list volumes "$volumes"
     _uninstall_list paths "$targets"
     [ "$cache" -eq 1 ] || _uninstall_list kept "$uv_dir"
+    _uninstall_list "kept, not started by this tree" "$foreign"
     _uninstall_list symlinks "$links"
 
     if [ "$dry" -eq 1 ]; then
@@ -147,20 +150,16 @@ do_uninstall(){
         return 1
     fi
 
-    if [ "$cache" -eq 1 ]; then
-        arena_docker_compose down --volumes --timeout 0
-    else
-        arena_docker_compose down --timeout 0
-    fi
     if [ -n "$container_ids" ]; then
         printf '%s\n' "$container_ids" | xargs -r docker rm -f > /dev/null 2>&1
     fi
+    docker network ls -q --filter "$project_filter" 2>/dev/null | xargs -r docker network rm > /dev/null 2>&1
 
     local survivors
-    survivors=$(docker ps -aq --filter "$project_filter" 2>/dev/null)
+    survivors=$(arena_project_containers 2>/dev/null | awk '$3 == "own" { print $2 }')
     if [ -n "$survivors" ]; then
         echo "arena uninstall: containers survived teardown, refusing to remove workspace trees" >&2
-        docker ps -a --filter "$project_filter" --format '  {{.Names}}' >&2
+        printf '  %s\n' $survivors >&2
         return 1
     fi
     if [ -n "$volumes" ]; then
@@ -227,7 +226,8 @@ do_run(){
         done
     fi
 
-    { arena_docker ps -aq --filter "label=com.docker.compose.project=$ARENA_PROJECT_NAME" --filter status=dead 2>/dev/null \
+    { arena_docker ps -a --filter "label=com.docker.compose.project=$ARENA_PROJECT_NAME" --filter status=dead --format '{{.ID}} {{.Names}}' 2>/dev/null \
+        | awk -v p="$ARENA_PROJECT_NAME-" 'index($2, p) == 1 && $2 ~ /-[0-9]+$/ { print $1 }' \
         | xargs -r ${arena_compose_sudo} docker rm -f > /dev/null; } || true
 
     local nobuild=""

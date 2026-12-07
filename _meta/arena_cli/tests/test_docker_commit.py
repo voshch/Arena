@@ -10,7 +10,7 @@ LIB = META / "docker" / "lib"
 
 ENGINE = """#!/bin/sh
 case "$1" in
-    ps) echo c0ffee ;;
+    ps) echo c0ffee arena-arena_ws-arena-1 ;;
     inspect) printf 'com.docker.compose.project\\ncom.docker.compose.service\\norg.opencontainers.image.version\\n' ;;
     commit) printf '%s\\n' "$@" > "$ENGINE_LOG" ;;
 esac

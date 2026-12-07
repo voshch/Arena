@@ -120,6 +120,12 @@ def containers(service: str, all_states: bool = False) -> list[str]:
     return _lib("arena_containers", *flags, service, capture=True).stdout.split()
 
 
+def own_containers() -> list[str]:
+    """Ids of the containers this tree's compose started, named <project>-<service>-<n>."""
+    rows = _lib("arena_project_containers", capture=True).stdout.splitlines()
+    return [row.split()[0] for row in rows if row.endswith(" own")]
+
+
 def wait_healthy(*services: str, env: dict[str, str] | None = None) -> int:
     """Block until each service is healthy or running without a healthcheck, 1 once one exits."""
     return _lib("arena_container_wait", *services, env=env).returncode
