@@ -350,11 +350,11 @@ class DrlAdapter(MobileAdapter):
         await self.client.send_goal(goal)
 
     def _follow_initial_state(self, phase: FollowPhase) -> dict | None:
-        """Reset payload of a follow, whose goal pose arrives on `<ns>/goal_pose` instead."""
+        """Reset payload of a follow phase."""
         return None
 
     async def _begin_follow_phase(self, phase: FollowPhase) -> None:
-        """Start a follow: one reset so the edge drives, the goals then follow on `<ns>/goal_pose` without further resets."""
+        """Reset the edge once for a follow phase, whose goals arrive on `<ns>/goal_pose`."""
         self.begin_follow()
         self._current_phase = phase
         self._parked = False

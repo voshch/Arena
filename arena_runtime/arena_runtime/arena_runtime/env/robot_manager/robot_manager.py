@@ -527,7 +527,7 @@ class RobotManager(NodeInterface):
             self._publish_goal_task = asyncio.create_task(adapter.publish_goal_loop())
 
     def force_follow_goal(self) -> None:
-        """Make the follow stream emit its next goal at once, for an adapter that lost its planner goal."""
+        """Make the follow stream emit its next goal at once."""
         if self._follow_stream is not None:
             self._follow_stream.force_next()
 

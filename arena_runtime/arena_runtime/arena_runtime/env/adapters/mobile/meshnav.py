@@ -132,7 +132,7 @@ class MeshNavAdapter(MobileAdapter):
         return self.follow_goal_missing()
 
     async def update_follow_goal(self, phase: FollowPhase, goal: Pose, robot: RobotManager) -> None:
-        """Preempt the running MoveBase goal with one for the new follow goal."""
+        """Replace the running goal with `goal`."""
         if not self._follow_active:
             return
         robot._goal_pos = goal  # pylint: disable=protected-access

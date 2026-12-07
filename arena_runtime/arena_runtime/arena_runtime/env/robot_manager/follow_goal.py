@@ -125,7 +125,7 @@ class FollowGoalStream:
         self._last_measurement: tuple[float, float] | None = None
 
     def observe(self, sample: Sample, seen: bool) -> FollowObservation | None:
-        """Track the target on measurements at or before the requested sim-time delay, None while there is nothing to act on."""
+        """The target tracked from measurements `delay` sim seconds old, None without a fresh one."""
         now = sample.t
         self._walls = sample.walls
         if now > self._stamp:
@@ -186,7 +186,7 @@ class FollowGoalStream:
         return FollowObservation(stamp, (x, y), velocity, self._heading)
 
     def _free_near(self, point: tuple[float, float]) -> tuple[float, float] | None:
-        """`point` itself when it is no wall cell (or the walls are unknown), else the nearest free cell centre within `_SEEK_SNAP_M`, None when there is none."""
+        """`point` unless it is a wall cell, else the nearest free cell centre within `_SEEK_SNAP_M`, None without one."""
         walls = self._walls
         if walls is None or not walls.cells[walls.cell(*point)]:
             return point
@@ -220,7 +220,7 @@ class FollowGoalStream:
         return None if self._seek is None else self._seek[0]
 
     def recovery_goal(self, robot: tuple[float, float, float], now: float) -> Pose | None:
-        """The goal of the current recovery state, None when nothing is to be sent this tick."""
+        """The recovery goal to send this tick, None for none."""
         if self.state == SEEK:
             if self._seek is None:
                 self._seek = self._seek_target()
@@ -243,13 +243,13 @@ class FollowGoalStream:
         self._forced = True
 
     def force_idle(self, now: float) -> None:
-        """`force_next` for a planner without a goal, at most once per `FOLLOW_IDLE_RESEND_S` sim seconds."""
+        """`force_next` at most once per `FOLLOW_IDLE_RESEND_S` sim seconds."""
         if now - self._last_idle_force >= FOLLOW_IDLE_RESEND_S:
             self._last_idle_force = now
             self.force_next()
 
     def update(self, robot: tuple[float, float], observation: FollowObservation, distance: float, now: float) -> Pose | None:
-        """Return the first candidate and later candidates that cross either update threshold, at most once per `period` sim seconds unless forced."""
+        """The goal for `observation` once it crosses an update threshold and `period` has passed or a goal is forced, else None."""
         heading = observation.heading
         x, y = observation.position
         if self.rule == "behind" and heading is not None:

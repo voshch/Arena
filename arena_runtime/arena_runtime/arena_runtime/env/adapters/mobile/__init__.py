@@ -72,7 +72,7 @@ class MobileAdapter(Adapter):
         return None
 
     def begin_follow(self) -> None:
-        """Start a follow: drop the goal of the previous phase and wait for `update_follow_goal`."""
+        """Cancel the previous phase's goal and accept follow goals."""
         if self.client.is_done() is False:
             self.client.cancel()
         self._follow_active = True
@@ -94,7 +94,7 @@ class MobileAdapter(Adapter):
         return msg
 
     def publish_follow_goal(self, goal: Pose) -> None:
-        """Publish `goal` on `<ns>/goal_pose`, where topic-driven planners read their goal."""
+        """Publish `goal` on `<ns>/goal_pose`."""
         if not self._follow_active:
             return
         self.rm._goal_pos = goal  # pylint: disable=protected-access
@@ -107,11 +107,11 @@ class MobileAdapter(Adapter):
         return self._follow_active and client.is_done() is not False and client.status != GotoPose.Result.STATUS_SUCCEEDED
 
     def follow_idle(self) -> bool:
-        """Whether a follow is active but its planner runs no goal, so the next follow goal is due at once."""
+        """Whether a follow is active and its planner runs no goal."""
         return False
 
     async def update_follow_goal(self, phase: FollowPhase, goal: Pose, robot: RobotManager) -> None:
-        """Receive a new map-frame follow goal; judged-only adapters send no command."""
+        """Send a map-frame follow goal to the planner, nothing for a judged-only adapter."""
         return
 
     cap_displays: ClassVar[tuple[AdapterDisplayHint, ...]] = (

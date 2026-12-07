@@ -121,7 +121,7 @@ class Nav2Adapter(MobileAdapter):
         return self.follow_goal_missing()
 
     async def update_follow_goal(self, phase: FollowPhase, goal: Pose, robot: RobotManager) -> None:
-        """Move the follow goal through the BT's GoalUpdater under `follow_point`, else preempt with a new NavigateToPose goal."""
+        """Move the running goal on `goal_update` under `follow_point`, else send `goal` as a new goal."""
         if not self._follow_active:
             return
         robot._goal_pos = goal  # pylint: disable=protected-access
