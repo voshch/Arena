@@ -330,6 +330,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         animation.header = out.header
         tilts: dict[int, tuple[float, float, float, float]] = {}
         generated: set[int] = set()
+        possessed = self._possession.possessed(now_sec)
         for ped in out.pedestrians:
             ped.model_uri = self._ped_model_uris.get(ped.name, "")
             if ped.joint_state.name:
@@ -349,7 +350,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
                 pose=(ped.pose.position.x, ped.pose.position.y, yaw),
                 moving=ped.animation_state in (Pedestrian.WALKING, Pedestrian.RUNNING),
             )
-            phase = float(ped.gait_phase) if ped.gait_phase != 0.0 else None
+            phase = float(ped.gait_phase) if ped.gait_phase != 0.0 and ped.name not in possessed else None
             profile = self._pose_profile_for(ped.agent_type).while_in(self._interaction(ped))
             angles = self._gait.compute(ped.id, ped.animation_state, speed, dt, gesture=gesture, phase=phase, profile=profile)
             state = self._gait.joint_state(angles, stamp=stamp)
@@ -380,7 +381,6 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
                 angles.update(self._joystick.advance(ped.id, yaw, speed, pose_sec, busy=busy))
             ped.joint_state.name, ped.joint_state.position = with_driven(ped.joint_state.name, ped.joint_state.position, angles)
 
-        possessed = self._possession.possessed(now_sec)
         for ped in out.pedestrians:
             if ped.name in possessed:
                 self._rests.pop(ped.id, None)

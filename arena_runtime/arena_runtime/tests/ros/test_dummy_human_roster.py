@@ -26,12 +26,13 @@ def _ros_gate():
 
 
 class Stage:
-    def __init__(self, node, clock, environment, bus: list, marker) -> None:
+    def __init__(self, node, clock, environment, bus: list, marker, stream) -> None:
         self.node = node
         self.clock = clock
         self.environment = environment
         self.bus = bus
         self.marker = marker
+        self.stream = stream
         self.now = START_S
 
     async def advance(self, t: float) -> None:
@@ -139,7 +140,7 @@ def _on_stage(body: Callable[[Stage], Awaitable[None]]) -> None:
             human = await HumanSimulatorRegistry.get(Constants.HumanSimulator.DUMMY, node=node, namespace=ns, simulator=simulator, realizer=realizer, acoustics=acoustics)
             assert type(human) is DummyHumanSimulator
             environment = EnvironmentManager(node=node, simulator=simulator, human_simulator=human, realizer=realizer)
-            stage = Stage(node, clock, environment, bus, probe.create_publisher(Pedestrians, str(ns("arena_peds")), 10))
+            stage = Stage(node, clock, environment, bus, probe.create_publisher(Pedestrians, str(ns("arena_peds")), 10), probe.create_publisher(Pedestrians, str(ns("human", "stream")), 10))
             await stage.advance(START_S)
             await body(stage)
         finally:
@@ -197,5 +198,38 @@ def test_a_stopped_sim_clock_repeats_no_roster(rclpy_context, tmp_path: Path) ->
         assert await stage.quiet() == ended
         await stage.roster(["cleo"])
         assert all(ped.name == f"{PREFIX}/cleo" for msg in stage.bus[ended:] for ped in msg.pedestrians)
+
+    _on_stage(body)
+
+
+def test_a_possessed_walker_swings_its_legs(rclpy_context, tmp_path: Path) -> None:
+    from arena_people_msgs.msg import Pedestrian, Pedestrians
+
+    first = _scenario(tmp_path, "first", {"anna": (1.0, 3.0)})
+    name = f"{PREFIX}/anna"
+
+    async def body(stage: Stage) -> None:
+        await stage.play(first)
+        await stage.roster(["anna"])
+        deadline = time.monotonic() + DEADLINE_S
+        while stage.stream.get_subscription_count() == 0:
+            assert time.monotonic() < deadline, "the stream subscription never matched"
+            await asyncio.sleep(0.01)
+        start = len(stage.bus)
+        for _ in range(20):
+            sec, nanosec = divmod(round(stage.now * 1e9), 10**9)
+            walker = Pedestrian(name=name, animation_state=Pedestrian.WALKING)
+            walker.pose.position.x, walker.pose.position.y = 1.0 + OFFSET[0], 3.0 + OFFSET[1]
+            walker.pose.orientation.w = 1.0
+            walker.twist.linear.x = 1.0
+            batch = Pedestrians(pedestrians=[walker])
+            batch.header.frame_id = "map"
+            batch.header.stamp.sec, batch.header.stamp.nanosec = sec, nanosec
+            stage.stream.publish(batch)
+            await stage.advance(stage.now + 0.1)
+        hips = [dict(zip(ped.body.joints, ped.body.rotations, strict=True))["left_hip"] for msg in stage.bus[start:] for ped in msg.pedestrians if ped.name == name and ped.animation_state == Pedestrian.WALKING and ped.body.joints]
+        assert len(hips) >= 10
+        dots = [abs(q.x * hips[0].x + q.y * hips[0].y + q.z * hips[0].z + q.w * hips[0].w) for q in hips]
+        assert 2.0 * math.acos(min(dots)) > 0.2
 
     _on_stage(body)

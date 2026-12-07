@@ -389,7 +389,8 @@ advanced along their stored twist since receipt for at most
 `POSSESSION_EXTRAPOLATION_S` (0.2 s), everything else passes through untouched, and the caller's message is never
 mutated (hunav hands a persistent container to both funnels). Substituted
 entries get `gait_phase` re-stamped from the base's own `GaitGenerator`
-phase table, engines never see the publisher's zero. Both funnels compile
+phase table, engines never see the publisher's zero. `publish_arena_peds` never takes a possessed
+ped's `gait_phase` as a phase override, so the generator keeps advancing it. Both funnels compile
 the substituted joint angles into the body pose (`wire.fill_body`), so a
 possessed walker animates in every simulator.
 
