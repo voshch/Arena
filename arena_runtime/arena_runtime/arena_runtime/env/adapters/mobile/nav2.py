@@ -34,7 +34,6 @@ _COSTMAP_TIMEOUT_S = 20.0
 _SLAM_NODE = "slam_toolbox"
 _REDISPATCH_MIN_S = 2.0
 FOLLOW_INTER_PLANNER = "follow_point"
-FOLLOW_TOLERANCE = -1.0
 GOAL_UPDATE_TOPIC = "goal_update"
 
 
@@ -140,8 +139,7 @@ class Nav2Adapter(MobileAdapter):
             self.client.cancel()
         message = GotoPose.Goal()
         message.target = self.follow_target(goal)
-        message.pose_tolerance = FOLLOW_TOLERANCE
-        message.yaw_tolerance = FOLLOW_TOLERANCE
+        message.follow = True
         self.follow_method = "resend"
         await self.client.send_goal(message)
 
