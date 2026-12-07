@@ -109,6 +109,17 @@ appears, at most 10 s of wall time later. A cancel or the next dispatch drops th
 | `drl.py` | `DrlBringup` | `GotoPoseClient` |
 | `vla.py` | `DrlBringup` | `GotoPoseClient` |
 
+Follow goals use the mobile adapter as follows:
+
+| Adapter | Follow behavior |
+|---|---|
+| `nav2` | Sends an action goal, then updates it through `GoalUpdater` on `<ns>/goal_update` with the `follow_point` interplanner; other interplanners cancel and resend. |
+| `drl` | Resets the planner once for the phase, then publishes live goals on `<ns>/goal_pose`. |
+| `meshnav` | Cancels and resends the action goal. |
+| `rosnav_rl`, `external` | Publish live goals on `<ns>/goal_pose`. |
+| `vla` | Supplies the follow instruction at reset when revealed; it inherits the DRL goal stream, subject to the planner's revealed inputs. |
+| `none`, `manual` | Judged only; no follow command is sent. |
+
 `VlaAdapter` is a `DrlAdapter` for planners that declare `goal_inputs`
 (see [arena_planners/planners/README.md](../../../../../arena_planners/planners/README.md)).
 It reveals the goal inputs `robot.mobile.goal` selects, falls back to
