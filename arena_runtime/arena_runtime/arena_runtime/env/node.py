@@ -743,8 +743,9 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         return Sample(t=self.sim_time.to_seconds(), robots=robots, peds=peds, field=self._semantic_value, known=frozenset(self._known_subjects), clips=clips, walls=self._judge_walls, family=self._semantic_family, holding=holding)
 
     def _wall_grid(self, compacted: Level) -> WallGrid:
-        """The loaded world's walls rasterized the way the replay judge rasterizes them."""
-        return WallGrid.of_level(compacted)
+        """The loaded world's sight blockers rasterized the way the replay judge rasterizes them."""
+        height = self.rosparam[float].get_unsafe("task.scenario.sees.occluder_height", -1.0)
+        return WallGrid.of_level(compacted, occluder_height=height if height >= 0.0 else None)
 
     async def _tick_robots(self) -> dict[str, PhaseState]:
         if self._robots_manager is None:
