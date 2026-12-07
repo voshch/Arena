@@ -424,6 +424,14 @@ check. The `standoff` rule places the goal on the robot's side of the person;
 heading is known. Position and heading thresholds and a minimum period limit
 updates to the mobile adapter.
 
+With recovery enabled, losing a previously seen target enters `SEEK` toward a
+point ahead of its last tracked position. On arrival, `SPIN` turns in place in
+90-degree steps until the target is seen again. With recovery disabled the
+stream holds its last goal; the phase's `lost_after` timer runs either way.
+Each follow tick publishes JSON on `<ns>/follow/status` (visibility, target,
+distance, goal, state and update method) and RViz markers on
+`<ns>/follow/markers`.
+
 Key public surface:
 
 | Method / property | Purpose |
