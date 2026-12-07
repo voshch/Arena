@@ -490,6 +490,49 @@ def test_wall_grid_of_level_furniture_height(z, top, blocked):
     assert WallGrid.of_level(level, occluder_height=1.5).clear(a, b) is not blocked
 
 
+@pytest.mark.parametrize("extra", [{}, {"bbox": "invalid"}, {"bbox": [[0, 1], [0, 1], [0]]}])
+def test_wall_grid_of_level_skips_missing_object_model(extra):
+    obj = Obstacle(name="missing", model="ci_missing_object_51b937cd", pose=Pose(), extra=extra)
+    level = Level(
+        zones=[Zone(name="room", polygon=[Position(0, 0), Position(0, 4), Position(4, 4), Position(4, 0)])],
+        objects=[obj],
+    )
+    assert np.array_equal(WallGrid.of_level(level).cells, WallGrid.of_level(level, occluder_height=1.5).cells)
+
+
+def test_wall_grid_of_level_skips_object_without_extent(tmp_path):
+    from arena_simulation_setup.tree import DynamicPaths
+
+    (tmp_path / "Common" / "Object" / "unannotated_wall_grid_test").mkdir(parents=True)
+    obj = Obstacle(name="unannotated", model="unannotated_wall_grid_test", pose=Pose())
+    level = Level(
+        zones=[Zone(name="room", polygon=[Position(0, 0), Position(0, 4), Position(4, 4), Position(4, 0)])],
+        objects=[obj],
+    )
+    previous = DynamicPaths.ARENA.path
+    DynamicPaths.ARENA.path = tmp_path
+    try:
+        assert obj.model.resolve_sync().extent is None
+        assert np.array_equal(WallGrid.of_level(level).cells, WallGrid.of_level(level, occluder_height=1.5).cells)
+    finally:
+        DynamicPaths.ARENA.path = previous
+
+
+@pytest.mark.parametrize(("x", "y"), [(12.0, 2.0), (2.0, 12.0)])
+def test_wall_grid_of_level_skips_objects_outside_grid(x, y):
+    obj = Obstacle(
+        name="outside",
+        model="unused",
+        pose=Pose(Position(x, y, 0.0)),
+        extra={"bbox": [[-0.8, 0.8], [-0.2, 0.2], [0.0, 1.8]]},
+    )
+    level = Level(
+        zones=[Zone(name="room", polygon=[Position(0, 0), Position(0, 4), Position(4, 4), Position(4, 0)])],
+        objects=[obj],
+    )
+    assert np.array_equal(WallGrid.of_level(level).cells, WallGrid.of_level(level, occluder_height=1.5).cells)
+
+
 def test_sees_needs_range_and_sight():
     near = Sample(t=0.0, robots={"robot_0": (1.0, 5.0, 0.0)}, peds={"caller": (3.0, 5.0)}, walls=wall_grid(5.0))
     assert atom_holds(parse_atom("robot sees caller within 4"), near, ZONES, "robot_0") is True
