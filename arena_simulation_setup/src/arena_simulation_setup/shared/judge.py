@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import subprocess
 import typing
 from collections.abc import Callable, Mapping
 
@@ -70,7 +71,7 @@ class WallGrid:
                 if not isinstance(bbox, (list, tuple)) or len(bbox) != 3 or any(not isinstance(pair, (list, tuple)) or len(pair) != 2 for pair in bbox):
                     try:
                         bbox = obj.model.resolve_sync().extent
-                    except FileNotFoundError:
+                    except (OSError, ValueError, subprocess.SubprocessError):
                         continue
                 if bbox is None:
                     continue
