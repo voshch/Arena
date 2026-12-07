@@ -965,6 +965,16 @@ def test_a_visible_sample_resets_the_unseen_streak():
     assert monitor.lost
 
 
+def test_follow_monitor_keeps_the_visibility_it_judged():
+    monitor = PhaseMonitor(_follow(until="robot in hallway"), "robot_0")
+    monitor.step(_follow_sample(0.0), ZONES)
+    assert monitor.seen is True
+    monitor.step(_follow_sample(1.0, walls="wall"), ZONES)
+    assert monitor.seen is False
+    monitor.step(_follow_sample(2.0, walls=None), ZONES)
+    assert monitor.seen is None
+
+
 @pytest.mark.parametrize("unknown", [{"walls": None}, {"ped": None}])
 def test_unknown_visibility_breaks_the_unseen_streak(unknown):
     monitor = PhaseMonitor(_follow(until="robot in hallway"), "robot_0")

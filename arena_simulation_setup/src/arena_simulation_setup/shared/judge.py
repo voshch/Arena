@@ -492,6 +492,7 @@ class PhaseMonitor:
     met_at: float | None = attrs.field(default=None, init=False)
     misfire: str | None = attrs.field(default=None, init=False)
     lost: bool = attrs.field(default=False, init=False)
+    seen: bool | None = attrs.field(default=None, init=False)
     _unseen_since: float | None = attrs.field(default=None, init=False)
 
     def __attrs_post_init__(self) -> None:
@@ -527,8 +528,8 @@ class PhaseMonitor:
             if self._until is not None and self._until.step(sample, zones):
                 self.met_at = sample.t
                 return True
-            visible = atom_holds(SeesAtom(subject='robot', other=self.phase.target), sample, zones, self.robot)
-            if visible is not False:
+            self.seen = atom_holds(SeesAtom(subject='robot', other=self.phase.target), sample, zones, self.robot)
+            if self.seen is not False:
                 self._unseen_since = None
             elif self._unseen_since is None:
                 self._unseen_since = sample.t

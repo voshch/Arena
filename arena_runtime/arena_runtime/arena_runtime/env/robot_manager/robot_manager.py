@@ -30,8 +30,7 @@ from arena_rclpy_mixins.shared import FrameNamespace, Namespace
 from arena_robots.caps import BodySpec, MobileSpec, typed_fields
 from arena_robots.champ import served_champ_files
 from arena_robots.Robot import RobotView
-from arena_simulation_setup.shared.conditions import SeesAtom, render_until
-from arena_simulation_setup.shared.judge import atom_holds
+from arena_simulation_setup.shared.conditions import render_until
 
 from arena_runtime._node import NodeInterface
 from arena_runtime.env.environment_manager import EnvironmentManager
@@ -532,7 +531,7 @@ class RobotManager(NodeInterface):
         if self._follow_stream is not None:
             self._follow_stream.force_next()
 
-    async def _tick_follow(self, phase: FollowPhase, state: PhaseState, sample: Sample, zones: Zones, adapter: MobileAdapter) -> None:
+    async def _tick_follow(self, phase: FollowPhase, state: PhaseState, sample: Sample, adapter: MobileAdapter) -> None:
         if self._follow_stream is None:
             conf = self.node.conf.Robot
             self._follow_stream = FollowGoalStream(
@@ -550,7 +549,7 @@ class RobotManager(NodeInterface):
                 rng=self.node.conf.General.RNG.stream("follow", self.name, state.index),
             )
         stream = self._follow_stream
-        seen = atom_holds(SeesAtom(subject="robot", other=phase.target), sample, zones, self.name) is not False
+        seen = state.monitor.seen is not False
         observed = stream.observe(sample, seen)
         robot = sample.robots.get(self.name)
         goal = None
@@ -675,7 +674,7 @@ class RobotManager(NodeInterface):
         elif isinstance(state.phase, FollowPhase):
             transition = self._runner.step(sample, zones, None, (None, None))
             if not transition.stop and transition.ended is None and isinstance(adapter, MobileAdapter):
-                await self._tick_follow(state.phase, state, sample, zones, adapter)
+                await self._tick_follow(state.phase, state, sample, adapter)
         else:
             action_done = None if isinstance(state.phase, GoToPhase) else bool(adapter.client_for(kind).is_done())
             dispatched = self.active_dispatch_phase()
