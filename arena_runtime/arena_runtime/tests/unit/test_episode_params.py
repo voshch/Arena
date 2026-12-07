@@ -22,6 +22,7 @@ EXPECTED = {
     "task.episode.follow.tracker.acceleration",
     "task.episode.follow.update.distance",
     "task.episode.follow.update.angle",
+    "task.episode.follow.recovery",
     "task.episode.follow.update.period",
     "task.episode.follow.tracker.standing_sigmas",
     "task.episode.node_ping.period",

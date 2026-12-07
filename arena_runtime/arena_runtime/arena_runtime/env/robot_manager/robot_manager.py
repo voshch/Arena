@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import os
 import time
@@ -20,7 +21,9 @@ import rclpy.publisher
 import rclpy.time
 import rclpy.timer
 import shapely
+import std_msgs.msg
 import tf2_ros
+import visualization_msgs.msg
 from arena_rclpy_mixins.Async import LaunchHandle
 from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.shared import FrameNamespace, Namespace
@@ -34,7 +37,7 @@ from arena_runtime._node import NodeInterface
 from arena_runtime.env.environment_manager import EnvironmentManager
 from arena_runtime.env.robot_manager.controller_manager_client import ControllerManagerClient
 from arena_runtime.env.robot_manager.controller_transitions import next_transition
-from arena_runtime.env.robot_manager.follow_goal import FollowGoalStream
+from arena_runtime.env.robot_manager.follow_goal import FOLLOW, SEEK, FollowGoalStream, FollowObservation
 from arena_runtime.env.robot_manager.task_runner import PhaseState, TaskRunner, Transition, standoff_pose
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Orientation, Pose, Position, PositionRadius, Robot, footprint_radius
@@ -134,6 +137,9 @@ class RobotManager(NodeInterface):
     _adapterless_holds: set[int]
     _launch_handle: LaunchHandle | None
     _follow_stream: FollowGoalStream | None = None
+    _follow_status_pub: rclpy.publisher.Publisher | None = None
+    _follow_markers_pub: rclpy.publisher.Publisher | None = None
+    _follow_status_params_sent = False
 
     @property
     def robot(self) -> Robot:
@@ -485,6 +491,7 @@ class RobotManager(NodeInterface):
         state = self._runner.phases[state_index]
         phase = state.phase
         self._follow_stream = None
+        self._follow_status_params_sent = False
         if isinstance(phase, GoToPhase) and not phase.dispatch:
             state.dispatched = True
             return
@@ -538,6 +545,7 @@ class RobotManager(NodeInterface):
                 translation=conf.FOLLOW_TRANSLATION.value,
                 rotation=math.radians(conf.FOLLOW_ROTATION.value),
                 period=conf.FOLLOW_PERIOD.value,
+                recovery=conf.FOLLOW_RECOVERY.value,
                 rng=self.node.conf.General.RNG.stream("follow", self.name, state.index),
             )
         stream = self._follow_stream
@@ -546,13 +554,86 @@ class RobotManager(NodeInterface):
         robot = sample.robots.get(self.name)
         goal = None
         adapter.follow_method = "none"
-        if robot is not None and observed is not None:
-            if adapter.follow_idle():
-                stream.force_idle(sample.t)
-            goal = stream.update((robot[0], robot[1]), observed, phase.distance, sample.t)
+        if robot is not None:
+            if stream.state != FOLLOW:
+                goal = stream.recovery_goal(robot, sample.t)
+            elif observed is not None:
+                if adapter.follow_idle():
+                    stream.force_idle(sample.t)
+                goal = stream.update((robot[0], robot[1]), observed, phase.distance, sample.t)
         if goal is not None:
-            self._logger.debug(f"robot {self.name!r} follow goal ({stream.rule}, t={sample.t:.3f}): {goal.to_2d()}")
+            self._logger.debug(f"robot {self.name!r} follow goal ({stream.state.lower()}/{stream.rule}, t={sample.t:.3f}): {goal.to_2d()}")
             await adapter.update_follow_goal(phase, self._environment_manager.realize(goal), self)
+        self._publish_follow_status(phase, stream, sample, seen, observed, goal, adapter)
+
+    def _publish_follow_status(self, phase: FollowPhase, stream: FollowGoalStream, sample: Sample, seen: bool, observed: FollowObservation | None, goal: Pose | None, adapter: MobileAdapter) -> None:
+        """One JSON status per tick on `<ns>/follow/status` and the RViz markers on `<ns>/follow/markers`."""
+        if self._follow_status_pub is None:
+            self._follow_status_pub = self.node.create_publisher(std_msgs.msg.String, str(self.namespace("follow", "status")), 50)
+            self._follow_markers_pub = self.node.create_publisher(visualization_msgs.msg.MarkerArray, str(self.namespace("follow", "markers")), 10)
+        robot = sample.robots.get(self.name)
+        ped = sample.peds.get(phase.target)
+        distance = None if robot is None or ped is None else math.hypot(ped[0] - robot[0], ped[1] - robot[1])
+        last = None if stream.last_goal_pose is None else stream.last_goal_pose.to_2d()
+        status = {
+            "t": sample.t,
+            "target": phase.target,
+            "rule": stream.rule,
+            "recovery": stream.recovery,
+            "state": stream.state,
+            "seen": seen,
+            "distance": distance,
+            "distance_error": None if distance is None else distance - phase.distance,
+            "observed": None if observed is None else {"t": observed.t, "position": observed.position},
+            "velocity": None if observed is None else observed.velocity,
+            "standing": stream.standing,
+            "last_goal": last,
+            "goal_sent": goal is not None,
+            "method": adapter.follow_method,
+        }
+        if not self._follow_status_params_sent:
+            status["observation"] = {"noise": stream.noise, "correlation": stream.correlation, "delay": stream.delay}
+            self._follow_status_params_sent = True
+        assert self._follow_status_pub is not None
+        self._follow_status_pub.publish(std_msgs.msg.String(data=json.dumps(status)))
+        self._publish_follow_markers(stream, last)
+
+    def _publish_follow_markers(self, stream: FollowGoalStream, last: tuple[float, float, float] | None) -> None:
+        def marker(identifier: int, kind: int) -> visualization_msgs.msg.Marker:
+            m = visualization_msgs.msg.Marker()
+            m.header.frame_id = "map"
+            m.header.stamp = self.node.sim_time.to_msg()
+            m.ns = "follow"
+            m.id = identifier
+            m.type = kind
+            m.color.a = 1.0
+            return m
+
+        markers = []
+        if last is not None:
+            arrow = marker(0, visualization_msgs.msg.Marker.ARROW)
+            arrow.pose = self._environment_manager.realize(Pose(Position(last[0], last[1]), Orientation.from_yaw(last[2]))).to_msg()
+            arrow.scale.x, arrow.scale.y, arrow.scale.z = 0.6, 0.12, 0.12
+            arrow.color.g = 1.0
+            markers.append(arrow)
+        seek = marker(1, visualization_msgs.msg.Marker.SPHERE)
+        if stream.seek_point is None or stream.state != SEEK:
+            seek.action = visualization_msgs.msg.Marker.DELETE
+        else:
+            seek.pose = self._environment_manager.realize(Pose(Position(*stream.seek_point), Orientation.identity())).to_msg()
+            seek.scale.x = seek.scale.y = seek.scale.z = 0.3
+            seek.color.r, seek.color.g = 1.0, 0.6
+        markers.append(seek)
+        pose = self.pose
+        if pose is not None:
+            text = marker(2, visualization_msgs.msg.Marker.TEXT_VIEW_FACING)
+            text.pose.position = geometry_msgs.msg.Point(x=pose.position.x, y=pose.position.y, z=1.2)
+            text.text = stream.state
+            text.scale.z = 0.35
+            text.color.r = text.color.g = text.color.b = 1.0
+            markers.append(text)
+        assert self._follow_markers_pub is not None
+        self._follow_markers_pub.publish(visualization_msgs.msg.MarkerArray(markers=markers))
 
     def _note_goal_inputs(self, state: PhaseState) -> None:
         """Record what the mobile adapter gave its planner for `state` and republish the episode record."""

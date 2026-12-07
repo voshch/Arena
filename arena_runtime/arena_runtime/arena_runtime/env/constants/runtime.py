@@ -90,6 +90,7 @@ class RobotParams(ParamGroup):
     FOLLOW_DELAY = Param[float]('task.episode.follow.observation.delay', 0.0, 'Target observation delay in sim seconds.', constraint=Range(0.0, math.inf, hi_open=True))
     FOLLOW_TRANSLATION = Param[float]('task.episode.follow.update.distance', 0.2, 'Goal position change in metres needed to emit a follow update.', constraint=Range(0.0, math.inf, hi_open=True))
     FOLLOW_ROTATION = Param[float]('task.episode.follow.update.angle', 15.0, 'Shortest goal heading change in degrees needed to emit a follow update.', constraint=Range(0.0, 180.0))
+    FOLLOW_RECOVERY = Param[bool]('task.episode.follow.recovery', True, 'Search for a lost pedestrian (seek, then spin) instead of holding the last goal.')
     FOLLOW_PERIOD = Param[float]('task.episode.follow.update.period', 0.0, 'Minimum sim seconds between follow goal updates (0 = no limit).', constraint=Range(0.0, math.inf, hi_open=True))
     FOLLOW_STANDING_SIGMAS = Param[float]('task.episode.follow.tracker.standing_sigmas', 2.0, 'Kalman standard deviations the speed must exceed to count as walking.', constraint=Range(0.0, math.inf, lo_open=True, hi_open=True))
     NODE_PING_PERIOD = Param[float]('task.episode.node_ping.period', 10.0, 'Wall seconds between pings of the nodes of this env, also the time a node has to answer.')

@@ -13,13 +13,21 @@ from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 from arena_runtime.env.robot_manager.task_runner import standoff_pose
 
 if TYPE_CHECKING:
-    from arena_simulation_setup.shared.judge import Sample
+    from arena_simulation_setup.shared.judge import Sample, WallGrid
     from numpy.random import Generator
 
 _MEASUREMENT_FLOOR_M = 0.02
 _INITIAL_SPEED_STD_MPS = 1.5
 _STANDING_FLOOR_MPS = 0.1
 FOLLOW_IDLE_RESEND_S = 1.0
+_SEEK_PUSH_S = 1.0
+_SEEK_PUSH_MAX_M = 2.0
+_SEEK_SNAP_M = 1.0
+_SEEK_ARRIVAL_M = 0.5
+_SPIN_STEP_S = 2.0
+_SPIN_STEP_RAD = math.pi / 2
+FOLLOW, SEEK, SPIN, HOLD = "FOLLOW", "SEEK", "SPIN", "HOLD"
+
 _MISSING = object()
 
 
@@ -83,7 +91,7 @@ class _Tracker:
 
 
 class FollowGoalStream:
-    def __init__(self, *, target: str, rule: str, noise: float, correlation: float, acceleration: float, standing_sigmas: float, delay: float, translation: float, rotation: float, period: float, rng: Generator) -> None:
+    def __init__(self, *, target: str, rule: str, noise: float, correlation: float, acceleration: float, standing_sigmas: float, delay: float, translation: float, rotation: float, period: float, rng: Generator, recovery: bool = True) -> None:
         self.target = target
         self.rule = rule
         self.noise = noise
@@ -92,7 +100,16 @@ class FollowGoalStream:
         self.translation = translation
         self.rotation = rotation
         self.period = period
+        self.recovery = recovery
+        self.state = FOLLOW
         self.standing = True
+        self.last_goal_pose: Pose | None = None
+        self._seen_once = False
+        self._walls: WallGrid | None = None
+        self._last_position: tuple[float, float] | None = None
+        self._last_velocity = (0.0, 0.0)
+        self._seek: tuple[tuple[float, float], float | None] | None = None
+        self._spin_last = -math.inf
         self._rng = rng
         self._tracker = _Tracker(acceleration, max(noise, _MEASUREMENT_FLOOR_M), standing_sigmas)
         self._noise_state: np.ndarray | None = None
@@ -110,6 +127,7 @@ class FollowGoalStream:
     def observe(self, sample: Sample, seen: bool) -> FollowObservation | None:
         """Track the target on measurements at or before the requested sim-time delay, None while there is nothing to act on."""
         now = sample.t
+        self._walls = sample.walls
         if now > self._stamp:
             self._stamp = now
             self._pending.append((now, self._measure(sample, now, seen)))
@@ -146,17 +164,78 @@ class FollowGoalStream:
             self._tracker.reset()
             return None
         if measurement is None:
+            if self._seen_once and self.state == FOLLOW:
+                self.state = SEEK if self.recovery else HOLD
+                self._seek = None
             return None
         assert isinstance(measurement, tuple)
+        self._seen_once = True
+        if self.state != FOLLOW:
+            self.state = FOLLOW
+            self.force_next()
         self._tracker.update(stamp, measurement)
         x, y, vx, vy = (float(value) for value in self._tracker.x)
         self.standing = self._tracker.standing()
+        self._last_position = (x, y)
+        self._last_velocity = (0.0, 0.0) if self.standing else (vx, vy)
         if self.standing:
             velocity = (0.0, 0.0)
         else:
             velocity = (vx, vy)
             self._heading = math.atan2(vy, vx)
         return FollowObservation(stamp, (x, y), velocity, self._heading)
+
+    def _free_near(self, point: tuple[float, float]) -> tuple[float, float] | None:
+        """`point` itself when it is no wall cell (or the walls are unknown), else the nearest free cell centre within `_SEEK_SNAP_M`, None when there is none."""
+        walls = self._walls
+        if walls is None or not walls.cells[walls.cell(*point)]:
+            return point
+        rows, cols = walls.cells.shape
+        row0, col0 = walls.cell(*point)
+        reach = int(_SEEK_SNAP_M / walls.resolution) + 1
+        best = None
+        for row in range(max(row0 - reach, 0), min(row0 + reach + 1, rows)):
+            for col in range(max(col0 - reach, 0), min(col0 + reach + 1, cols)):
+                if walls.cells[row, col]:
+                    continue
+                x = walls.origin[0] + (col + 0.5) * walls.resolution
+                y = walls.origin[1] + (rows - row - 0.5) * walls.resolution
+                d = math.hypot(x - point[0], y - point[1])
+                if d <= _SEEK_SNAP_M and (best is None or d < best[0]):
+                    best = (d, x, y)
+        return None if best is None else (best[1], best[2])
+
+    def _seek_target(self) -> tuple[tuple[float, float], float | None]:
+        assert self._last_position is not None
+        x, y = self._last_position
+        px, py = self._last_velocity[0] * _SEEK_PUSH_S, self._last_velocity[1] * _SEEK_PUSH_S
+        norm = math.hypot(px, py)
+        if norm > _SEEK_PUSH_MAX_M:
+            px, py = px * _SEEK_PUSH_MAX_M / norm, py * _SEEK_PUSH_MAX_M / norm
+        yaw = math.atan2(py, px) if norm > 1e-6 else None
+        return self._free_near((x + px, y + py)) or (x, y), yaw
+
+    @property
+    def seek_point(self) -> tuple[float, float] | None:
+        return None if self._seek is None else self._seek[0]
+
+    def recovery_goal(self, robot: tuple[float, float, float], now: float) -> Pose | None:
+        """The goal of the current recovery state, None when nothing is to be sent this tick."""
+        if self.state == SEEK:
+            if self._seek is None:
+                self._seek = self._seek_target()
+                (x, y), yaw = self._seek
+                goal = Pose(Position(x, y), Orientation.from_yaw(math.atan2(y - robot[1], x - robot[0]) if yaw is None else yaw))
+                self.last_goal_pose = goal
+                return goal
+            if math.hypot(self._seek[0][0] - robot[0], self._seek[0][1] - robot[1]) <= _SEEK_ARRIVAL_M:
+                self.state = SPIN
+        if self.state == SPIN and now - self._spin_last >= _SPIN_STEP_S:
+            self._spin_last = now
+            goal = Pose(Position(robot[0], robot[1]), Orientation.from_yaw(robot[2] + _SPIN_STEP_RAD))
+            self.last_goal_pose = goal
+            return goal
+        return None
 
     def force_next(self) -> None:
         """Make the next candidate emit whatever the thresholds and the minimum period say."""
@@ -186,6 +265,7 @@ class FollowGoalStream:
             if now - self._last_emit < self.period and not self._forced:
                 return None
         self._last_goal = goal
+        self.last_goal_pose = goal
         self._last_emit = now
         self._forced = False
         return goal
