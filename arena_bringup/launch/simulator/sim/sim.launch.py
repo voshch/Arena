@@ -134,7 +134,9 @@ def generate_launch_description():
         SimSimulator.ISAAC.value,
         launch.actions.ExecuteProcess(
             cmd=['bash', '-c', [
-                launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature isaac launch headless:='),
+                # ARENA_ISAAC_EXTERNAL=1: an Isaac process is already running on this ROS domain (started by the caller,
+                # e.g. one per domain in a shared isaac container), so only wait instead of launching and stopping one
+                launch.substitutions.TextSubstitution(text='[ -n "${ARENA_ISAAC_EXTERNAL:-}" ] && exec sleep infinity; exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature isaac launch headless:='),
                 headless.substitution,
                 launch.substitutions.TextSubstitution(text=' log_level:='),
                 launch.substitutions.LaunchConfiguration('log_level', default='debug'),
