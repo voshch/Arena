@@ -183,6 +183,13 @@ share one definition. [`request.py`](../../../../arena_runtime/arena_runtime/are
   With `dispatch: false` the phase is judged as usual but never sent to the
   robot's adapter, so no planner sees its pose and another node drives the
   robot (the `search` mode uses it).
+- `FollowPhase(target, distance?, lost_after?, until)`:
+  follow a named pedestrian until the required condition holds. `distance`
+  is the following distance in metres (default 1.2); `lost_after` is how
+  many seconds the robot may spend without the pedestrian before the phase
+  fails as `lost` (default 10.0), even with recovery off. Both values must
+  be finite and positive. For example:
+  `{follow: nurse, distance: 1.2, lost_after: 10.0, until: "nurse in pharmacy for 2"}`.
 - `ReachPhase`, `PlayGesturePhase`: arm phases, completed by their action
   result. A reach pose's `frame` (the base frame by default) is a robot link,
   put under the robot's TF prefix unless it already carries it, an episode

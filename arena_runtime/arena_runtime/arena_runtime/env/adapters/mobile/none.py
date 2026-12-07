@@ -11,7 +11,7 @@ from arena_robots_msgs.action import GotoPose
 
 from arena_runtime.env.adapters import AdapterMeta
 from arena_runtime.env.adapters.mobile import MobileAdapter
-from arena_runtime.env.request import GoToPhase, TaskPhase
+from arena_runtime.env.request import FollowPhase, GoToPhase, TaskPhase
 
 if TYPE_CHECKING:
     import geometry_msgs.msg
@@ -33,6 +33,8 @@ class NoneAdapter(MobileAdapter):
         phase: TaskPhase,
         robot: RobotManager,
     ) -> None:
+        if isinstance(phase, FollowPhase):
+            return
         assert isinstance(phase, GoToPhase), f"NoneAdapter only accepts GOTO_POSE phases; got {type(phase).__name__} (kind={phase.kind!r})"
         assert phase.pose is not None
         robot._goal_pos = phase.pose  # pylint: disable=protected-access

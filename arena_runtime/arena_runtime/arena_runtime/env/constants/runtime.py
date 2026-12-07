@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 import rclpy
 import rclpy.node
@@ -81,6 +83,16 @@ class RobotParams(ParamGroup):
     GOAL_TOLERANCE_ANGLE = Param[float]('task.episode.goto_pose.tolerance.angle', 30.0 * np.pi / 180.0, 'Goal heading tolerance in radians for goto_pose phases.')
     GOAL_HOLD_TIME = Param[float]('task.episode.goto_pose.hold_time', 0.0, 'Sim seconds a robot must park at a goto_pose goal before the phase counts as met (0 = arrival suffices).')
     GOAL_SIGNAL = Param[str]('task.episode.goto_pose.signal', '', 'Signal the robot must send to end a goto_pose phase, such as arrived (empty = Arena judges arrival).')
+    FOLLOW_RULE = Param[str]('task.episode.follow.goal_rule', 'standoff', 'Follow goal rule: standoff on the robot side or behind the walking direction.', constraint=Choices('standoff', 'behind'))
+    FOLLOW_NOISE = Param[float]('task.episode.follow.observation.noise', 0.0, 'Gaussian position noise standard deviation per axis in metres.', constraint=Range(0.0, math.inf, hi_open=True))
+    FOLLOW_NOISE_TAU = Param[float]('task.episode.follow.observation.correlation', 0.5, 'Correlation time in sim seconds of the AR(1) pedestrian position noise (0 = independent every tick).', constraint=Range(0.0, math.inf, hi_open=True))
+    FOLLOW_ACCEL = Param[float]('task.episode.follow.tracker.acceleration', 0.5, 'Pedestrian acceleration standard deviation in m/s^2 assumed by the follow tracker.', constraint=Range(0.0, math.inf, lo_open=True, hi_open=True))
+    FOLLOW_DELAY = Param[float]('task.episode.follow.observation.delay', 0.0, 'Target observation delay in sim seconds.', constraint=Range(0.0, math.inf, hi_open=True))
+    FOLLOW_TRANSLATION = Param[float]('task.episode.follow.update.distance', 0.2, 'Goal position change in metres needed to emit a follow update.', constraint=Range(0.0, math.inf, hi_open=True))
+    FOLLOW_ROTATION = Param[float]('task.episode.follow.update.angle', 15.0, 'Shortest goal heading change in degrees needed to emit a follow update.', constraint=Range(0.0, 180.0))
+    FOLLOW_RECOVERY = Param[bool]('task.episode.follow.recovery', True, 'Search for a lost pedestrian (seek, then spin) instead of holding the last goal.')
+    FOLLOW_PERIOD = Param[float]('task.episode.follow.update.period', 0.0, 'Minimum sim seconds between follow goal updates (0 = no limit).', constraint=Range(0.0, math.inf, hi_open=True))
+    FOLLOW_STANDING_SIGMAS = Param[float]('task.episode.follow.tracker.standing_sigmas', 2.0, 'Kalman standard deviations the speed must exceed to count as walking.', constraint=Range(0.0, math.inf, lo_open=True, hi_open=True))
     NODE_PING_PERIOD = Param[float]('task.episode.node_ping.period', 10.0, 'Wall seconds between pings of the nodes of this env, also the time a node has to answer.')
     NODE_PING_MISSES = Param[int]('task.episode.node_ping.misses', 3, 'Pings in a row a node may miss before it counts as hung, 0 turns the check off.')
     SPAWN_ROBOT_SAFE_DIST = Param[float]('task.episode.spawn.robot_clearance', 0.25, 'Clearance in metres added to the robot radius when placing robot spawns and goals.')

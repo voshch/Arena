@@ -7,7 +7,7 @@ import pytest
 import shapely
 from arena_simulation_setup.shared.conditions import EpisodeCondition
 from arena_simulation_setup.shared.judge import Sample, WallGrid
-from arena_simulation_setup.shared.task import GoToPhase, LoopPhase, PlayGesturePhase
+from arena_simulation_setup.shared.task import FollowPhase, GoToPhase, LoopPhase, PlayGesturePhase
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
 from arena_runtime.env.robot_manager.task_runner import TaskRunner, standoff_pose
@@ -365,3 +365,34 @@ def test_loop_iterations_keep_the_task_id():
     runner.step(at(1.0, 3.0, 3.0), ZONES, None, OK)
     assert len(runner.phases) == 4
     assert set(runner.serialize()["tasks"]) == {"sweep"}
+
+
+def _follow_sample(t, x=1.0, ped=(8.0, 1.0), walls=OPEN_FLOOR):
+    return Sample(t=t, robots={"r": (x, 1.0, 0.0)}, peds={"alice": ped}, field=lambda e, f: None, walls=walls)
+
+
+def _walled():
+    cells = np.zeros((400, 400), dtype=bool)
+    cells[:, 99:102] = True
+    return WallGrid(cells=cells, origin=(0.0, 0.0), resolution=0.05)
+
+
+def test_follow_phase_that_loses_the_pedestrian_ends_failed_as_lost():
+    runner = TaskRunner("r")
+    runner.submit([FollowPhase(target="alice", until="robot in hallway", lost_after=2.0)])
+    ended = None
+    for t in (0.0, 1.0, 2.0, 3.0):
+        ended = runner.step(_follow_sample(t, walls=_walled()), ZONES, None, OK).ended
+        if ended is not None:
+            break
+    assert ended is not None and ended.outcome == "failed" and ended.reason == "lost"
+    assert runner.done
+
+
+def test_follow_phase_that_meets_its_until_succeeds_without_an_action_result():
+    runner = TaskRunner("r")
+    runner.submit([FollowPhase(target="alice", until="robot in kitchen")])
+    assert runner.step(_follow_sample(0.0, x=8.0), ZONES, None, OK).ended is None
+    ended = runner.step(_follow_sample(1.0, x=1.0), ZONES, None, OK).ended
+    assert ended is not None and ended.outcome == "met"
+    assert runner.done

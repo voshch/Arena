@@ -44,7 +44,7 @@ from arena_simulation_setup.shared.judge import (
 )
 from arena_simulation_setup.shared.conditions import parse_node, parse_until
 from arena_simulation_setup.shared.task import GoToPhase, PlayGesturePhase, ReachPhase, TaskPhase
-from arena_simulation_setup.shared import Door
+from arena_simulation_setup.shared import Door, Obstacle
 from arena_simulation_setup.tree.World import Level, WallPath, Zone
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
@@ -473,6 +473,66 @@ def test_wall_grid_of_level_defaults_to_the_shared_resolution():
     assert grid.cells.shape != WallGrid.of_level(level, resolution=2 * WALL_GRID_RESOLUTION_M).cells.shape
 
 
+@pytest.mark.parametrize(("z", "top", "blocked"), [(0.0, 1.8, True), (0.0, 1.0, False), (2.5, 1.8, False), (0.0, 1.5, True)])
+def test_wall_grid_of_level_furniture_height(z, top, blocked):
+    obj = Obstacle(
+        name="furniture",
+        model="unused",
+        pose=Pose(Position(2.0, 2.0, z), Orientation.from_yaw(math.pi / 2)),
+        extra={"bbox": [[-0.8, 0.8], [-0.2, 0.2], [0.0, top]]},
+    )
+    level = Level(
+        zones=[Zone(name="room", polygon=[Position(0, 0), Position(0, 4), Position(4, 4), Position(4, 0)])],
+        objects=[obj],
+    )
+    a, b = (1.0, 2.5), (3.0, 2.5)
+    assert WallGrid.of_level(level).clear(a, b)
+    assert WallGrid.of_level(level, occluder_height=1.5).clear(a, b) is not blocked
+
+
+@pytest.mark.parametrize("extra", [{}, {"bbox": "invalid"}, {"bbox": [[0, 1], [0, 1], [0]]}])
+def test_wall_grid_of_level_skips_missing_object_model(extra):
+    obj = Obstacle(name="missing", model="ci_missing_object_51b937cd", pose=Pose(), extra=extra)
+    level = Level(
+        zones=[Zone(name="room", polygon=[Position(0, 0), Position(0, 4), Position(4, 4), Position(4, 0)])],
+        objects=[obj],
+    )
+    assert np.array_equal(WallGrid.of_level(level).cells, WallGrid.of_level(level, occluder_height=1.5).cells)
+
+
+def test_wall_grid_of_level_skips_object_without_extent(tmp_path):
+    from arena_simulation_setup.tree import DynamicPaths
+
+    (tmp_path / "Common" / "Object" / "unannotated_wall_grid_test").mkdir(parents=True)
+    obj = Obstacle(name="unannotated", model="unannotated_wall_grid_test", pose=Pose())
+    level = Level(
+        zones=[Zone(name="room", polygon=[Position(0, 0), Position(0, 4), Position(4, 4), Position(4, 0)])],
+        objects=[obj],
+    )
+    previous = DynamicPaths.ARENA.path
+    DynamicPaths.ARENA.path = tmp_path
+    try:
+        assert obj.model.resolve_sync().extent is None
+        assert np.array_equal(WallGrid.of_level(level).cells, WallGrid.of_level(level, occluder_height=1.5).cells)
+    finally:
+        DynamicPaths.ARENA.path = previous
+
+
+@pytest.mark.parametrize(("x", "y"), [(12.0, 2.0), (2.0, 12.0)])
+def test_wall_grid_of_level_skips_objects_outside_grid(x, y):
+    obj = Obstacle(
+        name="outside",
+        model="unused",
+        pose=Pose(Position(x, y, 0.0)),
+        extra={"bbox": [[-0.8, 0.8], [-0.2, 0.2], [0.0, 1.8]]},
+    )
+    level = Level(
+        zones=[Zone(name="room", polygon=[Position(0, 0), Position(0, 4), Position(4, 4), Position(4, 0)])],
+        objects=[obj],
+    )
+    assert np.array_equal(WallGrid.of_level(level).cells, WallGrid.of_level(level, occluder_height=1.5).cells)
+
+
 def test_sees_needs_range_and_sight():
     near = Sample(t=0.0, robots={"robot_0": (1.0, 5.0, 0.0)}, peds={"caller": (3.0, 5.0)}, walls=wall_grid(5.0))
     assert atom_holds(parse_atom("robot sees caller within 4"), near, ZONES, "robot_0") is True
@@ -861,3 +921,56 @@ def test_shipped_text_conditions_parse_into_nodes_and_judge_like_the_atom_path(p
     plain = _without_holds(node)
     for s in samples:
         assert node_holds(plain, s, zones, "robot_0") == _clause_reference(text, s, zones, "robot_0"), path
+
+
+def _follow(until="robot in kitchen for 2", lost_after=3.0):
+    from arena_simulation_setup.shared.task import FollowPhase
+
+    return FollowPhase(target="alice", until=until, lost_after=lost_after)
+
+
+def _follow_sample(t, robot=(1.0, 1.0, 0.0), ped=(8.0, 1.0), walls="open"):
+    grid = {"open": wall_grid(), "wall": wall_grid(5.0), None: None}[walls]
+    peds = {} if ped is None else {"alice": ped}
+    return Sample(t=t, robots={"robot_0": robot}, peds=peds, field=lambda e, n: None, walls=grid)
+
+
+def test_follow_phase_is_met_when_until_holds_for_its_hold_time():
+    monitor = PhaseMonitor(_follow(), "robot_0")
+    assert monitor.step(_follow_sample(0.0, robot=(8.0, 8.0, 0.0)), ZONES) is False
+    assert monitor.step(_follow_sample(1.0), ZONES) is False
+    assert monitor.step(_follow_sample(2.5), ZONES) is False
+    assert monitor.step(_follow_sample(3.0), ZONES) is True
+    assert monitor.met_at == 3.0 and not monitor.lost
+
+
+def test_follow_phase_is_lost_after_consecutive_unseen_samples():
+    monitor = PhaseMonitor(_follow(until="robot in hallway"), "robot_0")
+    for t in (0.0, 1.0, 2.0):
+        assert monitor.step(_follow_sample(t, walls="wall"), ZONES) is False
+        assert not monitor.lost
+    assert monitor.step(_follow_sample(3.0, walls="wall"), ZONES) is False
+    assert monitor.lost
+
+
+def test_a_visible_sample_resets_the_unseen_streak():
+    monitor = PhaseMonitor(_follow(until="robot in hallway"), "robot_0")
+    for t in (0.0, 1.0, 2.0):
+        monitor.step(_follow_sample(t, walls="wall"), ZONES)
+    monitor.step(_follow_sample(2.5), ZONES)
+    for t in (3.0, 4.0, 5.0):
+        monitor.step(_follow_sample(t, walls="wall"), ZONES)
+        assert not monitor.lost
+    monitor.step(_follow_sample(6.0, walls="wall"), ZONES)
+    assert monitor.lost
+
+
+@pytest.mark.parametrize("unknown", [{"walls": None}, {"ped": None}])
+def test_unknown_visibility_breaks_the_unseen_streak(unknown):
+    monitor = PhaseMonitor(_follow(until="robot in hallway"), "robot_0")
+    for t in (0.0, 1.0, 2.0):
+        monitor.step(_follow_sample(t, walls="wall"), ZONES)
+    monitor.step(_follow_sample(2.5, **unknown), ZONES)
+    for t in (3.0, 4.0, 5.0):
+        monitor.step(_follow_sample(t, walls="wall"), ZONES)
+        assert not monitor.lost

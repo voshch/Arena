@@ -416,6 +416,22 @@ One instance per spawned robot. Owns:
 - A tf-backed `pose` property (reads the robot's base frame from `tf_buffer`).
 - The instance's effective caps (`caps`: parts, frames and the robot's cap overrides, computed once). Radius, climbs, odometry frame, adapter kwargs, the collision tracker, the DRL velocity clamp and the task server read it, never the model's static caps.
 
+During a follow phase, the per-tick goal stream tracks visible pedestrian
+observations with a constant-velocity Kalman filter. Optional seeded correlated
+position noise and observation delay affect the stream, not the judge's sight
+check. The `standoff` rule places the goal on the robot's side of the person;
+`behind` uses the tracked walking heading, falling back to standoff until a
+heading is known. Position and heading thresholds and a minimum period limit
+updates to the mobile adapter.
+
+With recovery enabled, losing a previously seen target enters `SEEK` toward a
+point ahead of its last tracked position. On arrival, `SPIN` turns in place in
+90-degree steps until the target is seen again. With recovery disabled the
+stream holds its last goal; the phase's `lost_after` timer runs either way.
+Each follow tick publishes JSON on `<ns>/follow/status` (visibility, target,
+distance, goal, state and update method) and RViz markers on
+`<ns>/follow/markers`.
+
 Key public surface:
 
 | Method / property | Purpose |

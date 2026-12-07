@@ -18,7 +18,7 @@ from arena_viz.style import StyleSpec
 
 from arena_runtime.env.adapters import AdapterDisplayHint, AdapterMeta
 from arena_runtime.env.adapters.mobile import MobileAdapter
-from arena_runtime.env.request import ElevatorRidePhase, GoToPhase, TaskPhase
+from arena_runtime.env.request import ElevatorRidePhase, FollowPhase, GoToPhase, TaskPhase
 from arena_runtime.env.world_manager.mechanism_map import static_shut_doors
 
 if TYPE_CHECKING:
@@ -108,6 +108,10 @@ class MeshNavAdapter(MobileAdapter):
         return
 
     async def dispatch_phase(self, phase: TaskPhase, robot: RobotManager) -> None:
+        if isinstance(phase, FollowPhase):
+            self.begin_follow()
+            return
+        self._follow_active = False
         assert isinstance(phase, GoToPhase), f"MeshNavAdapter only accepts GOTO_POSE phases; got {type(phase).__name__} (kind={phase.kind!r})"
         assert phase.pose is not None
         robot._goal_pos = phase.pose  # pylint: disable=protected-access
@@ -123,6 +127,21 @@ class MeshNavAdapter(MobileAdapter):
         goal.pose_tolerance = float(phase.tolerance_radius or 0.0)
         goal.yaw_tolerance = float(phase.tolerance_angle or 0.0)
         await self.client.send_goal(goal)
+
+    def follow_idle(self) -> bool:
+        return self.follow_goal_missing()
+
+    async def update_follow_goal(self, phase: FollowPhase, goal: Pose, robot: RobotManager) -> None:
+        """Preempt the running MoveBase goal with one for the new follow goal."""
+        if not self._follow_active:
+            return
+        robot._goal_pos = goal  # pylint: disable=protected-access
+        if self.client.is_done() is False:
+            self.client.cancel()
+        self.follow_method = "resend"
+        message = GotoPose.Goal()
+        message.target = self.placed_target(goal, robot)
+        await self.client.send_goal(message)
 
     def unreachable(self, phase: GoToPhase, robot: RobotManager) -> str | None:
         """Why the mesh cannot carry the robot to a map-frame goal, None when it can or either end lies off the mesh."""
@@ -168,3 +187,5 @@ class MeshNavAdapter(MobileAdapter):
         phase = robot.active_dispatch_phase()
         if isinstance(phase, GoToPhase):
             await self.dispatch_phase(phase, robot)
+        elif isinstance(phase, FollowPhase):
+            robot.force_follow_goal()

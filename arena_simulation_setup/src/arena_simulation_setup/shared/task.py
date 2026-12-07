@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import typing
 from abc import ABC
 from collections.abc import Iterable, Mapping, Sequence
@@ -78,7 +79,7 @@ class TaskPhase(ABC):
 
     @classmethod
     def parse(cls, value: Mapping[str, object]) -> TaskPhase:
-        """Pick the phase type by key presence: `loop`, `goto`, `gesture`, `reach`, `grasp`, or a hold phase with none."""
+        """Pick the phase type by key presence: `loop`, `goto`, `follow`, `gesture`, `reach`, `grasp`, or a hold phase with none."""
         data = dict(value)
         if "loop" in data:
             loop_phases = data.pop("loop")
@@ -105,6 +106,8 @@ class TaskPhase(ABC):
             phase = ReachPhase._parse_body(data, common)
         elif "grasp" in data:
             phase = GraspPhase(action=str(data.pop("grasp")), object=str(data.pop("object", "")), instance=str(data.pop("instance", "")), **common)
+        elif "follow" in data:
+            phase = FollowPhase._parse_body(data, common)
         else:
             phase = GoToPhase._parse_body(data, common)
         if data:
@@ -189,6 +192,47 @@ class GoToPhase(TaskPhase):
             result["via"] = list(self.via)
         if not self.dispatch:
             result["dispatch"] = False
+        return result
+
+
+@attrs.define
+class FollowPhase(TaskPhase):
+    """Follow a named pedestrian at a set distance until a condition holds."""
+
+    kind: typing.ClassVar[str] = "goto_pose"
+    DEFAULT_DISTANCE: typing.ClassVar[float] = 1.2
+    DEFAULT_LOST_AFTER: typing.ClassVar[float] = 10.0
+
+    target: str
+    distance: float = DEFAULT_DISTANCE
+    lost_after: float = DEFAULT_LOST_AFTER
+
+    def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+        if not isinstance(self.target, str) or not self.target.strip():
+            raise ValueError("follow must name a pedestrian with a non-empty string")
+        if self.until is None:
+            raise ValueError("follow requires an until condition")
+        for name, value in (("distance", self.distance), ("lost_after", self.lost_after)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < math.inf:
+                raise ValueError(f"follow {name} must be a finite positive number, got {value!r}")
+
+    @classmethod
+    def _parse_body(cls, data: dict, common: dict) -> FollowPhase:
+        return cls(
+            target=data.pop("follow"),
+            distance=data.pop("distance", cls.DEFAULT_DISTANCE),
+            lost_after=data.pop("lost_after", cls.DEFAULT_LOST_AFTER),
+            **common,
+        )
+
+    def serialize(self) -> dict:
+        result = super().serialize()
+        result["follow"] = self.target
+        if self.distance != self.DEFAULT_DISTANCE:
+            result["distance"] = self.distance
+        if self.lost_after != self.DEFAULT_LOST_AFTER:
+            result["lost_after"] = self.lost_after
         return result
 
 
@@ -402,6 +446,7 @@ converter.register_structure_hook(TaskRequest, lambda v, _t: TaskRequest.parse(v
 
 __all__ = [
     "GRASP_ACTIONS",
+    "FollowPhase",
     "GoToPhase",
     "GraspPhase",
     "LoopPhase",

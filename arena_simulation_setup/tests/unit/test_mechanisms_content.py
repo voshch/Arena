@@ -10,6 +10,7 @@ import pytest
 import shapely
 import yaml
 
+from arena_simulation_setup.shared import FollowPhase
 from arena_simulation_setup.shared.conditions import EntityAtom, MembershipAtom, parse_atom
 from arena_simulation_setup.shared.task import GoToPhase
 from arena_simulation_setup.tree.World.Scenario import ScenarioView
@@ -86,6 +87,10 @@ def _load(world: str, sid: str):
     return ScenarioView(_WORLDS / world / 'scenarios' / sid).load(converter=converter)
 
 
+def _has_follow(scenario):
+    return any(isinstance(phase, FollowPhase) for robot in scenario.robots for phase in robot.phases)
+
+
 def test_mechanisms_worlds_present():
     assert {'mechanisms_doors', 'mechanisms_doorway', 'mechanisms_elevator', 'mechanisms_regimes'} <= set(WORLD_NAMES)
 
@@ -114,7 +119,9 @@ def test_world_zones_do_not_overlap(world):
 def test_scenario_loads(world, sid):
     scenario = _load(world, sid)
     assert scenario.robots, 'every mechanisms scenario drives one robot'
-    assert scenario.conditions, 'every mechanisms scenario encodes its norm in conditions:'
+    # Follow scenarios are judged by their phase and live in the follow suites.
+    if not _has_follow(scenario):
+        assert scenario.conditions, 'every mechanisms scenario encodes its norm in conditions:'
 
 
 @pytest.mark.parametrize(('world', 'sid'), _params())
@@ -218,4 +225,5 @@ def test_every_scenario_is_in_a_suite():
     if not _SUITES.is_dir():
         pytest.skip('arena_evaluation submodule not checked out')
     staged = {(s['map'], s['config']['scenario']['file']) for p in _suites() if p.parent.name != 'mechanisms_smoke' for s in yaml.safe_load(p.read_text())['stages']}
-    assert staged == set(_scenario_ids())
+    scenarios = set(_scenario_ids())
+    assert staged == scenarios - {(world, sid) for world, sid in scenarios if _has_follow(_load(world, sid))}

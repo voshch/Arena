@@ -48,11 +48,22 @@ Old flat names (`tm_robots`, `mobile`, `env_n`, ...) still work with a warning, 
 | `task.modules` | string | task runtime's (`clear_forbidden_zones`, `rviz_ui`, plus `sounds` with acoustics) | Comma-separated task modules to load, the always-on ones added |
 | `task.scenario.file` | string | `` (empty) | Scenario for the `scenario` task modes (empty = the task layer default) |
 | `task.scenario.linger_after_completion` | bool string | `false` | Keep a completed scenario robot task alive until timeout or external cancellation. |
+| `task.scenario.sees.occluder_height` | float string | `-1.0` | Minimum object top height in metres that blocks sight for `sees`; negative means walls only. Objects above passage clearance are ignored. |
 | `task_layer` | string | `` (empty) | Task runtime: an entry point name of the `arena_runtime.task_layer` group. Empty = `$ARENA_TASK_LAYER`, else `task_generator`. |
 | `view.fov_deg` | float string | `60.0` | Horizontal fov in degrees of the pedestrian views. |
 | `task.params` | string | `` (empty) | Env node ROS parameter YAML over the task layer's defaults, the mode schemas own those |
 | `task.episode.count` | int string | `-1` | Stop the env after N episodes (`-1` = run forever) |
 | `task.episode.fail_on_collision` | bool string | `false` | Abort the episode as FAILED on robot footprint contact |
+| `task.episode.follow.goal_rule` | `standoff` \| `behind` | `standoff` | Choose the goal on the robot's side or behind the pedestrian's walking direction. `behind` keeps the last heading while the pedestrian stands still and uses `standoff` until a heading is known. |
+| `task.episode.follow.observation.noise` | float string | `0.0` | Standard deviation of seeded AR(1)-correlated Gaussian pedestrian position noise per axis, in metres. |
+| `task.episode.follow.observation.correlation` | float string | `0.5` | Correlation time of that noise in sim seconds, `0` makes it independent every tick. |
+| `task.episode.follow.observation.delay` | float string | `0.0` | Delay of the pedestrian observation in sim seconds. Neither noise nor delay changes the judge's visibility check. |
+| `task.episode.follow.tracker.acceleration` | float string | `0.5` | Pedestrian acceleration standard deviation in m/s^2 assumed by the constant-velocity Kalman tracker that estimates the followed pedestrian's velocity from the delayed, visible observations. |
+| `task.episode.follow.tracker.standing_sigmas` | float string | `2.0` | Kalman standard deviations the estimated speed must exceed (and at least 0.1 m/s) for the pedestrian to count as walking. |
+| `task.episode.follow.update.distance` | float string | `0.2` | Emit a new follow goal when its position moves more than this many metres or its heading crosses the angle threshold. |
+| `task.episode.follow.update.angle` | float string | `15.0` | Follow goal heading update threshold in degrees. |
+| `task.episode.follow.update.period` | float string | `0.0` | Minimum sim seconds between follow goal updates, `0` = no limit. A goal forced by an idle planner ignores it. |
+| `task.episode.follow.recovery` | bool string | `true` | When the tracker stops seeing the pedestrian, drive to a point just ahead of the last tracked position (seek) and, only once there, turn in place in 90 degree steps every 2 s (spin) until the pedestrian is seen again. `false` holds the last goal. The judge's `lost_after` clock runs either way. |
 | `world` | string | `map_empty` | World name; resolved under `arena_simulation_setup/worlds/`. A comma list (`hospital_1,office_1`) stacks the worlds as the levels of one world, see [AUTHORING.md](../../arena_simulation_setup/AUTHORING.md#linked-levels) |
 | `world.lighting` | string | `authored` | `authored` renders the lights the world declares. `auto` also gives every zone with a ceiling and no lights of its own a calibrated ceiling rig, see [AUTHORING.md](../../arena_simulation_setup/AUTHORING.md). |
 | `world.levels` | `auto` \| `stack` \| `spread` | `auto` | How the simulator places a world's levels. `spread` lays them side by side, `stack` puts each above the one below, every stair and escalator pair joined at its seam. `auto` stacks a world with stairs or escalators on a simulator that stacks (gazebo) and spreads otherwise, see [AUTHORING.md](../../arena_simulation_setup/AUTHORING.md#stacked-levels). |

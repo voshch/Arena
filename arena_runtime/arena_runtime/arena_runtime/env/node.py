@@ -21,7 +21,7 @@ from arena_rclpy_mixins.Async import ClientWrapper
 from arena_rclpy_mixins.params import Param, declare
 from arena_rclpy_mixins.shared import Namespace
 from arena_robots.Sensor import SensorType
-from arena_runtime_msgs.msg import AdapterDisplay, AdapterEntry, AdapterVizManifest, RecordedTopics
+from arena_runtime_msgs.msg import AdapterDisplay, AdapterEntry, AdapterVizManifest, RecordedTopic, RecordedTopics
 from arena_simulation_setup.shared.judge import Sample, WallGrid
 from arena_simulation_setup.tree.World import Level
 from arena_simulation_setup.utils.articulation import family_members
@@ -383,7 +383,9 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
             node=self,
             namespace=self._namespace,
         )
-        self._pub_state_recorded_topics.publish(RecordedTopics(topics=[*self._acoustics_simulator.recorded_topics(), *self._hearing.recorded_topics()]))
+        self._pub_state_recorded_topics.publish(
+            RecordedTopics(topics=[*self._acoustics_simulator.recorded_topics(), *self._hearing.recorded_topics(), RecordedTopic(key="follow_status", topic="{ns}/follow/status", msg_type="std_msgs/msg/String", robot_scoped=True, throttled=False, qos_transient_local=False, reliable=True, depth=0, recorded=True)])
+        )
         self._pub_state_viz_manifest.publish(AdapterVizManifest(plugins=list(self._acoustics_simulator.plugins())))
 
     async def _set_up_managers(self):
@@ -743,8 +745,9 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         return Sample(t=self.sim_time.to_seconds(), robots=robots, peds=peds, field=self._semantic_value, known=frozenset(self._known_subjects), clips=clips, walls=self._judge_walls, family=self._semantic_family, holding=holding)
 
     def _wall_grid(self, compacted: Level) -> WallGrid:
-        """The loaded world's walls rasterized the way the replay judge rasterizes them."""
-        return WallGrid.of_level(compacted)
+        """The loaded world's sight blockers rasterized the way the replay judge rasterizes them."""
+        height = self.rosparam[float].get_unsafe("task.scenario.sees.occluder_height", -1.0)
+        return WallGrid.of_level(compacted, occluder_height=height if height >= 0.0 else None)
 
     async def _tick_robots(self) -> dict[str, PhaseState]:
         if self._robots_manager is None:
