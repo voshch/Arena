@@ -162,7 +162,7 @@ class GaitGenerator:
         walking, stride = self._stride.get(agent_id, (speed_abs, 1.0))
         if dt > 0.0:
             walking += (speed_abs - walking) * (1.0 - math.exp(-dt / STRIDE_REF_TAU_S))
-            target = min(speed_abs / walking, 1.0) if walking > 1e-3 else 1.0
+            target = min(speed_abs / walking, 1.0) if speed_abs > 1e-3 else 0.0
             stride += min(max(target - stride, -STRIDE_FALL_PER_S * dt), STRIDE_RISE_PER_S * dt)
             self._stride[agent_id] = (walking, stride)
         return stride
