@@ -137,11 +137,16 @@ class Overlay:
         return self.release_s > 0.0
 
 
+_SYNTHESIS_STATES = {"walk": 1, "run": 2, "idle": 0}  # Pedestrian.msg state the gait generator synthesizes each from
+
+
 @attrs.define
 class _Transition:
     anim: Animation
     playhead: float
     t: float = 0.0
+    gait_state: int | None = None  # set when crossfading between two synthesized gaits: the state faded out
+    prior: _Transition | None = None
 
 
 class AnimationManager:
@@ -151,7 +156,7 @@ class AnimationManager:
     """
 
     # Use GaitGenerator to systhesis poses instead of replaying animation
-    USE_SYNTHESIS = ["walk", "run", "idle"]
+    USE_SYNTHESIS = list(_SYNTHESIS_STATES)
 
     BASE_CROSSFADE_S = 0.5
     PROFILE_CROSSFADE_S = 0.6  # an agent's gait profile changing (another agent type, an interaction's own) blends over this
@@ -591,8 +596,10 @@ class AnimationManager:
         if profile is not None:
             self._change_profile(agent_id, profile, dt)
         cur_name = self._ped_anim.get(agent_id)
-        if cur_name is not None and cur_name != next_anim.name and not (cur_name in self.USE_SYNTHESIS and next_anim.name in self.USE_SYNTHESIS):
-            self._transitions[agent_id] = _Transition(anim=self.animations[cur_name], playhead=self._get_playhead(agent_id))
+        if cur_name is not None and cur_name != next_anim.name:
+            # walk, run and idle share the gait phase: the old gait is read there, so a stopping walker settles into the stance
+            gait_state = _SYNTHESIS_STATES.get(cur_name) if next_anim.name in self.USE_SYNTHESIS else None
+            self._transitions[agent_id] = _Transition(anim=self.animations[cur_name], playhead=self._get_playhead(agent_id), gait_state=gait_state, prior=self._transitions.get(agent_id))
         self.set_ped_anim(agent_id, next_anim.name)
 
         gait_angles: dict[str, float] | None = None
@@ -619,11 +626,9 @@ class AnimationManager:
         transition = self._transitions.get(agent_id)
         if transition is not None:
             transition.t += dt
-            transition.playhead += dt
             w = min(transition.t / self.BASE_CROSSFADE_S, 1.0)
-            from_angles = gait() if transition.anim.name in self.USE_SYNTHESIS else self._sample_single_animation(transition.playhead, transition.anim)
+            from_angles, from_tilt = self._fade_source(agent_id, transition, speed, dt, profile, gait)
             base_angles = {name: from_angles[name] * (1.0 - w) + base_angles[name] * w for name in JOINT_NAMES}
-            from_tilt = None if transition.anim.name in self.USE_SYNTHESIS else self._sample_tilt(transition.playhead, transition.anim)
             if tilt is not None or from_tilt is not None:
                 tilt = nlerp(from_tilt or UPRIGHT, tilt or UPRIGHT, w)
             if w >= 1.0:
@@ -640,6 +645,36 @@ class AnimationManager:
         if next_anim.body_joints:
             self._add_body_layer(agent_id, self._get_playhead(agent_id), next_anim, 1.0, set(JOINT_NAMES))
         return self._sample_animation_overlay(agent_id, base_angles, dt)
+
+    def _fade_source(
+        self,
+        agent_id: int,
+        transition: _Transition,
+        speed: float,
+        dt: float,
+        profile: PoseProfile | None,
+        gait: Callable[[], dict[str, float]],
+    ) -> tuple[dict[str, float], Quat | None]:
+        """Pose and tilt a crossfade fades out of, with the crossfade it replaced still blending in."""
+        transition.playhead += dt
+        if transition.gait_state is not None:
+            angles = self.gait_generator.compute(agent_id, transition.gait_state, speed, 0.0, phase=self.gait_generator.phase(agent_id), profile=profile)
+        elif transition.anim.name in self.USE_SYNTHESIS:
+            angles = gait()
+        else:
+            angles = self._sample_single_animation(transition.playhead, transition.anim)
+        tilt = None if transition.anim.name in self.USE_SYNTHESIS else self._sample_tilt(transition.playhead, transition.anim)
+        prior = transition.prior
+        if prior is not None:
+            prior.t += dt
+            w = min(prior.t / self.BASE_CROSSFADE_S, 1.0)
+            prior_angles, prior_tilt = self._fade_source(agent_id, prior, speed, dt, profile, gait)
+            angles = {name: prior_angles[name] * (1.0 - w) + angles[name] * w for name in JOINT_NAMES}
+            if tilt is not None or prior_tilt is not None:
+                tilt = nlerp(prior_tilt or UPRIGHT, tilt or UPRIGHT, w)
+            if w >= 1.0:
+                transition.prior = None
+        return angles, tilt
 
     def _add_body_layer(self, agent_id: int, playhead: float, anim: Animation, weight: float, dofs: set[str]) -> None:
         """Queue a clip's body group at a playhead, each joint weighted by whether the slot owns its DOFs, joints without DOFs only when it owns them all."""
