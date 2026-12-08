@@ -106,6 +106,9 @@ def rclpy_context():
     except ImportError:
         yield None
         return
+    if rclpy.ok():
+        yield rclpy
+        return
     rclpy.init()
     node = rclpy.node.Node("pytest_host")
     try:

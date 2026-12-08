@@ -1,0 +1,11 @@
+format: arena-scenario/2
+robots:
+- start:
+  - 15.0
+  - 11.5
+  - 0.0
+  phases:
+  - goto:
+    - 18.0
+    - 14.5
+    - 0.0

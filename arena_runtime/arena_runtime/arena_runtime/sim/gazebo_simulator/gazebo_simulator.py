@@ -603,7 +603,7 @@ class GazeboSimulator(BaseSim):
         return tuple(True for _ in pedestrians)
 
     def robot_controllers(self, robot: Robot) -> list[str]:
-        return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly)
+        return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly, policy=robot.policy)
 
     async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
 

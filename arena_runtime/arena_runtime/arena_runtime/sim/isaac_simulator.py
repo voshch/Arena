@@ -283,7 +283,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
         self._box_centers: dict[str, tuple[float, float, float]] = {}
 
     def robot_controllers(self, robot: Robot) -> list[str]:
-        return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly)
+        return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly, policy=robot.policy)
 
     async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
         async def impl(robot: Robot) -> bool:
@@ -393,6 +393,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                     base_frame=robot.body_of(robot_config).base_frame,
                     odom_frame=robot.odom_frame(robot_config),
                     drives=robot.drives_of(robot_config),
+                    policy=robot.policy,
                 )
                 if control_spec.config is not None
                 else None

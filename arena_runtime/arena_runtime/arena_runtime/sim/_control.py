@@ -103,6 +103,15 @@ def render_ros2_control_yaml(
     return out_path
 
 
+def _strip_upper_body_controller(control: dict) -> dict:
+    out = {k: v for k, v in control.items() if k != 'upper_body_controller'}
+    cm = out.get('controller_manager')
+    if isinstance(cm, dict) and isinstance(cm.get('ros__parameters'), dict):
+        cm_params = {k: v for k, v in cm['ros__parameters'].items() if k != 'upper_body_controller'}
+        out['controller_manager'] = {**cm, 'ros__parameters': cm_params}
+    return out
+
+
 def effective_control_yaml(
     resolved: ResolvedAssembly | None,
     view: "RobotView",
@@ -117,6 +126,7 @@ def effective_control_yaml(
     base_frame: str,
     odom_frame: str,
     drives: "Mapping[str, DriveSpec] | None" = None,
+    policy: str | None = None,
 ) -> str:
     """Render+write the ros2_control YAML for one robot instance, merging
     ``resolved``'s placement control blocks into the chassis config with its
@@ -129,6 +139,9 @@ def effective_control_yaml(
         merged = base_control
     else:
         merged, _ = render_effective_control(resolved, base_control, catalog if catalog is not None else Catalog(), prefix=prefix)
+    policy_spec = view.resolve_policy(policy)
+    if policy_spec is not None and policy_spec.joint_scope == 'whole_body':
+        merged = _strip_upper_body_controller(merged)
     check_effort_drives(merged, drives or {})
     return render_ros2_control_yaml(merged, sim_path, frame_prefix)
 
@@ -149,13 +162,17 @@ def effective_controllers(
     return [*controllers, *extra]
 
 
-def robot_controllers(robot_config: "RobotView", resolved: ResolvedAssembly | None) -> list[str]:
+def robot_controllers(robot_config: "RobotView", resolved: ResolvedAssembly | None, *, policy: str | None = None) -> list[str]:
     """Controller names the ros2_control plane spawns for this robot, empty when it is not ros2_control-driven."""
     control_spec = robot_config.model_params.control
     if control_spec is None or not control_spec.is_ros2_control:
         return []
+    controllers = list(control_spec.controllers)
+    policy_spec = robot_config.resolve_policy(policy)
+    if policy_spec is not None and policy_spec.joint_scope == 'whole_body':
+        controllers = [c for c in controllers if c != 'upper_body_controller']
     prefix = robot_config.assembly.prefix if robot_config.assembly is not None else 'robot_'
-    return effective_controllers(resolved, control_spec.controllers, prefix=prefix)
+    return effective_controllers(resolved, controllers, prefix=prefix)
 
 
 def state_publisher_node(description: str, frame_prefix: str) -> launch_ros.actions.Node:
