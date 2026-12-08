@@ -694,7 +694,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         peds = self._agent_states_to_pedestrians(states)
         async with self._agents_lock:
             self._arena_pedestrians = peds
-        self.publish_arena_peds(peds)
+        self.publish_arena_peds(self._named(peds))
 
     def _interpolate_agent_states(self, now_ns: int) -> AgentFrameMsg | None:
         """Lerp between the two buffered agent states around the given timestamp, an empty frame at the engine's latest stamp once its agents are removed."""

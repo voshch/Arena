@@ -203,3 +203,29 @@ def test_a_possessed_walker_reaches_the_simulator_with_a_body_pose_from_its_stre
         assert possessed.body.joints and not free.body.joints
 
     _on_adapter(body)
+
+
+def test_the_published_roster_holds_only_walkers_named_by_their_body() -> None:
+    async def body(adapter: ArenaHumanSimulator, simulator: _Simulator) -> None:
+        _walkers(adapter, flow=set(), bridge=set())
+        adapter._agent_names = {7: "env_0/ped_7"}
+        received: list[Pedestrians] = []
+        adapter.node.create_subscription(Pedestrians, str(adapter._namespace("arena_peds")), received.append, 10)
+        adapter._curr_agent_states = AgentFrame(
+            agent_id=[7, 8],
+            x=[1.0, 2.0],
+            y=[1.0, 2.0],
+            theta=[0.0, 0.0],
+            vx=[0.0, 0.0],
+            vy=[0.0, 0.0],
+            animation_state=[0, 0],
+            desired_velocity=[1.2, 1.2],
+        )
+        async with asyncio.timeout(10.0):
+            while not received:
+                await adapter._publish_interpolated()
+                await asyncio.sleep(0.1)
+        assert [ped.name for ped in received[0].pedestrians] == ["env_0/ped_7"]
+        assert [ped.name for ped in adapter._arena_pedestrians.pedestrians] == ["env_0/ped_7", "8"]
+
+    _on_adapter(body)
