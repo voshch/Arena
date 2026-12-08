@@ -36,6 +36,7 @@ _PRUNE_GRACE_S = 600
 _DEV_SRC = "/opt/arena_ws/.dev-src"
 _SOURCED = 'source /opt/arena_ws/source >/dev/null; eval "$1"'
 _SOURCE_DIR = "/opt/arena_ws/.fork-source"
+_DOMAIN_RE = re.compile(r"(\d+)(?:-(\d+))?")
 
 
 @dataclasses.dataclass
@@ -359,18 +360,28 @@ def _dds_domains() -> set[int]:
     return domains
 
 
+def _domains(var: str) -> set[int]:
+    """ROS domains the comma-separated domains and `a-b` ranges in env var `var` name, empty when unset."""
+    domains: set[int] = set()
+    for entry in filter(None, (e.strip() for e in os.environ.get(var, "").split(","))):
+        m = _DOMAIN_RE.fullmatch(entry)
+        if m is None or int(m[1]) > int(m[2] or m[1]) or int(m[2] or m[1]) > 232:
+            raise CLIError(f"{var}: '{entry}' is no ROS domain or range like 70-101 within 0-232, set comma-separated domains and ranges in .env, e.g. {var}=20-69,90")
+        domains.update(range(int(m[1]), int(m[2] or m[1]) + 1))
+    return domains
+
+
 def _free_domain() -> int:
-    """Lowest ROS domain from ARENA_FORK_DOMAIN_BASE up that no fork holds, no running container uses and no ROS process has bound."""
+    """Lowest ROS domain in ARENA_FORK_DOMAINS (default ARENA_FORK_DOMAIN_BASE up to 232) and not in ARENA_FORK_DOMAINS_DENY that no fork holds, no running container uses and no ROS process has bound."""
     root = _root()
     held = {_domain(name) for name in os.listdir(root) if os.path.isfile(os.path.join(root, name, "domain"))} if os.path.isdir(root) else set()
     held |= {int(d) for d in _used_domains() if d.isdigit()}
     held |= _dds_domains()
-    domain = int(os.environ.get("ARENA_FORK_DOMAIN_BASE", "20"))
-    while domain in held:
-        domain += 1
-    if domain > 232:
-        raise CLIError("no free ROS domain up to 232, delete a fork or lower ARENA_FORK_DOMAIN_BASE in .env")
-    return domain
+    allowed = _domains("ARENA_FORK_DOMAINS") if os.environ.get("ARENA_FORK_DOMAINS") else set(range(int(os.environ.get("ARENA_FORK_DOMAIN_BASE", "20")), 233))
+    free = sorted(allowed - _domains("ARENA_FORK_DOMAINS_DENY") - held)
+    if not free:
+        raise CLIError("no free ROS domain in ARENA_FORK_DOMAINS (default ARENA_FORK_DOMAIN_BASE up to 232) minus ARENA_FORK_DOMAINS_DENY, delete a fork or widen the range in .env")
+    return free[0]
 
 
 def _containers() -> dict[str, dict[str, str]]:
@@ -504,10 +515,11 @@ def new(argv: list[str]) -> None:
     source's robots, features, builds, commits and uncommitted edits, and its
     own edits, builds and commits land in build/.forks/<fork> without touching
     the source. It has its own hostname, gz partition and the lowest ROS domain
-    from ARENA_FORK_DOMAIN_BASE (default 20) up that no fork holds and no
-    running container or ROS process uses, and ARENA_FORK_CPUS and
-    ARENA_FORK_MEM in .env cap it. It stays until `arena fork down <fork>`
-    names it.
+    that no fork holds and no running container or ROS process uses, among
+    ARENA_FORK_DOMAINS (comma-separated domains and a-b ranges, default
+    ARENA_FORK_DOMAIN_BASE, 20, up to 232) minus ARENA_FORK_DOMAINS_DENY,
+    and ARENA_FORK_CPUS and ARENA_FORK_MEM in .env cap it. It stays until
+    `arena fork down <fork>` names it.
     """
     usage = "usage: arena fork new [<fork>] [--from <source>]"
     source, rest = _split_from(argv)

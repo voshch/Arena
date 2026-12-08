@@ -101,7 +101,7 @@ Planner venvs live once in `$ARENA_WS_DIR/.uv/venvs`, keyed by a hash of each pl
 
 `arena fork new` inside a fork forks that fork after building its stale packages. `--from <fork>` in the dev container instead snapshots that fork as it stands, without building it: a helper container on the dev container's mounts reads the fork's volumes read-only, so the source may run any older release and nothing in it changes. Every fork sees `build/.forks` at `/opt/arena_ws/.forks`, and a release cut from a fork keeps the git objects the fork added, so its commits resolve in the new fork. Such a release never becomes the latest one the dev container forks from.
 
-`ARENA_FORK_CPUS`, `ARENA_FORK_MEM` and `ARENA_FORK_DOMAIN_BASE` (default 20) in `.env` tune forks. A new fork takes the lowest domain from that base up that no fork holds, no running container sets and no ROS process on the host has bound (any UDP port in the domain's RTPS range).
+`ARENA_FORK_CPUS`, `ARENA_FORK_MEM` and `ARENA_FORK_DOMAIN_BASE` (default 20) in `.env` tune forks. A new fork takes the lowest domain from that base up that no fork holds, no running container sets and no ROS process on the host has bound (any UDP port in the domain's RTPS range). `ARENA_FORK_DOMAINS` narrows the domains forks may take and `ARENA_FORK_DOMAINS_DENY` keeps some out, both comma-separated domains and ranges (`ARENA_FORK_DOMAINS=20-69,90-99`, `ARENA_FORK_DOMAINS_DENY=81,83-85`), so domains other workspaces or hand-started runs use stay free. A shell in a fork runs on the fork's domain unless `ROS_DOMAIN_ID` is set before `source`, which then keeps it and moves `GZ_PARTITION` along.
 
 
 ## Development

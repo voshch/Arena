@@ -3,6 +3,7 @@
 import json
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -56,10 +57,10 @@ def ws(tmp_path: pathlib.Path) -> Iterator[pathlib.Path]:
     write(root / "install" / "pkg" / "share" / "pkg" / "package.xml", "<package/>\n")
     write(root / "venv" / "bin" / "python3", "py\n")
     (root / ".uv-python").mkdir()
-    keys = ("ARENA_WS_DIR", "ARENA_DIR", "ARENA_VENV_DIR", "ARENA_FORK", "ARENA_FORK_DOMAIN_BASE", "ARENA_IMAGE_TAG", "ARENA_RELEASE", "ARENA_FORKS_DIR")
+    keys = ("ARENA_WS_DIR", "ARENA_DIR", "ARENA_VENV_DIR", "ARENA_FORK", "ARENA_FORK_DOMAIN_BASE", "ARENA_FORK_DOMAINS", "ARENA_FORK_DOMAINS_DENY", "ARENA_IMAGE_TAG", "ARENA_RELEASE", "ARENA_FORKS_DIR")
     saved = {k: os.environ.get(k) for k in keys}
     os.environ.update({"ARENA_WS_DIR": str(root), "ARENA_DIR": str(repo), "ARENA_VENV_DIR": str(root / "venv")})
-    for key in ("ARENA_FORK", "ARENA_FORK_DOMAIN_BASE", "ARENA_RELEASE", "ARENA_FORKS_DIR"):
+    for key in ("ARENA_FORK", "ARENA_FORK_DOMAIN_BASE", "ARENA_FORK_DOMAINS", "ARENA_FORK_DOMAINS_DENY", "ARENA_RELEASE", "ARENA_FORKS_DIR"):
         os.environ.pop(key, None)
     os.environ["ARENA_IMAGE_TAG"] = saved["ARENA_IMAGE_TAG"] or "arena-test"
     try:
@@ -448,6 +449,34 @@ def test_free_domain_skips_a_domain_a_ros_process_has_bound(ws: pathlib.Path) ->
         os.environ["ARENA_FORK_DOMAIN_BASE"] = str(domain)
         assert fork._free_domain() > domain
     assert domain not in fork._dds_domains()
+
+
+def test_free_domain_takes_the_lowest_allowed_domain_no_fork_holds(ws: pathlib.Path) -> None:
+    add_fork(ws, "a", "r", 150)
+    os.environ["ARENA_FORK_DOMAINS"] = "150-152, 160"
+    used = {int(d) for d in fork._used_domains() if d.isdigit()} | fork._dds_domains()
+    assert fork._free_domain() == min({151, 152, 160} - used)
+
+
+def test_free_domain_skips_denied_domains_and_ranges(ws: pathlib.Path) -> None:
+    os.environ["ARENA_FORK_DOMAIN_BASE"] = "150"
+    os.environ["ARENA_FORK_DOMAINS_DENY"] = "150-153,155"
+    used = {int(d) for d in fork._used_domains() if d.isdigit()} | fork._dds_domains()
+    assert fork._free_domain() == min(set(range(154, 233)) - {155} - used)
+
+
+def test_free_domain_refuses_when_deny_covers_every_allowed_domain(ws: pathlib.Path) -> None:
+    os.environ["ARENA_FORK_DOMAINS"] = "200-210"
+    os.environ["ARENA_FORK_DOMAINS_DENY"] = "195-215"
+    with pytest.raises(CLIError, match="no free ROS domain in ARENA_FORK_DOMAINS"):
+        fork._free_domain()
+
+
+@pytest.mark.parametrize("entry", ["x", "70-", "90-80", "233", "20-300", "-5"])
+def test_domain_ranges_reject_entries_that_are_no_domain_or_range(ws: pathlib.Path, entry: str) -> None:
+    os.environ["ARENA_FORK_DOMAINS_DENY"] = f"20,{entry}"
+    with pytest.raises(CLIError, match=f"ARENA_FORK_DOMAINS_DENY: '{re.escape(entry)}' is no ROS domain or range"):
+        fork._free_domain()
 
 
 def test_forks_lists_complete_fork_dirs_by_kind(ws: pathlib.Path) -> None:

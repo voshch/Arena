@@ -37,6 +37,7 @@ export ARENA_VENV_DIR="${ARENA_VENV_DIR:-$ARENA_DIR/.venv}"
 
 export ARENA_ROS_DISTRO="${ARENA_ROS_DISTRO:-jazzy}"
 
+_arena_ros_domain=${ROS_DOMAIN_ID:-}
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-1}
 export RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
 export GZ_IP=127.0.0.1
@@ -76,8 +77,10 @@ if [ -f "$ARENA_WS_DIR/.env" ] ; then
     set +a
 fi
 if [ -n "${ARENA_FORK_DOMAIN_ID:-}" ] ; then
-    export ROS_DOMAIN_ID="$ARENA_FORK_DOMAIN_ID" GZ_PARTITION="arena-$ARENA_FORK_DOMAIN_ID"
+    export ROS_DOMAIN_ID="${_arena_ros_domain:-$ARENA_FORK_DOMAIN_ID}"
+    export GZ_PARTITION="arena-$ROS_DOMAIN_ID"
 fi
+unset _arena_ros_domain
 export GZ_DISCOVERY_MSG_PORT=$((5500 + 2 * ROS_DOMAIN_ID)) GZ_DISCOVERY_SRV_PORT=$((5501 + 2 * ROS_DOMAIN_ID))
 
 # ARENA_NET scopes ROS 2 discovery: local = loopback only, lan = every interface

@@ -1,4 +1,4 @@
-"""Tests for the ROS 2 discovery scope set by _meta/tools/source and the DDS profiles."""
+"""Tests for the ROS 2 discovery scope and domain set by _meta/tools/source and the DDS profiles."""
 
 import shutil
 import subprocess
@@ -11,9 +11,10 @@ ARENA = Path(__file__).resolve().parents[3]
 NS = "{http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles}"
 SOURCE = ARENA / "_meta" / "tools" / "source"
 PRINT = 'printf "%s\\n" "$ROS_AUTOMATIC_DISCOVERY_RANGE" "$FASTRTPS_DEFAULT_PROFILES_FILE" "$CYCLONEDDS_URI"'
+DOMAIN = 'printf "%s\\n" "$ROS_DOMAIN_ID" "$GZ_PARTITION" "$GZ_DISCOVERY_MSG_PORT"'
 
 
-def _sourced(tmp_path: Path, env: dict[str, str]) -> list[str]:
+def _sourced(tmp_path: Path, env: dict[str, str], show: str = PRINT) -> list[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for tool in ("python3", "realpath"):
@@ -23,7 +24,7 @@ def _sourced(tmp_path: Path, env: dict[str, str]) -> list[str]:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "Arena").symlink_to(ARENA)
     base = {"PATH": str(bin_dir), "HOME": str(tmp_path), "ARENA_WS_DIR": str(tmp_path), "ARENA_ROS_DISTRO": "none", "ARENA_VENV_DIR": str(tmp_path / "venv")}
-    result = subprocess.run([shutil.which("bash") or "bash", "-c", f'source "$0" >/dev/null 2>&1; {PRINT}', str(SOURCE)], env={**base, **env}, capture_output=True, text=True, check=True, cwd=tmp_path)
+    result = subprocess.run([shutil.which("bash") or "bash", "-c", f'source "$0" >/dev/null 2>&1; {show}', str(SOURCE)], env={**base, **env}, capture_output=True, text=True, check=True, cwd=tmp_path)
     return result.stdout.splitlines()
 
 
@@ -36,6 +37,19 @@ def test_inherited_discovery_range_is_reset_to_subnet(tmp_path: Path, inherited:
 def test_lan_net_keeps_subnet_with_the_lan_profiles(tmp_path: Path) -> None:
     out = _sourced(tmp_path, {"ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST", "ARENA_NET": "lan"})
     assert out == ["SUBNET", f"{tmp_path}/src/Arena/_meta/docker/fastdds.lan.xml", f"file://{tmp_path}/src/Arena/_meta/docker/cyclonedds.lan.xml"]
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({"ARENA_FORK_DOMAIN_ID": "76", "ROS_DOMAIN_ID": "76"}, ["76", "arena-76", "5652"]),
+        ({"ARENA_FORK_DOMAIN_ID": "76", "ROS_DOMAIN_ID": "86"}, ["86", "arena-86", "5672"]),
+        ({"ARENA_FORK_DOMAIN_ID": "76"}, ["76", "arena-76", "5652"]),
+        ({"ROS_DOMAIN_ID": "86"}, ["86", "", "5672"]),
+    ],
+)
+def test_fork_shell_keeps_an_explicit_domain_and_falls_back_to_the_fork_domain(tmp_path: Path, env: dict[str, str], expected: list[str]) -> None:
+    assert _sourced(tmp_path, env, DOMAIN) == expected
 
 
 def test_profiles_pin_loopback_for_local_net() -> None:
