@@ -5,6 +5,7 @@ import math
 import pytest
 
 from arena_runtime.humans.gait import GaitGenerator
+from arena_runtime.humans.profile import PoseProfile, default_profile
 
 # Animation state constants matching Pedestrian.msg
 _IDLE = 0
@@ -230,10 +231,15 @@ def test_animation_manager_hands_phase_and_profile_to_the_gait() -> None:
     assert mgr.phase(11) == 1.25
 
 
-def _swing_and_pose(gen: GaitGenerator, agent: int, speed: float, profile: object) -> tuple[float, dict[str, float]]:
-    """The stride share the walker swings with at this speed (0.1 s on), and its pose then."""
-    angles = gen.compute(agent, _WALKING, speed, 0.1, profile=profile)  # type: ignore[arg-type]
-    return gen._stride[agent][1], angles
+def _swing_share(gen: GaitGenerator, agent: int, speed: float, profile: PoseProfile | None = None) -> float:
+    """The share of its full swing the walker carries 0.1 s on at this speed, read off its pose against a fresh walker's."""
+    walk = (profile or default_profile()).walk
+    assert walk is not None
+    pose = gen.compute(agent, _WALKING, speed, 0.1, phase=1.0, profile=profile)
+    full = GaitGenerator().compute(agent, _WALKING, speed, 0.0, phase=1.0, profile=profile)
+    held = {joint: walk.gain(speed) * js.signal.mean for joint, js in walk.joints.items()}
+    joint = max(held, key=lambda name: abs(full[name] - held[name]))
+    return (pose[joint] - held[joint]) / (full[joint] - held[joint])
 
 
 def test_a_stopping_walker_shrinks_its_stride_but_keeps_its_held_pose() -> None:
@@ -242,9 +248,9 @@ def test_a_stopping_walker_shrinks_its_stride_but_keeps_its_held_pose() -> None:
     profile = resolve_pose_profile({"walk": {"base": "walk_rollator"}})
     gen = GaitGenerator()
     for _ in range(40):
-        full, _ = _swing_and_pose(gen, 1, 0.6, profile)
+        full = _swing_share(gen, 1, 0.6, profile)
     assert full == pytest.approx(1.0)
-    shares = [_swing_and_pose(gen, 1, v, profile)[0] for v in (0.45, 0.3, 0.15, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)]
+    shares = [_swing_share(gen, 1, v, profile) for v in (0.45, 0.3, 0.15, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)]
     assert shares == sorted(shares, reverse=True) and shares[-1] == pytest.approx(0.0, abs=1e-9)
     still = gen.compute(1, _WALKING, 0.0, 0.0, profile=profile)
     mean = {joint: profile.walk.gain(0.0) * js.signal.mean for joint, js in profile.walk.joints.items()}
@@ -255,5 +261,12 @@ def test_a_short_dip_in_speed_does_not_pulse_the_stride() -> None:
     gen = GaitGenerator()
     for _ in range(40):
         gen.compute(1, _WALKING, 0.2, 0.1)
-    gen.compute(1, _WALKING, 0.0, 0.1)
-    assert gen._stride[1][1] >= 0.9
+    assert _swing_share(gen, 1, 0.0) >= 0.9 - 1e-9
+
+
+def test_a_walker_held_at_standstill_stays_at_rest() -> None:
+    gen = GaitGenerator()
+    for _ in range(40):
+        gen.compute(1, _WALKING, 1.0, 0.1)
+    shares = [_swing_share(gen, 1, 0.0) for _ in range(300)]
+    assert max(shares[20:]) == pytest.approx(0.0, abs=1e-9)
