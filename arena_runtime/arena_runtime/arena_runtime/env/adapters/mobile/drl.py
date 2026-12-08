@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
     from arena_runtime.env.adapters import ResetContext
     from arena_runtime.env.robot_manager.robot_manager import RobotManager
-    from arena_runtime.shared import Pose
+    from arena_runtime.shared import Pose, Position
 
 
 @AdapterMeta.attach(
@@ -325,7 +325,6 @@ class DrlAdapter(MobileAdapter):
         if isinstance(phase, FollowPhase):
             await self._begin_follow_phase(phase)
             return
-        self._follow_active = False
         assert isinstance(phase, GoToPhase), f"DrlAdapter only accepts GOTO_POSE phases; got {type(phase).__name__} (kind={phase.kind!r})"
         assert phase.pose is not None
         robot._goal_pos = phase.pose  # pylint: disable=protected-access
@@ -355,7 +354,7 @@ class DrlAdapter(MobileAdapter):
 
     async def _begin_follow_phase(self, phase: FollowPhase) -> None:
         """Reset the edge once for a follow phase, whose goals arrive on `<ns>/goal_pose`."""
-        self.begin_follow()
+        self._start_follow()
         self._current_phase = phase
         self._parked = False
         task = self._run_loop_task
@@ -364,8 +363,10 @@ class DrlAdapter(MobileAdapter):
         if self._edge_node is not None:
             await self._edge_node.request_reset(episode_id=str(id(phase)), initial_state=self._follow_initial_state(phase))
 
-    async def update_follow_goal(self, phase: FollowPhase, goal: Pose, robot: RobotManager) -> None:
-        self.publish_follow_goal(goal)
+    async def update_follow_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> None:
+        goal = self.standoff_goal(phase, target, robot)
+        if goal is not None:
+            robot.publish_goal(goal)
 
     def cancel_goals(self) -> None:
         super().cancel_goals()
@@ -428,7 +429,7 @@ class DrlAdapter(MobileAdapter):
             return
         if isinstance(phase, FollowPhase):
             await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=self._follow_initial_state(phase))
-            robot.force_follow_goal()
+            self._standoff.force()
             return
         await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=None)
 
@@ -450,7 +451,6 @@ class DrlAdapter(MobileAdapter):
             await self.dispatch_phase(phase, robot)
         elif isinstance(phase, FollowPhase):
             await self._begin_follow_phase(phase)
-            robot.force_follow_goal()
 
 
 # ------------------------------------------------------------------

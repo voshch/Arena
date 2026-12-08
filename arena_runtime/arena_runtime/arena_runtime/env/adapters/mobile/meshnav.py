@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from arena_runtime.shared import Pose
 
 _REDISPATCH_MIN_S = 2.0
+_FOLLOW_RESEND_MIN_S = 0.5
 _LOCATE_REACH = 1.0
 NAVMESH_DIR = Path(tempfile.gettempdir()) / "arena_meshnav"
 
@@ -79,6 +80,7 @@ class MeshNavAdapter(MobileAdapter):
         super().__init__(robot_manager, **kwargs)
         self._odom_frame = ""
         self._last_redispatch: float = -_REDISPATCH_MIN_S
+        self._follow_sent: float = -_FOLLOW_RESEND_MIN_S
         self._mesh: NavMesh | None = None
         self._components: np.ndarray | None = None
 
@@ -109,9 +111,8 @@ class MeshNavAdapter(MobileAdapter):
 
     async def dispatch_phase(self, phase: TaskPhase, robot: RobotManager) -> None:
         if isinstance(phase, FollowPhase):
-            self.begin_follow()
+            self._start_follow()
             return
-        self._follow_active = False
         assert isinstance(phase, GoToPhase), f"MeshNavAdapter only accepts GOTO_POSE phases; got {type(phase).__name__} (kind={phase.kind!r})"
         assert phase.pose is not None
         robot._goal_pos = phase.pose  # pylint: disable=protected-access
@@ -128,17 +129,19 @@ class MeshNavAdapter(MobileAdapter):
         goal.yaw_tolerance = float(phase.tolerance_angle or 0.0)
         await self.client.send_goal(goal)
 
-    def follow_idle(self) -> bool:
-        return self.follow_goal_missing()
-
-    async def update_follow_goal(self, phase: FollowPhase, goal: Pose, robot: RobotManager) -> None:
-        """Replace the running goal with `goal`."""
-        if not self._follow_active:
+    async def update_follow_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> None:
+        """Replace the running goal with the standoff goal, at most every `_FOLLOW_RESEND_MIN_S` unless the planner idles."""
+        idle_forced = self._idle_forced
+        self._force_if_idle(robot)
+        now = robot.node.sim_time.to_seconds()
+        if self._idle_forced == idle_forced and now - self._follow_sent < _FOLLOW_RESEND_MIN_S:
             return
-        robot._goal_pos = goal  # pylint: disable=protected-access
+        goal = self.standoff_goal(phase, target, robot)
+        if goal is None:
+            return
+        self._follow_sent = now
         if self.client.is_done() is False:
             self.client.cancel()
-        self.follow_method = "resend"
         message = GotoPose.Goal()
         message.target = self.placed_target(goal, robot)
         await self.client.send_goal(message)
@@ -188,4 +191,4 @@ class MeshNavAdapter(MobileAdapter):
         if isinstance(phase, GoToPhase):
             await self.dispatch_phase(phase, robot)
         elif isinstance(phase, FollowPhase):
-            robot.force_follow_goal()
+            self._standoff.force()

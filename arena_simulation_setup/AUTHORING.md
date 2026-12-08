@@ -1063,7 +1063,7 @@ robots runs until `task.episode.timeout`. Phases run in order and are `{goto: <p
 `{reach: <named target | random | pose>}` (a pose in `frame:`, a robot link and the base link by default, or `map`,
 which the arm adapter re-expresses in the base link through TF when it sends the goal), `{grasp: close|open, object: <entity>, instance: <gripper>}` (closes or
 opens the gripper, met when the gripper action returns and, for a close with an
-`object`, the robot holds it), `{follow: <ped>, distance, lost_after, until}`
+`object`, the robot holds it), `{follow: <ped>, distance, lost_after, noise, delay, until}`
 (requires `until` and fails as `lost` after `lost_after` seconds unseen; see the
 [robot task reference](../task_generator/task_generator/tasks/robots/README.md)),
 or a hold phase with neither (the robot

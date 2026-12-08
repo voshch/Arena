@@ -13,17 +13,16 @@ from arena_viz.style import StyleSpec
 
 from arena_runtime.env.adapters import ADAPTERS, Adapter, AdapterDisplayHint
 from arena_runtime.env.robot_manager.collision_tracker import CollisionTrackerNode
+from arena_runtime.env.robot_manager.follow_goal import StandoffGoals
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-    from arena_robots.task_kinds import TaskKind
-    from arena_simulation_setup.utils.geometry import Pose
+    from arena_simulation_setup.utils.geometry import Pose, Position
 
     from arena_runtime.env.adapters import ResetContext
     from arena_runtime.env.request import FollowPhase, GoToPhase
     from arena_runtime.env.robot_manager.robot_manager import RobotManager
 
+_FOLLOW_IDLE_RESEND_S = 1.0
 _TRAIL_STEP = 0.05
 _TRAIL_POINTS = 2000
 _TRAIL_QOS = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
@@ -44,8 +43,8 @@ class MobileAdapter(Adapter):
         self._trail_pub = self.rm.node.create_publisher(nav_msgs.msg.Path, str(self.rm.namespace("trail")), _TRAIL_QOS)
         self._trail_sub = self.rm.node.create_subscription(nav_msgs.msg.Odometry, str(self.rm.namespace("odom")), self._extend_trail, best_effort(1))
         self.rm.watch(self._restart_trail)
-        self._follow_active = False
-        self.follow_method = "none"
+        self._standoff = StandoffGoals()
+        self._idle_forced = -math.inf
         self._collision: CollisionTrackerNode | None = None
         mobile = self.rm.caps.mobile
         polys = mobile.polygons_dict
@@ -71,47 +70,29 @@ class MobileAdapter(Adapter):
         """`source` and `text` of the instruction given for the current phase, None without one."""
         return None
 
-    def begin_follow(self) -> None:
-        """Cancel the previous phase's goal and accept follow goals."""
+    def _start_follow(self) -> None:
+        """Cancel the previous phase's goal and send the next standoff goal at once."""
         if self.client.is_done() is False:
             self.client.cancel()
-        self._follow_active = True
+        self._standoff.force()
 
-    def cancel_goals(self) -> None:
-        self._follow_active = False
-        super().cancel_goals()
-
-    async def cancel_and_wait(self, kinds: Iterable[TaskKind] | None = None) -> None:
-        self._follow_active = False
-        await super().cancel_and_wait(kinds)
-
-    def follow_target(self, goal: Pose) -> geometry_msgs.msg.PoseStamped:
-        """`goal` as a map-frame PoseStamped stamped with the current sim time."""
-        msg = geometry_msgs.msg.PoseStamped()
-        msg.header.frame_id = "map"
-        msg.header.stamp = self.rm.node.sim_time.to_msg()
-        msg.pose = goal.to_msg()
-        return msg
-
-    def publish_follow_goal(self, goal: Pose) -> None:
-        """Publish `goal` on `<ns>/goal_pose`."""
-        if not self._follow_active:
-            return
-        self.rm._goal_pos = goal  # pylint: disable=protected-access
-        self.rm._goal_pub.publish(self.follow_target(goal))  # pylint: disable=protected-access
-        self.follow_method = "update"
-
-    def follow_goal_missing(self) -> bool:
-        """A follow is active and its last goal was never sent or ended without arriving."""
+    def _force_if_idle(self, robot: RobotManager) -> None:
+        """Send the next standoff goal at once, at most once a second, while the planner runs no goal and has not arrived."""
         client = self.client
-        return self._follow_active and client.is_done() is not False and client.status != GotoPose.Result.STATUS_SUCCEEDED
+        now = robot.node.sim_time.to_seconds()
+        if client.is_done() is not False and client.status != GotoPose.Result.STATUS_SUCCEEDED and now - self._idle_forced >= _FOLLOW_IDLE_RESEND_S:
+            self._idle_forced = now
+            self._standoff.force()
 
-    def follow_idle(self) -> bool:
-        """Whether a follow is active and its planner runs no goal."""
-        return False
+    def standoff_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> Pose | None:
+        """The next map-frame standoff goal toward `target`, None below the update thresholds or without a robot pose."""
+        pose = robot.pose
+        if pose is None:
+            return None
+        return self._standoff.next((pose.position.x, pose.position.y), (target.x, target.y), phase.distance)
 
-    async def update_follow_goal(self, phase: FollowPhase, goal: Pose, robot: RobotManager) -> None:
-        """Send a map-frame follow goal to the planner, nothing for a judged-only adapter."""
+    async def update_follow_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> None:
+        """Take the map-frame observed position of the followed pedestrian on each tick it is seen, nothing by default."""
         return
 
     cap_displays: ClassVar[tuple[AdapterDisplayHint, ...]] = (

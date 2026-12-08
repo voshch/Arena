@@ -14,6 +14,8 @@ _NS = _REGISTRY_NAMESPACE("scenario")
 
 class ScenarioRobotParams(ScenarioParams):
     LINGER_AFTER_COMPLETION = Param[bool]("linger_after_completion", False, "Keep the episode running after every robot finished its phases, until the episode timeout.")
+    FOLLOW_NOISE = Param[float]("follow.noise", -1.0, "Observation noise in m of every follow phase, -1 = each phase's own.")
+    FOLLOW_DELAY = Param[float]("follow.delay", -1.0, "Observation delay in s of every follow phase, -1 = each phase's own.")
     MECHANISM_MAP = Param[bool]("mechanism_map", False, "Serve the planner map with every door blocked that no robot of this mode can open and that is not open right now.")
 
 

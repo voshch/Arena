@@ -136,3 +136,20 @@ def test_fleet_is_not_declared_when_an_entry_lacks_a_model_or_there_are_none():
 
     assert declared_fleet([{"model": "jackal"}, {"start": [1, 1]}]) is None
     assert declared_fleet([]) is None
+
+
+def _follow(noise: float = 0.0, delay: float = 0.0):
+    from arena_runtime.env.task_api import FollowPhase
+
+    return FollowPhase(target="nurse", noise=noise, delay=delay, until="robot in pharmacy")
+
+
+def test_scenario_follow_overrides_reach_every_follow_phase_and_keep_the_rest():
+    from arena_runtime.env.task_api import LoopPhase
+    from task_generator.tasks.robots.scenario.impl import observed_phase
+
+    loop = LoopPhase(phases=[_follow(noise=0.1)], until="robot in pharmacy")
+    observed = observed_phase(loop, 0.3, -1.0)
+    assert (observed.phases[0].noise, observed.phases[0].delay) == (0.3, 0.0)
+    kept = observed_phase(_follow(noise=0.1, delay=0.2), -1.0, -1.0)
+    assert (kept.noise, kept.delay) == (0.1, 0.2)

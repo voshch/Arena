@@ -197,7 +197,7 @@ class GoToPhase(TaskPhase):
 
 @attrs.define
 class FollowPhase(TaskPhase):
-    """Follow a named pedestrian at a set distance until a condition holds."""
+    """Follow a named pedestrian at a set distance until a condition holds, observing it with `noise` metres of position noise `delay` seconds late."""
 
     kind: typing.ClassVar[str] = "goto_pose"
     DEFAULT_DISTANCE: typing.ClassVar[float] = 1.2
@@ -206,6 +206,8 @@ class FollowPhase(TaskPhase):
     target: str
     distance: float = DEFAULT_DISTANCE
     lost_after: float = DEFAULT_LOST_AFTER
+    noise: float = 0.0
+    delay: float = 0.0
 
     def __attrs_post_init__(self) -> None:
         super().__attrs_post_init__()
@@ -216,6 +218,9 @@ class FollowPhase(TaskPhase):
         for name, value in (("distance", self.distance), ("lost_after", self.lost_after)):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < math.inf:
                 raise ValueError(f"follow {name} must be a finite positive number, got {value!r}")
+        for name, value in (("noise", self.noise), ("delay", self.delay)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < math.inf:
+                raise ValueError(f"follow {name} must be a finite non-negative number, got {value!r}")
 
     @classmethod
     def _parse_body(cls, data: dict, common: dict) -> FollowPhase:
@@ -223,6 +228,8 @@ class FollowPhase(TaskPhase):
             target=data.pop("follow"),
             distance=data.pop("distance", cls.DEFAULT_DISTANCE),
             lost_after=data.pop("lost_after", cls.DEFAULT_LOST_AFTER),
+            noise=data.pop("noise", 0.0),
+            delay=data.pop("delay", 0.0),
             **common,
         )
 
@@ -233,6 +240,10 @@ class FollowPhase(TaskPhase):
             result["distance"] = self.distance
         if self.lost_after != self.DEFAULT_LOST_AFTER:
             result["lost_after"] = self.lost_after
+        if self.noise:
+            result["noise"] = self.noise
+        if self.delay:
+            result["delay"] = self.delay
         return result
 
 

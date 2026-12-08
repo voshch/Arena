@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
     from arena_runtime.env.adapters import ResetContext
     from arena_runtime.env.robot_manager.robot_manager import RobotManager
-    from arena_runtime.shared import Pose
+    from arena_runtime.shared import Pose, Position
 
 _COSTMAP_TIMEOUT_S = 20.0
 _SLAM_NODE = "slam_toolbox"
@@ -103,9 +103,8 @@ class Nav2Adapter(MobileAdapter):
         robot: RobotManager,
     ) -> None:
         if isinstance(phase, FollowPhase):
-            self.begin_follow()
+            self._start_follow()
             return
-        self._follow_active = False
         assert isinstance(phase, GoToPhase), f"Nav2Adapter only accepts GOTO_POSE phases; got {type(phase).__name__} (kind={phase.kind!r})"
         assert phase.pose is not None
         robot._goal_pos = phase.pose  # pylint: disable=protected-access
@@ -117,14 +116,12 @@ class Nav2Adapter(MobileAdapter):
         goal.yaw_tolerance = float(phase.tolerance_angle or 0.0)
         await self.client.send_goal(goal)
 
-    def follow_idle(self) -> bool:
-        return self.follow_goal_missing()
-
-    async def update_follow_goal(self, phase: FollowPhase, goal: Pose, robot: RobotManager) -> None:
-        """Move the running goal on `goal_update` under `follow_point`, else send `goal` as a new goal."""
-        if not self._follow_active:
+    async def update_follow_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> None:
+        """Move the running goal on `goal_update` under `follow_point`, else send the standoff goal as a new goal."""
+        self._force_if_idle(robot)
+        goal = self.standoff_goal(phase, target, robot)
+        if goal is None:
             return
-        robot._goal_pos = goal  # pylint: disable=protected-access
         running = self.client.is_done() is False
         if running and self._bringup_kwargs.get("inter_planner") == FOLLOW_INTER_PLANNER:
             publisher = self._goal_update_pub
@@ -132,16 +129,24 @@ class Nav2Adapter(MobileAdapter):
                 import geometry_msgs.msg
 
                 publisher = self._goal_update_pub = robot.node.create_publisher(geometry_msgs.msg.PoseStamped, str(robot.namespace(GOAL_UPDATE_TOPIC)), 10)
-            publisher.publish(self.follow_target(goal))
-            self.follow_method = "update"
+            publisher.publish(self._stamped(goal, robot))
             return
         if running:
             self.client.cancel()
         message = GotoPose.Goal()
-        message.target = self.follow_target(goal)
+        message.target = self._stamped(goal, robot)
         message.follow = True
-        self.follow_method = "resend"
         await self.client.send_goal(message)
+
+    @staticmethod
+    def _stamped(goal: Pose, robot: RobotManager) -> geometry_msgs.msg.PoseStamped:
+        import geometry_msgs.msg
+
+        msg = geometry_msgs.msg.PoseStamped()
+        msg.header.frame_id = "map"
+        msg.header.stamp = robot.node.sim_time.to_msg()
+        msg.pose = goal.to_msg()
+        return msg
 
     def _phase_to_pose_stamped(
         self,
@@ -219,7 +224,7 @@ class Nav2Adapter(MobileAdapter):
         if isinstance(phase, GoToPhase):
             await self.dispatch_phase(phase, robot)
         elif isinstance(phase, FollowPhase):
-            robot.force_follow_goal()
+            self._standoff.force()
 
     async def on_cabin_open(self, robot: RobotManager) -> None:
         await self._clear_costmap(robot, "local")

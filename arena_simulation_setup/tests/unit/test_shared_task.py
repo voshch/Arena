@@ -304,6 +304,14 @@ def test_follow_phase_defaults_and_custom_values():
     assert TaskPhase.parse(serialized) == custom
 
 
+def test_follow_phase_observation_noise_and_delay_round_trip():
+    phase = TaskPhase.parse({"follow": "nurse", "noise": 0.3, "delay": 0.5, "until": FOLLOW_UNTIL})
+    assert (phase.noise, phase.delay) == (0.3, 0.5)
+    assert phase.serialize()["noise"] == 0.3 and phase.serialize()["delay"] == 0.5
+    assert TaskPhase.parse(phase.serialize()) == phase
+    assert "noise" not in TaskPhase.parse({"follow": "nurse", "until": FOLLOW_UNTIL}).serialize()
+
+
 def test_follow_phase_inside_a_loop_and_with_failure_policy():
     phase = TaskPhase.parse({"loop": [{"follow": "nurse", "until": FOLLOW_UNTIL, "on_failure": "stop_task"}], "until": "robot in pharmacy"})
     inner = phase.phases[0]
@@ -319,6 +327,7 @@ def test_follow_phase_inside_a_loop_and_with_failure_policy():
         {"follow": " ", "until": FOLLOW_UNTIL},
         {"follow": "nurse"},
         *({"follow": "nurse", key: bad, "until": FOLLOW_UNTIL} for key in ("distance", "lost_after") for bad in (0, -1, math.nan, math.inf, True, "1.2")),
+        *({"follow": "nurse", key: bad, "until": FOLLOW_UNTIL} for key in ("noise", "delay") for bad in (-0.1, math.nan, math.inf, True, "0.3")),
     ],
 )
 def test_follow_phase_rejects_malformed_values(value):
