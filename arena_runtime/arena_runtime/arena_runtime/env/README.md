@@ -90,7 +90,7 @@ from the runtime means derive it.
 The runtime decides once per episode: `next_episode(previous=, queued=pending)`
 runs when an episode's outcome is final (after it is published, so `previous`
 carries the outcome the node assigned: timeout, no progress, collision,
-SKIPPED) and the queue state is republished, and lazily at the start of the
+fell, SKIPPED) and the queue state is republished, and lazily at the start of the
 build when it has not run. The answer replaces `pending` only when it came back:
 a raising `next_episode` at episode end is logged and the build asks again, at
 build time the error ends the episode FATAL, and `pending` is never lost. The
@@ -415,12 +415,13 @@ One instance per spawned robot. Owns:
 - A goal-republish timer loop.
 - A tf-backed `pose` property (reads the robot's base frame from `tf_buffer`).
 - The instance's effective caps (`caps`: parts, frames and the robot's cap overrides, computed once). Radius, climbs, odometry frame, adapter kwargs, the collision tracker, the DRL velocity clamp and the task server read it, never the model's static caps.
+- For a robot whose caps author `mobile.fall`, a fall tracker ([fall_tracker.py](robot_manager/fall_tracker.py)). It reads the base frame in `map` from TF every 0.1 s and fails the episode `fell` once per episode when the base sinks below `min_height` or rolls or pitches past `max_roll` or `max_pitch`. It stays disarmed from `reset_start` to `reset_end`, and `destroy()` removes it.
 
 Key public surface:
 
 | Method / property | Purpose |
 | --- | --- |
-| `robot` | the `Robot` config (model, name, initial pose, cap overrides) |
+| `robot` | the `Robot` config (model, name, initial pose, cap overrides, `policy`: the walking policy variant, `None` for the model's default) |
 | `caps` | the instance's effective `RobotCaps` |
 | `pose` | current `Pose` in the map frame; `None` during reset/respawn windows |
 | `start_pos` / `goal_pos` | last set start and goal positions |

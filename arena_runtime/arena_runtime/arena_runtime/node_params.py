@@ -1,3 +1,4 @@
+from arena_bringup.defaults import DEFAULT_PHYSICS_DT_S
 from arena_rclpy_mixins.params import Param, ParamGroup, Range
 
 
@@ -7,6 +8,7 @@ class NodeParams(ParamGroup):
     RENDER_DT = Param[float]('sim.dt.render', 0.0, 'Render frame period in seconds of a simulator that shows another one\'s physics (0 = the fastest camera of the env, at most the render period of the simulator).', constraint=Range(lo=0.0))
     ROBOT_TRAIN = Param[bool]('robot.train', False, 'true = a training agent drives the robot.')
     ROBOT = Param[str]('robot', '', 'Fleet robot specs the env spawns at startup.')
+    SIM_DT_PHYSICS = Param[float]('sim.dt.physics', DEFAULT_PHYSICS_DT_S, 'Physics step of the simulator in seconds, as the runtime resolved it.')
 
 
 TASK_LAYER = Param[str]('task_layer', '', 'Task layer of the env (empty = $ARENA_TASK_LAYER, else the default layer).')
