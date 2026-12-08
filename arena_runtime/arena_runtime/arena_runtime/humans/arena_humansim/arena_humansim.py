@@ -856,7 +856,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                 LockstepChannel(
                     name="peds",
                     topic=str(self._namespace("arena_peds")),
-                    type="arena_people_msgs/msg/Pedestrians",
+                    type="arena_people_msgs/msg/PedestrianFrame",
                     period_s=(RENDER_LAG_FRAMES + 1) * engine_dt,
                     hard=True,
                 ),

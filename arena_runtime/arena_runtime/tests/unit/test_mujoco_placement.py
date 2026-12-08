@@ -6,6 +6,7 @@ import asyncio
 import typing
 import uuid
 
+import numpy as np
 import pytest
 
 _JACKAL = "env_0_Robots_jackal_base_link"
@@ -47,10 +48,16 @@ def on_mujoco_sim():
 
 
 def _peds(*positions: tuple[float, float, float]):
-    from arena_people_msgs.msg import Pedestrian, Pedestrians
+    from arena_people_msgs.msg import Pedestrian
+    from arena_runtime.humans.wire import pedestrian_frame
     from geometry_msgs.msg import Point, Pose
+    from std_msgs.msg import Header
 
-    return Pedestrians(pedestrians=[Pedestrian(name=f"ped_{index}", id=index, pose=Pose(position=Point(x=x, y=y, z=z))) for index, (x, y, z) in enumerate(positions)])
+    return pedestrian_frame([Pedestrian(name=f"ped_{index}", id=index, pose=Pose(position=Point(x=x, y=y, z=z))) for index, (x, y, z) in enumerate(positions)], Header())
+
+
+def _positions(frame) -> list[tuple[float, float, float]]:
+    return [tuple(row) for row in np.frombuffer(frame.position, dtype=np.float64).reshape(-1, 3).tolist()]
 
 
 def _xyz(point) -> tuple[float, float, float]:
@@ -61,9 +68,9 @@ def test_pedestrians_upstairs_move_by_their_level_shift_and_the_stream_stays_abs
     async def body(sim) -> None:
         stream = _peds((*_UPSTAIRS, 0.2), (*_DOWNSTAIRS, 0.0))
         placed = sim._placed_peds(stream)
-        assert [_xyz(ped.pose.position) for ped in placed.pedestrians] == pytest.approx([(_UPSTAIRS[0] - 7.8, _UPSTAIRS[1], 3.2), (*_DOWNSTAIRS, 0.0)])
-        assert [(ped.name, ped.id) for ped in placed.pedestrians] == [("ped_0", 0), ("ped_1", 1)]
-        assert _xyz(stream.pedestrians[0].pose.position) == (*_UPSTAIRS, 0.2)
+        assert _positions(placed) == pytest.approx([(_UPSTAIRS[0] - 7.8, _UPSTAIRS[1], 3.2), (*_DOWNSTAIRS, 0.0)])
+        assert list(zip(placed.name, placed.id, strict=True)) == [("ped_0", 0), ("ped_1", 1)]
+        assert _positions(stream)[0] == (*_UPSTAIRS, 0.2)
 
     on_mujoco_sim(body)
 

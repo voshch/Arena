@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import array
 import os
 import subprocess
 import tempfile
@@ -12,7 +13,7 @@ import rclpy.executors
 import rclpy.node
 import yaml
 from ament_index_python.packages import get_package_prefix
-from arena_people_msgs.msg import Pedestrian, Pedestrians
+from arena_people_msgs.msg import Pedestrian, PedestrianFrame
 from arena_rclpy_mixins.Time import Time
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rosgraph_msgs.msg import Clock
@@ -79,19 +80,19 @@ def test_joint_frames_match_robot_state_publisher():
         return on_tf
 
     try:
-        peds = host.create_publisher(Pedestrians, "/arena_peds", 10)
+        peds = host.create_publisher(PedestrianFrame, "/arena_peds", 10)
         clock = host.create_publisher(Clock, "/clock", 10)
         ticks = [0]
 
         def publish() -> None:
             ticks[0] += 1
             clock.publish(Clock(clock=Time.from_float(ticks[0] * 0.05).to_msg()))
-            msg = Pedestrians()
+            msg = PedestrianFrame(id=[4], name=["ped_4"], model_uri=[""], animation_state=bytes([Pedestrian.WALKING]))
             msg.header.frame_id = "map"
-            ped = Pedestrian(name="ped_4", id=4, animation_state=Pedestrian.WALKING)
-            ped.pose.orientation.w = 1.0
-            ped.twist.linear.x = 1.0
-            msg.pedestrians = [ped]
+            msg.position = array.array("d", [0.0, 0.0, 0.0])
+            msg.orientation = array.array("d", [0.0, 0.0, 0.0, 1.0])
+            msg.linear = array.array("d", [1.0, 0.0, 0.0])
+            msg.body_root_offset = array.array("f", [0.0, 0.0, 0.0])
             peds.publish(msg)
 
         host.create_timer(0.05, publish)
@@ -145,14 +146,15 @@ def test_producer_starts_no_child_process():
     executor.add_node(host)
     bones: list[TFMessage] = []
     try:
-        peds = host.create_publisher(Pedestrians, "/arena_peds", 10)
+        peds = host.create_publisher(PedestrianFrame, "/arena_peds", 10)
 
         def publish() -> None:
-            msg = Pedestrians()
+            msg = PedestrianFrame(id=[4], name=["ped_4"], model_uri=[""], animation_state=bytes([Pedestrian.IDLE]))
             msg.header.frame_id = "map"
-            ped = Pedestrian(name="ped_4", id=4, animation_state=Pedestrian.IDLE)
-            ped.pose.orientation.w = 1.0
-            msg.pedestrians = [ped]
+            msg.position = array.array("d", [0.0, 0.0, 0.0])
+            msg.orientation = array.array("d", [0.0, 0.0, 0.0, 1.0])
+            msg.linear = array.array("d", [0.0, 0.0, 0.0])
+            msg.body_root_offset = array.array("f", [0.0, 0.0, 0.0])
             peds.publish(msg)
 
         host.create_timer(0.05, publish)

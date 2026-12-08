@@ -28,7 +28,7 @@ Defined in [`_interface.py`](_interface.py):
 | `pedestrian_spawn` | `(Sequence[DynamicObstacle]) -> Sequence[bool]` |
 | `pedestrian_move` | `(Sequence[DynamicObstacle]) -> Sequence[bool]` |
 | `pedestrian_delete` | `(Sequence[DynamicObstacle]) -> Sequence[bool]` |
-| `pedestrian_update` | `(Pedestrians) -> Sequence[bool]` |
+| `pedestrian_update` | `(PedestrianFrame) -> Sequence[bool]` |
 
 ### `RobotITF`
 

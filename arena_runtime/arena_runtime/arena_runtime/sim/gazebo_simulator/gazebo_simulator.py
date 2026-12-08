@@ -23,7 +23,7 @@ import launch_ros
 import rclpy.impl.rcutils_logger
 import rclpy.time
 from arena_bringup.constants import SimSimulator
-from arena_people_msgs.msg import Pedestrians
+from arena_people_msgs.msg import PedestrianFrame
 from arena_rclpy_mixins import ArenaMixinNode
 from arena_rclpy_mixins.Async import ClientWrapper
 from arena_rclpy_mixins.params import declare
@@ -714,9 +714,9 @@ class GazeboSimulator(BaseSim):
         await self._stop_robot_stacks(r.sim_path for r in robots)
         return await asyncio.gather(*(self._delete_entity(robot.sim_path) for robot in robots))
 
-    async def pedestrian_update(self, pedestrians: Pedestrians) -> Sequence[bool]:
+    async def pedestrian_update(self, frame: PedestrianFrame) -> Sequence[bool]:
         # Ped pose is owned by PedSkeletonPlugin (driven from the arena_peds topic).
-        return tuple(True for _ in pedestrians.pedestrians)
+        return tuple(True for _ in frame.id)
 
     async def spawn_floors(self, floors: Sequence[Floor]) -> bool:
         for floor in floors:

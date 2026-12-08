@@ -1,13 +1,14 @@
-"""hri_producer face frames and views against a live Pedestrians stream."""
+"""hri_producer face frames and views against a live PedestrianFrame stream."""
 
 from __future__ import annotations
 
+import array
 import time
 
 import rclpy
 import rclpy.executors
 import rclpy.node
-from arena_people_msgs.msg import FaceView, Pedestrian, Pedestrians
+from arena_people_msgs.msg import FaceView, Pedestrian, PedestrianFrame
 from hri_msgs.msg import IdsList
 from tf2_msgs.msg import TFMessage
 
@@ -40,15 +41,15 @@ def test_face_frames_follow_the_view_subscription():
     frames: list[TFMessage] = []
     views: list[FaceView] = []
     try:
-        peds = host.create_publisher(Pedestrians, "/arena_peds", 10)
+        peds = host.create_publisher(PedestrianFrame, "/arena_peds", 10)
 
         def publish() -> None:
-            msg = Pedestrians()
+            msg = PedestrianFrame(id=[4], name=["ped_4"], model_uri=[""], animation_state=bytes([Pedestrian.IDLE]))
             msg.header.frame_id = "map"
-            ped = Pedestrian(name="ped_4", id=4, animation_state=Pedestrian.IDLE)
-            ped.pose.position.x, ped.pose.position.y = 3.0, -1.0
-            ped.pose.orientation.w = 1.0
-            msg.pedestrians = [ped]
+            msg.position = array.array("d", [3.0, -1.0, 0.0])
+            msg.orientation = array.array("d", [0.0, 0.0, 0.0, 1.0])
+            msg.linear = array.array("d", [0.0, 0.0, 0.0])
+            msg.body_root_offset = array.array("f", [0.0, 0.0, 0.0])
             peds.publish(msg)
 
         host.create_timer(0.05, publish)

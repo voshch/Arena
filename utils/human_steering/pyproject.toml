@@ -1,7 +1,9 @@
 [project]
 name = "human_steering"
 version = "0.0.0"
-dependencies = []
+dependencies = [
+    "numpy",
+]
 dynamic = ["description", "license", "maintainers"]
 
 [project.optional-dependencies]
