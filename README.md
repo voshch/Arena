@@ -46,6 +46,18 @@ We recommend installing at least one simulator. A launch without `sim:=` uses `a
 
 GPU passthrough takes effect on the next `source arena`, which recreates the container.
 
+### Updating
+
+```sh
+cd ~/arena_ws # replace with your actual workspace path
+source arena
+arena update            # pull every repo, apply patches, install the ROS system deps, sync and check the venv
+arena update --commit   # the same, then commit the container to its image when it gained system packages
+arena build
+```
+
+`arena update` ends with a summary of the system packages it installed, the venv check, the image and the steps it skipped, and exits 2 when it skipped one. The tree, `build`, `install` and the venv are mounted from the host and outlive the container. System packages, installed by `arena update` and `arena deps` through rosdep, land in the container's own layer: a recreated container (`source arena` after a compose change, `arena feature docker down`) loses them unless `arena feature docker commit` or `arena update --commit` wrote them into the image. A fork keeps its system packages until `arena fork down`. `arena healthcheck` names missing system packages (`rosdep`) and venv packages that miss a requirement the tree declares or differ from the locks (`python`), each with the command that fixes it.
+
 ROS 2 traffic stays on loopback by default (`arena settings net local`), which keeps multi-interface hosts from flooding discovery. `arena settings net lan` opens every interface, Gazebo's own transport always stays local; new shells pick it up on `source arena`, running nodes keep theirs until restarted. The scope lives in the profiles `_meta/docker/fastdds.<net>.xml` and `cyclonedds.<net>.xml`, so `source arena` sets `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`. Do not export `LOCALHOST` after it: rmw_fastrtps then adds a shared-memory transport to every process, which fills a fork's 64 MB `/dev/shm` and leaves segments behind when processes are killed. The Fast DDS profiles probe 120 participant ids on unicast, so a domain with more than 32 processes still discovers under `LOCALHOST`.
 
 #### vllm

@@ -673,14 +673,21 @@ def test(args: list[str]) -> None:
 
 @verb("deps", passthrough=True)
 def deps(args: list[str]) -> None:
-    """Install ROS dependencies for the workspace via rosdep."""
-    excludes = os.environ.get("ROSDEP_EXCLUDES", "libignition-gazebo6-dev gazebo_dev gazebo_ros gazebo_plugins gazebo_ros2_control flir_ptu_description")
-    _exec("rosdep", "install", "--ignore-src", "-r", "-y", "--rosdistro", _env("ARENA_ROS_DISTRO"), "--from-paths", "src", "--skip-keys", excludes, *args)
+    """Install the workspace's ROS system dependencies via rosdep into this container, `arena feature docker commit` keeps them in the image."""
+    from arena_cli import depcheck
+
+    _exec(*depcheck.rosdep_argv("install", "-r", "-y", *args))
 
 
-@verb("update", passthrough=True)
+@verb("update", passthrough=True, complete=Flags({"--commit": "commit the container to its image when it gained system packages"}))
 def update(args: list[str]) -> None:
-    """Pull the Arena repos, apply pending patches and refresh the python env."""
+    """Pull the Arena repos, apply pending patches, install the ROS system deps and refresh the python env, exit 2 when a step was skipped.
+
+    `arena update [--commit]`
+    System packages land in this container's own layer, the venv and the tree are mounted from the host.
+    `--commit`: afterwards commit the container to its image when its layer gained system packages, so a recreated container keeps them.
+    Ends with a summary: system packages installed, rosdep check, python check, image, skipped steps.
+    """
     import subprocess
 
     from arena_cli.pull import pull_main

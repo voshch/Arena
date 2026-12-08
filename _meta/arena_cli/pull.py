@@ -2,9 +2,16 @@
 
 import os
 import sys
+from pathlib import Path
+
+from arena_cli import depcheck
+from arena_cli.common import CLIError, _cli, _env, _row
 
 CORE_SUBMODULES = ("arena_assets", "arena_evaluation", "arena_planners", "arena_robots", "humansim", "utils/arena_rclpy_mixins")
 GENERATED_DIRS = ("__pycache__", ".pytest_cache", ".hypothesis", ".ruff_cache", ".mypy_cache")
+INCOMPLETE = 2
+SUMMARY = "update summary"
+DPKG_CHANGED = "C /var/lib/dpkg/status"
 
 
 def clear_generated_leftovers(root: str, paths: tuple[str, ...]) -> list[str]:
@@ -112,13 +119,14 @@ def restarted_skips() -> list[str] | None:
 
 
 def pull_main(argv: list[str]) -> int:
-    """Pull Arena repos/submodules/features, apply patches and refresh rosdep and python deps. Chdirs to ARENA_DIR for the duration."""
+    """Pull Arena repos/submodules/features, apply patches and refresh rosdep and python deps, 2 when a step was skipped. Chdirs to ARENA_DIR for the duration."""
     import shutil
     import subprocess
 
     from arena_cli import features
-    from arena_cli.common import _cli, _env, _git_ssh_command, _reg_list, _reg_pull
+    from arena_cli.common import _git_ssh_command, _reg_list, _reg_pull
 
+    do_commit = parse_args(argv)
     arena_dir = _env("ARENA_DIR")
     arena_ws_dir = _env("ARENA_WS_DIR")
 
@@ -130,9 +138,10 @@ def pull_main(argv: list[str]) -> int:
     os.environ.setdefault("GIT_SSH_COMMAND", _git_ssh_command())
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
-    env["ROSDEP_EXCLUDES"] = "libignition-gazebo6-dev gazebo_dev gazebo_ros gazebo_plugins gazebo_ros2_control flir_ptu_description"
+    env["ROSDEP_EXCLUDES"] = depcheck.skip_keys()
 
     skipped: list[str] = carried or []
+    packages_before = depcheck.dpkg_packages()
     prev_cwd = os.getcwd()
     os.chdir(arena_dir)
     try:
@@ -194,48 +203,107 @@ def pull_main(argv: list[str]) -> int:
                     print(f"failed to update feature {name}, ignoring", file=sys.stderr)
                     skipped.append(f"feature {name}")
 
-        if do_rosdep:
-            deps_ok = (
-                rosdep_ok
-                and subprocess.run(
-                    ["rosdep", "install", "--ignore-src", "-r", "-y", "--rosdistro", _env("ARENA_ROS_DISTRO"), "--from-paths", "src", "--skip-keys", env["ROSDEP_EXCLUDES"]],
-                    env=env,
-                    cwd=arena_ws_dir,
-                    check=False,
-                ).returncode
-                == 0
-            )
-            if not deps_ok:
-                print("rosdep failed to install all dependencies")
+        missing = "not checked (ROSDEP=0)"
+        if do_rosdep and not rosdep_ok:
+            print("rosdep update failed, system dependencies not installed", file=sys.stderr)
+            skipped.append("rosdep")
+            missing = "not checked, rosdep update failed"
+        elif do_rosdep:
+            missing = install_system_deps(Path(arena_ws_dir), env)
+            if missing:
                 skipped.append("rosdep")
 
+        python = "not run (PYTHON=0)"
         if do_python:
             print("updating python deps...")
             rc = subprocess.run([sys.executable, os.path.join(arena_dir, "_meta", "tools", "uv_workspace.py"), "compose"], env=env, check=False).returncode
             if rc:
                 return rc
-            rc = subprocess.run(["uv", "sync", "--inexact", "--all-packages", "--active", "--project", os.path.join(arena_dir, ".uv-workspace")], env=env, check=False).returncode
+            rc = subprocess.run(depcheck.uv_sync_argv(Path(arena_dir)), env=env, check=False).returncode
             if rc:
                 return rc
+            ok, python = depcheck.python(Path(arena_dir), Path(_env("ARENA_VENV_DIR")))
+            if not ok:
+                print(f"python: {python}", file=sys.stderr)
+                skipped.append("python requirements")
 
         print("Updating links...")
         rc = subprocess.run([os.path.join(arena_dir, "_meta", "tools", "create_links")], env=env, check=False).returncode
         if rc:
             return rc
 
+        installed = sorted(depcheck.dpkg_packages() - packages_before)
+        image = persist(installed, commit=do_commit)
+        if image.startswith("failed"):
+            skipped.append("image commit")
+
         if skipped:
             print("\033[0;33m")
             print("update incomplete, skipped: " + ", ".join(skipped))
             print("\033[0m")
 
-        print("\033[0;31m")
-        print("don't forget to rebuild!")
-        print("\033[0m")
-
-        return 0
+        print(SUMMARY)
+        _row("system", f"installed {len(installed)}: {depcheck.shown(installed)}" if installed else "installed none")
+        _row("rosdep", missing or "every package present")
+        _row("python", python)
+        _row("image", image)
+        _row("skipped", ", ".join(skipped) or "none")
+        _row("next", "arena build")
+        return INCOMPLETE if skipped else 0
     finally:
         os.chdir(prev_cwd)
 
 
+def install_system_deps(ws_dir: Path, env: dict[str, str]) -> str:
+    """rosdep install, then a rosdep check: what is still missing, empty when every package is present."""
+    import subprocess
+
+    subprocess.run(depcheck.rosdep_argv("install", "-r", "-y"), env=env, cwd=ws_dir, check=False)
+    try:
+        after = depcheck.rosdep_missing(ws_dir)
+    except CLIError as exc:
+        print(exc, file=sys.stderr)
+        return str(exc)
+    if after:
+        failure = f"{len(after)} still missing after rosdep install: {depcheck.shown(after)}"
+        print(failure, file=sys.stderr)
+        return failure
+    return ""
+
+
+def persist(installed: list[str], commit: bool) -> str:
+    """Commit the container to its image when asked and its layer holds system packages the image lacks, returning the image row."""
+    from arena_cli import features
+
+    if os.environ.get("ARENA_FORK"):
+        return f"not committed, {depcheck.persist_hint()}" if installed or commit else "unchanged"
+    if not commit:
+        return "not committed, run 'arena feature docker commit' to keep the system packages in the image" if installed else "unchanged"
+    ids = features.containers("arena")
+    if not ids:
+        return "failed, no running arena container of this project to commit"
+    image = os.environ.get("ARENA_IMAGE", "")
+    base = (features.engine_output(["inspect", "--format", "{{.Image}}", ids[0]]) or "").strip()
+    current = (features.engine_output(["image", "inspect", "--format", "{{.Id}}", image]) or "").strip()
+    layer = features.engine_output(["diff", ids[0]]) or ""
+    if not installed and (base != current or DPKG_CHANGED not in layer.splitlines()):
+        return f"unchanged, {image} holds this container's system packages"
+    if _cli("feature", "docker", "commit"):
+        return f"failed, 'arena feature docker commit' did not commit to {image}"
+    committed = (features.engine_output(["image", "inspect", "--format", "{{.Id}}", image]) or "").strip()
+    return f"committed {committed[:19]} as {image}"
+
+
+def parse_args(argv: list[str]) -> bool:
+    """Whether --commit was given."""
+    commit = False
+    for arg in argv:
+        if arg == "--commit":
+            commit = True
+        else:
+            raise CLIError(f"unknown argument '{arg}', expected --commit (commit the container to its image when it gained system packages)")
+    return commit
+
+
 if __name__ == "__main__":
-    sys.exit(pull_main(sys.argv))
+    sys.exit(pull_main(sys.argv[1:]))

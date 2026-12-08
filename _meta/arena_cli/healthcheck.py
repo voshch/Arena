@@ -15,7 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TextIO
 
-from arena_cli import common, evaluation, features, settings
+from arena_cli import common, depcheck, evaluation, features, settings
 from arena_cli.build import stale_packages, workspace
 from arena_cli.common import CLIError, make_verb
 from arena_cli.complete import Flags, LaunchArgs, Union
@@ -183,8 +183,10 @@ def run(argv: list[str]) -> None:
     """Check that this install, every installed feature and a launch in every installed simulator work.
 
     `arena healthcheck [--no-launch] [KEY:=VALUE ...]`
-    Install checks, in order and stopping at the first that fails: shell (inside the arena container),
-    boot (first boot finished), venv (the python venv is provisioned), build (no package is stale for `arena build`).
+    Container checks, in order and stopping at the first that fails: shell (inside the arena container),
+    boot (first boot finished), venv (the python venv is provisioned).
+    Then the install checks, each run: python (the venv meets every requirement the tree declares and matches the locks),
+    rosdep (every system package the tree's rosdep keys resolve to is installed), build (no package is stale for `arena build`).
     Then one check per installed feature (its submodules, repos, containers or definitions), each naming the command that fixes it.
     Then, when the install checks pass, two episodes of map_empty's `preflight` scenario in every installed simulator
     through the benchmark runner, verdict wedged/weak/ok, each run logged under log/healthcheck/.
@@ -196,13 +198,18 @@ def run(argv: list[str]) -> None:
         ("shell", lambda: shell(dict(os.environ))),
         ("boot", lambda: boot(BUILT)),
         ("venv", lambda: venv(Path(common._env("ARENA_VENV_DIR")))),
-        ("build", lambda: build([package for package, _ in stale_packages(workspace())])),
     ]
     for label, check in checks:
         if not step(label, check):
             sys.exit(1)
+    installs: list[tuple[str, Callable[[], Step]]] = [
+        ("python", lambda: depcheck.python(Path(common._env("ARENA_DIR")), Path(common._env("ARENA_VENV_DIR")))),
+        ("rosdep", lambda: depcheck.rosdep(Path(common._env("ARENA_WS_DIR")))),
+        ("build", lambda: build([package for package, _ in stale_packages(workspace())])),
+    ]
+    ready = all([step(label, check) for label, check in installs])
     installed = common._reg_list()
-    healthy = True
+    healthy = ready
     for name in installed:
         module = features.load(name)
         if module is None:
@@ -210,7 +217,9 @@ def run(argv: list[str]) -> None:
         healthy = step(name, functools.partial(_quiet, module.health)) and healthy
     codes = [0 if healthy else 1]
     targets, tokens = sims(installed, tokens)
-    if launch and not targets:
+    if launch and not ready:
+        codes.append(int(not step("launch", lambda: (False, "skipped, fix the failed install checks first"))))
+    elif launch and not targets:
         codes.append(int(not step("launch", lambda: (False, "no simulator installed, install one with 'arena feature gazebo install'"))))
     elif launch:
         codes += [_launch(sim, tokens) for sim in targets]

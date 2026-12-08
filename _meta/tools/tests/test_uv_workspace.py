@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import importlib.metadata
 import importlib.util
+import json
 import pathlib
 import re
 import shutil
@@ -1040,3 +1042,31 @@ def test_hook_skips_relock_on_partial_tree(tmp_path: pathlib.Path) -> None:
     git_run(root, "add", "pkg_a/pyproject.toml")
     result = subprocess.run([sys.executable, str(TOOL), "--root", str(root), "hook"], cwd=root, capture_output=True, text=True, check=True)
     assert "skipped relock (initialize gone)" in result.stderr
+
+
+def venv_report(capsys: pytest.CaptureFixture[str], root: pathlib.Path) -> tuple[int, dict[str, list[str]]]:
+    code, out, _ = run(capsys, refresh(root), "venv")
+    return code, json.loads(out)
+
+
+def test_venv_reports_a_member_requirement_the_interpreter_lacks(repo: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    make_package(repo, "pkg_a", project_toml("pkg_a", '"arena-absent-dist>=1"'))
+    assert venv_report(capsys, repo) == (1, {"unmet": ["arena-absent-dist>=1 (pkg_a, not installed)"], "outside": []})
+
+
+def test_venv_reports_an_installed_version_the_specifier_excludes(repo: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    make_package(repo, "pkg_a", project_toml("pkg_a", '"pytest<1"'))
+    _, report = venv_report(capsys, repo)
+    assert report["unmet"] == [f"pytest<1 (pkg_a, has {importlib.metadata.version('pytest')})"]
+
+
+def test_venv_passes_met_requirements_own_packages_and_other_platforms(repo: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    make_package(repo, "pkg_b")
+    make_package(repo, "pkg_a", project_toml("pkg_a", '"pytest>=1", "pkg-b", "arena-absent-dist; python_version < \'3\'"'))
+    assert venv_report(capsys, repo) == (0, {"unmet": [], "outside": []})
+
+
+def test_venv_reports_setup_py_requirements_outside_the_workspace(repo: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    write(repo / "ros_pkg" / "package.xml", PACKAGE_XML.format(name="ros_pkg"))
+    write(repo / "ros_pkg" / "setup.py", 'from setuptools import setup\nsetup(name="ros_pkg", install_requires=["pytest", "arena-absent-dist"])\n')
+    assert venv_report(capsys, repo) == (1, {"unmet": [], "outside": ["arena-absent-dist (ros_pkg, not installed)"]})

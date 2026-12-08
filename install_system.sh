@@ -95,7 +95,7 @@ if [ ! -d "$ARENA_WS_DIR/src/Arena" ] ; then
     git clone --branch "${ARENA_BRANCH}" --single-branch "${ARENA_REPO}" "$ARENA_WS_DIR/src/Arena"
 fi
 . "$ARENA_WS_DIR/src/Arena/_meta/tools/source"
-ROSDEP=0 arena update
+ROSDEP=0 arena update || [ $? -eq 2 ]
 
 # == compile ros ==
 sudo add-apt-repository universe -y
@@ -184,7 +184,7 @@ if [ ! -f "$INSTALLED" ] ; then
     # mv -n src/Arena/* src/.Arena/* src/Arena || true
     # rm -rf src/.Arena/
 
-    arena update
+    arena update || [ $? -eq 2 ]
 fi
 
 touch "$INSTALLED"

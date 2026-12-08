@@ -231,3 +231,38 @@ def test_status_of_the_live_workspace() -> None:
     assert {"planners", "robots"} <= set(status["features"])
     assert status["settings"]["net"]["net"] in ("local", "lan")
     assert "gpu" in status["settings"]["gpu"] or "unavailable" in status["settings"]["gpu"]
+
+
+def run_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> tuple[str, dict | None]:
+    monkeypatch.setenv("ARENA_DATA_DIR", str(tmp_path))
+
+    async def go() -> tuple[str, dict | None]:
+        job = await JOBS.start_process("update", "arena update --commit", ["sh", "-c", script], result=workspace.update_summary)
+        done = await JOBS.wait(job.id, 60)
+        return done.state, done.result
+
+    return asyncio.run(go())
+
+
+def test_update_result_carries_the_summary_rows_of_an_incomplete_update(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = (
+        "echo 'system:    early output that is no summary'; echo 'update incomplete, skipped: rosdep'; echo 'update summary'; "
+        "echo 'system:    installed 1: ros-jazzy-a'; echo 'rosdep:    1 still missing after rosdep install: apt ros-jazzy-b'; "
+        "echo 'image:     committed sha256:7eaae16f91f1 as arena:arena-arena_ws'; echo 'skipped:   rosdep'; exit 2"
+    )
+    assert run_job(tmp_path, monkeypatch, script) == (
+        "failed",
+        {
+            "exit_code": 2,
+            "system": "installed 1: ros-jazzy-a",
+            "rosdep": "1 still missing after rosdep install: apt ros-jazzy-b",
+            "image": "committed sha256:7eaae16f91f1 as arena:arena-arena_ws",
+            "skipped": "rosdep",
+        },
+    )
+
+
+def test_update_that_stops_before_its_summary_returns_the_log_tail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state, result = run_job(tmp_path, monkeypatch, "echo 'no repos imported into src/deps, the workspace cannot build'; exit 1")
+    assert state == "failed"
+    assert result == {"exit_code": 1, "tail": "no repos imported into src/deps, the workspace cannot build"}

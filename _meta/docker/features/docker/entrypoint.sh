@@ -15,7 +15,7 @@ if [ ! -f /.built ]; then
             arena resource
             arena registry add docker
             echo "Running initial setup..."
-            arena update
+            arena update || [ $? -eq 2 ]
             rm -rf build/arena_assets install/arena_assets
             BUILD_ALL=1 arena build || true
             sudo touch /.built

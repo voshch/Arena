@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Annotated, Any, cast
 
 from pydantic import Field
 
-from arena_mcp.core import Domain, ToolError, cli
+from arena_mcp.core import JOBS, Domain, Job, ToolError, cli
 
 if TYPE_CHECKING:
     from arena_cli.complete import Static
@@ -29,6 +29,7 @@ TASK_LAYER_ACTIONS = ("ls", "add", "rm", "update")
 RECREATE = "applies once `source arena` on the host recreates the container, new shells in it pick it up at once"
 ROW_RE = re.compile(r"^([a-z]+):\s+(.*)$")
 GIT_ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+UPDATE_SUMMARY = "update summary"
 
 
 def _git(path: Path, *args: str) -> str:
@@ -143,10 +144,25 @@ def _read_setting(*args: str) -> dict[str, Any]:
     return rows(done["stdout"])
 
 
+def update_summary(job: Job) -> dict[str, Any]:
+    """The exit code and the summary rows `arena update` ends with, the log tail when it stopped before them."""
+    text = JOBS.tail(job.id, 200)
+    _, found, summary = text.rpartition(UPDATE_SUMMARY)
+    if not found:
+        return {"exit_code": job.exit_code, "tail": "\n".join(text.splitlines()[-40:])}
+    return {"exit_code": job.exit_code, **rows(summary)}
+
+
 @domain.tool(destructive=True, open_world=True)
-async def workspace_update() -> dict[str, Any]:
-    """Run `arena update` as a job: pull every Arena repo, apply pending patches, refresh the python env."""
-    return (await cli.job("update", "arena update", "update")).as_dict()
+async def workspace_update(
+    commit: Annotated[bool, Field(description="commit the container to its image when its layer gained system packages, so a recreated container keeps them (a no-op in a fork)")] = True,
+) -> dict[str, Any]:
+    """Run `arena update` as a job: pull every Arena repo, apply pending patches, install the ROS system deps, refresh and check the python env.
+
+    The result carries the summary rows (system packages installed, rosdep check, python check, image, skipped steps), exit code 2 when a step was skipped or failed.
+    """
+    tokens = ["--commit"] if commit else []
+    return (await cli.job("update", " ".join(["arena update", *tokens]), "update", *tokens, result=update_summary)).as_dict()
 
 
 @domain.tool(read_only=True)
