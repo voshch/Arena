@@ -39,7 +39,7 @@ to `ctx.start_pose`. `RobotManager.reset` teleports a robot without a mobile ada
 stationary base) there itself before the adapter hooks run. Subclass overrides chain `super().on_reset(...)` before
 any post-teleport work. The episode's first phase is dispatched before `on_reset`
 runs, so an override that cancels the in-flight action sends `robot.active_dispatch_phase()`
-again after the teleport (rosnav_rl, external) or redispatches it on a later tick (Nav2).
+again after the teleport (rosnav_rl, external, drl) or redispatches it on a later tick (Nav2).
 `cancel_goals()` cancels every client's in-flight goal, `RobotManager.stop_task` calls it on
 each bound adapter. `await cancel_and_wait(kinds)` cancels the in-flight goals of the clients
 of those task kinds (all by default) and waits for the servers to answer, at most 5 s.

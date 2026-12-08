@@ -93,7 +93,7 @@ class DrlAdapter(MobileAdapter):
 
         depends = manifest_dict.get("depends") or {}
         self._depends_global_plan: bool = bool(depends.get("global_plan", False))
-        self._controls_orientation: bool = bool(manifest_dict.get("controls_orientation", True))
+        self._controls_orientation: bool = bool(manifest_dict.get("controls_orientation", False))
         self._signals: frozenset[str] = frozenset(str(s) for s in manifest_dict.get("signals") or ())
         self._global_planner: str = str(bringup_kwargs.get("global_planner", "nav2/navfn"))
 
@@ -115,7 +115,6 @@ class DrlAdapter(MobileAdapter):
 
         self._edge_node: PlannerEdgeNode | None = None
         self._run_loop_task: asyncio.Task | None = None
-        self._current_phase: TaskPhase | None = None
         self._parked = False
 
     # ------------------------------------------------------------------
@@ -324,7 +323,6 @@ class DrlAdapter(MobileAdapter):
         assert isinstance(phase, GoToPhase), f"DrlAdapter only accepts GOTO_POSE phases; got {type(phase).__name__} (kind={phase.kind!r})"
         assert phase.pose is not None
         robot._goal_pos = phase.pose  # pylint: disable=protected-access
-        self._current_phase = phase
         self._parked = False
 
         task = self._run_loop_task
@@ -382,12 +380,13 @@ class DrlAdapter(MobileAdapter):
             self.client.cancel()
         await super().on_reset(robot, ctx)
         self._parked = False
-        if self._edge_node is not None and self._current_phase is not None:
-            assert isinstance(self._current_phase, GoToPhase)
-            await self._edge_node.request_reset(
-                episode_id=str(uuid.uuid4().hex),
-                initial_state=self._reset_payload(self._current_phase),
-            )
+        if self._edge_node is None:
+            return
+        phase = robot.active_dispatch_phase()
+        if isinstance(phase, GoToPhase):
+            await self.dispatch_phase(phase, robot)
+            return
+        await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=None)
 
     async def before_move(
         self,
