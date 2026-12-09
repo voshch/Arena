@@ -387,7 +387,9 @@ Components self-register their data channels via
 `channels[]` of `{name, topic, type, period_s, hard}`, a `type` without a
 `std_msgs/Header header` is refused). Re-registering under
 a `caller` replaces its set, an empty `channels[]` clears it, per-env
-registrations drop when their env despawns, and registrations merge into a
+registrations drop when their env despawns, every registration under a
+robot's namespace drops when the robot is torn down (`lockstep/drop`, the
+task_server beats of a robot despawned mid-goal), and registrations merge into a
 running lockstep live. The arena_humansim adapter self-registers `engine`
 (one engine dt) and `peds` (`RENDER_LAG_FRAMES` + 1 engine dt, both hard). Every
 `arena_peds` is stamped `RENDER_LAG_FRAMES` engine dt behind the sim clock, and
