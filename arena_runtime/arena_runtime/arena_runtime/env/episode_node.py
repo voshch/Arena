@@ -272,6 +272,7 @@ class EpisodeNode(EnvNode):
         assert self._robots_manager is not None and self._simulator is not None
         self._robots_manager.bind_abort(self.abort_episode)
         self._robots_manager.bind_collision(self._on_collision)
+        self._robots_manager.bind_fall(lambda: self.fail_episode("fell"))
         self._entities = EntityHandles(self.markers, self._realizer, self._environment_manager)
         self._reset_sim_time = self.sim_time.sec
         self._pub_reset_start = self.create_publisher(Empty, "reset_start", 1)

@@ -259,7 +259,7 @@ class FlatsimSimulator(BaseSim):
                 sensor=sensor.sensor or '',
                 fan=fan if str(sensor.type) == SensorSpec.LASERSCAN else [],
             )
-            for sensor in robot_config.effective_sensors(robot.resolved_request, frames=robot.frames)
+            for sensor in arena_robots.Sensor.simulated(robot_config.effective_sensors(robot.resolved_request, frames=robot.frames))
             if str(sensor.type) in _SENSOR_TYPES
         ]
 

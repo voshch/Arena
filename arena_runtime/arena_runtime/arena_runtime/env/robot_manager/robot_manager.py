@@ -38,6 +38,7 @@ from arena_runtime.lockstep import drop_channels
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Orientation, Pose, Position, PositionRadius, Robot, footprint_radius
 from arena_runtime.sim._interface import SimUnavailable
+from arena_runtime.sim.policy_io import policy_bringup_arguments, policy_io
 
 if typing.TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Sequence
@@ -128,6 +129,7 @@ class RobotManager(NodeInterface):
     _unsupported_kinds_logged: set[TaskKind]
     _abort_episode: Callable[[str], None] | None
     _on_collision: Callable[[], None] | None
+    _on_fall: Callable[[], None] | None
     _phase_failure: tuple[int, str] | None
     _adapterless_holds: set[int]
     _launch_handle: LaunchHandle | None
@@ -299,6 +301,8 @@ class RobotManager(NodeInterface):
         self._unsupported_kinds_logged = set()
         self._abort_episode = None
         self._on_collision = None
+        self._on_fall = None
+        self._fall_tracker = None
         self._phase_failure = None
         self._cabin_to_clear = ""
         self._adapterless_holds = set()
@@ -308,6 +312,13 @@ class RobotManager(NodeInterface):
 
     def bind_collision(self, fn: Callable[[], None]) -> None:
         self._on_collision = fn
+
+    def bind_fall(self, fn: Callable[[], None]) -> None:
+        self._on_fall = fn
+
+    def report_fall(self) -> None:
+        if self._on_fall is not None:
+            self._on_fall()
 
     def report_collision(self) -> None:
         if self._on_collision is not None:
@@ -962,6 +973,20 @@ class RobotManager(NodeInterface):
                 'base_frame': self._robot.frame.tf(self.body.base_frame),
                 'use_sim_time': 'True',
                 'urdf_path': str(self.caps.served_urdf().path),
+                **(
+                    {
+                        'policy': self.caps.policy_spec.name,
+                        'contract_path': str(self.caps.policy_spec.contract_path),
+                        **policy_bringup_arguments(
+                            policy_io(
+                                self.node.conf.Arena.SIM.value.value,
+                                declare(self.node, NodeParams.SIM_DT_PHYSICS).value,
+                            )
+                        ),
+                    }
+                    if self.caps.policy_spec is not None
+                    else {}
+                ),
                 **{name: str(path) for name, path in served_champ_files(self.caps).items()},
             }
             adapter_actions.append(
@@ -976,6 +1001,12 @@ class RobotManager(NodeInterface):
                 adapter_actions.extend(self._adapter_instances[0].bringup.telemetry_actions())
             except (OSError, ValueError, RuntimeError) as e:
                 self.node.get_logger().error(f"Failed to add telemetry actions for robot {self.model_name!r}: {e!r}")
+
+        fall_limits = self._caps.mobile.fall if 'mobile' in self._caps.available else None
+        if fall_limits is not None and self._fall_tracker is None:
+            from arena_runtime.env.robot_manager.fall_tracker import FallTrackerNode
+
+            self._fall_tracker = FallTrackerNode(self, fall_limits)
 
         launch_description.add_action(launch.actions.GroupAction(adapter_actions))
 

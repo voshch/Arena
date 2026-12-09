@@ -1,3 +1,4 @@
+from arena_bringup.defaults import DEFAULT_PHYSICS_DT_S
 from arena_rclpy_mixins.params import Param, ParamGroup
 
 
@@ -6,6 +7,7 @@ class NodeParams(ParamGroup):
     PREFIX = Param[str]('prefix', '', 'Entity name prefix of the env (empty = none).')
     ROBOT_TRAIN = Param[bool]('robot.train', False, 'true = a training agent drives the robot.')
     ROBOT = Param[str]('robot', '', 'Fleet robot specs the env spawns at startup.')
+    SIM_DT_PHYSICS = Param[float]('sim.dt.physics', DEFAULT_PHYSICS_DT_S, 'Physics step of the simulator in seconds, as the runtime resolved it.')
 
 
 TASK_LAYER = Param[str]('task_layer', '', 'Task layer of the env (empty = $ARENA_TASK_LAYER, else the default layer).')

@@ -8,6 +8,8 @@ from arena_bringup.constants import SimSimulator
 
 SIM_ORDER = (SimSimulator.ISAAC, SimSimulator.GAZEBO, SimSimulator.MUJOCO, SimSimulator.FLATSIM)
 
+DEFAULT_PHYSICS_DT_S = 0.0333
+
 DEFAULT_HUMAN: dict[str, str] = {
     "dummy": "dummy",
     "flatsim": "arena",

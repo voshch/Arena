@@ -48,12 +48,13 @@ class Robot(Entity):
     parts: dict[str, list] = attrs.field(factory=dict)
     frames: dict[str, str] = attrs.field(factory=dict, eq=False)
     caps: dict[str, object] = attrs.field(factory=dict)
+    policy: str | None = None
     # resolved morphology (assembler output), None for robots without an assembly.
     # Excluded from compatible()/__eq__: it is derived from parts+model, not identity.
     resolved_assembly: ResolvedAssembly | None = attrs.field(default=None, eq=False)
 
     def compatible(self, value: Robot) -> bool:
-        return self.model.name == value.model.name and self.adapters == value.adapters and self.parts == value.parts and self.caps == value.caps
+        return self.model.name == value.model.name and self.adapters == value.adapters and self.parts == value.parts and self.caps == value.caps and self.policy == value.policy
 
     def __eq__(self, value: object) -> bool:
         if not isinstance(value, Robot):
@@ -85,7 +86,7 @@ class Robot(Entity):
     @property
     def instance_request(self) -> InstanceRequest:
         """Resolved parts, frame overrides and cap overrides of this instance."""
-        return InstanceRequest(parts=self.resolved_request, frames=dict(self.frames), caps=dict(self.caps))
+        return InstanceRequest(parts=self.resolved_request, frames=dict(self.frames), caps=dict(self.caps), policy=self.policy)
 
     def caps_of(self, view: RobotView) -> RobotCaps:
         """The instance's effective caps on ``view``."""
@@ -119,6 +120,7 @@ class Robot(Entity):
             'parts': setup.parts,
             'frames': setup.frames,
             'caps': setup.caps,
+            'policy': setup.policy,
         }
         dict_value.update(setup.extra)
         dict_value["name"] = setup.name or ""
@@ -193,6 +195,17 @@ class Robot(Entity):
         elif directives or frames:
             raise RuntimeError(f"robot {name!r}: morphology/frames parametrization requires an assembly.yaml, and {model!r} has none")
 
+        policy_raw = value.get("policy")
+        policy_name: str | None = None
+        if view is not None:
+            try:
+                resolved_policy = view.resolve_policy(str(policy_raw) if policy_raw is not None else None)
+            except ValueError as e:
+                raise RuntimeError(f"robot {name!r}: {e}") from e
+            policy_name = resolved_policy.name if resolved_policy is not None else None
+        elif policy_raw is not None:
+            raise RuntimeError(f"robot {name!r}: policy selection requires an arena_robots model, and {model!r} is none")
+
         caps_block = value.get("caps")
         caps: dict[str, object] = {str(k): v for k, v in caps_block.items()} if isinstance(caps_block, dict) else {}
 
@@ -205,6 +218,7 @@ class Robot(Entity):
             parts=directives,
             frames=frames,
             caps=caps,
+            policy=policy_name,
             resolved_assembly=resolved_assembly,
             extra=value,
         )

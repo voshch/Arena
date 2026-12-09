@@ -17,6 +17,7 @@ def robot_xacro_args(robot: Robot) -> dict[str, object]:
         **attrs.asdict(robot, filter=lambda attribute, _: attribute.name != 'extra'),
     }
     args.pop('resolved_assembly', None)
+    args.pop('policy', None)
     return args
 
 
@@ -38,4 +39,5 @@ def render_robot(
         optim=optim,
         sensor_topic_patches=arena_robots.Sensor.topic_elements(view.effective_sensors(robot.resolved_request, frames=robot.frames), sensor_prefix),
         drives=robot.drives_of(view, effort=effort),
+        policy=robot.policy,
     )
