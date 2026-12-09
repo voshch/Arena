@@ -1,5 +1,6 @@
 """Shared robot URDF serving for the simulators."""
 
+import xml.etree.ElementTree as ET
 from collections.abc import Collection, Mapping
 
 import arena_robots.Robot
@@ -18,6 +19,27 @@ def robot_xacro_args(robot: Robot) -> dict[str, object]:
     }
     args.pop('resolved_assembly', None)
     return args
+
+
+RENDERED_SENSOR_TYPES = frozenset({'camera'})
+
+
+def rendered_sensors(urdf: str) -> set[str]:
+    """Names of the URDF sensors a renderer draws in place of the physics simulator."""
+    return {name for sensor in ET.fromstring(urdf).iter('sensor') if sensor.attrib.get('type') in RENDERED_SENSOR_TYPES and (name := sensor.attrib.get('name'))}
+
+
+def without_rendered_sensors(served: ServedURDF) -> ServedURDF:
+    """`served` without the sensors a renderer draws, written beside it."""
+    root = ET.fromstring(served.description)
+    for parent in root.iter():
+        for child in list(parent):
+            if child.tag == 'sensor' and child.attrib.get('type') in RENDERED_SENSOR_TYPES:
+                parent.remove(child)
+    description = ET.tostring(root, encoding='unicode')
+    path = served.path.with_name(f'{served.path.stem}.physics{served.path.suffix}')
+    path.write_text(description)
+    return ServedURDF(description=description, path=path)
 
 
 def render_robot(

@@ -72,7 +72,7 @@ from arena_runtime.sim._control import (
     twist_stamper_node,
 )
 from arena_runtime.sim._interface import resolve_obstacle_box
-from arena_runtime.sim._robot import render_robot
+from arena_runtime.sim._robot import render_robot, rendered_sensors, without_rendered_sensors
 from arena_runtime.sim._walls import realize_renderable, sloped_box
 from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
 from arena_runtime.static_tf import StaticTransformBroadcaster
@@ -495,7 +495,8 @@ class GazeboSimulator(BaseSim):
                     frame_prefix=robot.frame.tf(),
                     control_prefix=(robot_config.assembly.prefix if robot_config.assembly is not None else 'robot_'),
                 )
-        return render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix=f"/model/{robot.sim_path}", xacro_args=xacro_args)
+        served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix=f"/model/{robot.sim_path}", xacro_args=xacro_args)
+        return without_rendered_sensors(served) if self.RENDERED_CAMERAS else served
 
     def _render_ros2_control_yaml(self, robot: Robot, robot_config: arena_robots.Robot.RobotView, *, frame_prefix: str, control_prefix: str) -> str:
         return effective_control_yaml(
@@ -1268,9 +1269,11 @@ class GazeboSimulator(BaseSim):
         robot_config = arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync()
 
         prefix = f"/model/{robot.sim_path}"
+        urdf = robot.caps_of(robot_config).rendered_urdf()
+        rendered = rendered_sensors(urdf) if self.RENDERED_CAMERAS else set()
         rows = [
-            *arena_robots.Sensor.plugin_bridge_rows(robot.caps_of(robot_config).rendered_urdf(), prefix),
-            *arena_robots.Sensor.bridge_rows(robot_config.effective_sensors(robot.resolved_request, frames=robot.frames), prefix),
+            *arena_robots.Sensor.plugin_bridge_rows(urdf, prefix),
+            *arena_robots.Sensor.bridge_rows([sensor for sensor in robot_config.effective_sensors(robot.resolved_request, frames=robot.frames) if sensor.sensor not in rendered], prefix),
         ]
         mappings = BridgeConfiguration(_TopicMapping(gz_topic=gz_topic, ros_topic=ros_topic, ros_type=ros_type, gz_type=gz_type, direction=MappingDirection.GZ_TO_ROS) for gz_topic, ros_topic, ros_type, gz_type in dict.fromkeys(rows))
 

@@ -13,6 +13,7 @@ maps them to live ROS parameters.
 | `DEFAULT_PEDESTRIAN_MODEL` | `str` | `"arenian"` |
 | `HumanSimulator` | `Enum` | `dummy`, `none`, `hunav`, `arena`, `replay` |
 | `AcousticsSimulator` | `Enum` | `none`, `arena` |
+| `Renderer` | `Enum` | `none`, `isaac` |
 
 `SimSimulator` is defined in `arena_bringup/constants.py`, not on `Constants`.
 
