@@ -251,7 +251,7 @@ class Scenario:
         return matches[0].pose
 
 
-def _articulations(objects: Iterable[Obstacle]) -> dict[str, Articulation]:
+def _articulations(objects: Iterable[Obstacle | ObstacleSpec]) -> dict[str, Articulation]:
     """Articulation of every object whose model resolves to an articulated object, by object name, a later object of a name replacing an earlier one."""
     found: dict[str, Articulation] = {}
     for obj in objects:

@@ -11,7 +11,7 @@ from arena_simulation_setup.tree.World import WorldIdentifier, anchor_light, poi
 from arena_simulation_setup.tree.World.Scenario import Scenario, ScenarioView, articulation_problems
 
 from task_generator.tasks.mode import TaskModeKwargs
-from task_generator.tasks.obstacles import Obstacles, TM_Obstacles
+from task_generator.tasks.obstacles import Obstacles, RobotStarts, TM_Obstacles
 from task_generator.tasks.obstacles._itinerary import attach_itinerary
 from task_generator.tasks.obstacles._validation import make_is_valid
 from task_generator.tasks.obstacles.scenario import ScenarioParams
@@ -21,7 +21,7 @@ class TM_Scenario(TM_Obstacles):
     _params: ScenarioParams
     _config: ParamHandle[str]
 
-    async def reset(self, *, seed: int) -> Obstacles:
+    async def reset(self, *, seed: int, robots: RobotStarts | None = None) -> Obstacles:
         scenario_name = self._config.value
         await self._ctx.environment_manager.configure_contact(self._params.CONTACT_MODE.value, self._params.STANDING_DISTANCE.value)
         await self._ctx.environment_manager.configure_gestures(self._params.GESTURE_MODE.value)
@@ -37,6 +37,12 @@ class TM_Scenario(TM_Obstacles):
         scenario_view = WorldIdentifier(self._ctx.world_manager.loaded_world).resolve_sync().scenario(scenario_name).resolve_sync()
         point_scenario_assets(scenario_view.path)
         scenario = scenario_view.load(converter=zone_conv)
+        placement_rng = self._ctx.conf.RNG.stream("obstacles", "scenario", "placement")
+        scenario.resolve_placements(
+            rng=placement_rng,
+            robots=robots,
+            zones=world_description.point_resolver(placement_rng, is_valid=is_valid).resolve,
+        )
         self.scenario = scenario
         self.lights = [anchor_light(light, scenario.objects) for light in scenario.lights]
         await self._check_clips(scenario_view, scenario)
@@ -58,7 +64,7 @@ class TM_Scenario(TM_Obstacles):
         self._ctx.episode.register_timeline(scenario.timeline, seed)
         self._ctx.episode.register_conditions(scenario.conditions)
 
-        return scenario.objects, [self._with_itinerary(obstacle) for obstacle in scenario.humans]
+        return scenario.resolved_objects, [self._with_itinerary(obstacle) for obstacle in scenario.humans]
 
     def _region_config(self, config: dict, polygon: typing.Sequence[Position]) -> dict:
         """Region config with its lane points moved from level-local to the map frame."""
