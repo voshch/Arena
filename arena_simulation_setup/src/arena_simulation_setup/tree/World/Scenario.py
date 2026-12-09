@@ -8,13 +8,15 @@ from collections.abc import Iterable, Iterator
 import attrs
 import yaml
 
-from arena_simulation_setup.shared import DynamicObstacle, EpisodeCondition, Light, Obstacle, Pose, Position, Sound, TaskPhase
+from arena_simulation_setup.shared import DynamicObstacle, EpisodeCondition, Light, Obstacle, ObstacleSpec, Pose, Position, Sound, TaskPhase
 from arena_simulation_setup.shared.conditions import Node, check_fields, parse_node
 from arena_simulation_setup.shared.task import LoopPhase
 from arena_simulation_setup.tree import Identifier, PathView
 from arena_simulation_setup.tree.assets.Animation import AnimationIdentifier, referenced_clips
 from arena_simulation_setup.utils.articulation import Articulation
 from arena_simulation_setup.utils.cattrs import ArenaConverter, Parseable, Serializable, converter
+
+ObjectEntry: typing.TypeAlias = Obstacle | ObstacleSpec
 
 ROBOT_KEYS = frozenset({"name", "model", "start", "level", "goal_level", "phases", "conditions"})
 
@@ -152,6 +154,7 @@ SCENARIO_KEYS = frozenset({"format", "objects", "humans", "sounds", "lights", "r
 @attrs.define
 class Scenario:
     objects: list[Obstacle] = attrs.field(factory=list)
+    placements: list[ObstacleSpec] = attrs.field(factory=list)
     humans: list[DynamicObstacle] = attrs.field(factory=list)
     sounds: list[Sound] = attrs.field(factory=list)
     lights: list[Light] = attrs.field(factory=list)
@@ -267,6 +270,14 @@ def articulation_problems(scenario: Scenario, world_objects: Iterable[Obstacle] 
     return problems
 
 
+def _parse_object_entry(value: object, c: ArenaConverter = converter) -> ObjectEntry:
+    if not isinstance(value, dict):
+        raise ValueError(f"A Object is a mapping, got {value!r}.")
+
+    kind = ObstacleSpec if "place" in value else Obstacle
+    return c.structure(value, kind)
+
+
 def parse_scenario(raw: object, c: ArenaConverter = converter) -> Scenario:
     """A Scenario from the mapping of a format 2 scenario.yaml."""
     if not isinstance(raw, dict):
@@ -277,7 +288,25 @@ def parse_scenario(raw: object, c: ArenaConverter = converter) -> Scenario:
     if unknown:
         raise ValueError(f"unknown keys {unknown}, expected some of {sorted(SCENARIO_KEYS)}")
     fields: dict = {}
-    for key, kind in (("objects", Obstacle), ("humans", DynamicObstacle), ("sounds", Sound), ("lights", Light), ("timeline", TimelineEntry), ("conditions", EpisodeCondition)):
+
+    objects: list[Obstacle] = []
+    placements: list[ObstacleSpec] = []
+    for index, item in enumerate(raw.get("objects") or []):
+        try:
+            entry = _parse_object_entry(item, c)
+
+            if isinstance(entry, Obstacle):
+                objects.append(entry)
+            else:
+                placements.append(entry)
+
+        except Exception as exc:
+            raise ValueError(f"objects[{index}]: {exc}") from exc
+
+    fields["objects"] = objects
+    fields["placements"] = placements
+
+    for key, kind in (("humans", DynamicObstacle), ("sounds", Sound), ("lights", Light), ("timeline", TimelineEntry), ("conditions", EpisodeCondition)):
         items = raw.get(key) or []
         parsed = []
         for index, item in enumerate(items):

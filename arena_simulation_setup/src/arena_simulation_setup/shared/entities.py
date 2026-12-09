@@ -23,6 +23,7 @@ from arena_simulation_setup.utils.geometry import Pose, Position, Scale, Vector3
 from arena_simulation_setup.utils.resolution import resolve_zone_point
 
 from .light_state import ObjectLightSettings
+from .placement import MAP_FRAME, PlacementSpec
 from .track import Stay, parse_stays
 
 if TYPE_CHECKING:
@@ -152,11 +153,11 @@ class Named(Parseable, Serializable):
 
 
 @attrs.define(kw_only=True)
-class Entity(Named, Parseable, Serializable):
-    pose: Pose = attrs.field(converter=Pose.converter)
+class ObjectDefinition(Named):
+    """Everything an object is before it has a pose: identity, asset and placement metadata."""
+
     model: ObjectIdentifier = attrs.field(converter=ObjectIdentifier.converter)
     level: str = ''
-
     included_from: Path | None = attrs.field(default=None, repr=False)
 
     @classmethod
@@ -164,6 +165,11 @@ class Entity(Named, Parseable, Serializable):
         if isinstance(value, Mapping) and 'included_from' in value:
             raise ValueError(f"{cls.__name__.lower()} {value.get('name')!r} has unknown keys ['included_from']")
         return super().parse(value)
+
+
+@attrs.define(kw_only=True)
+class Entity(ObjectDefinition):
+    pose: Pose = attrs.field(converter=Pose.converter)
 
 
 HUMANSIM_OBJECT_KEYS = frozenset({'type', 'capacity', 'satisfies', 'interaction_radius', 'formation', 'seats'})
@@ -212,13 +218,18 @@ def _joints(value: object) -> Joints:
     return joints
 
 
-@attrs.define
-class Obstacle(Entity):
+@attrs.define(slots=False)
+class SpawnProperties:
+    """Optional values applied when the object is spawned. Fields only, no behaviour."""
+
     scale: Scale | None = None
     light: ObjectLightSettings | None = None
     humansim: dict = attrs.field(factory=dict, converter=_humansim_object)
     joints: Joints = attrs.field(default=None, converter=_joints)
 
+
+@attrs.define
+class Obstacle(SpawnProperties, Entity):
     async def _corners(self) -> list[Position] | None:
         try:
             view = await self.model.resolve()
@@ -254,6 +265,30 @@ class Obstacle(Entity):
         except FileNotFoundError:
             return []
         return view.affordances
+
+
+@attrs.define
+class ObstacleSpec(SpawnProperties, ObjectDefinition):
+    """An authoring object whose pose comes from a `place` instruction at reset."""
+
+    place: PlacementSpec = attrs.field(kw_only=True)
+
+    @classmethod
+    def parse(cls, value: dict) -> Self:
+        if isinstance(value, Mapping):
+            for key in ('pose', 'position', 'pos'):
+                if key in value:
+                    raise ValueError(f"placed object {value.get('name')!r} takes `place`, not {key!r}")
+            if 'level' in value:
+                raise ValueError(f"placed object {value.get('name')!r} takes no level; `place` resolves in the map frame")
+        return super().parse(value)
+
+    def realize(self, pose: Pose) -> Obstacle:
+        """The spawn-ready obstacle for this recipe and a resolved map-frame pose."""
+        values = {field.name: getattr(self, field.name) for field in attrs.fields(type(self)) if field.name != 'place'}
+        values['level'] = ''
+        values['extra'] = {**values['extra'], 'placement_zone': MAP_FRAME}
+        return Obstacle(pose=pose, **values)
 
 
 converter.register_structure_hook_func(lambda t: t == dict | str | None, lambda v, _t: v)
