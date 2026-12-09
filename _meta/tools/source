@@ -39,7 +39,6 @@ export ARENA_ROS_DISTRO="${ARENA_ROS_DISTRO:-jazzy}"
 
 _arena_ros_domain=${ROS_DOMAIN_ID:-}
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-1}
-export RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
 export GZ_IP=127.0.0.1
 export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/opt/ros/${ARENA_ROS_DISTRO}/lib/"
 export ASSET_BUCKETS=${ARENA_ASSET_BUCKETS:-}
@@ -91,6 +90,13 @@ esac
 export FASTRTPS_DEFAULT_PROFILES_FILE="$ARENA_DIR/_meta/docker/fastdds.${ARENA_NET}.xml"
 export CYCLONEDDS_URI="file://$ARENA_DIR/_meta/docker/cyclonedds.${ARENA_NET}.xml"
 export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
+
+# ARENA_RMW picks the ROS 2 middleware: fastrtps (default) or cyclonedds
+case "${ARENA_RMW:-fastrtps}" in
+    fastrtps|cyclonedds) export ARENA_RMW="${ARENA_RMW:-fastrtps}" ;;
+    *) echo "arena: ARENA_RMW=${ARENA_RMW} is neither fastrtps nor cyclonedds, using fastrtps" >&2; export ARENA_RMW=fastrtps ;;
+esac
+export RMW_IMPLEMENTATION="rmw_${ARENA_RMW}_cpp"
 
 _arena_venv_provision(){
     [ -f "$ARENA_VENV_DIR/.installed" ] && return 0

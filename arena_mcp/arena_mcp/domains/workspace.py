@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 domain = Domain(
     "workspace",
-    """The workspace and its containers through the arena CLI: git state of every repo, arena update, features, net and gpu settings, forks, robot submodules.
+    """The workspace and its containers through the arena CLI: git state of every repo, arena update, features, net, rmw and gpu settings, forks, robot submodules.
     Every tool that changes the tree, the .env or a container is marked destructive, long ones run as process jobs.
     Settings changes apply to new shells, the running container keeps its values until `source arena` recreates it on the host.""",
     requires=("arena_cli",),
@@ -130,10 +130,10 @@ def _commands(module: ModuleType) -> list[str]:
 
 @domain.tool(read_only=True)
 def workspace_status() -> dict[str, Any]:
-    """Branch, upstream, ahead/behind and dirty state of the metarepo and every initialized submodule, installed features, and the net and gpu settings with their sources."""
+    """Branch, upstream, ahead/behind and dirty state of the metarepo and every initialized submodule, installed features, and the net, rmw and gpu settings with their sources."""
     out = tree_status(cli.arena_dir())
     out["features"] = _installed()
-    out["settings"] = {"net": _read_setting("settings", "net"), "gpu": _read_setting("feature", "docker", "gpu")}
+    out["settings"] = {"net": _read_setting("settings", "net"), "rmw": _read_setting("settings", "rmw"), "gpu": _read_setting("feature", "docker", "gpu")}
     return out
 
 
@@ -207,6 +207,14 @@ def workspace_settings_net(value: Annotated[str | None, Field(description="local
     from arena_cli import settings
 
     return _setting(("settings", "net"), value, list(settings.NET_MODES))
+
+
+@domain.tool(destructive=True, idempotent=True)
+def workspace_settings_rmw(value: Annotated[str | None, Field(description="fastrtps (Fast DDS) or cyclonedds (Cyclone DDS), None to read")] = None) -> dict[str, Any]:
+    """Read or set the ROS 2 middleware through `arena settings rmw`, persisted as ARENA_RMW in the workspace .env."""
+    from arena_cli import settings
+
+    return _setting(("settings", "rmw"), value, list(settings.RMW_MODES))
 
 
 @domain.tool(destructive=True, idempotent=True)

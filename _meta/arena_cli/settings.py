@@ -2,6 +2,7 @@
 
 import os
 import sys
+from collections.abc import Callable
 from types import ModuleType
 
 from arena_cli import features
@@ -13,6 +14,11 @@ DESCRIPTION = "Workspace settings, persisted in .env.\n\nEvery `source arena` re
 NET_MODES = {
     "local": "ROS 2 stays on loopback (default)",
     "lan": "ROS 2 uses every interface",
+}
+
+RMW_MODES = {
+    "fastrtps": "Fast DDS (default)",
+    "cyclonedds": "Cyclone DDS",
 }
 
 
@@ -48,16 +54,16 @@ def _env_value(key: str) -> str | None:
     return values[-1] if values else None
 
 
-def _net() -> tuple[str, str]:
-    """The ARENA_NET value and where it came from: the .env file, or the shell's default."""
-    value = _env_value("ARENA_NET")
+def _setting(key: str) -> tuple[str, str]:
+    """The value of key and where it came from: the .env file, or the shell's default."""
+    value = _env_value(key)
     if value is not None:
         return value, _env_file()
-    return os.environ.get("ARENA_NET", ""), "default"
+    return os.environ.get(key, ""), "default"
 
 
-def _container_net() -> str:
-    """The ARENA_NET the running arena container was created with: a mode, 'down' or 'unknown'."""
+def _container_env(key: str) -> str | None:
+    """key in the env the running arena container was created with, 'down' without a container, None when unreadable."""
     import json
 
     ids = features.containers("arena")
@@ -65,28 +71,46 @@ def _container_net() -> str:
         return "down"
     out = features.engine_output(["inspect", "--format", "{{json .Config.Env}}", ids[0]])
     if out is None:
-        return "unknown"
+        return None
     for entry in json.loads(out or "[]"):
-        key, _, value = entry.partition("=")
-        if key == "FASTRTPS_DEFAULT_PROFILES_FILE":
-            return value.rsplit(".", 2)[-2] if value.endswith(".xml") else "unknown"
-    return "unknown"
+        name, _, value = entry.partition("=")
+        if name == key:
+            return value
+    return None
 
 
-def _net_status(hint: bool) -> None:
-    value, source = _net()
-    mode = value if value in NET_MODES else "local"
-    _row("net", mode)
+def _net_of(profile: str) -> str:
+    return profile.rsplit(".", 2)[-2] if profile.endswith(".xml") else ""
+
+
+def _rmw_of(implementation: str) -> str:
+    return implementation.removeprefix("rmw_").removesuffix("_cpp")
+
+
+def _mode_status(name: str, key: str, modes: dict[str, str], container_key: str, of_container: Callable[[str], str], hint: bool) -> None:
+    value, source = _setting(key)
+    default = next(iter(modes))
+    mode = value if value in modes else default
+    _row(name, mode)
     _row("source", source if source == "default" else _host_path(source))
-    if value and value not in NET_MODES:
-        _row("warning", f"{value!r} is not a recognized value, so it counts as local")
-    container = "down" if features.in_container() else _container_net()
-    if container == "unknown":
+    if value and value not in modes:
+        _row("warning", f"{value!r} is not a recognized value, so it counts as {default}")
+    container = "down" if features.in_container() else _container_env(container_key)
+    if container is None or (container != "down" and of_container(container) not in modes):
         _row("warning", "could not inspect the running container")
-    elif container != "down" and container != mode:
+    elif container != "down" and of_container(container) != mode:
         _row("warning", "the running container is stale, run 'source arena' to recreate it")
     if hint:
-        print(f"set it with 'arena settings net {'|'.join(NET_MODES)}'")
+        print(f"set it with 'arena settings {name} {'|'.join(modes)}'")
+
+
+def _set_mode(key: str, modes: dict[str, str], argv: list[str]) -> None:
+    if len(argv) > 1:
+        raise CLIError(f"expected at most one argument, got {len(argv)}")
+    if argv:
+        if argv[0] not in modes:
+            raise CLIError(f"unknown argument '{argv[0]}', expected one of: {', '.join(modes)}")
+        _env_set(key, argv[0])
 
 
 def net(argv: list[str]) -> None:
@@ -99,13 +123,22 @@ def net(argv: list[str]) -> None:
     arena` sets ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET so the DDS profile
     alone sets the scope.
     """
-    if len(argv) > 1:
-        raise CLIError(f"expected at most one argument, got {len(argv)}")
-    if argv:
-        if argv[0] not in NET_MODES:
-            raise CLIError(f"unknown argument '{argv[0]}', expected one of: {', '.join(NET_MODES)}")
-        _env_set("ARENA_NET", argv[0])
-    _net_status(hint=not argv)
+    _set_mode("ARENA_NET", NET_MODES, argv)
+    _mode_status("net", "ARENA_NET", NET_MODES, "FASTRTPS_DEFAULT_PROFILES_FILE", _net_of, hint=not argv)
+
+
+def rmw(argv: list[str]) -> None:
+    """Show or set the ROS 2 middleware.
+
+    `arena settings rmw [fastrtps|cyclonedds]`. `fastrtps` (default) runs
+    Fast DDS, `cyclonedds` runs Cyclone DDS, both with the profile of
+    `arena settings net`. New shells pick the value up on `source arena`
+    as RMW_IMPLEMENTATION, running nodes keep theirs until restarted, and
+    every process of one ROS domain must use the same middleware. Isaac
+    Sim's bridge follows it under sim:=isaac.
+    """
+    _set_mode("ARENA_RMW", RMW_MODES, argv)
+    _mode_status("rmw", "ARENA_RMW", RMW_MODES, "RMW_IMPLEMENTATION", _rmw_of, hint=not argv)
 
 
 def _sim_status(hint: bool) -> None:
@@ -149,4 +182,4 @@ def sim(argv: list[str]) -> None:
     _sim_status(hint=not argv)
 
 
-COMMANDS = {v.name: v for v in (make_verb("net", net, complete=Static(NET_MODES)), make_verb("sim", sim, complete=Static(_sim_modes)))}
+COMMANDS = {v.name: v for v in (make_verb("net", net, complete=Static(NET_MODES)), make_verb("rmw", rmw, complete=Static(RMW_MODES)), make_verb("sim", sim, complete=Static(_sim_modes)))}

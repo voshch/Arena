@@ -138,6 +138,9 @@ def test_feature_and_setting_arguments_are_validated() -> None:
     with pytest.raises(ToolError, match="unknown value") as net:
         workspace.workspace_settings_net("wan")
     assert net.value.hint == "values: local, lan"
+    with pytest.raises(ToolError, match="unknown value") as rmw:
+        workspace.workspace_settings_rmw("zenoh")
+    assert rmw.value.hint == "values: fastrtps, cyclonedds"
     with pytest.raises(ToolError, match="unknown value") as gpu:
         workspace.workspace_settings_gpu("maybe")
     assert gpu.value.hint == "values: on, off"
@@ -162,6 +165,13 @@ def test_feature_and_setting_arguments_are_validated() -> None:
 def test_net_setting_reads_through_the_real_verb() -> None:
     read = workspace.workspace_settings_net()
     assert read["net"] in ("local", "lan") and read["values"] == ["local", "lan"]
+    assert "applies" not in read
+
+
+@pytest.mark.usefixtures("arena_shell")
+def test_rmw_setting_reads_through_the_real_verb() -> None:
+    read = workspace.workspace_settings_rmw()
+    assert read["rmw"] in ("fastrtps", "cyclonedds") and read["values"] == ["fastrtps", "cyclonedds"]
     assert "applies" not in read
 
 

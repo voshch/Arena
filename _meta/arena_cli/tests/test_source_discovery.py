@@ -72,3 +72,16 @@ def test_local_fastdds_profile_sizes_socket_buffers_to_4_mb() -> None:
     assert transport is not None
     assert int(transport.findtext(f"{NS}sendBufferSize", "0")) == 4194304
     assert int(transport.findtext(f"{NS}receiveBufferSize", "0")) == 4194304
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({}, "rmw_fastrtps_cpp"),
+        ({"ARENA_RMW": "cyclonedds"}, "rmw_cyclonedds_cpp"),
+        ({"ARENA_RMW": "zenoh"}, "rmw_fastrtps_cpp"),
+        ({"ARENA_RMW": "cyclonedds", "RMW_IMPLEMENTATION": "rmw_fastrtps_cpp"}, "rmw_cyclonedds_cpp"),
+    ],
+)
+def test_arena_rmw_sets_the_middleware(tmp_path: Path, env: dict[str, str], expected: str) -> None:
+    assert _sourced(tmp_path, env, 'printf "%s\\n" "$RMW_IMPLEMENTATION"') == [expected]
