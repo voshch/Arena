@@ -5,10 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import attrs
+import numpy as np
 from typing_extensions import Self
 
 from arena_simulation_setup.utils.cattrs import Parseable, Serializable
-from arena_simulation_setup.utils.geometry import Position
+from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
 MAP_FRAME = 'map'
 ANCHOR_KINDS = ('map', 'robot', 'object', 'zone')
@@ -93,6 +94,11 @@ def _offset(value: object) -> Position:
     return _position(value, 'offset')
 
 
+def _sample(rng: np.random.Generator, bounds: DeltaRange) -> float:
+    low, high = bounds
+    return 0.0 if low == high else float(rng.uniform(low, high))
+
+
 @attrs.define(kw_only=True)
 class PlacementSpec(Parseable, Serializable):
     """How an object's map-frame start pose is derived at reset.
@@ -131,6 +137,20 @@ class PlacementSpec(Parseable, Serializable):
             yaw=_yaw(value.get('yaw', 0.0)),
             yaw_spread=_yaw_spread(value.get('yaw_spread', [0.0, 0.0])),
         )
+
+    def resolve(self, anchor: Pose, rng: np.random.Generator) -> Pose:
+        """The map-frame pose this instruction asks for, relative to the anchor's map-frame pose.
+
+        Samples x, y, z, yaw in that order. A spread of [0, 0] consumes no RNG,
+        so a deterministic spec has a stable stream.
+        """
+        offset = Position(
+            self.offset.x + _sample(rng, self.x_spread),
+            self.offset.y + _sample(rng, self.y_spread),
+            self.offset.z + _sample(rng, self.z_spread),
+        )
+        yaw = self.yaw + _sample(rng, self.yaw_spread)
+        return anchor * Pose(position=offset, orientation=Orientation.from_yaw(yaw))
 
     def serialize(self) -> dict:
         result: dict[str, object] = {}

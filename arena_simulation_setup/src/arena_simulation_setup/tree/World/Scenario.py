@@ -3,9 +3,10 @@ import itertools
 import os
 import typing
 import warnings
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
 import attrs
+import numpy as np
 import yaml
 
 from arena_simulation_setup.shared import DynamicObstacle, EpisodeCondition, Light, Obstacle, ObstacleSpec, Pose, Position, Sound, TaskPhase
@@ -183,6 +184,72 @@ class Scenario:
                     if agent not in humans:
                         raise ValueError(f'timeline[{index}]: stimulus {stimulus.need!r} names agent {agent!r}, which is not a scenario human, expected one of {humans}')
 
+    @property
+    def resolved_objects(self) -> list[Obstacle]:
+        """The spawn-ready objects, ValueError while a `place` still needs resolving."""
+        if self.placements:
+            raise ValueError(f"scenario has unresolved placements {[spec.name for spec in self.placements]}; call resolve_placements first")
+        return self.objects
+
+    def resolve_placements(
+        self,
+        *,
+        rng: np.random.Generator,
+        robots: Mapping[str, Pose] | None = None,
+        zones: Callable[[str], Position] | None = None,
+    ) -> list[Obstacle]:
+        """Turn every placement spec into the obstacle its `place` names, in authored order.
+
+        `object:` anchors see every static object of the scenario and the
+        placements realized before them. `robots` maps live robot names to
+        their map-frame start poses. `zones` samples a point inside a named
+        zone/door/elevator and is only needed for `zone:<name>` anchors.
+        """
+        if not self.placements:
+            return self.objects
+
+        robots = robots or {}
+        static = list(self.objects)
+        realized: list[Obstacle] = []
+        for spec in self.placements:
+            anchor = self._anchor_pose(spec, robots, zones, [*static, *realized])
+            realized.append(spec.realize(spec.place.resolve(anchor, rng)))
+
+        self.objects = [*static, *realized]
+        self.placements = []
+        return self.objects
+
+    @staticmethod
+    def _anchor_pose(
+        spec: ObstacleSpec,
+        robots: Mapping[str, Pose],
+        zones: Callable[[str], Position] | None,
+        objects: Sequence[Obstacle],
+    ) -> Pose:
+        kind, _, name = spec.place.anchor.partition(':')
+        if kind == 'map':
+            return Pose()
+        if kind == 'zone':
+            if zones is None:
+                raise ValueError(f'placed object {spec.name!r}: anchor {spec.place.anchor!r} needs a zone resolver')
+            try:
+                return Pose(position=zones(name))
+            except ValueError as exc:
+                raise ValueError(f'placed object {spec.name!r}: {exc}') from exc
+        if kind == 'robot':
+            if not name:
+                if len(robots) != 1:
+                    raise ValueError(f"placed object {spec.name!r}: anchor 'robot' needs exactly one robot, got {sorted(robots)}")
+                return next(iter(robots.values()))
+            if name not in robots:
+                raise ValueError(f'placed object {spec.name!r}: anchor {spec.place.anchor!r} names no robot, known: {sorted(robots)}')
+            return robots[name]
+        matches = [obj for obj in objects if obj.name == name]
+        if len(matches) != 1:
+            known = sorted({obj.name for obj in objects})
+            raise ValueError(f'placed object {spec.name!r}: anchor {spec.place.anchor!r} names {"an ambiguous" if matches else "an unknown"} object, known: {known}')
+        return matches[0].pose
+
 
 def _articulations(objects: Iterable[Obstacle]) -> dict[str, Articulation]:
     """Articulation of every object whose model resolves to an articulated object, by object name, a later object of a name replacing an earlier one."""
@@ -240,11 +307,11 @@ def _timeline_value(raw: object) -> str | None:
 def articulation_problems(scenario: Scenario, world_objects: Iterable[Obstacle] = ()) -> list[str]:
     """The `joints`, condition fields and timeline sets that the articulated objects of a scenario and its world, by authored name, do not have or refuse."""
     world_objects = list(world_objects)
-    articulations = _articulations([*world_objects, *scenario.objects])
+    articulations = _articulations([*world_objects, *scenario.objects, *scenario.placements])
     if not articulations:
         return []
     problems: list[str] = []
-    for label, objects in (("objects", scenario.objects), ("world objects", world_objects)):
+    for label, objects in (("objects", scenario.objects), ("placements", scenario.placements), ("world objects", world_objects)):
         for index, obj in enumerate(objects):
             articulation = articulations.get(obj.name)
             if articulation is None or obj.joints is None:
@@ -430,7 +497,7 @@ class ScenarioView(PathView):
         from arena_simulation_setup.tree.assets.Sound import SoundIdentifier
 
         scenario = self.load(converter=converter)
-        for obstacle in itertools.chain(scenario.objects, scenario.humans):
+        for obstacle in itertools.chain(scenario.objects, scenario.placements, scenario.humans):
             yield obstacle.model
         for sound in scenario.sounds:
             yield SoundIdentifier.parse(sound.asset_id)
@@ -453,6 +520,6 @@ class ScenarioView(PathView):
             scenario = parse_scenario(self.read(), converter)
         except Exception as exc:
             raise RuntimeError(f"Scenario {self.scenario_path}: {exc}") from exc
-        for obj in itertools.chain(scenario.objects, scenario.humans):
+        for obj in itertools.chain(scenario.objects, scenario.placements, scenario.humans):
             obj.included_from = self.path
         return scenario
