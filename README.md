@@ -105,6 +105,7 @@ arena fork new [<name>]                    # the same without entering it
 arena fork new <name> --from <fork>        # fork another fork, with its robots, features, builds and edits
 source arena --fork <name> --code          # open it in VS Code instead
 arena fork ls                              # list forks
+arena fork domains                         # ROS domains in use or held on this machine, and what holds each
 arena fork down <name>                     # delete a fork and its edits
 arena evaluation benchmark ... --lanes 4   # one benchmark run across 4 lanes, each in a pool fork
 ```
@@ -113,7 +114,7 @@ Planner venvs live once in `$ARENA_WS_DIR/.uv/venvs`, keyed by a hash of each pl
 
 `arena fork new` inside a fork forks that fork after building its stale packages. `--from <fork>` in the dev container instead snapshots that fork as it stands, without building it: a helper container on the dev container's mounts reads the fork's volumes read-only, so the source may run any older release and nothing in it changes. Every fork sees `build/.forks` at `/opt/arena_ws/.forks`, and a release cut from a fork keeps the git objects the fork added, so its commits resolve in the new fork. Such a release never becomes the latest one the dev container forks from.
 
-`ARENA_FORK_CPUS`, `ARENA_FORK_MEM` and `ARENA_FORK_DOMAIN_BASE` (default 20) in `.env` tune forks. A new fork takes the lowest domain from that base up that no fork holds, no running container sets and no ROS process on the host has bound (any UDP port in the domain's RTPS range). `ARENA_FORK_DOMAINS` narrows the domains forks may take and `ARENA_FORK_DOMAINS_DENY` keeps some out, both comma-separated domains and ranges (`ARENA_FORK_DOMAINS=20-69,90-99`, `ARENA_FORK_DOMAINS_DENY=81,83-85`), so domains other workspaces or hand-started runs use stay free. A shell in a fork runs on the fork's domain unless `ROS_DOMAIN_ID` is set before `source`, which then keeps it and moves `GZ_PARTITION` along.
+`ARENA_FORK_CPUS`, `ARENA_FORK_MEM` and `ARENA_FORK_DOMAIN_BASE` (default 20) in `.env` tune forks. A new fork takes the lowest domain from that base up that `arena fork domains` does not list: no fork holds it, no running container sets it, no ROS process on the host has bound it (any UDP port in the domain's RTPS range), no process on the host runs with it as `ROS_DOMAIN_ID`, and no claim file `<owner>__<lane>__d<domain>.claim` in `ARENA_DOMAIN_CLAIMS_DIR` (default `~/tmp/box-lanes` on the host) books it. A run on its own domain that has not started yet stays safe only with such a claim file. `ARENA_FORK_DOMAINS` narrows the domains forks may take and `ARENA_FORK_DOMAINS_DENY` keeps some out, both comma-separated domains and ranges (`ARENA_FORK_DOMAINS=20-69,90-99`, `ARENA_FORK_DOMAINS_DENY=81,83-85`), so domains other workspaces or hand-started runs use stay free. A shell in a fork runs on the fork's domain unless `ROS_DOMAIN_ID` is set before `source`, which then keeps it and moves `GZ_PARTITION` along.
 
 
 ## Development

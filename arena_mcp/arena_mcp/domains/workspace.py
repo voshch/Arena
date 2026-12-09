@@ -238,6 +238,23 @@ def workspace_forks() -> dict[str, Any]:
     return {"forks": fork_rows(text), "text": text}
 
 
+def domain_rows(text: str) -> dict[int, list[str]]:
+    """Domain -> holders from the table `arena fork domains` prints."""
+    out: dict[int, list[str]] = {}
+    for line in text.splitlines()[1:]:
+        domain, _, holders = line.partition(" ")
+        if domain.isdigit():
+            out[int(domain)] = holders.strip().split(", ")
+    return out
+
+
+@domain.tool(read_only=True)
+def workspace_fork_domains() -> dict[str, Any]:
+    """ROS domains in use or held on this machine with what holds each (forks, containers, bound RTPS ports, host processes, claim files), from `arena fork domains`; `workspace_fork_new` takes none of them."""
+    text = cli.run("fork", "domains", timeout=120)["stdout"]
+    return {"domains": domain_rows(text), "text": text}
+
+
 @domain.tool(destructive=True)
 async def workspace_fork_new(
     name: Annotated[str | None, Field(description="fork name, the lowest free pN when None, an existing stopped fork is started")] = None,

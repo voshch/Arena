@@ -7,6 +7,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 
@@ -424,7 +425,7 @@ def test_free_domain_skips_domains_forks_hold(ws: pathlib.Path) -> None:
     add_fork(ws, "a", "r", 20)
     add_fork(ws, "b", "r", 21, kept=False)
     add_fork(ws, "c", "r", 23)
-    used = {int(d) for d in fork._used_domains() if d.isdigit()} | fork._dds_domains()
+    used = set(fork._held_domains())
     domain = fork._free_domain()
     assert domain >= 22
     assert domain not in {20, 21, 23} | used
@@ -433,7 +434,7 @@ def test_free_domain_skips_domains_forks_hold(ws: pathlib.Path) -> None:
 
 def test_free_domain_starts_at_the_configured_base_and_stops_at_232(ws: pathlib.Path) -> None:
     os.environ["ARENA_FORK_DOMAIN_BASE"] = "200"
-    used = {int(d) for d in fork._used_domains() if d.isdigit()} | fork._dds_domains()
+    used = set(fork._held_domains())
     assert fork._free_domain() == min(set(range(200, 233)) - used)
     os.environ["ARENA_FORK_DOMAIN_BASE"] = "233"
     with pytest.raises(CLIError, match="no free ROS domain"):
@@ -454,14 +455,14 @@ def test_free_domain_skips_a_domain_a_ros_process_has_bound(ws: pathlib.Path) ->
 def test_free_domain_takes_the_lowest_allowed_domain_no_fork_holds(ws: pathlib.Path) -> None:
     add_fork(ws, "a", "r", 150)
     os.environ["ARENA_FORK_DOMAINS"] = "150-152, 160"
-    used = {int(d) for d in fork._used_domains() if d.isdigit()} | fork._dds_domains()
+    used = set(fork._held_domains())
     assert fork._free_domain() == min({151, 152, 160} - used)
 
 
 def test_free_domain_skips_denied_domains_and_ranges(ws: pathlib.Path) -> None:
     os.environ["ARENA_FORK_DOMAIN_BASE"] = "150"
     os.environ["ARENA_FORK_DOMAINS_DENY"] = "150-153,155"
-    used = {int(d) for d in fork._used_domains() if d.isdigit()} | fork._dds_domains()
+    used = set(fork._held_domains())
     assert fork._free_domain() == min(set(range(154, 233)) - {155} - used)
 
 
@@ -470,6 +471,46 @@ def test_free_domain_refuses_when_deny_covers_every_allowed_domain(ws: pathlib.P
     os.environ["ARENA_FORK_DOMAINS_DENY"] = "195-215"
     with pytest.raises(CLIError, match="no free ROS domain in ARENA_FORK_DOMAINS"):
         fork._free_domain()
+
+
+def test_host_scan_reports_claim_files_and_process_domains(tmp_path: pathlib.Path) -> None:
+    for name in ("papers__lane-b__d141.claim", "drl__d142.claim", "notes.txt", "x__dx.claim"):
+        write(tmp_path / "tmp" / "box-lanes" / name, "")
+
+    def scan() -> str:
+        return subprocess.run([sys.executable, "-c", fork._HOST_SCAN, str(tmp_path), "tmp/box-lanes", "/proc"], capture_output=True, text=True, check=True).stdout
+
+    taken = fork._scan_holders(scan())
+    domain = next(d for d in range(143, 233) if d not in taken)
+    with subprocess.Popen(["sleep", "30"], env={**os.environ, "ROS_DOMAIN_ID": str(domain)}) as proc:
+        out = scan()
+        proc.kill()
+    held = fork._scan_holders(out)
+    assert held[141] == ["claim papers__lane-b__d141.claim"]
+    assert held[142] == ["claim drl__d142.claim"]
+    assert held[domain] == ["1 process"]
+
+
+def test_host_scan_without_a_claims_dir_reports_processes_only(tmp_path: pathlib.Path) -> None:
+    out = subprocess.run([sys.executable, "-c", fork._HOST_SCAN, str(tmp_path), "missing", "/proc"], capture_output=True, text=True, check=True).stdout
+    assert all(line.startswith("process ") for line in out.splitlines())
+
+
+def test_scan_holders_skips_malformed_lines() -> None:
+    assert fork._scan_holders("claim notes.txt\nprocess abc 2\nprocess 7\nprocess 9 3\nclaim a__b__d5.claim\n") == {9: ["3 processes"], 5: ["claim a__b__d5.claim"]}
+
+
+def test_domains_lists_what_holds_each_domain_inside_a_fork_too(ws: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    add_fork(ws, "a", "r", 150)
+    add_fork(ws, "b", "r", 151)
+    os.environ["ARENA_FORK"] = "a"
+    fork.domains([])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].split() == ["DOMAIN", "HELD", "BY"]
+    assert lines.index(next(line for line in lines if line.startswith("150 "))) < lines.index(next(line for line in lines if line.startswith("151 ")))
+    assert "fork a" in next(line for line in lines if line.startswith("150 "))
+    with pytest.raises(CLIError, match="usage: arena fork domains"):
+        fork.domains(["--all"])
 
 
 @pytest.mark.parametrize("entry", ["x", "70-", "90-80", "233", "20-300", "-5"])

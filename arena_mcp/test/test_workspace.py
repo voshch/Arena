@@ -97,6 +97,12 @@ def test_fork_and_robot_tables_parse() -> None:
     assert workspace.robot_rows("[x] jackal\n[ ] go1\n[x] arms/ur5\n") == {"ready": ["jackal", "arms/ur5"], "pending": ["go1"]}
 
 
+def test_domain_table_parses_holders_per_domain() -> None:
+    text = "DOMAIN  HELD BY\n20      fork a, container arena-a-1, 1 process\n86      claim papers__lane__d86.claim\n"
+    assert workspace.domain_rows(text) == {20: ["fork a", "container arena-a-1", "1 process"], 86: ["claim papers__lane__d86.claim"]}
+    assert workspace.domain_rows("DOMAIN  HELD BY\n") == {}
+
+
 @pytest.fixture
 def arena_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The ARENA_DIR, ARENA_WS_DIR, INSTALLED and exported _arena_cli of a shell that sourced this checkout, unless the process inherited them."""
