@@ -577,8 +577,9 @@ def new(argv: list[str]) -> None:
     that `arena fork domains` does not list as held, among
     ARENA_FORK_DOMAINS (comma-separated domains and a-b ranges, default
     ARENA_FORK_DOMAIN_BASE, 20, up to 232) minus ARENA_FORK_DOMAINS_DENY,
-    and ARENA_FORK_CPUS and ARENA_FORK_MEM in .env cap it. It stays until
-    `arena fork down <fork>` names it.
+    and ARENA_FORK_CPUS and ARENA_FORK_MEM in .env cap it, ARENA_FORK_SHM
+    sizes its /dev/shm (default 1g). It stays until `arena fork down <fork>`
+    names it.
     """
     usage = "usage: arena fork new [<fork>] [--from <source>]"
     source, rest = _split_from(argv)

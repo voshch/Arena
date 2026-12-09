@@ -28,6 +28,7 @@ services:
       - ARENA_FORKS_DIR=/opt/arena_ws/.forks
     cpus: ${ARENA_FORK_CPUS:-0}
     mem_limit: ${ARENA_FORK_MEM:-0}
+    shm_size: ${ARENA_FORK_SHM:-1g}
 volumes:
   shared:
     driver_opts: {type: tmpfs, device: tmpfs, o: "uid=0,gid=0,mode=1777"}
