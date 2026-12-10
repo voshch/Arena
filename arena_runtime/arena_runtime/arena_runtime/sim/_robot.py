@@ -1,7 +1,7 @@
 """Shared robot URDF serving for the simulators."""
 
 import xml.etree.ElementTree as ET
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 
 import arena_robots.Robot
 import arena_robots.Sensor
@@ -46,7 +46,7 @@ def render_robot(
     robot: Robot,
     view: arena_robots.Robot.RobotView,
     *,
-    optim: Collection[str],
+    optim: str,
     sensor_prefix: str,
     xacro_args: Mapping[str, object] | None = None,
     effort: bool = True,
@@ -57,7 +57,7 @@ def render_robot(
         robot.resolved_request,
         robot.frames,
         xacro_args={**robot_xacro_args(robot), **(xacro_args or {})},
-        optim=optim,
+        optim=[token for raw in optim.split(',') if (token := raw.strip())],
         sensor_topic_patches=arena_robots.Sensor.topic_elements(view.effective_sensors(robot.resolved_request, frames=robot.frames), sensor_prefix),
         drives=robot.drives_of(view, effort=effort),
     )
