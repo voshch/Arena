@@ -17,6 +17,15 @@ def _require_flatsim(context: launch.LaunchContext) -> None:
         raise RuntimeError('sim:=flatsim needs the flatsim package, install it with `arena feature flatsim install`') from exc
 
 
+_RENDERED_SIMS = (SimSimulator.FLATSIM.value, SimSimulator.GAZEBO.value)
+
+
+def _require_rendered_sim(context: launch.LaunchContext) -> None:
+    sim = context.launch_configurations.get('sim', '')
+    if sim not in _RENDERED_SIMS:
+        raise RuntimeError(f'render:=isaac draws the cameras of sim:={" or sim:=".join(_RENDERED_SIMS)}, not of sim:={sim}')
+
+
 def generate_launch_description():
 
     ld = []
@@ -80,6 +89,48 @@ def generate_launch_description():
             ('ceilings', '', 'Room ceilings: auto | on | off. Empty is auto, hidden so the GUI looks into the rooms from above unless the world declares lights.'),
         )
     }
+
+    render_sync = LaunchArgument(
+        name='render.sync',
+        default_value='false',
+        choices=['true', 'false'],
+        description='render:=isaac waits for each frame instead of pipelining two, halving the render throughput.',
+    )
+
+    render_write = LaunchArgument(
+        name='render.write',
+        default_value='fabric',
+        choices=['fabric', 'usd'],
+        description='Where render:=isaac writes the pose packets, Fabric or the USD stage.',
+    )
+
+    launch_renderer = SelectAction(launch.substitutions.LaunchConfiguration('render', default='none'))
+    launch_renderer.add('none', launch.actions.GroupAction([]))
+    launch_renderer.add('isaac', launch.actions.OpaqueFunction(function=_require_rendered_sim))
+    launch_renderer.add(
+        'isaac',
+        launch.actions.ExecuteProcess(
+            cmd=['bash', '-c', [
+                launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature isaac launch render_only:=true headless:='),
+                headless.substitution,
+                launch.substitutions.TextSubstitution(text=' log_level:='),
+                launch.substitutions.LaunchConfiguration('log_level', default='debug'),
+                launch.substitutions.TextSubstitution(text=' render_sync:='),
+                render_sync.substitution,
+                launch.substitutions.TextSubstitution(text=' render_write:='),
+                render_write.substitution,
+                *(
+                    sub
+                    for key, arg in viewport.items()
+                    for sub in (launch.substitutions.TextSubstitution(text=f' viewport.{key}:='), arg.substitution)
+                ),
+            ]],
+            sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
+            sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
+            on_exit=[launch.actions.Shutdown()],
+            output='log',
+        ),
+    )
 
     launch_simulator = SelectAction(launch.substitutions.LaunchConfiguration('sim'))
 
@@ -178,8 +229,16 @@ def generate_launch_description():
         description='Simulator to start.',
     )
 
+    LaunchArgument(
+        name='render',
+        default_value='none',
+        choices=launch_renderer.keys,
+        description='Renderer that draws the cameras from the poses of the physics simulator: none, or isaac as a physics-off Isaac Sim beside sim:=flatsim or sim:=gazebo.',
+    )
+
     ld = launch.LaunchDescription([
         *ld,
+        launch_renderer,
         launch_simulator,
     ])
     return ld

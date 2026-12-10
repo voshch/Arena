@@ -32,6 +32,7 @@ class SimKwargs(typing.TypedDict):
 
 
 class BaseSim(NodeInterface[ArenaMixinNode], ObstacleITF, PedestrianITF, RobotITF, WorldITF, MechanismITF, ViewportITF, abc.ABC):
+    RENDERED_CAMERAS: typing.ClassVar[bool] = False
     _namespace: Namespace
     _realizer: Realizer
     _env_id: int
