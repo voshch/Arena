@@ -1,6 +1,9 @@
 """arena CLI, invoked by the shell shim in _meta/tools/source."""
 
+import contextlib
+import glob
 import os
+import subprocess
 import sys
 from collections.abc import Callable
 from types import ModuleType
@@ -164,8 +167,17 @@ def _select_args(args: list[str], above: bool = False) -> list[str]:
     return argv
 
 
+def clean_fastdds_shm() -> None:
+    """Remove the Fast DDS shared-memory segments of dead processes when a stack on Fast DDS left any."""
+    if os.environ.get("RMW_IMPLEMENTATION") != "rmw_fastrtps_cpp" or not glob.glob("/dev/shm/fastrtps_*"):
+        return
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run(["fastdds", "shm", "clean"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
+
+
 def _supervisor(*argv: str) -> None:
     require_built_interfaces()
+    clean_fastdds_shm()
     detached, rest = _bg.take_flag(list(argv))
     if detached:
         _bg.launch_supervisor(rest, _bg.state_dir(), _bg.log_dir())
@@ -240,6 +252,7 @@ def runtime(args: list[str]) -> int | None:
             raise CLIError(f"arena runtime down takes no arguments, got {args[1]!r}")
         return _bg.stop(_bg.state_dir())
     require_built_interfaces()
+    clean_fastdds_shm()
     detached, rest = _bg.take_flag(args)
     if not detached:
         _exec("ros2", "launch", "arena_bringup", "arena_runtime.launch.py", *args)
@@ -799,6 +812,7 @@ def train(args: list[str]) -> None:
 
     `arena train train_config:=<yaml> [launch args]`.
     """
+    clean_fastdds_shm()
     sys.exit(_feature_cmd(["training", "launch", *args]))
 
 
