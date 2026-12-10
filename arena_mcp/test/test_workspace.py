@@ -97,6 +97,12 @@ def test_fork_and_robot_tables_parse() -> None:
     assert workspace.robot_rows("[x] jackal\n[ ] go1\n[x] arms/ur5\n") == {"ready": ["jackal", "arms/ur5"], "pending": ["go1"]}
 
 
+def test_domain_table_parses_holders_per_domain() -> None:
+    text = "DOMAIN  HELD BY\n20      fork a, container arena-a-1, 1 process\n86      claim papers__lane__d86.claim\n"
+    assert workspace.domain_rows(text) == {20: ["fork a", "container arena-a-1", "1 process"], 86: ["claim papers__lane__d86.claim"]}
+    assert workspace.domain_rows("DOMAIN  HELD BY\n") == {}
+
+
 @pytest.fixture
 def arena_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The ARENA_DIR, ARENA_WS_DIR, INSTALLED and exported _arena_cli of a shell that sourced this checkout, unless the process inherited them."""
@@ -132,6 +138,9 @@ def test_feature_and_setting_arguments_are_validated() -> None:
     with pytest.raises(ToolError, match="unknown value") as net:
         workspace.workspace_settings_net("wan")
     assert net.value.hint == "values: local, lan"
+    with pytest.raises(ToolError, match="unknown value") as rmw:
+        workspace.workspace_settings_rmw("zenoh")
+    assert rmw.value.hint == "values: fastrtps, cyclonedds"
     with pytest.raises(ToolError, match="unknown value") as gpu:
         workspace.workspace_settings_gpu("maybe")
     assert gpu.value.hint == "values: on, off"
@@ -156,6 +165,13 @@ def test_feature_and_setting_arguments_are_validated() -> None:
 def test_net_setting_reads_through_the_real_verb() -> None:
     read = workspace.workspace_settings_net()
     assert read["net"] in ("local", "lan") and read["values"] == ["local", "lan"]
+    assert "applies" not in read
+
+
+@pytest.mark.usefixtures("arena_shell")
+def test_rmw_setting_reads_through_the_real_verb() -> None:
+    read = workspace.workspace_settings_rmw()
+    assert read["rmw"] in ("fastrtps", "cyclonedds") and read["values"] == ["fastrtps", "cyclonedds"]
     assert "applies" not in read
 
 

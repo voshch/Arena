@@ -1,0 +1,4 @@
+string prefix  # drops every registration whose caller lies under this namespace
+---
+bool success
+string error_msg

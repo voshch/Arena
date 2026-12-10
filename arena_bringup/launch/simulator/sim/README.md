@@ -62,7 +62,7 @@ arena_mujoco:  run_mujoco.launch.py                           (MuJoCo server)
   `configs/gazebo/gui.config` with the ViewportCamera plugin added. A
   `viewport.resolution:=WxH` swaps the docked panels for a hidden ViewportCamera and
   sizes the window so the 3D view is exactly `WxH` ([gazebo_gui.py](../../../arena_bringup/gazebo_gui.py)).
-- Starts a `ros_gz_bridge parameter_bridge` for gz's clock on `/gz/clock` and the arena_runtime `clock_relay` that forwards it to `/clock` only when sim time advances (a paused gz loop republishes the same stamp every iteration).
+- Starts a `ros_gz_bridge parameter_bridge` for gz's clock on `/gz/clock` and the arena_runtime `clock_relay` that forwards it to `/clock` once per step request and every 50 ms of sim time in between: a paused gz loop republishes the same stamp every iteration, so the first repeat of a stamp ends a request and goes out, other repeats do not.
 
 ### run_isaacsim.launch.py (arena_isaac)
 

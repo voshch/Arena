@@ -34,6 +34,7 @@ from arena_runtime.env.environment_manager import EnvironmentManager
 from arena_runtime.env.robot_manager.controller_manager_client import ControllerManagerClient
 from arena_runtime.env.robot_manager.controller_transitions import next_transition
 from arena_runtime.env.robot_manager.task_runner import PhaseState, TaskRunner, Transition, standoff_pose
+from arena_runtime.lockstep import drop_channels
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Orientation, Pose, Position, PositionRadius, Robot, footprint_radius
 from arena_runtime.sim._interface import SimUnavailable
@@ -1049,5 +1050,6 @@ class RobotManager(NodeInterface):
         if self._launch_handle is not None:
             await self._launch_handle.shutdown()
         self._launch_handle = None
+        await drop_channels(self.node, str(self.namespace))
         await self._environment_manager.remove_robot((self.robot,))
         await self._environment_manager.remove_robot_lights(self.name)

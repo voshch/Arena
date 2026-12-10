@@ -39,6 +39,7 @@ arena feature tasks add casper # optional: CASPER++ multi-agent task allocation 
 arena feature vllm install # optional: local LLM backend
 arena feature docker gpu on # optional: NVIDIA GPU passthrough, needed for training
 arena settings net lan # optional: let ROS 2 traffic leave this host
+arena settings rmw cyclonedds # optional: run Cyclone DDS instead of Fast DDS
 arena settings sim # optional: shows or sets the simulator a launch without sim:= uses
 ```
 
@@ -58,7 +59,7 @@ arena build
 
 `arena update` ends with a summary of the system packages it installed, the venv check, the image and the steps it skipped, and exits 2 when it skipped one. The tree, `build`, `install` and the venv are mounted from the host and outlive the container. System packages, installed by `arena update` and `arena deps` through rosdep, land in the container's own layer: a recreated container (`source arena` after a compose change, `arena feature docker down`) loses them unless `arena feature docker commit` or `arena update --commit` wrote them into the image. A fork keeps its system packages until `arena fork down`. `arena healthcheck` names missing system packages (`rosdep`) and venv packages that miss a requirement the tree declares or differ from the locks (`python`), each with the command that fixes it.
 
-ROS 2 traffic stays on loopback by default (`arena settings net local`), which keeps multi-interface hosts from flooding discovery. `arena settings net lan` opens every interface, Gazebo's own transport always stays local; new shells pick it up on `source arena`, running nodes keep theirs until restarted. The scope lives in the profiles `_meta/docker/fastdds.<net>.xml` and `cyclonedds.<net>.xml`, so `source arena` sets `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`. `sim:=isaac` passes `RMW_IMPLEMENTATION`, both profile variables and `ROS_AUTOMATIC_DISCOVERY_RANGE` into the Isaac container, so Isaac Sim's bridge follows the same middleware and scope. Do not export `LOCALHOST` after it: rmw_fastrtps then adds a shared-memory transport to every process, which fills a fork's 64 MB `/dev/shm` and leaves segments behind when processes are killed. The Fast DDS profiles probe 120 participant ids on unicast, so a domain with more than 32 processes still discovers under `LOCALHOST`.
+ROS 2 traffic stays on loopback by default (`arena settings net local`), which keeps multi-interface hosts from flooding discovery. `arena settings net lan` opens every interface, Gazebo's own transport always stays local; new shells pick it up on `source arena`, running nodes keep theirs until restarted. The scope lives in the profiles `_meta/docker/fastdds.<net>.xml` and `cyclonedds.<net>.xml`, so `source arena` sets `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`. `arena settings rmw fastrtps|cyclonedds` picks the middleware (Fast DDS by default), `source arena` sets `RMW_IMPLEMENTATION` from it, and every process of one domain must use the same one. `sim:=isaac` passes `RMW_IMPLEMENTATION`, both profile variables and `ROS_AUTOMATIC_DISCOVERY_RANGE` into the Isaac container, so Isaac Sim's bridge follows the same middleware and scope. Do not export `LOCALHOST` after it: rmw_fastrtps then adds a shared-memory transport to every process, which fills a fork's 64 MB `/dev/shm` and leaves segments behind when processes are killed. The Fast DDS profiles probe 120 participant ids on unicast, so a domain with more than 32 processes still discovers under `LOCALHOST`.
 
 #### vllm
 
@@ -105,6 +106,7 @@ arena fork new [<name>]                    # the same without entering it
 arena fork new <name> --from <fork>        # fork another fork, with its robots, features, builds and edits
 source arena --fork <name> --code          # open it in VS Code instead
 arena fork ls                              # list forks
+arena fork domains                         # ROS domains in use or held on this machine, and what holds each
 arena fork down <name>                     # delete a fork and its edits
 arena evaluation benchmark ... --lanes 4   # one benchmark run across 4 lanes, each in a pool fork
 ```
@@ -113,7 +115,7 @@ Planner venvs live once in `$ARENA_WS_DIR/.uv/venvs`, keyed by a hash of each pl
 
 `arena fork new` inside a fork forks that fork after building its stale packages. `--from <fork>` in the dev container instead snapshots that fork as it stands, without building it: a helper container on the dev container's mounts reads the fork's volumes read-only, so the source may run any older release and nothing in it changes. Every fork sees `build/.forks` at `/opt/arena_ws/.forks`, and a release cut from a fork keeps the git objects the fork added, so its commits resolve in the new fork. Such a release never becomes the latest one the dev container forks from.
 
-`ARENA_FORK_CPUS`, `ARENA_FORK_MEM` and `ARENA_FORK_DOMAIN_BASE` (default 20) in `.env` tune forks. A new fork takes the lowest domain from that base up that no fork holds, no running container sets and no ROS process on the host has bound (any UDP port in the domain's RTPS range). `ARENA_FORK_DOMAINS` narrows the domains forks may take and `ARENA_FORK_DOMAINS_DENY` keeps some out, both comma-separated domains and ranges (`ARENA_FORK_DOMAINS=20-69,90-99`, `ARENA_FORK_DOMAINS_DENY=81,83-85`), so domains other workspaces or hand-started runs use stay free. A shell in a fork runs on the fork's domain unless `ROS_DOMAIN_ID` is set before `source`, which then keeps it and moves `GZ_PARTITION` along.
+`ARENA_FORK_CPUS`, `ARENA_FORK_MEM` and `ARENA_FORK_DOMAIN_BASE` (default 20) in `.env` tune forks. A new fork takes the lowest domain from that base up that `arena fork domains` does not list: no fork holds it, no running container sets it, no ROS process on the host has bound it (any UDP port in the domain's RTPS range), no process on the host runs with it as `ROS_DOMAIN_ID`, and no claim file `<owner>__<lane>__d<domain>.claim` in `ARENA_DOMAIN_CLAIMS_DIR` (default `~/tmp/box-lanes` on the host) books it. A run on its own domain that has not started yet stays safe only with such a claim file. `ARENA_FORK_DOMAINS` narrows the domains forks may take and `ARENA_FORK_DOMAINS_DENY` keeps some out, both comma-separated domains and ranges (`ARENA_FORK_DOMAINS=20-69,90-99`, `ARENA_FORK_DOMAINS_DENY=81,83-85`), so domains other workspaces or hand-started runs use stay free. A shell in a fork runs on the fork's domain unless `ROS_DOMAIN_ID` is set before `source`, which then keeps it and moves `GZ_PARTITION` along.
 
 
 ## Development
