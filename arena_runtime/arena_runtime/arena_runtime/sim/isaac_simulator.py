@@ -1,3 +1,4 @@
+import array
 import asyncio
 import copy
 import itertools
@@ -18,6 +19,7 @@ import isaacsim_msgs.msg
 import launch
 import launch.event_handlers
 import launch_ros
+import numpy as np
 import rclpy.task
 import std_msgs.msg
 import std_srvs.srv
@@ -75,6 +77,7 @@ from launch_ros.parameters_type import SomeParameterFile, SomeParametersDict
 
 from arena_runtime._node import NodeInterface
 from arena_runtime.flags import ObstaclesOptim, obstacles_optim_level
+from arena_runtime.humans.wire import pedestrian_frame
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Ceiling as CeilingDefinition
 from arena_runtime.shared import (
@@ -274,7 +277,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
             SpawnWalls=self.node.create_client_wrapper(SpawnWalls, "/isaac/SpawnWalls"),
             WeldPrim=self.node.create_client_wrapper(WeldPrim, "/isaac/WeldPrim"),
         )
-        self._peds_publisher = self.node.create_publisher(arena_people_msgs.msg.Pedestrians, "/isaac/arena_peds", 10)
+        self._peds_publisher = self.node.create_publisher(arena_people_msgs.msg.PedestrianFrame, "/isaac/arena_peds", 10)
 
         self._robot_prims: dict[str, str] = {}
         self._map_offsets: dict[str, tuple[float, float, float]] = {}
@@ -880,29 +883,31 @@ class IsaacSimulator(BaseSim, NodeInterface):
         success = tuple(r == SpawnPedestrians.Response.SUCCESS for r in res.results)
 
         await self.pedestrian_update(
-            arena_people_msgs.msg.Pedestrians(
-                pedestrians=[
+            pedestrian_frame(
+                [
                     arena_people_msgs.msg.Pedestrian(
                         name=ped.sim_path,
                         pose=ped.pose.to_msg(),
                     )
                     for status, ped in zip(success, pedestrians, strict=False)
                     if status
-                ]
+                ],
+                std_msgs.msg.Header(),
             )
         )
 
         return success
 
-    async def pedestrian_update(self, pedestrians: arena_people_msgs.msg.Pedestrians) -> Sequence[bool]:
+    async def pedestrian_update(self, frame: arena_people_msgs.msg.PedestrianFrame) -> Sequence[bool]:
         # Published ped names are already sim_paths, matching the spawn key.
         # Latest-wins state stream rides the topic, mirroring gazebo's contract.
         if self._realizer.placement().stacked:
-            pedestrians = copy.deepcopy(pedestrians)
-            for ped in pedestrians.pedestrians:
-                ped.pose = self._placed(Pose.from_msg(ped.pose)).to_msg()
-        self._peds_publisher.publish(pedestrians)
-        return tuple(True for _ in pedestrians.pedestrians)
+            frame = copy.deepcopy(frame)
+            position = np.frombuffer(frame.position, dtype=np.float64).reshape(-1, 3)
+            shifts = np.array([self._shift(x, y) for x, y, _ in position], dtype=np.float64).reshape(-1, 3)
+            frame.position = array.array("d", (position + shifts).tobytes())
+        self._peds_publisher.publish(frame)
+        return tuple(True for _ in frame.name)
 
     def _publish_odom(self, sim_path: str) -> None:
         """Send the robot's map -> odom, the inverse shift of its level, to its odom graph when it changed."""

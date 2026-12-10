@@ -14,8 +14,8 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
 ```
 
 Holds a `KnownObstacles` table that tracks every spawned obstacle by name,
-its `spawned` flag, and its `ObstacleLayer`. On `__init__` it subscribes to
-`<namespace>/arena_peds`, caches ped positions in `_ped_positions_xy`, and
+its `spawned` flag, and its `ObstacleLayer`. It reads back
+each roster it publishes on `<namespace>/arena_peds`, caches ped positions in `_ped_positions_xy`, and
 calls `self._simulator.attach_human_simulator(self)` so the mechanism shim
 (`MechanismITF`, see [sim interface](../../../../arena_runtime/arena_runtime/arena_runtime/sim/README.md))
 can read ground-truth ped positions and dispatch ped teleports through this
@@ -99,9 +99,9 @@ set on top, whoever filled the field: [`drivers.py`](drivers.py) rolls each whee
 point covered since the last message, and electric bundles add `joystick_pitch` and `joystick_roll`, see the Driven
 joints section of [`JOINTS.md`](JOINTS.md).
 
-The same message goes out again on `<namespace>/sim_peds`, which the Gazebo pedestrian plugin reads: unchanged in a spread
+The same `PedestrianFrame` (parallel arrays, `humans/wire.py` `pedestrian_frame` and `frame_pedestrians`) goes out again on `<namespace>/sim_peds`, which the Gazebo pedestrian plugin reads: unchanged in a spread
 world, every ped moved into the simulator frame by `Realizer.placement()` when the levels are stacked (`world.levels`).
-Each message on `arena_peds` is also broadcast to TF, one transform per ped from the message frame to
+Each roster published on `arena_peds` is also broadcast to TF, one transform per ped from the message frame to
 `<name>/base_link` at its pose.
 
 ## Resting on furniture
@@ -233,7 +233,7 @@ env level (`<env_ns>/`) and shared by every backend:
 
 | Topic | Producer | QoS | Role |
 | --- | --- | --- | --- |
-| `arena_peds` | each backend (`publish_arena_peds`) | reliable, volatile | Pedestrian state feed (positions/velocities/`body`). `joint_state` carries only driven joints, the bare semantic joint names filled by `GaitGenerator` unless the backend overrides it (non-empty = upstream wins). The `arena` backend leaves out engine agents that no simulator body names yet. |
+| `arena_peds` | each backend (`publish_arena_peds`) | reliable, volatile | `PedestrianFrame`, one row per ped: positions/velocities/`body` (float32 quaternion rotations, joints x 4). `joint_state` carries only driven joints, the bare semantic joint names filled by `GaitGenerator` unless the backend overrides it (non-empty = upstream wins). The `arena` backend leaves out engine agents that no simulator body names yet. |
 | `humans/bodies/tracked`, `humans/persons/*`, `humans/bodies/<id>/joint_states` | `hri_producer` node | per REP-155 | **Canonical** ROS4HRI projection of `arena_peds`: id lists, per-person engagement, per-body joint states, per-body URDF on param `human_description_<id>`. |
 | `humans/tf` | `hri_producer` node | reliable, volatile | TF `body_<id>` and the joint frames, kept off the env `/tf` and published only while subscribed. |
 | `pedestrian_markers/extra` | base class (`publish_markers`) | best-effort, volatile | Backend-internal debug overlay (e.g. arena_humansim forwards its module markers and retargets `arena_humansim_viz_node` here with the env offset). Off by default. The arena_humansim adapter subscribes to the engine's `viz` only while this topic has a subscriber, so an unwatched env costs the engine no marker work. |

@@ -16,15 +16,17 @@ async def _until(pred: typing.Callable[[], bool], what: str, timeout: float = 10
 
 
 def _peds(*peds: tuple[str, float]) -> typing.Any:
-    from arena_people_msgs.msg import Pedestrian, Pedestrians
+    from arena_people_msgs.msg import Pedestrian
+    from arena_runtime.humans.wire import pedestrian_frame
+    from std_msgs.msg import Header
 
-    msg = Pedestrians()
+    msg = []
     for name, x in peds:
         ped = Pedestrian(name=name)
         ped.pose.position.x = x
         ped.pose.orientation.w = 1.0
-        msg.pedestrians.append(ped)
-    return msg
+        msg.append(ped)
+    return pedestrian_frame(msg, Header())
 
 
 def test_removing_the_world_deletes_every_disc_and_a_later_pedestrian_of_the_same_name_gets_a_fresh_one(on_flatsim):

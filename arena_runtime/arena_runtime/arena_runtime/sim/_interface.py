@@ -7,7 +7,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 
 import rclpy.time
 import tf2_ros
-from arena_people_msgs.msg import Pedestrians
+from arena_people_msgs.msg import PedestrianFrame
 from arena_simulation_setup.shared import Ceiling, Light, Stairs
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
 from arena_simulation_setup.utils.geometry import Orientation, Position
@@ -168,7 +168,7 @@ class PedestrianITF(abc.ABC):
         raise NotImplementedError()
 
     @abc.abstractmethod
-    async def pedestrian_update(self, pedestrians: Pedestrians) -> Sequence[bool]:
+    async def pedestrian_update(self, frame: PedestrianFrame) -> Sequence[bool]:
         """Navigate pedestrians to position with velocity."""
         raise NotImplementedError()
 

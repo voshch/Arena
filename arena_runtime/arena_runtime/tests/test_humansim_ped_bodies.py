@@ -15,11 +15,12 @@ pytest.importorskip("arena_humansim_msgs.srv")
 
 from arena_humansim_msgs.msg import AgentFrame
 from arena_humansim_msgs.srv import RemoveAgents
-from arena_people_msgs.msg import Pedestrian, Pedestrians
+from arena_people_msgs.msg import Pedestrian, PedestrianFrame, Pedestrians
 from arena_runtime.env.constants.rng import EpisodeRng
 from arena_runtime.env.realizer import Realizer
-from arena_runtime.humans.gait import GaitGenerator
 from arena_runtime.humans.arena_humansim.arena_humansim import ArenaHumanSimulator
+from arena_runtime.humans.gait import GaitGenerator
+from arena_runtime.humans.wire import frame_pedestrians
 from arena_runtime.sim.dummy_simulator import DummySimulator
 from rcl_interfaces.msg import SetParametersResult
 from rcl_interfaces.srv import SetParametersAtomically
@@ -41,10 +42,10 @@ class _Simulator(DummySimulator):
         self.spawned.append([pedestrian.sim_path for pedestrian in pedestrians])
         return await super().pedestrian_spawn(pedestrians)
 
-    async def pedestrian_update(self, pedestrians: Pedestrians) -> typing.Sequence[bool]:
-        self.updated.append([ped.name for ped in pedestrians.pedestrians])
-        self.batches.append(pedestrians)
-        return await super().pedestrian_update(pedestrians)
+    async def pedestrian_update(self, frame: PedestrianFrame) -> typing.Sequence[bool]:
+        self.updated.append(list(frame.name))
+        self.batches.append(Pedestrians(header=frame.header, pedestrians=frame_pedestrians(frame)))
+        return await super().pedestrian_update(frame)
 
 
 class _Engine:
@@ -195,7 +196,7 @@ def test_a_possessed_walker_reaches_the_simulator_with_a_body_pose_from_its_stre
         await adapter._on_human_stream(batch)
         [relayed] = simulator.batches[-1].pedestrians
         assert relayed.name == name
-        assert len(relayed.body.joints) == len(relayed.body.rotations) > 0
+        assert 4 * len(relayed.body.joints) == len(relayed.body.rotations) > 0
         assert not set(relayed.joint_state.name) & set(GaitGenerator.JOINT_NAMES)
 
         await adapter.relay_pedestrian_update(Pedestrians(pedestrians=[_ped(100, name), _ped(7, "env_0/flow_7")]))
@@ -209,8 +210,8 @@ def test_the_published_roster_holds_only_walkers_named_by_their_body() -> None:
     async def body(adapter: ArenaHumanSimulator, simulator: _Simulator) -> None:
         _walkers(adapter, flow=set(), bridge=set())
         adapter._agent_names = {7: "env_0/ped_7"}
-        received: list[Pedestrians] = []
-        adapter.node.create_subscription(Pedestrians, str(adapter._namespace("arena_peds")), received.append, 10)
+        received: list[PedestrianFrame] = []
+        adapter.node.create_subscription(PedestrianFrame, str(adapter._namespace("arena_peds")), received.append, 10)
         adapter._curr_agent_states = AgentFrame(
             agent_id=[7, 8],
             x=[1.0, 2.0],
@@ -225,7 +226,7 @@ def test_the_published_roster_holds_only_walkers_named_by_their_body() -> None:
             while not received:
                 await adapter._publish_interpolated()
                 await asyncio.sleep(0.1)
-        assert [ped.name for ped in received[0].pedestrians] == ["env_0/ped_7"]
+        assert list(received[0].name) == ["env_0/ped_7"]
         assert [ped.name for ped in adapter._arena_pedestrians.pedestrians] == ["env_0/ped_7", "8"]
 
     _on_adapter(body)

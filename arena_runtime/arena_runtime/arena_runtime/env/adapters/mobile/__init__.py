@@ -34,6 +34,7 @@ class MobileAdapter(Adapter):
         self._trail = nav_msgs.msg.Path()
         self._trail.header.frame_id = "map"
         self._trail_start = self.rm.start_pos
+        self._trail_dirty = False
         self._trail_pub = self.rm.node.create_publisher(nav_msgs.msg.Path, str(self.rm.namespace("trail")), _TRAIL_QOS)
         self._trail_sub = self.rm.node.create_subscription(nav_msgs.msg.Odometry, str(self.rm.namespace("odom")), self._extend_trail, best_effort(1))
         self.rm.watch(self._restart_trail)
@@ -103,6 +104,8 @@ class MobileAdapter(Adapter):
         poses = self._trail.poses
         assert isinstance(poses, list)
         if poses and math.hypot(pose.position.x - poses[-1].pose.position.x, pose.position.y - poses[-1].pose.position.y) < _TRAIL_STEP:
+            if self._trail_dirty:
+                self._publish_trail()
             return
         point = geometry_msgs.msg.PoseStamped()
         point.header.frame_id = "map"
@@ -119,6 +122,10 @@ class MobileAdapter(Adapter):
         self._publish_trail()
 
     def _publish_trail(self) -> None:
+        if self._trail_pub.get_subscription_count() == 0:
+            self._trail_dirty = True
+            return
+        self._trail_dirty = False
         self._trail.header.stamp = self.rm.node.sim_time.to_msg()
         self._trail_pub.publish(self._trail)
 

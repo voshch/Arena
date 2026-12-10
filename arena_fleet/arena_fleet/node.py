@@ -3,6 +3,7 @@ import pathlib
 import typing
 from collections.abc import Callable
 
+import numpy as np
 import rclpy
 import rclpy.action
 import rclpy.action.client
@@ -11,7 +12,7 @@ import rclpy.qos
 import rclpy.task
 import yaml
 from ament_index_python.packages import get_package_share_directory
-from arena_people_msgs.msg import Pedestrians
+from arena_people_msgs.msg import PedestrianFrame
 from arena_rclpy_mixins import ArenaMixinNode
 from arena_robots.fleet import instance_caps
 from arena_runtime_msgs.action import RunTask
@@ -111,7 +112,7 @@ class FleetNode(ArenaMixinNode):
         self.reference = (float(record.reference[0]), float(record.reference[1]))
         self.create_subscription(RobotFleet, f"{fqn}/state/robots", self.on_fleet, LATCHED)
         self.create_subscription(SemanticSnapshot, f"{fqn}/state/semantics", self.on_semantics, LATCHED)
-        self.create_subscription(Pedestrians, f"{fqn.rsplit('/', 1)[0]}/arena_peds", self.on_peds, 10)
+        self.create_subscription(PedestrianFrame, f"{fqn.rsplit('/', 1)[0]}/arena_peds", self.on_peds, 10)
         self.client = rclpy.action.ActionClient(self, RunTask, f"{fqn}/runtime/run_task")
         self.get_logger().info(f"attached to env {record.env_id} at {fqn}")
 
@@ -148,9 +149,13 @@ class FleetNode(ArenaMixinNode):
 
         return on_odom
 
-    def on_peds(self, msg: Pedestrians) -> None:
+    def on_peds(self, msg: PedestrianFrame) -> None:
         if self.core is not None:
-            self.core.set_peds({str(p.id): (p.pose.position.x, p.pose.position.y, p.twist.linear.x, p.twist.linear.y) for p in msg.pedestrians})
+            n = len(msg.id)
+            xy = np.frombuffer(msg.position, dtype=np.float64).reshape(n, 3)[:, :2]
+            v = np.frombuffer(msg.linear, dtype=np.float64).reshape(n, 3)[:, :2]
+            rows = np.hstack((xy, v)).tolist()
+            self.core.set_peds({str(i): (x, y, vx, vy) for i, (x, y, vx, vy) in zip(msg.id, rows, strict=True)})
 
     def on_semantics(self, msg: SemanticSnapshot) -> None:
         if self.site is None:

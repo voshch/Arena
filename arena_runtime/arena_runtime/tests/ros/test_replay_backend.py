@@ -85,7 +85,7 @@ class Stage:
 
     async def quiet(self) -> int:
         """Let the wall clock run with the sim clock stopped and return the batch count, which must not grow while a marker gets through."""
-        from arena_people_msgs.msg import Pedestrians
+        from arena_people_msgs.msg import PedestrianFrame
         from std_msgs.msg import Header
 
         deadline = time.monotonic() + DEADLINE_S
@@ -101,7 +101,7 @@ class Stage:
         while self.marker.get_subscription_count() == 0:
             assert time.monotonic() < deadline, "the bus subscription never matched the marker"
             await asyncio.sleep(0.01)
-        self.marker.publish(Pedestrians(header=Header(frame_id=MARKER)))
+        self.marker.publish(PedestrianFrame(header=Header(frame_id=MARKER)))
         while not any(msg.header.frame_id == MARKER for msg in self.bus[count:]):
             assert time.monotonic() < deadline, "the marker never got through the bus"
             await asyncio.sleep(0.01)
@@ -113,7 +113,7 @@ class Stage:
 def _on_stage(body: Callable[[Stage], Awaitable[None]]) -> None:
     import rclpy
     import rclpy.executors
-    from arena_people_msgs.msg import Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame, Pedestrians
     from arena_rclpy_mixins.Async import AsyncNode
     from arena_rclpy_mixins.qos import best_effort
     from arena_rclpy_mixins.ServiceNamespace import ServiceNamespace
@@ -127,6 +127,7 @@ def _on_stage(body: Callable[[Stage], Awaitable[None]]) -> None:
     from arena_runtime.acoustics import AcousticsSimulatorRegistry
     from arena_runtime.humans import HumanSimulatorRegistry
     from arena_runtime.humans.replay import ReplayHumanSimulator
+    from arena_runtime.humans.wire import frame_pedestrians
 
     class _Node(ServiceNamespace, AsyncNode):
         pass
@@ -147,10 +148,11 @@ def _on_stage(body: Callable[[Stage], Awaitable[None]]) -> None:
             self.deleted.append(sorted(ped.sim_path for ped in pedestrians))
             return await super().pedestrian_delete(pedestrians)
 
-        async def pedestrian_update(self, pedestrians):
-            self.updated.append({ped.name: (ped.pose.position.x, ped.pose.position.y) for ped in pedestrians.pedestrians})
-            self.bodies.append({ped.name: tuple(ped.body.joints) for ped in pedestrians.pedestrians})
-            return await super().pedestrian_update(pedestrians)
+        async def pedestrian_update(self, frame):
+            pedestrians = frame_pedestrians(frame)
+            self.updated.append({ped.name: (ped.pose.position.x, ped.pose.position.y) for ped in pedestrians})
+            self.bodies.append({ped.name: tuple(ped.body.joints) for ped in pedestrians})
+            return await super().pedestrian_update(frame)
 
     suffix = f"t_{uuid.uuid4().hex[:8]}"
     ns = Namespace(f"/test/{suffix}")
@@ -159,7 +161,7 @@ def _on_stage(body: Callable[[Stage], Awaitable[None]]) -> None:
         node = _Node(f"replay_{suffix}", namespace=str(ns))
         probe = rclpy.create_node(f"replay_probe_{suffix}")
         bus: list[Pedestrians] = []
-        probe.create_subscription(Pedestrians, str(ns("arena_peds")), bus.append, 10)
+        probe.create_subscription(PedestrianFrame, str(ns("arena_peds")), lambda frame: bus.append(Pedestrians(header=frame.header, pedestrians=frame_pedestrians(frame))), 10)
         clock = probe.create_publisher(Clock, "/clock", best_effort(1))
         executor = rclpy.executors.SingleThreadedExecutor()
         executor.add_node(node)
@@ -180,7 +182,7 @@ def _on_stage(body: Callable[[Stage], Awaitable[None]]) -> None:
             human = await HumanSimulatorRegistry.get(Constants.HumanSimulator.REPLAY, node=node, namespace=ns, simulator=simulator, realizer=realizer, acoustics=acoustics)
             assert type(human) is ReplayHumanSimulator
             environment = EnvironmentManager(node=node, simulator=simulator, human_simulator=human, realizer=realizer)
-            stage = Stage(node, probe, clock, realizer, simulator, human, environment, bus, probe.create_publisher(Pedestrians, str(ns("arena_peds")), 10))
+            stage = Stage(node, probe, clock, realizer, simulator, human, environment, bus, probe.create_publisher(PedestrianFrame, str(ns("arena_peds")), 10))
             await stage.advance(START_S)
             await body(stage)
         finally:
@@ -242,7 +244,7 @@ def test_imported_recording_plays_on_the_bus_and_in_the_sim(rclpy_context, tmp_p
                 assert ped.animation_state == (Pedestrian.WALKING if math.hypot(state.vx, state.vy) >= WALK_SPEED else Pedestrian.IDLE)
                 assert list(ped.joint_state.name) == []
                 assert tuple(ped.body.joints) == BODY_JOINTS + DIGIT_JOINTS
-                assert len(ped.body.rotations) == len(ped.body.joints)
+                assert len(ped.body.rotations) == 4 * len(ped.body.joints)
             assert sorted(stage.simulator.updated[-1]) == names
             assert all(joints == BODY_JOINTS + DIGIT_JOINTS for joints in stage.simulator.bodies[-1].values())
             for name, xy in stage.simulator.updated[-1].items():

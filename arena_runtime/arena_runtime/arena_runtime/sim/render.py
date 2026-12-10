@@ -17,7 +17,7 @@ import rclpy.publisher
 import rclpy.qos
 import rclpy.time
 import tf2_ros
-from arena_people_msgs.msg import Pedestrians
+from arena_people_msgs.msg import PedestrianFrame
 from arena_rclpy_mixins.params import declare
 from arena_runtime_msgs.msg import LockstepChannel
 from geometry_msgs.msg import Transform, TransformStamped
@@ -285,8 +285,8 @@ class Rendered(_Physics):
         ok, _ = await asyncio.gather(super().pedestrian_delete(pedestrians), self._render.pedestrian_delete(pedestrians))
         return ok
 
-    async def pedestrian_update(self, pedestrians: Pedestrians) -> Sequence[bool]:
-        ok, _ = await asyncio.gather(super().pedestrian_update(pedestrians), self._render.pedestrian_update(pedestrians))
+    async def pedestrian_update(self, frame: PedestrianFrame) -> Sequence[bool]:
+        ok, _ = await asyncio.gather(super().pedestrian_update(frame), self._render.pedestrian_update(frame))
         return ok
 
     async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False) -> bool:

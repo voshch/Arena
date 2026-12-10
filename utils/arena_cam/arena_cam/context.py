@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable, Mapping
 if typing.TYPE_CHECKING:
     import rclpy.node
     import rclpy.subscription
-    from arena_people_msgs.msg import Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame
     from arena_runtime_msgs.msg import RobotFleet
 
 _TOKEN = re.compile(r"\$\{([^}]+)\}")
@@ -65,21 +65,21 @@ class EnvContext:
         self._subscriptions: list[rclpy.subscription.Subscription] = []
 
     def _watch(self) -> None:
-        from arena_people_msgs.msg import Pedestrians
+        from arena_people_msgs.msg import PedestrianFrame
         from arena_rclpy_mixins.qos import latched
         from arena_runtime_msgs.msg import RobotFleet
 
         ns = f"/arena/env_{self._env_id}"
         self._subscriptions = [
             self._node.create_subscription(RobotFleet, f"{ns}/arena_env_node/state/robots", self._on_fleet, latched(1)),
-            self._node.create_subscription(Pedestrians, f"{ns}/arena_peds", self._on_peds, 10),
+            self._node.create_subscription(PedestrianFrame, f"{ns}/arena_peds", self._on_peds, 10),
         ]
 
     def _on_fleet(self, msg: RobotFleet) -> None:
         self._robots = {robot.descriptor.name: robot.descriptor.base_frame for robot in msg.robots}
 
-    def _on_peds(self, msg: Pedestrians) -> None:
-        self._humans = {ped.name: ped.id for ped in msg.pedestrians}
+    def _on_peds(self, msg: PedestrianFrame) -> None:
+        self._humans = dict(zip(msg.name, msg.id, strict=True))
 
     def _ready(self, keys: Iterable[str]) -> bool:
         kinds = {key.partition(".")[0] for key in keys}

@@ -1,3 +1,4 @@
+import array
 import asyncio
 import copy
 import itertools
@@ -17,6 +18,7 @@ import geometry_msgs.msg
 import launch
 import launch.event_handlers
 import launch_ros
+import numpy as np
 import rclpy.task
 import std_srvs.srv
 from arena_bringup.constants import SimSimulator
@@ -53,7 +55,7 @@ from arena_mujoco_msgs.srv import (
     SpawnWalls,
     Step,
 )
-from arena_people_msgs.msg import Pedestrian, Pedestrians, SpawnPedestrian
+from arena_people_msgs.msg import Pedestrian, PedestrianFrame, SpawnPedestrian
 from arena_people_msgs.srv import (
     DeletePedestrians,
     MovePedestrians,
@@ -72,9 +74,11 @@ from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
 from arena_simulation_setup.tree.Wall import WallSegment
 from arena_simulation_setup.utils.articulation import Values
 from launch_ros.parameters_type import SomeParameterFile, SomeParametersDict
+from std_msgs.msg import Header
 
 from arena_runtime._node import NodeInterface
 from arena_runtime.flags import ObstaclesOptim, obstacles_optim_level
+from arena_runtime.humans.wire import pedestrian_frame
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Ceiling as CeilingDefinition
 from arena_runtime.shared import (
@@ -292,7 +296,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
             SpawnWalls=self.node.create_client_wrapper(SpawnWalls, "/mujoco/SpawnWalls"),
         )
         self._prim_batch = _PrimBatch(self._clients.SpawnPrims, self._env_id)
-        self._peds_publisher = self.node.create_publisher(Pedestrians, "/mujoco/arena_peds", 10)
+        self._peds_publisher = self.node.create_publisher(PedestrianFrame, "/mujoco/arena_peds", 10)
 
         self._robot_prims: dict[str, str] = {}
         self._map_offsets: dict[str, tuple[float, float, float]] = {}
@@ -862,31 +866,33 @@ class MujocoSimulator(BaseSim, NodeInterface):
         success = tuple(r == SpawnPedestrians.Response.SUCCESS for r in res.results)
 
         await self.pedestrian_update(
-            Pedestrians(
-                pedestrians=[
+            pedestrian_frame(
+                [
                     Pedestrian(
                         name=ped.sim_path,
                         pose=ped.pose.to_msg(),
                     )
                     for status, ped in zip(success, pedestrians, strict=False)
                     if status
-                ]
+                ],
+                Header(),
             )
         )
 
         return success
 
-    async def pedestrian_update(self, pedestrians: Pedestrians) -> Sequence[bool]:
-        self._peds_publisher.publish(self._placed_peds(pedestrians))
-        return tuple(True for _ in pedestrians.pedestrians)
+    async def pedestrian_update(self, frame: PedestrianFrame) -> Sequence[bool]:
+        self._peds_publisher.publish(self._placed_peds(frame))
+        return tuple(True for _ in frame.name)
 
-    def _placed_peds(self, pedestrians: Pedestrians) -> Pedestrians:
+    def _placed_peds(self, frame: PedestrianFrame) -> PedestrianFrame:
         """The pedestrians in the simulator frame, the message itself while the levels are not stacked."""
         if not self._realizer.placement().stacked:
-            return pedestrians
-        placed = copy.deepcopy(pedestrians)
-        for ped in placed.pedestrians:
-            ped.pose = self._placed(Pose.from_msg(ped.pose)).to_msg()
+            return frame
+        placed = copy.deepcopy(frame)
+        position = np.frombuffer(placed.position, dtype=np.float64).reshape(-1, 3)
+        shifts = np.array([self._shift(x, y) for x, y, _ in position], dtype=np.float64).reshape(-1, 3)
+        placed.position = array.array("d", (position + shifts).tobytes())
         return placed
 
     def _placed_point(self, point: geometry_msgs.msg.Point) -> geometry_msgs.msg.Point:
