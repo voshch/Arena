@@ -274,13 +274,18 @@ class ObstacleSpec(SpawnProperties, ObjectDefinition):
     place: PlacementSpec = attrs.field(kw_only=True)
 
     @classmethod
+    def check_placement_keys(cls, value: Mapping) -> None:
+        """Refuse the inline pose keys and level a `place` instruction replaces."""
+        for key in ('pose', 'position', 'pos'):
+            if key in value:
+                raise ValueError(f"placed object {value.get('name')!r} takes `place`, not {key!r}")
+        if 'level' in value:
+            raise ValueError(f"placed object {value.get('name')!r} takes no level; `place` resolves in the map frame")
+
+    @classmethod
     def parse(cls, value: dict) -> Self:
         if isinstance(value, Mapping):
-            for key in ('pose', 'position', 'pos'):
-                if key in value:
-                    raise ValueError(f"placed object {value.get('name')!r} takes `place`, not {key!r}")
-            if 'level' in value:
-                raise ValueError(f"placed object {value.get('name')!r} takes no level; `place` resolves in the map frame")
+            cls.check_placement_keys(value)
         return super().parse(value)
 
     def realize(self, pose: Pose) -> Obstacle:

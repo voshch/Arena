@@ -356,6 +356,8 @@ def _parse_object_entry(value: object, c: ArenaConverter = converter) -> ObjectE
         raise ValueError(f"A Object is a mapping, got {value!r}.")
 
     kind = ObstacleSpec if "place" in value else Obstacle
+    if kind is ObstacleSpec:
+        ObstacleSpec.check_placement_keys(value)
     return c.structure(value, kind)
 
 
