@@ -111,7 +111,7 @@ def owned_cameras(manifest: Sequence[Mapping[str, typing.Any]], namespaces: Sequ
 
 def camera_channel(camera: Mapping[str, typing.Any], render_period: float) -> LockstepChannel:
     """Hard lockstep channel of a rendered camera, covering its pipeline depth of frames."""
-    return LockstepChannel(name=f'render{camera["topic"]}', topic=str(camera['topic']), type='sensor_msgs/msg/Image', period_s=max(float(camera['period']), render_period) * int(camera['depth']), hard=True)
+    return LockstepChannel(name=f'render{camera["topic"]}', topic=str(camera['topic']), type=str(camera.get('type', 'sensor_msgs/msg/Image')), period_s=max(float(camera['period']), render_period) * int(camera['depth']), hard=True)
 
 
 class Rendered(_Physics):

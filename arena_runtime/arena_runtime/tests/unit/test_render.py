@@ -86,6 +86,13 @@ def test_camera_channel_is_hard_and_covers_the_pipeline_depth() -> None:
     assert channel.hard
 
 
+def test_a_rendered_lidar_channel_waits_on_its_scans() -> None:
+    lidar = {'topic': '/arena/env_0/jackal/scan', 'type': 'sensor_msgs/msg/LaserScan', 'period': 0.1, 'depth': 2}
+    channel = camera_channel(lidar, render_period=1 / 15)
+    assert channel.type == 'sensor_msgs/msg/LaserScan'
+    assert channel.period_s == pytest.approx(0.2)
+
+
 def test_camera_channel_waits_no_less_than_the_render_frames() -> None:
     assert camera_channel(_camera('/r/cam/image', period=0.1, depth=2), render_period=0.5).period_s == pytest.approx(1.0)
 

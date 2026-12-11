@@ -616,8 +616,8 @@ of the visible simulator, shared by every env, shows its world:
   `RENDERED_SENSORS` on the physics adapter. The physics side loads the URDF
   without them (`without_rendered_sensors` in [`_robot.py`](_robot.py), written
   beside the served URDF as `<sha>.physics.urdf`), so each topic has one
-  publisher. Isaac draws color and depth cameras and leaves lidars with the
-  physics simulator, Gazebo and MuJoCo draw both.
+  publisher. Isaac draws color and depth cameras and `gpu_lidar` lidars, Gazebo
+  and MuJoCo draw cameras and every lidar and ray type.
 - Once per render period of sim time, on `/clock`, the env publishes one pose
   packet on `/<sim>/render/poses` (`tf2_msgs/TFMessage`, every entry stamped
   with that tick): each robot from TF at the stamp as `world -> <robot>`, each
