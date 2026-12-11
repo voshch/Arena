@@ -18,6 +18,8 @@ from pathlib import Path
 import yaml
 
 from arena_simulation_setup.tree import Identifier, Verdict
+from arena_simulation_setup.tree.assets.Human import HumanIdentifier
+from arena_simulation_setup.tree.assets.Object import ObjectIdentifier
 from arena_simulation_setup.tree.assets.Sound import SoundIdentifier
 from arena_simulation_setup.tree.assets.sound_catalog import SoundLibrary
 from arena_simulation_setup.tree.World import WorldIdentifier, WorldView, world_assets
@@ -66,7 +68,11 @@ async def _probe_all(identifiers: list[Identifier]) -> tuple[int, int]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('world_name', nargs='?', help='Name of the world to preload, optional with --sounds.')
-    parser.add_argument('--no-scenarios', action='store_true', help='Skip scenario assets.')
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument('--no-scenarios', action='store_true', help='Skip scenario assets.')
+    choice.add_argument('--scenario', action='append', metavar='NAME', help='Only the assets of this scenario, repeatable.')
+    parser.add_argument('--human', action='append', default=[], metavar='NAME', type=HumanIdentifier.parse, help='Also this human, repeatable.')
+    parser.add_argument('--object', action='append', default=[], metavar='NAME', type=ObjectIdentifier.parse, help='Also this object, repeatable.')
     parser.add_argument('--dry-run', action='store_true', help='Report what is missing without downloading.')
     parser.add_argument('--sounds', action='store_true', help='Also preload the default sound asset of every sound kind.')
     args = parser.parse_args()
@@ -82,9 +88,15 @@ def main() -> int:
                 print(exc, file=sys.stderr)
                 return 1
 
+            known = {scenario.name for scenario in world.scenario.listall()}
+            if unknown := sorted(set(args.scenario or ()) - known):
+                print(f'world {args.world_name} has no scenario {", ".join(unknown)}, only {", ".join(sorted(known)) or "none"}', file=sys.stderr)
+                return 1
+
             try:
                 stack.enter_context(world_assets(world))
-                identifiers = list(world.identifiers(scenarios=not args.no_scenarios))
+                identifiers = list(world.identifiers(scenarios=args.scenario or not args.no_scenarios))
+                identifiers = list({(type(ident), ident.shortname): ident for ident in (*identifiers, *args.human, *args.object)}.values())
             except Exception:
                 print(f'failed to load {world.path}:', file=sys.stderr)
                 traceback.print_exc()
