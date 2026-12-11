@@ -148,7 +148,10 @@ def test_phase_follows_the_benchmark_log_from_bringup_to_shutdown(tmp_path: Path
     now = [100.0]
     phase = Phase(log, lambda: now[0])
     assert phase() == "starting (0s)"
-    log.write_bytes(b"benchmark: prepared run_id=x steps=1\n[16:41:53] [INFO] [runner]: Starting step default/preflight (env=0, 2 episodes)\n")
+    log.write_bytes(b"benchmark: prepared run_id=x steps=1\n[16:41:50] [INFO] [runner]: fetching the assets of world 'map_empty'\n")
+    assert phase() == "downloading assets (0s)"
+    with log.open("ab") as f:
+        f.write(b"Arena Benchmark: inline | inline [run_id: x] (1 steps, 1 envs)...\n[16:41:53] [INFO] [runner]: Starting step default/preflight (env=0, 2 episodes)\n")
     now[0] = 131.7
     assert phase() == "starting (31s)"
     with log.open("ab") as f:

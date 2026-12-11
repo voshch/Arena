@@ -45,6 +45,8 @@ class Phase:
 
     TOTAL = re.compile(rb"Starting step .* \(env=\d+, (\d+) episodes\)")
     EPISODE = re.compile(rb"episode record: id=(\d+) outcome=1 \(RUNNING\)")
+    FETCH = b"fetching the assets of world"
+    FETCHED = b"Arena Benchmark:"
     SHUTDOWN = b"benchmark: shutting down arena runtime"
 
     def __init__(self, log: Path, clock: Callable[[], float] = time.monotonic) -> None:
@@ -70,6 +72,10 @@ class Phase:
             self.total = int(total.group(1))
         elif episode := self.EPISODE.search(line):
             self.label = f"episode {int(episode.group(1))}/{self.total}"
+        elif self.FETCHED in line:
+            self.label = "starting"
+        elif self.FETCH in line:
+            self.label = "downloading assets"
         elif self.SHUTDOWN in line:
             self.label = "shutting down"
 
