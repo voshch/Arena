@@ -4,7 +4,7 @@ import os
 import re
 import typing
 import warnings
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from pathlib import Path
 
 import attrs
@@ -230,8 +230,8 @@ class WorldView(PathView):
         world.kg = derive_kg(world, derive)
         return world
 
-    def identifiers(self, scenarios: bool = True, strict: bool = False) -> Iterator[Identifier]:
-        """Every asset this world and its scenarios reference, deduplicated.
+    def identifiers(self, scenarios: bool | Collection[str] = True, strict: bool = False) -> Iterator[Identifier]:
+        """Every asset this world and its scenarios, or only the named ones, reference, deduplicated.
 
         A scenario that will not load is skipped, or raises when *strict*. Callers
         validating a world before publishing it want strict, so an unreadable
@@ -285,6 +285,8 @@ class WorldView(PathView):
         zone_converter = compacted.zone_converter(np.random.default_rng(0))
 
         for scenario in self.scenario.listall():
+            if not isinstance(scenarios, bool) and scenario.name not in scenarios:
+                continue
             view = scenario.resolve_sync()
             try:
                 entries = list(view.identifiers(converter=zone_converter))
