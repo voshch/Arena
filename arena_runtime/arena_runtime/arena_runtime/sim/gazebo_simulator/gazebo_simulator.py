@@ -496,7 +496,7 @@ class GazeboSimulator(BaseSim):
                     control_prefix=(robot_config.assembly.prefix if robot_config.assembly is not None else 'robot_'),
                 )
         served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix=f"/model/{robot.sim_path}", xacro_args=xacro_args)
-        return without_rendered_sensors(served) if self.RENDERED_CAMERAS else served
+        return without_rendered_sensors(served, self.RENDERED_SENSORS)
 
     def _render_ros2_control_yaml(self, robot: Robot, robot_config: arena_robots.Robot.RobotView, *, frame_prefix: str, control_prefix: str) -> str:
         return effective_control_yaml(
@@ -1270,7 +1270,7 @@ class GazeboSimulator(BaseSim):
 
         prefix = f"/model/{robot.sim_path}"
         urdf = robot.caps_of(robot_config).rendered_urdf()
-        rendered = rendered_sensors(urdf) if self.RENDERED_CAMERAS else set()
+        rendered = rendered_sensors(urdf, self.RENDERED_SENSORS)
         rows = [
             *arena_robots.Sensor.plugin_bridge_rows(urdf, prefix),
             *arena_robots.Sensor.bridge_rows([sensor for sensor in robot_config.effective_sensors(robot.resolved_request, frames=robot.frames) if sensor.sensor not in rendered], prefix),

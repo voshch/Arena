@@ -229,7 +229,7 @@ class RobotManager(NodeInterface):
         self._goal_pos = Pose()
         self._robot_radius = footprint_radius(self._caps, robot.model.name)
         self._climbs = self._caps.mobile.climbs if 'mobile' in self._caps.available else frozenset()
-        for warning in self._caps.warnings(self.node.conf.Arena.SIM.value.value):
+        for warning in self._caps.warnings(self.node.physics.value):
             self._logger.warning(f"robot {robot.name!r}: {warning}")
 
         self._robot = robot

@@ -24,6 +24,7 @@ import rclpy.subscription
 import rclpy.timer
 import rosgraph_msgs.msg
 from ament_index_python.packages import get_package_share_directory
+from arena_bringup.constants import SimSimulator
 from arena_rclpy_mixins import ArenaMixinNode
 from arena_rclpy_mixins.Time import Time
 from lifecycle_msgs.msg import State as LcState
@@ -221,7 +222,8 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
 
     async def setup(self) -> None:
         self._params = RuntimeParams(self)
-        sim_key = self._params.SIM.value
+        self._physics = SimSimulator(self._params.PHYSICS.value or self._params.SIM.value)
+        sim_key = self._physics
         sim_name = sim_key.value
         raw_lifecycle = await LifecycleRegistry.get(sim_key, node=self, isaac_physics=self._params.ISAAC_PHYSICS.value)
         self._holds = HoldRegistry()
@@ -869,6 +871,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         response.env_id = env_id
         response.ns = namespace
         response.sim = self._params.SIM.value.value
+        response.physics = self._physics.value
         response.error_msg = ""
         return response
 
@@ -991,6 +994,7 @@ sys.exit(ls.run())
             "env.id": str(env_id),
             "env.ns": namespace,
             "sim": sim_name,
+            "sim.physics": self._physics.value,
         }
 
         merged = {**requested, **per_spawn_fixed}

@@ -4,7 +4,8 @@ from arena_rclpy_mixins.params import Choices, Param, ParamGroup, Range
 
 
 class RuntimeParams(ParamGroup):
-    SIM = Param[SimSimulator]('sim', SimSimulator.DUMMY, 'Simulator backend the runtime drives.')
+    SIM = Param[SimSimulator]('sim', SimSimulator.DUMMY, 'Simulator that shows the envs and draws their visual sensors.')
+    PHYSICS = Param[str]('sim.physics', '', 'Simulator that runs the physics (empty = sim).', constraint=Choices('', *(sim.value for sim in SimSimulator)))
     DT = Param[float]('sim.dt', 0.0, 'Period in seconds of every simulator loop a sim.dt.<loop> key leaves at 0 (0 = the simulator default).', constraint=Range(lo=0.0))
     DT_PHYSICS = Param[float]('sim.dt.physics', 0.0, 'Physics step of the simulator in seconds (0 = sim.dt).', constraint=Range(lo=0.0))
     DT_RENDER = Param[float]('sim.dt.render', 0.0, 'Render frame period of the simulator in seconds (0 = sim.dt).', constraint=Range(lo=0.0))

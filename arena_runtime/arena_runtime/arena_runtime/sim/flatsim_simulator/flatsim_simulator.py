@@ -11,7 +11,7 @@ import itertools
 import math
 import traceback
 import typing
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 
 import arena_robots.catalog
 import arena_robots.Robot
@@ -41,7 +41,7 @@ from arena_runtime.shared import DynamicObstacle, Floor, Obstacle, Pose, Robot, 
 from arena_runtime.sim import BaseSim, SimKwargs, SimLifecycle, SimUnavailable
 from arena_runtime.sim._control import effective_control_yaml, robot_controllers, state_publisher_node
 from arena_runtime.sim._interface import robot_footprint_radius
-from arena_runtime.sim._robot import render_robot
+from arena_runtime.sim._robot import render_robot, rendered_sensors
 from arena_runtime.sim._urdf import mock_arm_hardware
 from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
 
@@ -261,7 +261,7 @@ class FlatsimSimulator(BaseSim):
         await self.step()
         return True
 
-    def _sensors(self, robot: Robot, robot_config: arena_robots.Robot.RobotView) -> list[SensorSpec]:
+    def _sensors(self, robot: Robot, robot_config: arena_robots.Robot.RobotView, rendered: Collection[str]) -> list[SensorSpec]:
         """Sensors the server simulates, a laserscan carrying the caps laser block for a URDF without its sensor."""
         namespace = str(self.node.service_namespace(robot.name))
         laser = robot.caps_of(robot_config).mobile.laser
@@ -276,7 +276,7 @@ class FlatsimSimulator(BaseSim):
                 fan=fan if str(sensor.type) == SensorSpec.LASERSCAN else [],
             )
             for sensor in robot_config.effective_sensors(robot.resolved_request, frames=robot.frames)
-            if str(sensor.type) in _SENSOR_TYPES
+            if str(sensor.type) in _SENSOR_TYPES and sensor.sensor not in rendered
         ]
 
     def robot_controllers(self, robot: Robot) -> list[str]:
@@ -373,7 +373,7 @@ class FlatsimSimulator(BaseSim):
                 radius=robot_footprint_radius(caps),
                 drive=drive_model(mobile.planar, holonomic=mobile.is_holonomic, min_turning_radius=mobile.min_turning_radius),
                 urdf=description,
-                sensors=self._sensors(robot, robot_config),
+                sensors=self._sensors(robot, robot_config, rendered_sensors(description, self.RENDERED_SENSORS)),
             )
 
             handle = await self._launch_robot_stack(robot, description)

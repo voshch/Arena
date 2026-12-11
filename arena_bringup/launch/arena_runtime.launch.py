@@ -4,7 +4,7 @@ import launch
 import launch.event_handlers
 import launch_ros.actions
 from arena_bringup.actions import IsolatedGroupAction
-from arena_bringup.defaults import SIM_ORDER, default_sim, gz_discovery_env
+from arena_bringup.defaults import SIM_ORDER, default_physics, default_sim, gz_discovery_env
 from arena_bringup.extensions.NodeLogLevelExtension import SetGlobalLogLevelAction
 from arena_bringup.substitutions import deprecated_launch_args
 from arena_rclpy_mixins.launch_argument import LaunchArgument
@@ -20,8 +20,9 @@ _RUNTIME_OWNED = frozenset(
         'sim.flatsim.dynamics',
         'sim.flatsim.physics',
         'sim.isaac.physics',
-        'render.sync',
-        'render.write',
+        'sim.isaac.render.sync',
+        'sim.isaac.render.write',
+        'sim.physics',
         *_LOOP_KEYS,
         'sim.viewport.resolution',
         *(f'sim.isaac.viewport.{k}' for k in ('preset', 'scale', 'dlss', 'lighting', 'overlays', 'ceilings')),
@@ -51,7 +52,13 @@ def generate_launch_description():
     sim = LaunchArgument(
         name='sim',
         default_value=default_sim(),
-        description=f'simulator, default: arena settings sim, else the first installed of {", ".join(s.value for s in SIM_ORDER)}, else dummy',
+        description=f'simulator to see: window, cameras and every other visual sensor, default: arena settings sim, else the first installed of {", ".join(s.value for s in SIM_ORDER)}, else dummy',
+    )
+
+    LaunchArgument(
+        name='sim.physics',
+        default_value='',
+        description='Simulator that runs the physics, the clock, odometry, contacts and IMUs. Empty = the same as sim.',
     )
 
     use_sim_time = LaunchArgument(
@@ -146,9 +153,9 @@ def generate_launch_description():
             **sim.dict,
             **world.dict,
             'headless': headless.substitution,
-            'render': launch.substitutions.LaunchConfiguration('render', default='none'),
-            'render.sync': launch.substitutions.LaunchConfiguration('render.sync', default='false'),
-            'render.write': launch.substitutions.LaunchConfiguration('render.write', default='fabric'),
+            'sim.physics': launch.substitutions.LaunchConfiguration('sim.physics'),
+            'sim.isaac.render.sync': launch.substitutions.LaunchConfiguration('sim.isaac.render.sync', default='false'),
+            'sim.isaac.render.write': launch.substitutions.LaunchConfiguration('sim.isaac.render.write', default='fabric'),
         }.items(),
     )
 
@@ -165,9 +172,13 @@ def generate_launch_description():
         deprecated_launch_args(context)
         given_args.update(context.launch_configurations)
 
+    def _resolve_physics(context: launch.LaunchContext) -> None:
+        configs = context.launch_configurations
+        configs['sim.physics'] = configs['sim.physics'] or default_physics(configs['sim'])
+
     def _arena_runtime_node(context: launch.LaunchContext) -> list[launch.Action]:
         env_args = [f'{k}:={v}' for k, v in given_args.items() if k not in _RUNTIME_OWNED]
-        params: dict = {'sim': sim.substitution}
+        params: dict = {'sim': sim.substitution, 'sim.physics': context.launch_configurations['sim.physics']}
         params.update({key: float(value) for key in _LOOP_KEYS if (value := context.launch_configurations.get(key, ''))})
         if isaac_physics := context.launch_configurations.get('sim.isaac.physics', ''):
             params['sim.isaac.physics'] = isaac_physics
@@ -209,6 +220,7 @@ def generate_launch_description():
             *(launch.actions.SetEnvironmentVariable(k, v) for k, v in gz_discovery_env(int(os.environ.get('ROS_DOMAIN_ID', '0'))).items()),
             *ld_items,
             SetGlobalLogLevelAction(log_level.substitution),
+            launch.actions.OpaqueFunction(function=_resolve_physics),
             IsolatedGroupAction([launch_sim]),
             world_generator_node,
             launch.actions.OpaqueFunction(function=_arena_runtime_node),

@@ -102,7 +102,8 @@ from arena_runtime.sim._control import (
     twist_stamper_node,
 )
 from arena_runtime.sim._interface import offset_pose, resolve_obstacle_box
-from arena_runtime.sim._robot import render_robot
+from arena_runtime.sim._renderer import Renderer
+from arena_runtime.sim._robot import render_robot, without_rendered_sensors
 from arena_runtime.sim._urdf import transform_urdf_for_bridge
 from arena_runtime.sim._walls import realize_renderable, sloped_box
 from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
@@ -292,7 +293,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
         async def impl(robot: Robot) -> bool:
             try:
                 robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
-                served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix='')
+                served = without_rendered_sensors(render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix=''), self.RENDERED_SENSORS)
 
                 robot_params = robot_config.model_params
                 body = robot.body_of(robot_config)
@@ -983,3 +984,35 @@ class IsaacSimulator(BaseSim, NodeInterface):
         self._logger.info("Creating IsaacSimulator instance...")
         await self.setup()
         return self
+
+
+class IsaacRenderer(Renderer, IsaacSimulator):
+    """Render-only Isaac Sim, the server strips the physics of everything spawned."""
+
+    SENSORS = frozenset({'camera', 'depth_camera', 'rgbd_camera'})
+
+    async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
+        async def impl(robot: Robot) -> bool:
+            robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
+            body = robot.body_of(robot_config)
+            response = await self._clients.SpawnUrdf.call_timeout(
+                SpawnUrdf.Request(
+                    name=self.robot_entity(robot),
+                    urdf_path=str(render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix='').path),
+                    robot_model=robot.model.name,
+                    localization=False,
+                    tf_prefix=robot.frame.tf(),
+                    base_frame=body.base_frame,
+                    odom_frame=robot.odom_frame(robot_config),
+                    pose=self._placed(robot.pose).to_msg(),
+                    cmd_vel_topic=self.node.service_namespace(robot.name, 'cmd_vel'),
+                    joint_states_topic='',
+                    odom_topic='',
+                )
+            )
+            return response is not None and bool(response.path)
+
+        return await asyncio.gather(*map(impl, robots))
+
+    async def robot_delete(self, robots: Sequence[Robot]) -> Sequence[bool]:
+        return await asyncio.gather(*(self._delete_entity(self.robot_entity(robot)) for robot in robots))

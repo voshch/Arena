@@ -31,6 +31,11 @@ def default_human(sim: str) -> str:
     return DEFAULT_HUMAN.get(sim, "dummy")
 
 
+def default_physics(sim: str) -> str:
+    """The physics simulator of a launch without sim.physics:=."""
+    return sim
+
+
 def available_sims(installed: Iterable[str]) -> list[str]:
     """The installed simulators in SIM_ORDER."""
     names = set(installed)

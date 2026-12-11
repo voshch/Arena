@@ -16,6 +16,7 @@ import rclpy
 import rclpy.lifecycle
 import rclpy.qos
 import tf2_ros
+from arena_bringup.constants import SimSimulator
 from arena_rclpy_mixins import ArenaMixinNode
 from arena_rclpy_mixins.Async import ClientWrapper
 from arena_rclpy_mixins.params import Param, declare
@@ -90,6 +91,11 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
     _arena_hold_client: ClientWrapper
     _arena_unpause_window_client: ClientWrapper
     _arena_step_client: ClientWrapper
+
+    @property
+    def physics(self) -> SimSimulator:
+        """The simulator that runs the physics."""
+        return SimSimulator(self.conf.Arena.PHYSICS.value or self.conf.Arena.SIM.value)
 
     @property
     def robots_manager(self) -> RobotsManager:
@@ -395,13 +401,14 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._realizer = realizer
 
         self._logger.info("Setting up simulator")
-        if self.conf.Arena.RENDER.value is Constants.Renderer.ISAAC:
+        sim, physics = self.conf.Arena.SIM.value, self.physics
+        if physics is not sim:
             from arena_runtime.sim import render
 
-            self._simulator = await render.create(self.conf.Arena.SIM.value.value, node=self, namespace=self._namespace, realizer=realizer, env_id=self._env_id)
+            self._simulator = await render.create(sim, physics, node=self, namespace=self._namespace, realizer=realizer, env_id=self._env_id)
         else:
             self._simulator = await SimulatorRegistry.get(
-                self.conf.Arena.SIM.value,
+                sim,
                 node=self,
                 namespace=self._namespace,
                 realizer=realizer,
