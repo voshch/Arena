@@ -148,6 +148,7 @@ def generate_launch_description() -> launch.LaunchDescription:
     )
     LaunchArgument.from_param(HumanParams.ROBOTS_VISIBLE)
     acoustics = LaunchArgument.from_param(ArenaParams.ACOUSTICS, keep_default=True)
+    render = LaunchArgument.from_param(ArenaParams.RENDER, keep_default=True)
     auditory_static_sounds = LaunchArgument(
         name="auditory.static_sounds",
         default_value="[]",
@@ -448,6 +449,7 @@ def generate_launch_description() -> launch.LaunchDescription:
                     "sim": arena_sim,
                     "human": human_val,
                     "acoustics": acoustics_val,
+                    "render": render.param_value(str),
                     "robot.mobile_adapter": mobile_val,
                     "robot.hearing": hearing_val,
                     "robot.arm_adapter": arm_val,

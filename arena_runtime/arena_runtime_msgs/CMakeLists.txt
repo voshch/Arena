@@ -52,6 +52,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   srv/LifecycleStep.srv
   srv/LifecycleUnpauseWindow.srv
   srv/LockstepAdvance.srv
+  srv/LockstepDrop.srv
   srv/LockstepRegister.srv
   srv/LockstepStart.srv
   srv/MoveEntity.srv

@@ -28,7 +28,7 @@ Defined in [`_interface.py`](_interface.py):
 | `pedestrian_spawn` | `(Sequence[DynamicObstacle]) -> Sequence[bool]` |
 | `pedestrian_move` | `(Sequence[DynamicObstacle]) -> Sequence[bool]` |
 | `pedestrian_delete` | `(Sequence[DynamicObstacle]) -> Sequence[bool]` |
-| `pedestrian_update` | `(Pedestrians) -> Sequence[bool]` |
+| `pedestrian_update` | `(PedestrianFrame) -> Sequence[bool]` |
 
 ### `RobotITF`
 
@@ -387,7 +387,9 @@ Components self-register their data channels via
 `channels[]` of `{name, topic, type, period_s, hard}`, a `type` without a
 `std_msgs/Header header` is refused). Re-registering under
 a `caller` replaces its set, an empty `channels[]` clears it, per-env
-registrations drop when their env despawns, and registrations merge into a
+registrations drop when their env despawns, every registration under a
+robot's namespace drops when the robot is torn down (`lockstep/drop`, the
+task_server beats of a robot despawned mid-goal), and registrations merge into a
 running lockstep live. The arena_humansim adapter self-registers `engine`
 (one engine dt) and `peds` (`RENDER_LAG_FRAMES` + 1 engine dt, both hard). Every
 `arena_peds` is stamped `RENDER_LAG_FRAMES` engine dt behind the sim clock, and
@@ -578,6 +580,39 @@ controller activation lives inside the robot bring-up unpause window.
 Flatland and Unity have stubs (commented out) in `__init__.py`; they are not
 active. The active simulator is selected by `node.conf.Arena.SIM` and
 instantiated via `SimulatorRegistry.get(key, **kwargs)`.
+
+## Split rendering
+
+`render:=isaac` keeps `sim:=flatsim` or `sim:=gazebo` as the physics authority
+and lets one physics-off Isaac Sim, shared by every env, draw the color
+cameras. [`render.py`](render.py) builds the env's simulator as the physics
+adapter with the `Rendered` mixin on top:
+
+- Walls, floors, obstacles, boxes and pedestrians are spawned in both
+  simulators. Robots spawn in Isaac from the same URDF with localization,
+  odometry, joint states and drive control off, and Isaac strips every physics
+  API under each spawned prim, so nothing simulates there.
+- The physics side runs without the rendered sensors: `RENDERED_CAMERAS` makes
+  gazebo load the URDF without its `camera` sensors (`without_rendered_sensors`
+  in [`_robot.py`](_robot.py), written beside the served URDF as
+  `<sha>.physics.urdf`) and leaves their rows out of the bridge. Depth cameras
+  and lidars stay with the physics simulator.
+- Once per camera period of sim time, on `/clock`, the env publishes one pose
+  packet on `/isaac/render/poses` (`tf2_msgs/TFMessage`, every entry stamped
+  with that tick): each robot root from TF `map -> base frame` at the stamp as
+  `world -> <robot prim>`, each link behind a joint that is not fixed as
+  `<robot prim> -> <link>` from TF at the stamp, and every obstacle, door leaf
+  or box moved since the last packet as `world -> <prim name>`. A lookup waits
+  up to 0.25 s of wall time for TF to reach the stamp, then takes the latest.
+- Isaac publishes `/isaac/render/cameras` (latched JSON list of `topic`,
+  `info_topic`, `period`, `depth`). The env claims the cameras under its robots'
+  namespaces and registers each as a hard lockstep channel `render<topic>` with
+  period `period x depth`, so lockstep waits for the frame of a packet before it
+  runs `depth` camera periods ahead.
+
+Isaac writes no `/clock` and has no `SimLifecycle`: the physics simulator's
+host owns pause, step and time. `render:=isaac` with any other `sim` fails at
+launch.
 
 ## flatsim backend
 

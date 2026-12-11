@@ -12,7 +12,7 @@ import attrs
 import numpy as np
 import shapely
 import yaml
-from arena_people_msgs.msg import HeldDevice, Pedestrian
+from arena_people_msgs.msg import HeldDevice, Pedestrian, PedestrianFrame
 from arena_simulation_setup.shared.body import SEMANTIC_DOFS
 from geometry_msgs.msg import Point32
 
@@ -142,12 +142,19 @@ def shift(device: HeldDevice, dx: float, dy: float) -> None:
         point.x, point.y = point.x + dx, point.y + dy
 
 
-def shapes(ped: Pedestrian, default_radius: float) -> tuple[shapely.Geometry | None, shapely.Polygon | None]:
-    """(body disc, device outline) of a pedestrian on the ground, None for a part it lacks or whose pose is not finite."""
-    x, y = ped.pose.position.x, ped.pose.position.y
-    body = shapely.Point(x, y).buffer(ped.radius if ped.radius > 0.0 else default_radius) if math.isfinite(x) and math.isfinite(y) else None
-    outline = [(p.x, p.y) for p in ped.device.footprint]
-    device = None
-    if ped.device.kind and len(outline) >= 3 and all(math.isfinite(v) for xy in outline for v in xy):
-        device = shapely.Polygon(outline)
-    return body, device
+def frame_shapes(frame: PedestrianFrame, default_radius: float) -> list[tuple[shapely.Geometry | None, shapely.Polygon | None]]:
+    """(body disc, device outline) of every frame row, None for a part it lacks or whose pose is not finite."""
+    n = len(frame.id)
+    xy = np.frombuffer(frame.position, dtype=np.float64).reshape(n, 3)[:, :2]
+    radius = np.frombuffer(frame.radius, dtype=np.float32)
+    footprint = np.frombuffer(frame.device_footprint, dtype=np.float32).reshape(-1, 3)[:, :2]
+    offset = frame.device_offset
+    kinds = list(frame.device_kind)
+    out: list[tuple[shapely.Geometry | None, shapely.Polygon | None]] = []
+    for i in range(n):
+        x, y = xy[i]
+        body = shapely.Point(x, y).buffer(float(radius[i]) if radius[i] > 0.0 else default_radius) if math.isfinite(x) and math.isfinite(y) else None
+        outline = footprint[offset[i] : offset[i + 1]]
+        device = shapely.Polygon(outline) if kinds[i] and len(outline) >= 3 and np.isfinite(outline).all() else None
+        out.append((body, device))
+    return out

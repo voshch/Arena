@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 OFFSET = (10.0, -2.0)
@@ -66,7 +67,7 @@ class Stage:
 
     async def quiet(self) -> int:
         """Let the wall clock run with the sim clock stopped and return the batch count, which must not grow while a marker gets through."""
-        from arena_people_msgs.msg import Pedestrians
+        from arena_people_msgs.msg import PedestrianFrame
         from std_msgs.msg import Header
 
         deadline = time.monotonic() + DEADLINE_S
@@ -82,7 +83,7 @@ class Stage:
         while self.marker.get_subscription_count() == 0:
             assert time.monotonic() < deadline, "the bus subscription never matched the marker"
             await asyncio.sleep(0.01)
-        self.marker.publish(Pedestrians(header=Header(frame_id=MARKER)))
+        self.marker.publish(PedestrianFrame(header=Header(frame_id=MARKER)))
         while not any(msg.header.frame_id == MARKER for msg in self.bus[count:]):
             assert time.monotonic() < deadline, "the marker never got through the bus"
             await asyncio.sleep(0.01)
@@ -94,7 +95,7 @@ class Stage:
 def _on_stage(body: Callable[[Stage], Awaitable[None]]) -> None:
     import rclpy
     import rclpy.executors
-    from arena_people_msgs.msg import Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame, Pedestrians
     from arena_rclpy_mixins.Async import AsyncNode
     from arena_rclpy_mixins.qos import best_effort
     from arena_rclpy_mixins.ServiceNamespace import ServiceNamespace
@@ -108,6 +109,7 @@ def _on_stage(body: Callable[[Stage], Awaitable[None]]) -> None:
     from arena_runtime.acoustics import AcousticsSimulatorRegistry
     from arena_runtime.humans import HumanSimulatorRegistry
     from arena_runtime.humans.dummy import DummyHumanSimulator
+    from arena_runtime.humans.wire import frame_pedestrians
 
     class _Node(ServiceNamespace, AsyncNode):
         pass
@@ -119,7 +121,7 @@ def _on_stage(body: Callable[[Stage], Awaitable[None]]) -> None:
         node = _Node(f"dummy_human_{suffix}", namespace=str(ns))
         probe = rclpy.create_node(f"dummy_human_probe_{suffix}")
         bus: list[Pedestrians] = []
-        probe.create_subscription(Pedestrians, str(ns("arena_peds")), bus.append, 10)
+        probe.create_subscription(PedestrianFrame, str(ns("arena_peds")), lambda frame: bus.append(Pedestrians(header=frame.header, pedestrians=frame_pedestrians(frame))), 10)
         clock = probe.create_publisher(Clock, "/clock", best_effort(1))
         executor = rclpy.executors.SingleThreadedExecutor()
         executor.add_node(node)
@@ -140,7 +142,7 @@ def _on_stage(body: Callable[[Stage], Awaitable[None]]) -> None:
             human = await HumanSimulatorRegistry.get(Constants.HumanSimulator.DUMMY, node=node, namespace=ns, simulator=simulator, realizer=realizer, acoustics=acoustics)
             assert type(human) is DummyHumanSimulator
             environment = EnvironmentManager(node=node, simulator=simulator, human_simulator=human, realizer=realizer)
-            stage = Stage(node, clock, environment, bus, probe.create_publisher(Pedestrians, str(ns("arena_peds")), 10), probe.create_publisher(Pedestrians, str(ns("human", "stream")), 10))
+            stage = Stage(node, clock, environment, bus, probe.create_publisher(PedestrianFrame, str(ns("arena_peds")), 10), probe.create_publisher(Pedestrians, str(ns("human", "stream")), 10))
             await stage.advance(START_S)
             await body(stage)
         finally:
@@ -227,9 +229,9 @@ def test_a_possessed_walker_swings_its_legs(rclpy_context, tmp_path: Path) -> No
             batch.header.stamp.sec, batch.header.stamp.nanosec = sec, nanosec
             stage.stream.publish(batch)
             await stage.advance(stage.now + 0.1)
-        hips = [dict(zip(ped.body.joints, ped.body.rotations, strict=True))["left_hip"] for msg in stage.bus[start:] for ped in msg.pedestrians if ped.name == name and ped.animation_state == Pedestrian.WALKING and ped.body.joints]
+        hips = [np.frombuffer(ped.body.rotations, dtype=np.float32).reshape(-1, 4)[list(ped.body.joints).index("left_hip")] for msg in stage.bus[start:] for ped in msg.pedestrians if ped.name == name and ped.animation_state == Pedestrian.WALKING and ped.body.joints]
         assert len(hips) >= 10
-        dots = [abs(q.x * hips[0].x + q.y * hips[0].y + q.z * hips[0].z + q.w * hips[0].w) for q in hips]
+        dots = [abs(float(q @ hips[0])) for q in hips]
         assert 2.0 * math.acos(min(dots)) > 0.2
 
     _on_stage(body)

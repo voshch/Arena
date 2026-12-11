@@ -19,7 +19,7 @@ import rclpy.time
 import tf2_ros
 import yaml
 from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
-from arena_people_msgs.msg import AnimationSlot, AnimationState, AnimationStates, Pedestrian, Pedestrians
+from arena_people_msgs.msg import AnimationSlot, AnimationState, AnimationStates, Pedestrian, PedestrianFrame, Pedestrians
 from arena_people_msgs.srv import MovePedestrians
 from arena_rclpy_mixins.lazy import LazyPublisher
 from arena_rclpy_mixins.registry import AsyncFactoryRegistry as Registry
@@ -35,6 +35,7 @@ from geometry_msgs.msg import Pose as PoseMsg
 from geometry_msgs.msg import Quaternion as QuaternionMsg
 from geometry_msgs.msg import TransformStamped
 from rcl_interfaces.msg import Parameter as ParameterMsg
+from rclpy.serialization import serialize_message
 from visualization_msgs.msg import MarkerArray
 
 from arena_runtime._node import NodeInterface
@@ -56,7 +57,7 @@ from arena_runtime.humans.utils import (
     KnownObstacles,
     ObstacleLayer,
 )
-from arena_runtime.humans.wire import fill_bodies, fill_body
+from arena_runtime.humans.wire import fill_bodies, fill_body, pedestrian_frame
 from arena_runtime.lockstep import register_channels
 from arena_runtime.shared import Door, DynamicObstacle, Elevator, Obstacle, Orientation, Pose, Position, Region, Robot, Wall, footprint_radius
 from arena_runtime.sim import BaseSim
@@ -214,8 +215,8 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         self._robots: dict[str, TrackedRobot] = {}
         self._warned_unresolved_models: set[str] = set()
         self._ped_model_uris: dict[str, str] = {}
-        self._arena_peds_publisher = self.node.create_publisher(Pedestrians, self._namespace("arena_peds"), 10)
-        self._sim_peds_publisher = self.node.create_publisher(Pedestrians, self._namespace("sim_peds"), 10)
+        self._arena_peds_publisher = self.node.create_publisher(PedestrianFrame, self._namespace("arena_peds"), 10)
+        self._sim_peds_publisher = self.node.create_publisher(PedestrianFrame, self._namespace("sim_peds"), 10)
         self._animation_states_publisher = self.node.create_publisher(AnimationStates, self._namespace("animation_states"), 10)
         self._marker_publisher = LazyPublisher(
             self.node.create_publisher(
@@ -261,12 +262,6 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         self._joystick = JoystickDriver()
         self._gestures = GestureLayer(self._gait, self._logger)
         self._gait.gesture_hook = self._gestures
-        self.node.create_subscription(
-            Pedestrians,
-            self._namespace("arena_peds"),
-            self._on_arena_peds,
-            10,
-        )
         self._ped_tf = tf2_ros.TransformBroadcaster(self.node)
 
         self._possession: PossessionTable[Pedestrian] = PossessionTable(phase=self._gait.phase)
@@ -407,8 +402,14 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             [self._gait.body_layers(ped.id) if ped.id in generated else () for ped in out.pedestrians],
         )
 
-        self._arena_peds_publisher.publish(out)
-        self._sim_peds_publisher.publish(placed_peds(out, self._realizer.placement()))
+        frame = pedestrian_frame(out.pedestrians, out.header)
+        self._arena_peds_publisher.publish(serialize_message(frame))
+        placement = self._realizer.placement()
+        if placement.stacked:
+            self._sim_peds_publisher.publish(pedestrian_frame(list(placed_peds(out, placement).pedestrians), out.header))
+        else:
+            self._sim_peds_publisher.publish(serialize_message(frame))
+        self._on_arena_peds(out)
         self._animation_states_publisher.publish(animation)
         return out
 
@@ -675,7 +676,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             stamp = msg.header.stamp if msg.header.stamp.sec or msg.header.stamp.nanosec else self.node.get_clock().now().to_msg()
             self._ped_tf.sendTransform([ped_transform(p, msg.header.frame_id or "map", self.pedestrian_frame(p.name), stamp) for p in msg.pedestrians])
         self._ped_positions_xy = {p.name: (p.pose.position.x, p.pose.position.y) for p in msg.pedestrians}
-        self._ped_orientations = {p.name: p.pose.orientation for p in msg.pedestrians}
+        self._ped_orientations = {p.name: QuaternionMsg(x=p.pose.orientation.x, y=p.pose.orientation.y, z=p.pose.orientation.z, w=p.pose.orientation.w) for p in msg.pedestrians}
         self._ped_clips = {p.name: frozenset(g.clip for g in p.gestures) for p in msg.pedestrians}
 
     def pedestrian_discs(self) -> Iterable[tuple[str, tuple[float, float], float]]:
@@ -826,7 +827,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             if ped.name in possessed:
                 ped.model_uri = self._ped_model_uris.get(ped.name, "")
                 fill_body(ped, self._stance_for(ped.model_uri))
-        return await self._simulator.pedestrian_update(out)
+        return await self._simulator.pedestrian_update(pedestrian_frame(out.pedestrians, out.header))
 
     def possessed_peds(self) -> dict[str, Pedestrian]:
         """Deep-copied name to state mapping of currently possessed peds."""

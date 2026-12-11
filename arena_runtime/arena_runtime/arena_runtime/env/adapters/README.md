@@ -261,7 +261,7 @@ Static geometry is one window read on `EnvironmentManager.collision_grid`
 (see [env/README.md](../README.md)), kept in sync by the
 spawn/respawn pipeline, so the tracker needs no per-episode refresh hook.
 `EnvironmentManager.static_polygons` only supplies the reported centroid.
-Pedestrians are read from the `arena_peds` topic.
+Pedestrians are read from the `arena_peds` topic (`PedestrianFrame`).
 
 An adapter that does not subclass `MobileAdapter` mounts the node in
 `__init__` and adds it to the env node's executor:

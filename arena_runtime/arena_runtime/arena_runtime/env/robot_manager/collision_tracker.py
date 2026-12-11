@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import arena_people_msgs.msg
 import arena_robots_msgs.msg
 import geometry_msgs.msg
 import nav2_msgs.msg
+import numpy as np
 import shapely
 import shapely.affinity
 import std_msgs.msg
@@ -18,11 +19,19 @@ from builtin_interfaces.msg import Duration
 from rclpy.parameter import Parameter
 
 from arena_runtime.env.collision_grid import Cell
-from arena_runtime.humans.devices import shapes as pedestrian_shapes
+from arena_runtime.humans.devices import frame_shapes
 
 if TYPE_CHECKING:
     from arena_runtime.env.environment_manager import EnvironmentManager
     from arena_runtime.env.robot_manager.robot_manager import RobotManager
+
+
+class _Ped(NamedTuple):
+    name: str
+    x: float
+    y: float
+    device_kind: str
+
 
 _ACTION_CODES: dict[str | None, int] = {
     None: 0,
@@ -76,8 +85,8 @@ class CollisionTrackerNode(TimeNode):
         self._rm = robot_manager
         self._env: EnvironmentManager = robot_manager._environment_manager
         self._default_peds_radius = default_pedestrian_radius
-        self._peds_msg: arena_people_msgs.msg.Pedestrians | None = None
-        self._shapes: list[tuple[arena_people_msgs.msg.Pedestrian, shapely.Geometry | None, shapely.Polygon | None]] | None = None
+        self._peds_msg: arena_people_msgs.msg.PedestrianFrame | None = None
+        self._shapes: list[tuple[_Ped, shapely.Geometry | None, shapely.Polygon | None]] | None = None
 
         self._poly_cache: dict[str, dict] = {}
         for name, spec in polygons.items():
@@ -109,7 +118,7 @@ class CollisionTrackerNode(TimeNode):
         self._marker_ids: dict[tuple[str, str], int] = {}
         env_ns = Namespace(robot_manager.node.get_namespace())
         self._sub_peds = self.create_subscription(
-            arena_people_msgs.msg.Pedestrians,
+            arena_people_msgs.msg.PedestrianFrame,
             str(env_ns('arena_peds')),
             self._on_peds,
             10,
@@ -118,7 +127,7 @@ class CollisionTrackerNode(TimeNode):
         self._sub_reset_end = self.create_subscription(std_msgs.msg.Empty, str(env_ns('reset_end')), self._on_reset_end, 1)
         self._timer = self.create_timer(1.0 / rate_hz, self._tick)
 
-    def _on_peds(self, msg: arena_people_msgs.msg.Pedestrians):
+    def _on_peds(self, msg: arena_people_msgs.msg.PedestrianFrame):
         self._peds_msg = msg
         self._shapes = None
 
@@ -193,10 +202,10 @@ class CollisionTrackerNode(TimeNode):
 
         for p, body, device in self._pedestrian_shapes():
             if body is not None and footprint.intersects(body):
-                events.append(self._event(arena_robots_msgs.msg.CollisionEvent.KIND_PEDESTRIAN, p, p.pose.position.x, p.pose.position.y))
+                events.append(self._event(arena_robots_msgs.msg.CollisionEvent.KIND_PEDESTRIAN, p.name, p.x, p.y))
             if device is not None and footprint.intersects(device):
                 touch = footprint.intersection(device).centroid
-                events.append(self._event(arena_robots_msgs.msg.CollisionEvent.KIND_DEVICE, p, touch.x, touch.y, p.device.kind))
+                events.append(self._event(arena_robots_msgs.msg.CollisionEvent.KIND_DEVICE, p.name, touch.x, touch.y, p.device_kind))
 
         self._pub_markers.publish(lambda: self._markers(footprint, events))
 
@@ -252,14 +261,19 @@ class CollisionTrackerNode(TimeNode):
         return viz.MarkerArray(markers=out)
 
     @staticmethod
-    def _event(kind: str, ped: arena_people_msgs.msg.Pedestrian, x: float, y: float, device: str = "") -> arena_robots_msgs.msg.CollisionEvent:
-        return arena_robots_msgs.msg.CollisionEvent(kind=kind, obstacle_id=ped.name, distance=0.0, obstacle_position=geometry_msgs.msg.Point(x=float(x), y=float(y), z=0.0), device=device)
+    def _event(kind: str, name: str, x: float, y: float, device: str = "") -> arena_robots_msgs.msg.CollisionEvent:
+        return arena_robots_msgs.msg.CollisionEvent(kind=kind, obstacle_id=name, distance=0.0, obstacle_position=geometry_msgs.msg.Point(x=float(x), y=float(y), z=0.0), device=device)
 
-    def _pedestrian_shapes(self) -> list[tuple[arena_people_msgs.msg.Pedestrian, shapely.Geometry | None, shapely.Polygon | None]]:
+    def _pedestrian_shapes(self) -> list[tuple[_Ped, shapely.Geometry | None, shapely.Polygon | None]]:
         """Body disc and held device of every pedestrian of the latest message, built once per message."""
         if self._shapes is None:
-            peds = self._peds_msg.pedestrians if self._peds_msg is not None else []
-            self._shapes = [(p, *pedestrian_shapes(p, self._default_peds_radius)) for p in peds]
+            frame = self._peds_msg
+            if frame is None:
+                self._shapes = []
+            else:
+                xy = np.frombuffer(frame.position, dtype=np.float64).reshape(-1, 3)
+                peds = [_Ped(name, float(x), float(y), kind) for name, (x, y, _), kind in zip(frame.name, xy, frame.device_kind, strict=True)]
+                self._shapes = [(p, *shapes) for p, shapes in zip(peds, frame_shapes(frame, self._default_peds_radius), strict=True)]
         return self._shapes
 
     def _hits_pedestrian(self, poly: shapely.Polygon) -> bool:

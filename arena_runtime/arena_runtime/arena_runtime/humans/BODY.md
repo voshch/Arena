@@ -78,10 +78,12 @@ come from their files, or `REST_OFFSETS` in `adapters/arena_animation_retarget/s
 
 ## 3. Wire
 
-`Pedestrian.body` is an `arena_people_msgs/BodyPose`:
+`Pedestrian.body` is an `arena_people_msgs/BodyPose`, and on `arena_peds` the same body is a
+row of `PedestrianFrame.body_rotations` over the shared `joints`:
 
 - `joints`: Arena joint names, unique, any order.
-- `rotations`: one unit quaternion per entry of `joints`, the joint relative to its parent.
+- `rotations`: one unit quaternion per entry of `joints` as flat `float32` x y z w, the joint
+  relative to its parent.
 - `root_offset`: the displacement of the rig's root joint (parent -1, `pelvis`) from its rest
   position, in the body frame, m.
 

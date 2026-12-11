@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import rclpy
 import rclpy.publisher
-from arena_people_msgs.msg import FaceView, Pedestrian, Pedestrians
+from arena_people_msgs.msg import FaceView, Pedestrian, PedestrianFrame
 from arena_rclpy_mixins.lazy import LazyPublisher, LazySubscription
 from arena_rclpy_mixins.params import Param, Range, declare
 from arena_rclpy_mixins.spin import create_executor, spin_node
@@ -73,7 +74,7 @@ def _engagement_level(animation_state: int) -> EngagementLevel:
 
 
 class HriProducer(TimeNode):
-    """Projects arena_people_msgs/Pedestrians into the REP-155 /humans/... API."""
+    """Projects arena_people_msgs/PedestrianFrame into the REP-155 /humans/... API."""
 
     def __init__(self) -> None:
         super().__init__("hri_producer")
@@ -102,12 +103,8 @@ class HriProducer(TimeNode):
         self._gait = GaitGenerator()
         self._prev_stamp_sec: dict[str, float] = {}
 
-        self._bodies_tracked_pub = self.create_publisher(
-            IdsList, f"{self._humans_ns}/bodies/tracked", _LATCHED_QOS
-        )
-        self._persons_tracked_pub = self.create_publisher(
-            IdsList, f"{self._humans_ns}/persons/tracked", _LATCHED_QOS
-        )
+        self._bodies_tracked_pub = self.create_publisher(IdsList, f"{self._humans_ns}/bodies/tracked", _LATCHED_QOS)
+        self._persons_tracked_pub = self.create_publisher(IdsList, f"{self._humans_ns}/persons/tracked", _LATCHED_QOS)
 
         self._body_js_pub: dict[str, LazyPublisher[JointState]] = {}
         self._body_urdf_pub: dict[str, rclpy.publisher.Publisher] = {}
@@ -119,7 +116,7 @@ class HriProducer(TimeNode):
         self._peds_sub = LazySubscription(
             self,
             (self._tf_pub, self._faces_tracked_pub),
-            Pedestrians,
+            PedestrianFrame,
             f"{self._ns}/arena_peds",
             self._on_peds,
             _PEDS_QOS,
@@ -143,13 +140,9 @@ class HriProducer(TimeNode):
                 _LIVE_QOS,
             )
         )
-        self._face_view_pub[body_id] = LazyPublisher(
-            self.create_publisher(FaceView, f"{self._humans_ns}/faces/{body_id}/view", _LIVE_QOS)
-        )
+        self._face_view_pub[body_id] = LazyPublisher(self.create_publisher(FaceView, f"{self._humans_ns}/faces/{body_id}/view", _LIVE_QOS))
         # libhri reads the body URDF from this latched topic, not the param.
-        urdf_pub = self.create_publisher(
-            String, f"{self._humans_ns}/bodies/{body_id}/urdf", _LATCHED_QOS
-        )
+        urdf_pub = self.create_publisher(String, f"{self._humans_ns}/bodies/{body_id}/urdf", _LATCHED_QOS)
         self._body_urdf_pub[body_id] = urdf_pub
         urdf = self._frames.urdf_for(body_id)
         if urdf is not None:
@@ -176,26 +169,27 @@ class HriProducer(TimeNode):
         if person_id in self._person_body_id_pub:
             return
         base = f"{self._humans_ns}/persons/{person_id}"
-        self._person_body_id_pub[person_id] = self.create_publisher(
-            String, f"{base}/body_id", _LATCHED_QOS
-        )
-        self._person_anon_pub[person_id] = self.create_publisher(
-            Bool, f"{base}/anonymous", _LATCHED_QOS
-        )
-        self._person_conf_pub[person_id] = self.create_publisher(
-            Float32, f"{base}/location_confidence", _LIVE_QOS
-        )
-        self._person_eng_pub[person_id] = self.create_publisher(
-            EngagementLevel, f"{base}/engagement_status", _LIVE_QOS
-        )
+        self._person_body_id_pub[person_id] = self.create_publisher(String, f"{base}/body_id", _LATCHED_QOS)
+        self._person_anon_pub[person_id] = self.create_publisher(Bool, f"{base}/anonymous", _LATCHED_QOS)
+        self._person_conf_pub[person_id] = self.create_publisher(Float32, f"{base}/location_confidence", _LIVE_QOS)
+        self._person_eng_pub[person_id] = self.create_publisher(EngagementLevel, f"{base}/engagement_status", _LIVE_QOS)
         self._person_body_id_pub[person_id].publish(String(data=person_id))
         self._person_anon_pub[person_id].publish(Bool(data=False))
 
-    def _on_peds(self, msg: Pedestrians) -> None:
+    def _on_peds(self, msg: PedestrianFrame) -> None:
         stamp = self.sim_time.to_msg()
         parent_frame = msg.header.frame_id
 
-        current_ids: set[str] = {self._body_id(ped.id) for ped in msg.pedestrians}
+        ids = list(msg.id)
+        n = len(ids)
+        position = np.frombuffer(msg.position, dtype=np.float64).reshape(n, 3)
+        orientation = np.frombuffer(msg.orientation, dtype=np.float64).reshape(n, 4)
+        linear = np.frombuffer(msg.linear, dtype=np.float64).reshape(n, 3)
+        rotations = np.frombuffer(msg.body_rotations, dtype=np.float32).reshape(n, len(msg.joints), 4)
+        root_offset = np.frombuffer(msg.body_root_offset, dtype=np.float32).reshape(n, 3)
+        has_body = np.asarray(~np.isnan(rotations).all(axis=(1, 2)))
+        joints, names, model_uris = list(msg.joints), list(msg.name), list(msg.model_uri)
+        current_ids: set[str] = {self._body_id(ped_id) for ped_id in ids}
 
         for bid in self._frames.active_ids() - current_ids:
             self._gait.forget(self._ped_id(bid))
@@ -215,8 +209,10 @@ class HriProducer(TimeNode):
         transforms: list[TransformStamped] = []
         faces: list[TransformStamped] = []
 
-        for ped in msg.pedestrians:
-            bid = self._body_id(ped.id)
+        for i, ped_id in enumerate(ids):
+            bid = self._body_id(ped_id)
+            model_uri = model_uris[i]
+            animation_state = msg.animation_state[i]
 
             self._ensure_body_publishers(bid)
             self._ensure_person_publishers(bid)
@@ -225,31 +221,31 @@ class HriProducer(TimeNode):
             tf.header.stamp = stamp
             tf.header.frame_id = parent_frame
             tf.child_frame_id = f"body_{bid}"
-            tf.transform.translation.x = ped.pose.position.x
-            tf.transform.translation.y = ped.pose.position.y
-            if ped.model_uri not in self._root_drop:
-                self._root_drop[ped.model_uri] = root_drop(ped.model_uri)
-            tf.transform.translation.z = ped.pose.position.z + self._frames.foot_offset(bid) + self._root_drop[ped.model_uri]
-            tf.transform.rotation = ped.pose.orientation
+            tf.transform.translation.x = float(position[i, 0])
+            tf.transform.translation.y = float(position[i, 1])
+            if model_uri not in self._root_drop:
+                self._root_drop[model_uri] = root_drop(model_uri)
+            tf.transform.translation.z = float(position[i, 2]) + self._frames.foot_offset(bid) + self._root_drop[model_uri]
+            tf.transform.rotation.x, tf.transform.rotation.y, tf.transform.rotation.z, tf.transform.rotation.w = (float(v) for v in orientation[i])
             transforms.append(tf)
 
-            if ped.name:
+            if names[i]:
                 alias = TransformStamped()
                 alias.header.stamp = stamp
                 alias.header.frame_id = f"body_{bid}"
-                alias.child_frame_id = ped.name
+                alias.child_frame_id = names[i]
                 alias.transform.rotation.w = 1.0
                 transforms.append(alias)
 
-            if ped.body.joints:
-                positions = ped_positions(ped, bid)
+            if has_body[i]:
+                positions = ped_positions(joints, rotations[i], root_offset[i], bid)
             else:
                 now_sec = stamp.sec + stamp.nanosec * 1e-9
                 prev_sec = self._prev_stamp_sec.get(bid)
                 dt = (now_sec - prev_sec) if prev_sec is not None and now_sec > prev_sec else 0.1
                 self._prev_stamp_sec[bid] = now_sec
-                speed = math.hypot(ped.twist.linear.x, ped.twist.linear.y)
-                positions = semantic_positions(self._gait.compute(ped.id, ped.animation_state, speed, dt), ped.model_uri, bid)
+                speed = math.hypot(linear[i, 0], linear[i, 1])
+                positions = semantic_positions(self._gait.compute(ped_id, animation_state, speed, dt), model_uri, bid)
             self._body_js_pub[bid].publish(lambda positions=positions: JointState(header=Header(stamp=stamp), name=list(positions), position=list(positions.values())))
             if self._tf_pub.wanted:
                 bones = self._frames.moving_transforms(bid, positions, stamp)
@@ -264,7 +260,7 @@ class HriProducer(TimeNode):
                     view.publish(lambda bid=bid: FaceView(info=self._camera_info(bid, stamp), clip_near=self._view_clip_near))
 
             self._person_conf_pub[bid].publish(Float32(data=1.0))
-            self._person_eng_pub[bid].publish(_engagement_level(ped.animation_state))
+            self._person_eng_pub[bid].publish(_engagement_level(animation_state))
 
         self._tf_pub.publish(lambda: TFMessage(transforms=transforms + faces if self._env_tf_remapped else transforms))
         if faces:

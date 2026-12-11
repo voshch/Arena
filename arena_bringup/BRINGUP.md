@@ -394,7 +394,7 @@ Default is `arena settings sim [auto|dummy|<simulator>]`, read by every launch w
 |---|---|
 | `gazebo` | gz-sim 8, dart physics, ogre renderer. `human` defaults to `arena` (arena_humansim). |
 | `isaac` | Isaac Sim via `arena feature isaac launch`. `mobile` defaults to `nav2`. |
-| `flatsim` | [flatsim](../flatsim/README.md) server, 2D Box2D with no renderer, one world for every env. Needs `arena feature flatsim install`. Odom, tf, laserscans, point clouds, IMU and contacts are computed from geometry, camera images are absent. `human` defaults to `arena`, `mobile` to `nav2`. |
+| `flatsim` | [flatsim](../flatsim/README.md) server, 2D Box2D with no renderer, one world for every env. Needs `arena feature flatsim install`. Odom, tf, laserscans, point clouds, IMU and contacts are computed from geometry, camera images are absent unless `render:=isaac` draws them. `human` defaults to `arena`, `mobile` to `nav2`. |
 | `dummy` | No physics engine; a static `map->dummy` TF is published. For plumbing-only checks (no GPU, no controllers). The default when no simulator is installed. |
 
 ### sim.flatsim.*
@@ -446,6 +446,14 @@ The rviz viewport has its own key with the same grammar, `viz.viewport.resolutio
 | `sim.isaac.viewport.lighting` | preset | Lighting rig, `lights_off`, `camera_light`, `stage_lights`, `colored_lights`, `default` or `grey_studio`. |
 | `sim.isaac.viewport.overlays` | preset | Overlays drawn in the viewport, comma list of `axis`, `grid`, `bbox`, or `none`. |
 | `sim.isaac.viewport.ceilings` | `auto` | Room ceilings, `auto`, `on` or `off`. `auto` hides them so the GUI looks into the rooms from above, except while the world declares lights, where they close the rooms. `on` shows them to every camera and sensor. At runtime `ros2 service call /isaac/ShowCeilings std_srvs/srv/SetBool "{data: true}"` switches them. |
+
+### render
+
+| Key | Default | Meaning |
+|---|---|---|
+| `render` | `none` | `isaac` starts a physics-off Isaac Sim beside `sim:=flatsim` or `sim:=gazebo` that draws every color camera from the physics simulator's poses, see [sim/README.md](../arena_runtime/arena_runtime/arena_runtime/sim/README.md#split-rendering). |
+| `render.sync` | `false` | `true` makes Isaac finish each frame before it takes the next pose packet instead of keeping two in flight, which halves its frame rate. |
+| `render.write` | `fabric` | Where Isaac writes the pose packets, `fabric` or `usd`. |
 
 The viewport keys act on the GUI viewport only, so they have no effect under
 `headless:=true`. Robot camera sensors render through their own products and

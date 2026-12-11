@@ -395,13 +395,18 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._realizer = realizer
 
         self._logger.info("Setting up simulator")
-        self._simulator = await SimulatorRegistry.get(
-            self.conf.Arena.SIM.value,
-            node=self,
-            namespace=self._namespace,
-            realizer=realizer,
-            env_id=self._env_id,
-        )
+        if self.conf.Arena.RENDER.value is Constants.Renderer.ISAAC:
+            from arena_runtime.sim import render
+
+            self._simulator = await render.create(self.conf.Arena.SIM.value.value, node=self, namespace=self._namespace, realizer=realizer, env_id=self._env_id)
+        else:
+            self._simulator = await SimulatorRegistry.get(
+                self.conf.Arena.SIM.value,
+                node=self,
+                namespace=self._namespace,
+                realizer=realizer,
+                env_id=self._env_id,
+            )
         self._simulator.set_incident_callback(self._compromise)
 
         self._logger.info("Setting up human simulator")

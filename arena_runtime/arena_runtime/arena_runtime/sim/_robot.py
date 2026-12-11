@@ -1,6 +1,7 @@
 """Shared robot URDF serving for the simulators."""
 
-from collections.abc import Collection, Mapping
+import xml.etree.ElementTree as ET
+from collections.abc import Mapping
 
 import arena_robots.Robot
 import arena_robots.Sensor
@@ -20,11 +21,32 @@ def robot_xacro_args(robot: Robot) -> dict[str, object]:
     return args
 
 
+RENDERED_SENSOR_TYPES = frozenset({'camera'})
+
+
+def rendered_sensors(urdf: str) -> set[str]:
+    """Names of the URDF sensors a renderer draws in place of the physics simulator."""
+    return {name for sensor in ET.fromstring(urdf).iter('sensor') if sensor.attrib.get('type') in RENDERED_SENSOR_TYPES and (name := sensor.attrib.get('name'))}
+
+
+def without_rendered_sensors(served: ServedURDF) -> ServedURDF:
+    """`served` without the sensors a renderer draws, written beside it."""
+    root = ET.fromstring(served.description)
+    for parent in root.iter():
+        for child in list(parent):
+            if child.tag == 'sensor' and child.attrib.get('type') in RENDERED_SENSOR_TYPES:
+                parent.remove(child)
+    description = ET.tostring(root, encoding='unicode')
+    path = served.path.with_name(f'{served.path.stem}.physics{served.path.suffix}')
+    path.write_text(description)
+    return ServedURDF(description=description, path=path)
+
+
 def render_robot(
     robot: Robot,
     view: arena_robots.Robot.RobotView,
     *,
-    optim: Collection[str],
+    optim: str,
     sensor_prefix: str,
     xacro_args: Mapping[str, object] | None = None,
     effort: bool = True,
@@ -35,7 +57,7 @@ def render_robot(
         robot.resolved_request,
         robot.frames,
         xacro_args={**robot_xacro_args(robot), **(xacro_args or {})},
-        optim=optim,
+        optim=[token for raw in optim.split(',') if (token := raw.strip())],
         sensor_topic_patches=arena_robots.Sensor.topic_elements(view.effective_sensors(robot.resolved_request, frames=robot.frames), sensor_prefix),
         drives=robot.drives_of(view, effort=effort),
     )

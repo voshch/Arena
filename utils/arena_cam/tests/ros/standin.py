@@ -31,7 +31,7 @@ class Runtime:
 
     def __init__(self, run_period_ns: int = 0) -> None:
         from arena_rclpy_mixins.qos import latched
-        from arena_people_msgs.msg import Pedestrian, Pedestrians
+        from arena_people_msgs.msg import PedestrianFrame
         from arena_runtime_msgs.msg import EnvRecord, EnvRegistry, LockstepStatus
         from arena_runtime_msgs.srv import LifecycleHold, LifecycleStep, LockstepRegister
         from geometry_msgs.msg import PoseStamped
@@ -68,8 +68,8 @@ class Runtime:
         self.node.create_publisher(EnvRegistry, "/arena/state/envs", latched(1)).publish(EnvRegistry(envs=[EnvRecord(env_id=0)]))
         fleet = RobotFleet(robots=[RobotState(descriptor=RobotDescriptor(name="jackal", base_frame="env_0/jackal/base_link"))])
         self.node.create_publisher(RobotFleet, "/arena/env_0/arena_env_node/state/robots", latched(1)).publish(fleet)
-        self._peds = self.node.create_publisher(Pedestrians, "/arena/env_0/arena_peds", 10)
-        self._roster = Pedestrians(pedestrians=[Pedestrian(id=4, name="env_0/edge_0")])
+        self._peds = self.node.create_publisher(PedestrianFrame, "/arena/env_0/arena_peds", 10)
+        self._roster = PedestrianFrame(id=[4], name=["env_0/edge_0"])
         self._Clock, self._PoseStamped = Clock, PoseStamped
         self.node.create_timer(0.02, self._tick)
         self._executor = rclpy.executors.MultiThreadedExecutor(num_threads=4)

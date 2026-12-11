@@ -53,7 +53,7 @@ def _peer_class(modes: TaskModes) -> type:
     import rclpy.action
     from arena_humansim_msgs import srv as humansim_srv
     from arena_humansim_msgs.msg import AgentMeta
-    from arena_people_msgs.msg import Pedestrian, Pedestrians
+    from arena_people_msgs.msg import Pedestrian, PedestrianFrame, Pedestrians
     from arena_people_msgs.srv import MovePedestrians
     from arena_rclpy_mixins.params import Param, declare
     from arena_rclpy_mixins.ROSParamServer import ROSParamServer
@@ -106,7 +106,7 @@ def _peer_class(modes: TaskModes) -> type:
             self.pub_world = self.create_publisher(String, f"{self.fqn}/state/world", _latched())
             self.pub_semantics = self.create_publisher(SemanticSnapshot, f"{self.fqn}/state/semantics", _latched())
             self.pub_robots = self.create_publisher(RobotFleet, f"{self.fqn}/state/robots", _latched())
-            self.pub_peds = self.create_publisher(Pedestrians, f"{self.env}/arena_peds", 10)
+            self.pub_peds = self.create_publisher(PedestrianFrame, f"{self.env}/arena_peds", 10)
             self.pub_resetting.publish(Bool(data=False))
             self.pub_world.publish(String(data="map_empty"))
             state = RobotState()
@@ -284,9 +284,12 @@ def _peer_class(modes: TaskModes) -> type:
             return response
 
         def publish_peds(self) -> None:
-            msg = Pedestrians(pedestrians=[Pedestrian(name="adult_1", id=1, pose=_pose(2.0, 3.0), animation_state=Pedestrian.WALKING, agent_type="adult")])
-            msg.header.frame_id = "map"
-            self.pub_peds.publish(msg)
+            from std_msgs.msg import Header
+
+            from arena_runtime.humans.wire import pedestrian_frame
+
+            peds = [Pedestrian(name="adult_1", id=1, pose=_pose(2.0, 3.0), animation_state=Pedestrian.WALKING, agent_type="adult")]
+            self.pub_peds.publish(pedestrian_frame(peds, Header(frame_id="map")))
 
         def on_move_peds(self, request: MovePedestrians.Request, response: MovePedestrians.Response) -> MovePedestrians.Response:
             self.ped_moves.append(request)
