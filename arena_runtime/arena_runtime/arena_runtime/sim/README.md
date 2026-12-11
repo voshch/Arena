@@ -538,6 +538,12 @@ below 1 us is an error. Every move is a warning of
 | flatsim | the server's `physics_dt` for physics and render, the larger of 0.02 s and `physics_dt` for ros | physics and render fixed at server start, a different request only warns, ros any period from the physics step up | the server's `ros_dt` |
 | dummy | 0.0333 s for all | as Gazebo | the synthetic clock |
 
+`arena_runtime_node` exposes the physics step and ROS period it resolved as its
+params `sim.loop.physics` and `sim.loop.ros` (nan until resolved), and hands them
+to every env, in the `physics_dt` and `ros_dt` of the `RegisterEnv` response or, for
+the envs it spawns, as the `sim.loop.physics` and `sim.loop.ros` launch args (0 =
+the default).
+
 Under Gazebo `/clock` comes from the arena_gz_plugins `ClockPublisher` in the world
 itself, whose period `arena_runtime_node` sets on `/world/default/clock_period`. No
 relay node sits between gz and `/clock`.

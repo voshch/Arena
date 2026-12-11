@@ -18,6 +18,8 @@ class RuntimeParams(ParamGroup):
     DT_PHYSICS = Param[float | None]('sim.dt.physics', math.nan, 'Physics step of the physics simulator in seconds (nan = sim.dt).', parse=_period)
     DT_RENDER = Param[float | None]('sim.dt.render', math.nan, 'Render frame period of the visible simulator in seconds (nan = sim.dt, 0 = every physics step, or the render default with another sim.physics).', parse=_period)
     DT_ROS = Param[float | None]('sim.dt.ros', math.nan, 'Period in seconds of /clock and the ROS exchange of the simulator (nan = sim.dt, else 0.02, 0 = every physics step).', parse=_period)
+    LOOP_PHYSICS = Param[float | None]('sim.loop.physics', math.nan, 'Physics step in seconds the simulator runs at (nan = not resolved yet).', parse=_period)
+    LOOP_ROS = Param[float | None]('sim.loop.ros', math.nan, 'ROS exchange period in seconds the simulator runs at (nan = not resolved yet).', parse=_period)
     ISAAC_PHYSICS = Param[str]('sim.isaac.physics', 'physx', 'Physics engine of Isaac Sim.', constraint=Choices('physx', 'newton'))
     HEARTBEAT_PERIOD = Param[float]('heartbeat_period_sec', 1.0, 'Seconds between sweeps of the env heartbeats.')
     HEARTBEAT_TIMEOUT = Param[float]('heartbeat_timeout_sec', 30.0, 'Seconds without a heartbeat before an env is evicted.')

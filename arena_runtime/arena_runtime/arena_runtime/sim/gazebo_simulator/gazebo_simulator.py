@@ -517,6 +517,7 @@ class GazeboSimulator(BaseSim):
             base_frame=robot.body_of(robot_config).base_frame,
             odom_frame=robot.odom_frame(robot_config),
             drives=robot.drives_of(robot_config),
+            policy=robot.policy,
         )
 
     def _placed_light(self, params: dict[str, typing.Any]) -> dict[str, typing.Any]:

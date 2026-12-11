@@ -5,7 +5,9 @@ string ns                 # explicit ns path, empty = auto-generate "arena/env_<
 bool success
 uint16 env_id             # allocated id (0..N-1), reused after eviction
 string ns                 # final ns path
-string sim                # arena's configured sim (dummy/gazebo/isaac), env should match
-string physics            # simulator that runs the physics, sim itself unless split
-float64 render_dt         # frame period of sim when it shows other physics, 0 = auto
+string sim                # simulator to see, the env should match
+string physics            # simulator that runs the physics, sim unless split
+float64 render_dt         # frame period of sim showing other physics, 0 = auto
+float64 physics_dt        # physics step in seconds the simulator runs at
+float64 ros_dt            # ros exchange period in seconds the simulator runs at
 string error_msg

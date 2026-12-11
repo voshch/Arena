@@ -1,6 +1,8 @@
 from arena_bringup.defaults import DEFAULT_PHYSICS_DT_S
 from arena_rclpy_mixins.params import Param, ParamGroup, Range
 
+from arena_runtime.sim.loop_rates import DEFAULT_ROS
+
 
 class NodeParams(ParamGroup):
     OPTIM = Param[str]('optim', '', 'Optimization profile name handed to the robot loaders (empty = none).')
@@ -9,6 +11,7 @@ class NodeParams(ParamGroup):
     ROBOT_TRAIN = Param[bool]('robot.train', False, 'true = a training agent drives the robot.')
     ROBOT = Param[str]('robot', '', 'Fleet robot specs the env spawns at startup.')
     SIM_DT_PHYSICS = Param[float]('sim.dt.physics', DEFAULT_PHYSICS_DT_S, 'Physics step of the simulator in seconds, as the runtime resolved it.')
+    SIM_DT_ROS = Param[float]('sim.dt.ros', DEFAULT_ROS, 'ROS exchange period of the simulator in seconds, as the runtime resolved it.')
 
 
 TASK_LAYER = Param[str]('task_layer', '', 'Task layer of the env (empty = $ARENA_TASK_LAYER, else the default layer).')

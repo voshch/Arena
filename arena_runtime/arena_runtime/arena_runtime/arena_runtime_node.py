@@ -229,6 +229,8 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
             self.get_logger().warning(note)
         if wanted:
             await self._lifecycle.apply_loop_rates(rates)
+        self._params.LOOP_PHYSICS.value = rates.physics
+        self._params.LOOP_ROS.value = rates.ros
         self.get_logger().info(f"{sim_name} loop periods: physics {rates.physics:g} s, render {rates.render:g} s, ros {rates.ros:g} s")
 
     async def setup(self) -> None:
@@ -885,6 +887,8 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         response.sim = self._params.SIM.value.value
         response.physics = self._physics.value
         response.render_dt = self._render_dt
+        response.physics_dt = self._params.LOOP_PHYSICS.value or 0.0
+        response.ros_dt = self._params.LOOP_ROS.value or 0.0
         response.error_msg = ""
         return response
 
@@ -1009,6 +1013,8 @@ sys.exit(ls.run())
             "sim": sim_name,
             "sim.physics": self._physics.value,
             "sim.dt.render": str(self._render_dt),
+            "sim.loop.physics": str(self._params.LOOP_PHYSICS.value or 0.0),
+            "sim.loop.ros": str(self._params.LOOP_ROS.value or 0.0),
         }
 
         merged = {**requested, **per_spawn_fixed}

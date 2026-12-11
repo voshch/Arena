@@ -12,10 +12,12 @@ from arena_bringup.constants import SimSimulator
 from arena_robots.assembly import ResolvedAssembly
 from arena_robots.caps import check_effort_drives
 from arena_robots.catalog import Catalog, render_effective_control
+from arena_robots.policies import POLICY_CONTROLLER
 from arena_robots.urdf_facts import drive_controller, drive_geometry
 
 if typing.TYPE_CHECKING:
     from arena_robots.caps import DriveSpec, PlanarSpec
+    from arena_robots.policies import PolicyAssemblySpec
     from arena_robots.Robot import RobotView
 
 
@@ -119,6 +121,17 @@ def _strip_upper_body_controller(control: dict) -> dict:
     return out
 
 
+def _with_policy_controller(control: dict, spec: "PolicyAssemblySpec") -> dict:
+    """``control`` with a position controller of the policy's joints, the upper body controller dropped when the policy drives the whole body."""
+    out = _strip_upper_body_controller(control) if spec.joint_scope == 'whole_body' else control
+    cm = out['controller_manager']
+    return {
+        **out,
+        'controller_manager': {**cm, 'ros__parameters': {**cm['ros__parameters'], POLICY_CONTROLLER: {'type': 'position_controllers/JointGroupPositionController'}}},
+        POLICY_CONTROLLER: {'ros__parameters': {'use_sim_time': True, 'joints': list(spec.initial_positions)}},
+    }
+
+
 def effective_control_yaml(
     resolved: ResolvedAssembly | None,
     view: "RobotView",
@@ -147,8 +160,8 @@ def effective_control_yaml(
     else:
         merged, _ = render_effective_control(resolved, base_control, catalog if catalog is not None else Catalog(), prefix=prefix)
     policy_spec = view.resolve_policy(policy)
-    if policy_spec is not None and policy_spec.joint_scope == 'whole_body':
-        merged = _strip_upper_body_controller(merged)
+    if policy_spec is not None:
+        merged = _with_policy_controller(merged, policy_spec)
     check_effort_drives(merged, drives or {})
     return render_ros2_control_yaml(merged, sim_path, frame_prefix)
 
@@ -176,8 +189,8 @@ def robot_controllers(robot_config: "RobotView", resolved: ResolvedAssembly | No
         return []
     controllers = list(control_spec.controllers)
     policy_spec = robot_config.resolve_policy(policy)
-    if policy_spec is not None and policy_spec.joint_scope == 'whole_body':
-        controllers = [c for c in controllers if c != 'upper_body_controller']
+    if policy_spec is not None:
+        controllers = [*(c for c in controllers if c != 'upper_body_controller' or policy_spec.joint_scope != 'whole_body'), POLICY_CONTROLLER]
     prefix = robot_config.assembly.prefix if robot_config.assembly is not None else 'robot_'
     return effective_controllers(resolved, controllers, prefix=prefix)
 

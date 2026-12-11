@@ -23,6 +23,7 @@ from arena_runtime.env.task_layer import TASK_PARAM_PREFIX, mode_param
 from arena_runtime.flags import expand_flag_namespace, truthy
 from arena_runtime.hearing import nav2_overlay
 from arena_runtime.node_params import TASK_LAYER, NodeParams
+from arena_runtime.sim.loop_rates import DEFAULT_ROS
 from arena_simulation_setup import params as world_params
 from launch.actions import (
     ExecuteProcess,
@@ -41,7 +42,7 @@ _AUTO_ENV_ID = 0xFFFF
 _HEARING_PREFIX = "robot.hearing."
 
 
-def _allocate_env(env_id: int, ns: str) -> tuple[int, str, str, str, float]:
+def _allocate_env(env_id: int, ns: str) -> tuple[int, str, str, str, float, float, float]:
     import rclpy
     from arena_runtime_msgs.srv import RegisterEnv
     from rclpy.node import Node
@@ -81,7 +82,7 @@ def _allocate_env(env_id: int, ns: str) -> tuple[int, str, str, str, float]:
             if resp is None:
                 raise RuntimeError("/arena/register_env returned no response")
             if resp.success:
-                return (resp.env_id, resp.ns, resp.sim, resp.physics, resp.render_dt)
+                return (resp.env_id, resp.ns, resp.sim, resp.physics, resp.render_dt, resp.physics_dt, resp.ros_dt)
             if "not ACTIVE" in resp.error_msg:
                 time.sleep(_REGISTER_RETRY_SEC)
                 continue
@@ -90,29 +91,9 @@ def _allocate_env(env_id: int, ns: str) -> tuple[int, str, str, str, float]:
         node.destroy_node()
 
 
-def _runtime_physics_dt() -> float:
-    import rclpy
-    from rcl_interfaces.srv import GetParameters
-    from rclpy.node import Node
-
-    if not rclpy.ok():
-        rclpy.init(args=[])
-
-    node = Node(f"arena_env_physics_{os.getpid()}")
-    try:
-        cli = node.create_client(GetParameters, "/arena/get_parameters")
-        if not cli.wait_for_service(timeout_sec=_REGISTER_RETRY_SEC * 10):
-            # an env launched outside a runtime (tests, single-env bringups) has no /arena to ask
-            return DEFAULT_PHYSICS_DT_S
-        future = cli.call_async(GetParameters.Request(names=["sim.dt", "sim.dt.physics"]))
-        rclpy.spin_until_future_complete(node, future, timeout_sec=_REGISTER_RETRY_SEC * 10)
-        resp = future.result() if future.done() else None
-        if resp is None or len(resp.values) < 2:
-            return DEFAULT_PHYSICS_DT_S
-        shared, physics = (value.double_value for value in resp.values[:2])
-        return physics or shared or DEFAULT_PHYSICS_DT_S
-    finally:
-        node.destroy_node()
+def _loop_dts(physics: float, ros: float) -> tuple[float, float]:
+    """The physics step and ROS exchange period in seconds, the defaults for any the runtime left unresolved."""
+    return physics if physics > 0.0 else DEFAULT_PHYSICS_DT_S, ros if ros > 0.0 else DEFAULT_ROS
 
 
 def _on_env_node_exit(event: launch.events.process.ProcessExited, context: launch.LaunchContext) -> list[launch.LaunchDescriptionEntity]:
@@ -165,6 +146,16 @@ def generate_launch_description() -> launch.LaunchDescription:
     )
     physics = LaunchArgument.from_param(ArenaParams.PHYSICS)
     render_dt = LaunchArgument.from_param(NodeParams.RENDER_DT, keep_default=True)
+    loop_physics = LaunchArgument(
+        name="sim.loop.physics",
+        default_value="0.0",
+        description="Physics step in seconds the runtime's simulator runs at (0 = the default).",
+    )
+    loop_ros = LaunchArgument(
+        name="sim.loop.ros",
+        default_value="0.0",
+        description="ROS exchange period in seconds the runtime's simulator runs at (0 = the default).",
+    )
     # human/mobile defaults derive from arena's authoritative `sim` (the RegisterEnv
     # response, or the sim arg arena passes for managed envs). Empty here means
     # "use arena_sim". User can still override by passing e.g. human:=dummy explicitly.
@@ -270,6 +261,7 @@ def generate_launch_description() -> launch.LaunchDescription:
         arena_physics: str,
         render_period: float,
         physics_dt: float,
+        ros_dt: float,
         context: launch.LaunchContext,
     ) -> list[launch.LaunchDescriptionEntity]:
         prefix_val = f"env_{allocated_id}"
@@ -479,6 +471,7 @@ def generate_launch_description() -> launch.LaunchDescription:
                     "sim.physics": arena_physics,
                     "sim.dt.render": render_period,
                     "sim.dt.physics": physics_dt,
+                    "sim.dt.ros": ros_dt,
                     "human": human_val,
                     "acoustics": acoustics_val,
                     "robot.mobile_adapter": mobile_val,
@@ -576,15 +569,17 @@ def generate_launch_description() -> launch.LaunchDescription:
             arena_sim = sim_val
             arena_physics = physics_val or sim_val
             render_period = float(launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(render_dt.substitution)))
+            physics_dt = float(launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(loop_physics.substitution)))
+            ros_dt = float(launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(loop_ros.substitution)))
         else:
             requested = int(launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(env_id.substitution)))
             ns_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(ns.substitution))
-            allocated_id, allocated_ns, arena_sim, arena_physics, render_period = _allocate_env(requested, ns_val)
+            allocated_id, allocated_ns, arena_sim, arena_physics, render_period, physics_dt, ros_dt = _allocate_env(requested, ns_val)
             if sim_val and sim_val != arena_sim:
                 raise RuntimeError(f"sim:={sim_val} requested but the arena runtime is running {arena_sim}; shut down the runtime or omit sim:=")
             if physics_val and physics_val != arena_physics:
-                raise RuntimeError(f"sim.physics:={physics_val} requested but the arena runtime is running {arena_physics}; shut down the runtime or omit sim.physics:=")
-        return _build_env_actions(allocated_id, allocated_ns, arena_sim, arena_physics, render_period, _runtime_physics_dt(), context)
+                raise RuntimeError(f"sim.physics:={physics_val} requested but the arena runtime is running {arena_physics}, shut down the runtime or omit sim.physics:=")
+        return _build_env_actions(allocated_id, allocated_ns, arena_sim, arena_physics, render_period, *_loop_dts(physics_dt, ros_dt), context)
 
     def _aliases(context: launch.LaunchContext) -> None:
         deprecated_launch_args(context)

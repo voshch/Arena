@@ -19,6 +19,7 @@ import rclpy.node
 import rclpy.publisher
 import rclpy.time
 import rclpy.timer
+import sensor_msgs.msg
 import shapely
 import tf2_ros
 from arena_rclpy_mixins.Async import LaunchHandle
@@ -38,7 +39,7 @@ from arena_runtime.lockstep import drop_channels
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Orientation, Pose, Position, PositionRadius, Robot, footprint_radius
 from arena_runtime.sim._interface import SimUnavailable
-from arena_runtime.sim.policy_io import policy_bringup_arguments, policy_io
+from arena_runtime.sim.policy_io import exchange_dt
 
 if typing.TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Sequence
@@ -70,6 +71,7 @@ _MOVEIT_QUIET_RULES = '+[**/moveit/**:error]'
 _COLLISION_MONITOR_RULES = '+[**/collision_monitor:info]'
 
 _CONTROLLER_POLL = 0.2
+_POLICY_TIMEOUT = 120.0
 _CM_CALL_TIMEOUT = 10.0
 _CM_REFUSAL_GRACE_S = 20.0
 _CM_SWITCH_TIMEOUT = 60.0
@@ -983,10 +985,11 @@ class RobotManager(NodeInterface):
                     {
                         'policy': self.caps.policy_spec.name,
                         'contract_path': str(self.caps.policy_spec.contract_path),
-                        **policy_bringup_arguments(
-                            policy_io(
-                                self.node.conf.Arena.SIM.value.value,
+                        'sim_tick_s': str(
+                            exchange_dt(
+                                self.node.physics.value,
                                 declare(self.node, NodeParams.SIM_DT_PHYSICS).value,
+                                declare(self.node, NodeParams.SIM_DT_ROS).value,
                             )
                         ),
                     }
@@ -1022,8 +1025,22 @@ class RobotManager(NodeInterface):
             ready_timeout = self.node.conf.Robot.READY_TIMEOUT.value
             await asyncio.gather(*(a.await_ready(self, node_paths, ready_timeout) for a in self._adapter_instances))
             await self.bring_up_controllers()
+            if self.caps.policy_spec is not None:
+                await self._await_policy(min(ready_timeout, _POLICY_TIMEOUT))
             for adapter in self._adapter_instances:
                 await adapter.on_controllers_active(self)
+
+    async def _await_policy(self, timeout: float) -> None:
+        """Wait for the first action of the robot's policy."""
+        acted = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        sub = self.node.create_subscription(sensor_msgs.msg.JointState, str(self.namespace("legged", "action")), lambda _msg: loop.call_soon_threadsafe(acted.set), 1)
+        try:
+            await asyncio.wait_for(acted.wait(), timeout)
+        except TimeoutError:
+            raise RuntimeError(f"robot {self.name!r}: no policy action within {timeout:.0f}s") from None
+        finally:
+            self.node.destroy_subscription(sub)
 
     async def bring_up_controllers(self) -> None:
         """Drive this robot's controllers to active inside the caller's unpause window, raising only on a refusal that outlasts the manager's startup grace."""
