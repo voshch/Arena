@@ -8,6 +8,8 @@ from collections.abc import Callable, Mapping
 
 import attrs
 import numpy as np
+import shapely
+import shapely.affinity
 
 from arena_simulation_setup.shared.conditions import (
     AllNode,
@@ -30,6 +32,7 @@ from arena_simulation_setup.shared.conditions import (
     node_children,
     parse_point,
 )
+from arena_simulation_setup.tree.World.model import _PASSAGE_CLEARANCE
 
 if typing.TYPE_CHECKING:
     import shapely
@@ -49,17 +52,44 @@ FamilyLookup = Callable[[str, str], Mapping[str, str] | None]
 
 @attrs.frozen
 class WallGrid:
-    """Wall cells of the flattened world as a north-up boolean grid (row 0 is the top edge), `origin` its lower-left corner."""
+    """Sight-blocking cells of the flattened world as a north-up boolean grid (row 0 is the top edge), `origin` its lower-left corner."""
 
     cells: np.ndarray
     origin: tuple[float, float]
     resolution: float
 
     @classmethod
-    def of_level(cls, level: Level, resolution: float = WALL_GRID_RESOLUTION_M) -> WallGrid:
-        """The level's walls rasterized at `resolution` and thickened by one cell, doors and elevator cabins left open."""
+    def of_level(cls, level: Level, resolution: float = WALL_GRID_RESOLUTION_M, occluder_height: float | None = None) -> WallGrid:
+        """Walls and optionally objects reaching `occluder_height`, thickened by one cell; doors and elevator cabins remain open."""
         grid, origin = level.render_grid(resolution=resolution)
         walls = grid < 128
+        if occluder_height is not None:
+            rows, cols = walls.shape
+            for obj in level.objects:
+                bbox = obj.extra.get('bbox')
+                if not isinstance(bbox, (list, tuple)) or len(bbox) != 3 or any(not isinstance(pair, (list, tuple)) or len(pair) != 2 for pair in bbox):
+                    try:
+                        bbox = obj.model.resolve_sync().extent
+                    except FileNotFoundError:
+                        continue
+                if bbox is None:
+                    continue
+                (x_min, x_max), (y_min, y_max), (z_min, z_max) = bbox
+                if obj.pose.position.z + z_min > _PASSAGE_CLEARANCE or obj.pose.position.z + z_max < occluder_height:
+                    continue
+                footprint = shapely.box(x_min, y_min, x_max, y_max)
+                footprint = shapely.affinity.rotate(footprint, obj.pose.orientation.to_yaw(), use_radians=True)
+                footprint = shapely.affinity.translate(footprint, obj.pose.position.x, obj.pose.position.y)
+                min_x, min_y, max_x, max_y = footprint.bounds
+                c0 = max(0, math.floor((min_x - origin[0]) / resolution))
+                c1 = min(cols, math.ceil((max_x - origin[0]) / resolution))
+                r0 = max(0, math.floor(rows - (max_y - origin[1]) / resolution))
+                r1 = min(rows, math.ceil(rows - (min_y - origin[1]) / resolution))
+                if c0 >= c1 or r0 >= r1:
+                    continue
+                x = origin[0] + (np.arange(c0, c1) + 0.5) * resolution
+                y = origin[1] + (rows - np.arange(r0, r1) - 0.5) * resolution
+                walls[r0:r1, c0:c1] |= shapely.intersects_xy(footprint, x[None, :], y[:, None])
         cells = walls.copy()
         cells[1:, :] |= walls[:-1, :]
         cells[:-1, :] |= walls[1:, :]
@@ -74,7 +104,7 @@ class WallGrid:
         return row, col
 
     def clear(self, a: tuple[float, float], b: tuple[float, float]) -> bool:
-        """Whether no wall cell lies on the segment from `a` to `b`."""
+        """Whether no sight-blocking cell lies on the segment from `a` to `b`."""
         steps = int(math.hypot(b[0] - a[0], b[1] - a[1]) / self.resolution) + 2
         for i in range(steps):
             f = i / (steps - 1)
@@ -460,6 +490,8 @@ class PhaseMonitor:
     held: bool = attrs.field(default=False, init=False)
     met_at: float | None = attrs.field(default=None, init=False)
     misfire: str | None = attrs.field(default=None, init=False)
+    lost: bool = attrs.field(default=False, init=False)
+    _unseen_since: float | None = attrs.field(default=None, init=False)
 
     def __attrs_post_init__(self) -> None:
         from arena_simulation_setup.shared.task import ReachPhase
@@ -481,13 +513,26 @@ class PhaseMonitor:
 
     def step(self, sample: Sample, zones: Zones, action_done: bool | None = None, signal: str | None = None) -> bool:
         """Feed one sample and return whether the phase is met, a `signal` sent outside the tolerance sets `misfire` instead."""
-        from arena_simulation_setup.shared.task import GoToPhase
+        from arena_simulation_setup.shared.task import FollowPhase, GoToPhase
 
         for monitor in self.conditions:
             monitor.update(sample, zones)
         if self.met_at is not None:
             return True
-        if self.misfire is not None:
+        if self.misfire is not None or self.lost:
+            return False
+
+        if isinstance(self.phase, FollowPhase):
+            if self._until is not None and self._until.step(sample, zones):
+                self.met_at = sample.t
+                return True
+            visible = atom_holds(SeesAtom(subject='robot', other=self.phase.target), sample, zones, self.robot)
+            if visible is not False:
+                self._unseen_since = None
+            elif self._unseen_since is None:
+                self._unseen_since = sample.t
+            else:
+                self.lost = sample.t - self._unseen_since >= self.phase.lost_after
             return False
 
         if isinstance(self.phase, GoToPhase) and self.phase.signal:

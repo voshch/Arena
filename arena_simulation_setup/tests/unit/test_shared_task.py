@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from arena_simulation_setup.shared.conditions import AllNode, EpisodeCondition, FieldTest, HoldNode, MembershipAtom
-from arena_simulation_setup.shared.task import GoToPhase, LoopPhase, PlayGesturePhase, ReachPhase, TaskPhase, TaskRequest
+from arena_simulation_setup.shared.task import FollowPhase, GoToPhase, LoopPhase, PlayGesturePhase, ReachPhase, TaskPhase, TaskRequest
 from arena_simulation_setup.utils.cattrs import converter
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
@@ -280,3 +282,45 @@ def test_parse_rejects_a_malformed_structured_until(until):
         TaskPhase.parse({"goto": "kitchen", "until": until})
     with pytest.raises(ValueError):
         TaskPhase.parse({"loop": [{"goto": "kitchen"}], "until": until})
+
+
+FOLLOW_UNTIL = "nurse in pharmacy for 2"
+
+
+def test_follow_phase_round_trips_the_example_and_omits_defaults():
+    phase = TaskPhase.parse({"follow": "nurse", "distance": 1.2, "lost_after": 10.0, "until": FOLLOW_UNTIL})
+    assert isinstance(phase, FollowPhase)
+    assert (phase.target, phase.distance, phase.lost_after) == ("nurse", 1.2, 10.0)
+    assert phase.serialize() == {"follow": "nurse", "until": FOLLOW_UNTIL}
+    assert TaskPhase.parse(phase.serialize()) == phase
+
+
+def test_follow_phase_defaults_and_custom_values():
+    default = TaskPhase.parse({"follow": "nurse", "until": FOLLOW_UNTIL})
+    assert (default.distance, default.lost_after) == (FollowPhase.DEFAULT_DISTANCE, FollowPhase.DEFAULT_LOST_AFTER) == (1.2, 10.0)
+    custom = TaskPhase.parse({"follow": "nurse", "distance": 2.0, "lost_after": 5, "until": FOLLOW_UNTIL})
+    serialized = custom.serialize()
+    assert serialized["distance"] == 2.0 and serialized["lost_after"] == 5
+    assert TaskPhase.parse(serialized) == custom
+
+
+def test_follow_phase_inside_a_loop_and_with_failure_policy():
+    phase = TaskPhase.parse({"loop": [{"follow": "nurse", "until": FOLLOW_UNTIL, "on_failure": "stop_task"}], "until": "robot in pharmacy"})
+    inner = phase.phases[0]
+    assert isinstance(inner, FollowPhase) and inner.on_failure == "stop_task"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"follow": "nurse", "foo": 1, "until": FOLLOW_UNTIL},
+        {"follow": "nurse", "goto": "nurse", "until": FOLLOW_UNTIL},
+        {"follow": 5, "until": FOLLOW_UNTIL},
+        {"follow": " ", "until": FOLLOW_UNTIL},
+        {"follow": "nurse"},
+        *({"follow": "nurse", key: bad, "until": FOLLOW_UNTIL} for key in ("distance", "lost_after") for bad in (0, -1, math.nan, math.inf, True, "1.2")),
+    ],
+)
+def test_follow_phase_rejects_malformed_values(value):
+    with pytest.raises(ValueError):
+        TaskPhase.parse(dict(value))
