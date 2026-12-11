@@ -123,6 +123,8 @@ def generate_launch_description():
                 headless.substitution,
                 launch.substitutions.TextSubstitution(text=' log_level:='),
                 launch.substitutions.LaunchConfiguration('log_level', default='debug'),
+                launch.substitutions.TextSubstitution(text=' viewport.resolution:='),
+                viewport_resolution.substitution,
                 launch.substitutions.TextSubstitution(text=' render_sync:='),
                 render_sync.substitution,
                 launch.substitutions.TextSubstitution(text=' render_write:='),
@@ -144,13 +146,35 @@ def generate_launch_description():
         SimSimulator.MUJOCO.value,
         launch.actions.ExecuteProcess(
             cmd=['bash', '-c', [
-                launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature mujoco launch render_only:=true log_level:='),
+                launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature mujoco launch render_only:=true headless:='),
+                headless.substitution,
+                launch.substitutions.TextSubstitution(text=' log_level:='),
                 launch.substitutions.LaunchConfiguration('log_level', default='info'),
-            ]],
+                launch.substitutions.TextSubstitution(text=' ${1:+viewport.resolution:="$1"}'),
+            ], 'mujoco', viewport_resolution.substitution],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='5'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
             on_exit=[launch.actions.Shutdown()],
             output='screen',
+        ),
+    )
+
+    launch_renderer.add(
+        SimSimulator.GAZEBO.value,
+        launch.actions.ExecuteProcess(
+            cmd=['bash', '-c', [
+                launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature gazebo launch render_only:=true use_sim_time:='),
+                use_sim_time.substitution,
+                launch.substitutions.TextSubstitution(text=' headless:='),
+                headless.substitution,
+                launch.substitutions.TextSubstitution(text=' world:='),
+                world.substitution,
+                launch.substitutions.TextSubstitution(text=' ${1:+viewport.resolution:="$1"}'),
+            ], 'gazebo', viewport_resolution.substitution],
+            sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
+            sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
+            on_exit=[launch.actions.Shutdown()],
+            output='log',
         ),
     )
 

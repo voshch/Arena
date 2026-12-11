@@ -13,9 +13,9 @@ maps them to live ROS parameters.
 | `DEFAULT_PEDESTRIAN_MODEL` | `str` | `"arenian"` |
 | `HumanSimulator` | `Enum` | `dummy`, `none`, `hunav`, `arena`, `replay` |
 | `AcousticsSimulator` | `Enum` | `none`, `arena` |
-| `Renderer` | `Enum` | `none`, `isaac` |
 
-`SimSimulator` is defined in `arena_bringup/constants.py`, not on `Constants`.
+`SimSimulator` is defined in `arena_bringup/constants.py`, not on `Constants`. It names
+both the simulator to see (`sim`) and the one that runs the physics (`sim.physics`).
 
 The task-mode vocabulary (`Modes.TM_Robots`, `Modes.TM_Obstacles`,
 `Modes.TM_Module`) is in
@@ -45,7 +45,9 @@ Each attribute is a `Param` declared with its description, default and
 constraint (see `arena_rclpy_mixins.params`), so `episode_params`,
 `episode_config` and `ros2 param describe` list every one with its text.
 `WORLD` is the one required parameter. The enum-valued `SIM`, `HUMAN` and
-`ACOUSTICS` derive their choices from the enum. A `-1` for the timeouts,
+`ACOUSTICS` derive their choices from the enum. `PHYSICS` (`sim.physics`) names the
+simulator that runs the physics, empty meaning `sim` itself, with the `SimSimulator`
+values and empty as choices. A `-1` for the timeouts,
 `task.episode.count` and the obstacle radius means unbounded (`inf` after
 parsing).
 

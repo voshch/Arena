@@ -36,6 +36,18 @@ def default_physics(sim: str) -> str:
     return sim
 
 
+def unused_options(given: Iterable[str], sim: str, physics: str) -> dict[str, str]:
+    """The given launch options that have no effect under a visible and a physics simulator, with why."""
+    rules = (
+        ('sim.isaac.physics', physics == SimSimulator.ISAAC.value, 'it needs sim.physics:=isaac'),
+        ('sim.isaac.render.', sim == SimSimulator.ISAAC.value and physics != sim, 'it needs sim:=isaac and another sim.physics'),
+        ('sim.isaac.viewport.', sim == SimSimulator.ISAAC.value, 'it needs sim:=isaac'),
+        ('sim.flatsim.', physics == SimSimulator.FLATSIM.value, 'it needs sim.physics:=flatsim'),
+        ('sim.viewport.', sim not in (SimSimulator.DUMMY.value, SimSimulator.FLATSIM.value), f'sim:={sim} has no viewport'),
+    )
+    return {option: why for option in sorted(given) for prefix, used, why in rules if option.startswith(prefix) and not used}
+
+
 def available_sims(installed: Iterable[str]) -> list[str]:
     """The installed simulators in SIM_ORDER."""
     names = set(installed)

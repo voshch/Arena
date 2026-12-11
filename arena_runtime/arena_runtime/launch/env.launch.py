@@ -41,7 +41,7 @@ _AUTO_ENV_ID = 0xFFFF
 _HEARING_PREFIX = "robot.hearing."
 
 
-def _allocate_env(env_id: int, ns: str) -> tuple[int, str, str, str]:
+def _allocate_env(env_id: int, ns: str) -> tuple[int, str, str, str, float]:
     import rclpy
     from arena_runtime_msgs.srv import RegisterEnv
     from rclpy.node import Node
@@ -81,7 +81,7 @@ def _allocate_env(env_id: int, ns: str) -> tuple[int, str, str, str]:
             if resp is None:
                 raise RuntimeError("/arena/register_env returned no response")
             if resp.success:
-                return (resp.env_id, resp.ns, resp.sim, resp.physics)
+                return (resp.env_id, resp.ns, resp.sim, resp.physics, resp.render_dt)
             if "not ACTIVE" in resp.error_msg:
                 time.sleep(_REGISTER_RETRY_SEC)
                 continue
@@ -138,11 +138,8 @@ def generate_launch_description() -> launch.LaunchDescription:
         default_value="auto",
         description="Where the env's tf topics live.",
     )
-    physics = LaunchArgument(
-        name="sim.physics",
-        default_value="",
-        description="Simulator that runs the env's physics, matching the runtime's (empty = the runtime's).",
-    )
+    physics = LaunchArgument.from_param(ArenaParams.PHYSICS)
+    render_dt = LaunchArgument.from_param(NodeParams.RENDER_DT, keep_default=True)
     # human/mobile defaults derive from arena's authoritative `sim` (the RegisterEnv
     # response, or the sim arg arena passes for managed envs). Empty here means
     # "use arena_sim". User can still override by passing e.g. human:=dummy explicitly.
@@ -246,6 +243,7 @@ def generate_launch_description() -> launch.LaunchDescription:
         allocated_ns: str,
         arena_sim: str,
         arena_physics: str,
+        render_period: float,
         context: launch.LaunchContext,
     ) -> list[launch.LaunchDescriptionEntity]:
         prefix_val = f"env_{allocated_id}"
@@ -453,6 +451,7 @@ def generate_launch_description() -> launch.LaunchDescription:
                     **forwarded(context, (HumanParams.ROBOTS_VISIBLE, NodeParams.OPTIM)),
                     "sim": arena_sim,
                     "sim.physics": arena_physics,
+                    "sim.dt.render": render_period,
                     "human": human_val,
                     "acoustics": acoustics_val,
                     "robot.mobile_adapter": mobile_val,
@@ -508,6 +507,10 @@ def generate_launch_description() -> launch.LaunchDescription:
                 '-p',
                 ['record_data_dir:=', record_dir.substitution],
                 '-p',
+                f'sim:={arena_sim}',
+                '-p',
+                f'sim.physics:={arena_physics}',
+                '-p',
                 ['world.lighting:=', world_lighting.substitution],
                 '-p',
                 ['kg.derive:=', kg_derive.substitution],
@@ -545,15 +548,16 @@ def generate_launch_description() -> launch.LaunchDescription:
             allocated_ns = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(ns.substitution)).lstrip("/")
             arena_sim = sim_val
             arena_physics = physics_val or sim_val
+            render_period = float(launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(render_dt.substitution)))
         else:
             requested = int(launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(env_id.substitution)))
             ns_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(ns.substitution))
-            allocated_id, allocated_ns, arena_sim, arena_physics = _allocate_env(requested, ns_val)
+            allocated_id, allocated_ns, arena_sim, arena_physics, render_period = _allocate_env(requested, ns_val)
             if sim_val and sim_val != arena_sim:
                 raise RuntimeError(f"sim:={sim_val} requested but the arena runtime is running {arena_sim}; shut down the runtime or omit sim:=")
             if physics_val and physics_val != arena_physics:
                 raise RuntimeError(f"sim.physics:={physics_val} requested but the arena runtime is running {arena_physics}; shut down the runtime or omit sim.physics:=")
-        return _build_env_actions(allocated_id, allocated_ns, arena_sim, arena_physics, context)
+        return _build_env_actions(allocated_id, allocated_ns, arena_sim, arena_physics, render_period, context)
 
     def _aliases(context: launch.LaunchContext) -> None:
         deprecated_launch_args(context)

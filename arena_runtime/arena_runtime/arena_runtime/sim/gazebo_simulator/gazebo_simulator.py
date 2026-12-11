@@ -5,6 +5,7 @@ GazeboSimulator is per-env on arena_env_node and adapts env-namespace state (spa
 
 import asyncio
 import itertools
+import json
 import math
 import re
 import time
@@ -43,7 +44,7 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from ros_gz_interfaces.msg import Entity as EntityMsg
 from ros_gz_interfaces.msg import EntityFactory, WorldControl
 from ros_gz_interfaces.srv import ControlWorld, DeleteEntity, SetEntityPose, SpawnEntity
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, String
 from viewport_control_msgs.msg import ViewportView
 from viewport_control_msgs.srv import ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
 
@@ -72,6 +73,7 @@ from arena_runtime.sim._control import (
     twist_stamper_node,
 )
 from arena_runtime.sim._interface import resolve_obstacle_box
+from arena_runtime.sim._renderer import Renderer, moving_links
 from arena_runtime.sim._robot import render_robot, rendered_sensors, without_rendered_sensors
 from arena_runtime.sim._walls import realize_renderable, sloped_box
 from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
@@ -1448,6 +1450,106 @@ class GazeboSimulator(BaseSim):
         simulator = cls(**kwargs)
         await simulator._set_up_services()
         return simulator
+
+
+class GazeboRenderer(Renderer, GazeboSimulator):
+    """Gazebo without physics, moved by the pose packets its RenderPoses world plugin applies."""
+
+    SENSORS = frozenset({'camera', 'depth', 'depth_camera', 'rgbd_camera', 'gpu_lidar', 'gpu_ray', 'lidar', 'ray'})
+
+    def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
+        super().__init__(**kwargs)
+        self._cameras: dict[str, list[dict[str, object]]] = {}
+        self._cameras_pub = self.node.create_publisher(String, self.cameras_topic, _LATCHED_QOS)
+
+    async def setup(self) -> None:
+        await self._set_up_services()
+
+    @property
+    def cameras_topic(self) -> str:
+        return f'{self.node.get_fully_qualified_name()}/render/cameras'
+
+    def robot_frames(self, urdf: str, base_frame: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+        root = root_link(urdf)
+        return root, tuple((root, child) for _, child in moving_links(urdf))
+
+    def robot_entity(self, robot: Robot) -> str:
+        return robot.sim_path
+
+    def link_entity(self, link: str) -> str:
+        return link
+
+    def _placement(self, obstacle: Obstacle) -> tuple[str, Pose]:
+        return obstacle.sim_path, obstacle.pose
+
+    def _publish_cameras(self) -> None:
+        self._cameras_pub.publish(String(data=json.dumps(list(itertools.chain.from_iterable(self._cameras.values())))))
+
+    async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
+        async def impl(robot: Robot) -> bool:
+            view = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
+            prefix = f'/model/{robot.sim_path}'
+            served = render_robot(robot, view, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix=prefix)
+            urdf = _visual_urdf(served.description, self.SENSORS)
+            async with self._semaphore:
+                if not await self._spawn_sdf(robot.sim_path, urdf, self._placed(robot.pose)):
+                    return False
+            rates = _sensor_rates(served.description, self.SENSORS)
+            sensors = [sensor for sensor in view.effective_sensors(robot.resolved_request, frames=robot.frames) if sensor.sensor in rates]
+            namespace = str(self.node.service_namespace(robot.name))
+            self._cameras[robot.sim_path] = render_manifest(sensors, rates, namespace)
+            rows = arena_robots.Sensor.bridge_rows(sensors, prefix)
+            if rows:
+                mappings = BridgeConfiguration(_TopicMapping(gz_topic=gz_topic, ros_topic=ros_topic, ros_type=ros_type, gz_type=gz_type, direction=MappingDirection.GZ_TO_ROS) for gz_topic, ros_topic, ros_type, gz_type in dict.fromkeys(rows))
+                await self._track_robot_stack(
+                    robot.sim_path,
+                    launch.LaunchDescription(
+                        [
+                            launch_ros.actions.PushRosNamespace(namespace=namespace),
+                            launch_ros.actions.Node(package='ros_gz_bridge', executable='parameter_bridge', name='render_bridge', output='screen', arguments=mappings.as_args(), remappings=mappings.as_remappings(), parameters=[{'use_sim_time': True}]),
+                        ]
+                    ),
+                )
+            self._publish_cameras()
+            return True
+
+        return await asyncio.gather(*map(impl, robots))
+
+    async def robot_delete(self, robots: Sequence[Robot]) -> Sequence[bool]:
+        for robot in robots:
+            self._cameras.pop(robot.sim_path, None)
+        self._publish_cameras()
+        return await super().robot_delete(robots)
+
+
+def root_link(urdf: str) -> str:
+    """The URDF link that is no joint's child."""
+    root = xml.etree.ElementTree.fromstring(urdf)
+    children = {child.attrib['link'] for child in root.iterfind('joint/child')}
+    return next(link.attrib['name'] for link in root.iterfind('link') if link.attrib['name'] not in children)
+
+
+_GATED_OUTPUTS = {'image': 'sensor_msgs/msg/Image', 'laserscan': 'sensor_msgs/msg/LaserScan'}
+
+
+def render_manifest(sensors: Sequence[arena_robots.Sensor.SensorSpec], rates: Mapping[str, float], namespace: str) -> list[dict[str, object]]:
+    """The image and laser scan outputs a render-only Gazebo draws, one lockstep channel row each."""
+    return [{'topic': arena_robots.Sensor.resolve_topic(sensor, namespace), 'type': _GATED_OUTPUTS[str(sensor.type)], 'period': 1.0 / rates[sensor.sensor] if rates[sensor.sensor] else 0.0, 'depth': 3} for sensor in sensors if sensor.sensor is not None and str(sensor.type) in _GATED_OUTPUTS]
+
+
+def _sensor_rates(urdf: str, sensors: Collection[str]) -> dict[str, float]:
+    """Update rate of every URDF sensor of the given types."""
+    return {sensor.attrib['name']: float(sensor.findtext('update_rate') or 30.0) for sensor in xml.etree.ElementTree.fromstring(urdf).iter('sensor') if sensor.attrib.get('type') in sensors}
+
+
+def _visual_urdf(urdf: str, sensors: Collection[str]) -> str:
+    """A URDF without plugins and without the sensors of other types."""
+    root = xml.etree.ElementTree.fromstring(urdf)
+    for parent in list(root.iter()):
+        for child in list(parent):
+            if child.tag == 'plugin' or (child.tag == 'sensor' and child.attrib.get('type') not in sensors):
+                parent.remove(child)
+    return xml.etree.ElementTree.tostring(root, encoding='unicode')
 
 
 def _wall_material_sdf(textures: dict[str, str] | None) -> str:

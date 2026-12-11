@@ -128,9 +128,10 @@ _LIFECYCLE_FAILURE_LIMIT = 2
 class _LifecycleLiveness(SimLifecycle):
     """Lifecycle proxy: two consecutive failures mark the sim dead, step callers report explicitly."""
 
-    def __init__(self, node: ArenaRuntimeNode, inner: SimLifecycle) -> None:
+    def __init__(self, node: ArenaRuntimeNode, inner: SimLifecycle, render: SimLifecycle | None) -> None:
         self._node = node
         self._inner = inner
+        self._render = render
         self._failures = 0
 
     @property
@@ -153,7 +154,10 @@ class _LifecycleLiveness(SimLifecycle):
         return await self._guard("unpause", self._inner.unpause())
 
     async def cleanup_namespace(self, prefix: str) -> int:
-        return await self._inner.cleanup_namespace(prefix)
+        removed = await self._inner.cleanup_namespace(prefix)
+        if self._render is not None:
+            removed += await self._render.cleanup_namespace(prefix)
+        return removed
 
     def env_prefix(self, env_id: int) -> str:
         return self._inner.env_prefix(env_id)
@@ -210,9 +214,15 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         super().on_activate(state)
         return rclpy.lifecycle.TransitionCallbackReturn.SUCCESS
 
+    @property
+    def _render_dt(self) -> float:
+        return self._params.DT_RENDER.value or self._params.DT.value
+
     async def _apply_loop_rates(self, sim_name: str) -> None:
         """Resolve the sim.dt periods against the simulator's constraints and run it at them when any was given."""
         wanted = loop_rates.requested(self._params.DT.value, self._params.DT_PHYSICS.value, self._params.DT_RENDER.value, self._params.DT_ROS.value)
+        if self._physics is not self._params.SIM.value:
+            wanted.pop('render', None)
         rates, notes = loop_rates.resolve(sim_name, wanted, self._lifecycle.loop_constraints())
         for note in notes:
             self.get_logger().warning(note)
@@ -233,7 +243,8 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
             self._clock_publisher = self.create_publisher(rosgraph_msgs.msg.Clock, '/clock', 10)
             self._clock_task = asyncio.create_task(self._publish_clock_loop(raw_lifecycle))
 
-        self._lifecycle = _LifecycleLiveness(self, raw_lifecycle)
+        render_lifecycle = None if self._physics is self._params.SIM.value else await LifecycleRegistry.get(self._params.SIM.value, node=self, isaac_physics=self._params.ISAAC_PHYSICS.value)
+        self._lifecycle = _LifecycleLiveness(self, raw_lifecycle, render_lifecycle)
 
         period = self._params.HEARTBEAT_PERIOD.value
 
@@ -872,6 +883,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         response.ns = namespace
         response.sim = self._params.SIM.value.value
         response.physics = self._physics.value
+        response.render_dt = self._render_dt
         response.error_msg = ""
         return response
 
@@ -995,6 +1007,7 @@ sys.exit(ls.run())
             "env.ns": namespace,
             "sim": sim_name,
             "sim.physics": self._physics.value,
+            "sim.dt.render": str(self._render_dt),
         }
 
         merged = {**requested, **per_spawn_fixed}

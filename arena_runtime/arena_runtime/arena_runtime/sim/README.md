@@ -583,36 +583,44 @@ instantiated via `SimulatorRegistry.get(key, **kwargs)`.
 
 ## Split rendering
 
-`render:=isaac` keeps `sim:=flatsim` or `sim:=gazebo` as the physics authority
-and lets one physics-off Isaac Sim, shared by every env, draw the color
-cameras. [`render.py`](render.py) builds the env's simulator as the physics
-adapter with the `Rendered` mixin on top:
+`sim` is the simulator to see and `sim.physics` the one that runs the physics.
+When they differ, [`render.py`](render.py) builds the env's simulator as the
+physics adapter with the `Rendered` mixin on top, and one physics-off instance
+of the visible simulator, shared by every env, shows its world:
 
-- Walls, floors, obstacles, boxes and pedestrians are spawned in both
-  simulators. Robots spawn in Isaac from the same URDF with localization,
-  odometry, joint states and drive control off, and Isaac strips every physics
-  API under each spawned prim, so nothing simulates there.
-- The physics side runs without the rendered sensors: `RENDERED_CAMERAS` makes
-  gazebo load the URDF without its `camera` sensors (`without_rendered_sensors`
-  in [`_robot.py`](_robot.py), written beside the served URDF as
-  `<sha>.physics.urdf`) and leaves their rows out of the bridge. Depth cameras
-  and lidars stay with the physics simulator.
-- Once per camera period of sim time, on `/clock`, the env publishes one pose
-  packet on `/isaac/render/poses` (`tf2_msgs/TFMessage`, every entry stamped
-  with that tick): each robot root from TF `map -> base frame` at the stamp as
-  `world -> <robot prim>`, each link behind a joint that is not fixed as
-  `<robot prim> -> <link>` from TF at the stamp, and every obstacle, door leaf
-  or box moved since the last packet as `world -> <prim name>`. A lookup waits
-  up to 0.25 s of wall time for TF to reach the stamp, then takes the latest.
-- Isaac publishes `/isaac/render/cameras` (latched JSON list of `topic`,
-  `info_topic`, `period`, `depth`). The env claims the cameras under its robots'
-  namespaces and registers each as a hard lockstep channel `render<topic>` with
-  period `period x depth`, so lockstep waits for the frame of a packet before it
-  runs `depth` camera periods ahead.
+- Walls, floors, obstacles, boxes, pedestrians and the links of articulated
+  objects are spawned in both simulators. Ceilings, lights and the viewport go
+  to the visible one alone, its adapter being a `Renderer`
+  ([`_renderer.py`](_renderer.py)). Robots spawn there from the same URDF
+  without dynamics or control.
+- `Renderer.SENSORS` names the URDF sensor types the visible simulator draws,
+  `RENDERED_SENSORS` on the physics adapter. The physics side loads the URDF
+  without them (`without_rendered_sensors` in [`_robot.py`](_robot.py), written
+  beside the served URDF as `<sha>.physics.urdf`), so each topic has one
+  publisher. Isaac draws color and depth cameras and leaves lidars with the
+  physics simulator, Gazebo and MuJoCo draw both.
+- Once per render period of sim time, on `/clock`, the env publishes one pose
+  packet on `/<sim>/render/poses` (`tf2_msgs/TFMessage`, every entry stamped
+  with that tick): each robot from TF at the stamp as `world -> <robot>`, each
+  link behind a joint that is not fixed as `<robot> -> <link>`, and every
+  obstacle, door leaf, articulated link, carried object or box moved since the
+  last packet as `world -> <name>`. A lookup waits up to 0.25 s of wall time
+  for TF to reach the stamp, then takes the latest. The render period is
+  `sim.dt.render`, else the period of the env's fastest camera, at most
+  33.3 ms outside Isaac, and 33.3 ms when the env has no camera.
+- The visible simulator's cameras and lidar scans arrive as a latched JSON
+  list of `topic`, `type` (`sensor_msgs/msg/Image` when absent), `period` and
+  `depth` on `Renderer.cameras_topic`. The env claims the ones under its
+  robots' namespaces and registers each as a hard lockstep channel
+  `render<topic>` with period `max(period, render period) x depth`, so
+  lockstep waits for the frame or scan of a packet before it runs `depth`
+  sensor periods ahead.
 
-Isaac writes no `/clock` and has no `SimLifecycle`: the physics simulator's
-host owns pause, step and time. `render:=isaac` with any other `sim` fails at
-launch.
+The visible simulator writes no `/clock`: the physics simulator's host owns
+pause, step and time. Of the visible simulator's `SimLifecycle` the runtime
+calls only `cleanup_namespace`, after the physics simulator's, when an env is
+evicted or cleaned up. Gazebo steps its own clock to the stamp of each packet
+(`RenderPoses` in arena_gz_plugins).
 
 ## flatsim backend
 

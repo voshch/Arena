@@ -4,7 +4,7 @@ import launch
 import launch.event_handlers
 import launch_ros.actions
 from arena_bringup.actions import IsolatedGroupAction
-from arena_bringup.defaults import SIM_ORDER, default_physics, default_sim, gz_discovery_env
+from arena_bringup.defaults import SIM_ORDER, default_physics, default_sim, gz_discovery_env, unused_options
 from arena_bringup.extensions.NodeLogLevelExtension import SetGlobalLogLevelAction
 from arena_bringup.substitutions import deprecated_launch_args
 from arena_rclpy_mixins.launch_argument import LaunchArgument
@@ -96,8 +96,8 @@ def generate_launch_description():
 
     for key, description in (
         ('sim.dt', 'Period in seconds of every simulator loop a sim.dt.<loop> key leaves unset. Empty keeps the simulator defaults.'),
-        ('sim.dt.physics', 'Physics step of the simulator in seconds, overrides sim.dt.'),
-        ('sim.dt.render', 'Render frame period of the simulator in seconds (camera frames), overrides sim.dt.'),
+        ('sim.dt.physics', 'Physics step of the simulator that runs the physics in seconds, overrides sim.dt.'),
+        ('sim.dt.render', 'Render frame period of the simulator you see in seconds (camera frames), overrides sim.dt.'),
         ('sim.dt.ros', 'ROS exchange period of the simulator in seconds (joint states, sensors, commands), overrides sim.dt.'),
     ):
         LaunchArgument(name=key, default_value='', description=description)
@@ -174,7 +174,10 @@ def generate_launch_description():
 
     def _resolve_physics(context: launch.LaunchContext) -> None:
         configs = context.launch_configurations
-        configs['sim.physics'] = configs['sim.physics'] or default_physics(configs['sim'])
+        sim = configs['sim']
+        physics = configs['sim.physics'] = configs['sim.physics'] or default_physics(sim)
+        for option, why in unused_options((key for key, value in given_args.items() if value), sim, physics).items():
+            launch.logging.get_logger('arena').warning(f'{option}:={given_args[option]} has no effect under sim:={sim} sim.physics:={physics}, {why}')
 
     def _arena_runtime_node(context: launch.LaunchContext) -> list[launch.Action]:
         env_args = [f'{k}:={v}' for k, v in given_args.items() if k not in _RUNTIME_OWNED]

@@ -7,4 +7,5 @@ uint16 env_id             # allocated id (0..N-1), reused after eviction
 string ns                 # final ns path
 string sim                # arena's configured sim (dummy/gazebo/isaac), env should match
 string physics            # simulator that runs the physics, sim itself unless split
+float64 render_dt         # frame period of sim when it shows other physics, 0 = auto
 string error_msg

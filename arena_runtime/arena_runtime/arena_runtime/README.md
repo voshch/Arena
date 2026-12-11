@@ -102,7 +102,9 @@ the lockstep scheduler. Restarting the runtime is the benchmark runner's job.
 ## Env lifecycle sequence
 
 1. **Register**: env calls `register_env` (or is pre-reserved by `spawn_env`).
-   Gets back `env_id`, `ns`, and the active `sim` name.
+   Gets back `env_id`, `ns`, the active `sim` name, the `physics` simulator (`sim`
+   itself unless split) and `render_dt`, the frame period of `sim` when it shows
+   another simulator's physics (0 = auto).
 2. **Launch**: env starts `arena_env_node` under the allocated `ns`;
    `managed=true` skips re-registration.
 3. **Confirm world**: once the env has rendered its world map, it calls

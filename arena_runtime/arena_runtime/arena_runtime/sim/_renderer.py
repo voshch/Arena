@@ -1,8 +1,9 @@
-"""A simulator that only draws the cameras of robots another simulator moves."""
+"""A simulator that only shows what another simulator moves."""
 
 from __future__ import annotations
 
 import typing
+import xml.etree.ElementTree as ET
 
 from arena_rclpy_mixins.shared import Namespace
 
@@ -10,10 +11,16 @@ from arena_runtime.shared import Obstacle, Pose, Robot
 from arena_runtime.sim import BaseSim
 
 
+def moving_links(urdf: str) -> tuple[tuple[str, str], ...]:
+    """(parent, child) links of every joint of a URDF that is not fixed."""
+    return tuple((parent.attrib['link'], child.attrib['link']) for joint in ET.fromstring(urdf).iter('joint') if joint.attrib.get('type') != 'fixed' and (parent := joint.find('parent')) is not None and (child := joint.find('child')) is not None)
+
+
 class Renderer(BaseSim):
     """Mixin of a simulator adapter whose robots are visual only and whose scene follows pose packets on `/<sim>/render/poses`."""
 
     SENSORS: typing.ClassVar[frozenset[str]]
+    RENDER_PERIOD: typing.ClassVar[float] = 1 / 30
 
     if typing.TYPE_CHECKING:
         _NS_ROBOT: Namespace
@@ -21,6 +28,15 @@ class Renderer(BaseSim):
         async def setup(self) -> None: ...
 
         def _placement(self, obstacle: Obstacle) -> tuple[str, Pose]: ...
+
+    @property
+    def cameras_topic(self) -> str:
+        """Latched JSON list of the cameras this simulator draws."""
+        return f'/{self.SIM_NAME}/render/cameras'
+
+    def robot_frames(self, urdf: str, base_frame: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+        """The URDF link a robot is placed by and the (reference, link) pairs placed in the robot."""
+        return base_frame, moving_links(urdf)
 
     def robot_entity(self, robot: Robot) -> str:
         """Name of the robot in pose packets."""

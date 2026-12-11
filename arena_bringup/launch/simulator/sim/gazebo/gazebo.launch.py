@@ -1,6 +1,8 @@
+import atexit
 import importlib.util
 import itertools
 import os
+import pathlib
 import re
 import shlex
 import shutil
@@ -11,7 +13,8 @@ import xml.etree.ElementTree as ET
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription, SomeSubstitutionsType
-from launch.actions import ExecuteProcess, LogInfo, OpaqueFunction, SetEnvironmentVariable
+from launch.actions import ExecuteProcess, GroupAction, LogInfo, OpaqueFunction, SetEnvironmentVariable
+from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
@@ -31,6 +34,9 @@ _VIEWPORT_GUI_PLUGIN = """\
   </gz-gui>
 </plugin>
 """
+
+
+_PHYSICS_SYSTEMS = ('CarryWeld', 'gz-sim-physics-system', 'gz-sim-contact-system', 'gz-sim-imu-system')
 
 
 def _prune_dead_ament_prefixes() -> None:
@@ -129,6 +135,13 @@ def generate_launch_description():
         description='Enable pedestrian skeletal articulation plugin (PedSkeletonPlugin)',
     )
 
+    render_only = LaunchArgument(
+        'render_only',
+        default_value='false',
+        choices=['true', 'false'],
+        description='true = show the physics of another simulator, with none and no clock here.',
+    )
+
     # Set environment variables
     package_root = get_package_share_directory('arena_bringup')
     ss_root = get_package_share_directory('arena_simulation_setup')
@@ -208,6 +221,23 @@ def generate_launch_description():
         ]),
         else_value=desired_world,
     )
+
+    def _render_only_world(world_sdf_path: str) -> None:
+        """Strip the physics of the world SDF in place, it then steps once per pose packet."""
+        tree = ET.parse(world_sdf_path)
+        world_el = tree.getroot().find('world')
+        if world_el is None:
+            raise RuntimeError(f'{world_sdf_path} holds no world')
+        for plugin_el in world_el.findall('plugin'):
+            if plugin_el.get('filename') in _PHYSICS_SYSTEMS:
+                world_el.remove(plugin_el)
+        for physics_el in world_el.findall('physics'):
+            world_el.remove(physics_el)
+        physics_el = ET.SubElement(world_el, 'physics', name='physics', type='ignored')
+        ET.SubElement(physics_el, 'max_step_size').text = '0.001'
+        ET.SubElement(physics_el, 'real_time_factor').text = '0'
+        ET.SubElement(world_el, 'plugin', filename='RenderPoses', name='arena_gz_plugins::RenderPoses')
+        tree.write(world_sdf_path, xml_declaration=True, encoding='utf-8')
 
     def _inject_world_plugins(world_sdf_path: str, enabled: bool) -> str:
         """Return a patched world SDF path with CarryWeld and, when enabled, PedSkeletonPlugin injected.
@@ -316,6 +346,9 @@ def generate_launch_description():
         if _world_declares_lights(context.perform_substitution(world.substitution), context.launch_configurations.get('world.lighting', 'authored') or 'authored'):
             resolved_world = _darken_scene(resolved_world)
         resolved_world = _inject_world_plugins(resolved_world, skeleton_on)
+        atexit.register(pathlib.Path(resolved_world).unlink, missing_ok=True)
+        if context.perform_substitution(render_only.substitution) == 'true':
+            _render_only_world(resolved_world)
         engine = _select_render_engine()
         gz_args = resolved_world + f" -r --render-engine {engine}"
         gpu = ''
@@ -379,6 +412,19 @@ def generate_launch_description():
         parameters=[{'use_sim_time': False}],
     )
 
+    services_bridge = Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        name='gz_services_bridge',
+        output='screen',
+        arguments=[
+            '/world/default/create@ros_gz_interfaces/srv/SpawnEntity',
+            '/world/default/remove@ros_gz_interfaces/srv/DeleteEntity',
+            '/world/default/set_pose@ros_gz_interfaces/srv/SetEntityPose',
+            '/world/default/control@ros_gz_interfaces/srv/ControlWorld',
+        ],
+    )
+
     # Point gz-sim at <install>/lib so it can load PedSkeletonPlugin.
     try:
         arena_gz_plugins_lib = os.path.join(
@@ -412,6 +458,7 @@ def generate_launch_description():
             headless,
             viewport_resolution,
             ped_skeleton_enabled,
+            render_only,
             # SetEnvironmentVariable(
             #     "GZ_SIM_PHYSICS_ENGINE_PATH", GZ_SIM_PHYSICS_ENGINE_PATH
             # ),
@@ -432,8 +479,8 @@ def generate_launch_description():
             #     PythonLaunchDescriptionSource(random_spawn_launch_file),
             #     condition=IfCondition(random_spawn_test),
             # ),
-            clock_bridge,
-            clock_relay,
+            GroupAction([clock_bridge, clock_relay], condition=UnlessCondition(render_only.substitution)),
+            GroupAction([services_bridge], condition=IfCondition(render_only.substitution)),
         ]
     )
 

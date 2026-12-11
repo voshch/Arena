@@ -8,7 +8,6 @@ import math
 import time
 import traceback
 import typing
-import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 
 import arena_robots.Robot
@@ -50,9 +49,10 @@ _WINDOW_PERIOD_S = 1 / 30
 _LATCHED = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
 _RELIABLE = rclpy.qos.QoSProfile(depth=100, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE)
 _CLOCK = rclpy.qos.QoSProfile(depth=10, reliability=rclpy.qos.ReliabilityPolicy.BEST_EFFORT)
+_RESEND = 3
 
 
-class _Moving(typing.NamedTuple):
+class MovingBox(typing.NamedTuple):
     pose: Pose
     velocity: tuple[float, float, float]
     since: float
@@ -67,11 +67,6 @@ class RenderedRobot(typing.NamedTuple):
     namespace: str
     base_frame: str
     links: tuple[tuple[str, str, str], ...]
-
-
-def moving_links(urdf: str) -> tuple[tuple[str, str], ...]:
-    """(parent, child) links of every joint of a URDF that is not fixed."""
-    return tuple((parent.attrib['link'], child.attrib['link']) for joint in ET.fromstring(urdf).iter('joint') if joint.attrib.get('type') != 'fixed' and (parent := joint.find('parent')) is not None and (child := joint.find('child')) is not None)
 
 
 def entry(stamp: rclpy.time.Time, parent: str, child: str, transform: Transform) -> TransformStamped:
@@ -92,14 +87,31 @@ def pose_transform(pose: Pose) -> Transform:
     return transform
 
 
+def resend(poses: Mapping[str, tuple[Pose, int]]) -> dict[str, tuple[Pose, int]]:
+    """The poses still due in the next packet, each sent until its count runs out."""
+    return {name: (pose, count - 1) for name, (pose, count) in poses.items() if count > 1}
+
+
+def next_frame(t: float, due: float, period: float) -> float | None:
+    """Sim time of the frame after one sent at `t`, None while `t` lies within the period before `due`."""
+    if due - period <= t + 1e-6 < due:
+        return None
+    return (math.floor(t / period + 1e-6) + 1) * period
+
+
+def frame_period(cameras: Sequence[Mapping[str, typing.Any]], cap: float) -> float:
+    """Render period of an env with `cameras`: its shortest camera period above 0, `cap` at most, 33.3 ms without a camera."""
+    return min((*(period for camera in cameras if (period := float(camera['period'])) > 0.0), cap if cameras else _WINDOW_PERIOD_S))
+
+
 def owned_cameras(manifest: Sequence[Mapping[str, typing.Any]], namespaces: Sequence[str]) -> list[Mapping[str, typing.Any]]:
     """The cameras of the renderer's manifest that publish under one of `namespaces`."""
     return [camera for camera in manifest if any(str(camera['topic']).startswith(namespace.rstrip('/') + '/') for namespace in namespaces)]
 
 
-def camera_channel(camera: Mapping[str, typing.Any]) -> LockstepChannel:
+def camera_channel(camera: Mapping[str, typing.Any], render_period: float) -> LockstepChannel:
     """Hard lockstep channel of a rendered camera, covering its pipeline depth of frames."""
-    return LockstepChannel(name=f'render{camera["topic"]}', topic=str(camera['topic']), type='sensor_msgs/msg/Image', period_s=float(camera['period']) * int(camera['depth']), hard=True)
+    return LockstepChannel(name=f'render{camera["topic"]}', topic=str(camera['topic']), type='sensor_msgs/msg/Image', period_s=max(float(camera['period']), render_period) * int(camera['depth']), hard=True)
 
 
 class Rendered(_Physics):
@@ -109,13 +121,15 @@ class Rendered(_Physics):
 
     _render: Renderer
     _rendered_robots: dict[str, RenderedRobot]
-    _render_poses: dict[str, Pose]
-    _render_moving: dict[str, _Moving]
+    _render_poses: dict[str, tuple[Pose, int]]
+    _render_moving: dict[str, MovingBox]
     _render_joints: dict[str, Values]
     _render_pending: list[tuple[rclpy.time.Time, float]]
     _render_period: float
     _render_next: float
     _render_channels: list[LockstepChannel]
+    _render_register: asyncio.Lock
+    _render_tasks: set[asyncio.Task[None]]
     _render_manifest: list[Mapping[str, typing.Any]]
     _render_pub: rclpy.publisher.Publisher
 
@@ -127,9 +141,11 @@ class Rendered(_Physics):
         self._render_moving = {}
         self._render_joints = {}
         self._render_pending = []
-        self._render_period = _WINDOW_PERIOD_S
+        self._render_period = declare(self.node, NodeParams.RENDER_DT).value or _WINDOW_PERIOD_S
         self._render_next = 0.0
         self._render_channels = []
+        self._render_register = asyncio.Lock()
+        self._render_tasks = set()
         self._render_manifest = []
         self._render_pub = self.node.create_publisher(TFMessage, f'/{self._render.SIM_NAME}/render/poses', _RELIABLE)
 
@@ -142,7 +158,7 @@ class Rendered(_Physics):
 
     async def _start_render(self) -> None:
         await self._render.setup()
-        self.node.create_subscription(String, f'/{self._render.SIM_NAME}/render/cameras', self._on_cameras, _LATCHED)
+        self.node.create_subscription(String, self._render.cameras_topic, self._on_cameras, _LATCHED)
         self.node.create_subscription(Clock, '/clock', self._on_clock, _CLOCK)
         self.node.create_timer(0.002, self._flush, clock=rclpy.clock.Clock(clock_type=rclpy.clock.ClockType.STEADY_TIME))
 
@@ -155,26 +171,35 @@ class Rendered(_Physics):
 
     def _claim_cameras(self) -> None:
         cameras = owned_cameras(self._render_manifest, self._namespaces())
-        self._render_period = min((float(camera['period']) for camera in cameras), default=_WINDOW_PERIOD_S)
-        channels = [camera_channel(camera) for camera in cameras]
+        self._render_period = declare(self.node, NodeParams.RENDER_DT).value or frame_period(cameras, self.RENDERER.RENDER_PERIOD)
+        channels = [camera_channel(camera, self._render_period) for camera in cameras]
         if channels == self._render_channels:
             return
         self._render_channels = channels
-        coro = register_channels(self.node, channels, env=str(self._namespace), caller=self._render_caller())
+        coro = self._register_render(channels)
         try:
-            asyncio.get_running_loop().create_task(coro)
+            self._keep_render_task(asyncio.get_running_loop().create_task(coro))
         except RuntimeError:
             loop = self.node.event_loop
-            loop.call_soon_threadsafe(lambda: loop.create_task(coro))
+            loop.call_soon_threadsafe(lambda: self._keep_render_task(loop.create_task(coro)))
+
+    def _keep_render_task(self, task: asyncio.Task[None]) -> None:
+        self._render_tasks.add(task)
+        task.add_done_callback(self._render_tasks.discard)
+
+    async def _register_render(self, channels: Sequence[LockstepChannel]) -> None:
+        async with self._render_register:
+            await register_channels(self.node, channels, env=str(self._namespace), caller=self._render_caller())
 
     def _render_caller(self) -> str:
         return f'{self.node.get_fully_qualified_name()}/render'
 
     def _on_clock(self, msg: Clock) -> None:
         t = msg.clock.sec + msg.clock.nanosec * 1e-9
-        if t + 1e-6 < self._render_next:
+        due = next_frame(t, self._render_next, self._render_period)
+        if due is None:
             return
-        self._render_next = (math.floor(t / self._render_period + 1e-6) + 1) * self._render_period
+        self._render_next = due
         self._render_pending.append((rclpy.time.Time.from_msg(msg.clock), time.monotonic()))
 
     def _lookup(self, target: str, source: str, stamp: rclpy.time.Time, expired: bool) -> Transform | None:
@@ -208,10 +233,10 @@ class Rendered(_Physics):
             hand = self._lookup('map', carry.hand, stamp, expired) if carry.welded else None
             if hand is not None:
                 self._mirror([attrs.evolve(carry.obstacle, pose=Pose(Position(hand.translation.x, hand.translation.y, hand.translation.z), Orientation(hand.rotation.w, hand.rotation.x, hand.rotation.y, hand.rotation.z)) * carry.offset)])
-        self._render_poses.update({name: self._placed(box.at(stamp.nanoseconds * 1e-9)) for name, box in self._render_moving.items()})
-        for name, pose in self._render_poses.items():
+        self._render_poses.update({name: (self._placed(box.at(stamp.nanoseconds * 1e-9)), 1) for name, box in self._render_moving.items()})
+        for name, (pose, _) in self._render_poses.items():
             transforms.append(entry(stamp, WORLD, name, pose_transform(pose)))
-        self._render_poses = {}
+        self._render_poses = resend(self._render_poses)
         return transforms
 
     def _flush(self) -> None:
@@ -232,8 +257,9 @@ class Rendered(_Physics):
             if not all(await self._render.robot_spawn([robot])):
                 self._logger.error(f'render: {self._render.SIM_NAME} refused robot {robot.name!r}')
                 return
-            links = tuple((robot.frame.tf(parent), robot.frame.tf(child), self._render.link_entity(child)) for parent, child in moving_links(served.description))
-            self._rendered_robots[robot.sim_path] = RenderedRobot(self._render.robot_entity(robot), str(self.node.service_namespace(robot.name)), robot.frame.tf(robot.body_of(robot_config).base_frame), links)
+            base_frame, frames = self._render.robot_frames(served.description, robot.body_of(robot_config).base_frame)
+            links = tuple((robot.frame.tf(parent), robot.frame.tf(child), self._render.link_entity(child)) for parent, child in frames)
+            self._rendered_robots[robot.sim_path] = RenderedRobot(self._render.robot_entity(robot), str(self.node.service_namespace(robot.name)), robot.frame.tf(base_frame), links)
             self._claim_cameras()
         except Exception as e:
             self._logger.error(f'render: {e!r}\n{traceback.format_exc()}')
@@ -254,7 +280,11 @@ class Rendered(_Physics):
         """Show obstacles at their poses from the next packet on."""
         for obstacle in obstacles:
             name, pose = self._render._placement(obstacle)
-            self._render_poses[name] = self._placed(pose)
+            self._render_poses[name] = (self._placed(pose), _RESEND)
+
+    def _unmirror(self, obstacles: Sequence[Obstacle]) -> None:
+        for obstacle in obstacles:
+            self._render_poses.pop(self._render._placement(obstacle)[0], None)
 
     async def _articulated_spawn(self, objects: Sequence[ArticulatedObject]) -> Sequence[bool]:
         for runtime in objects:
@@ -274,6 +304,7 @@ class Rendered(_Physics):
 
     async def delete_objects(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
         parts = [part for obstacle in obstacles if (runtime := self._articulated.get(obstacle.name)) is not None and runtime.physical for part in runtime.link_obstacles()]
+        self._unmirror([*obstacles, *parts])
         ok, _ = await asyncio.gather(super().delete_objects(obstacles), self._render.obstacle_delete(parts))
         return ok
 
@@ -328,6 +359,7 @@ class Rendered(_Physics):
         return await super().obstacle_move(obstacles)
 
     async def obstacle_delete(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
+        self._unmirror(obstacles)
         ok, _ = await asyncio.gather(super().obstacle_delete(obstacles), self._render.obstacle_delete(obstacles))
         return ok
 
@@ -353,7 +385,7 @@ class Rendered(_Physics):
             self._render.spawn_box(name, size, pose, material, comb=comb),
         )
         if velocity is not None:
-            self._render_moving[name] = _Moving(pose, velocity, self._sim_now())
+            self._render_moving[name] = MovingBox(pose, velocity, self._sim_now())
         return ok
 
     def _sim_now(self) -> float:
@@ -361,13 +393,13 @@ class Rendered(_Physics):
 
     def _move_mirrored_box(self, name: str, pose: Pose) -> None:
         if (box := self._render_moving.get(name)) is not None:
-            self._render_moving[name] = _Moving(pose, box.velocity, self._sim_now())
+            self._render_moving[name] = MovingBox(pose, box.velocity, self._sim_now())
         else:
-            self._render_poses[name] = self._placed(pose)
+            self._render_poses[name] = (self._placed(pose), _RESEND)
 
     async def set_box_velocities(self, velocities: Mapping[str, tuple[float, float, float]]) -> bool:
         now = self._sim_now()
-        self._render_moving.update({name: _Moving(box.at(now), velocity, now) for name, velocity in velocities.items() if (box := self._render_moving.get(name)) is not None})
+        self._render_moving.update({name: MovingBox(box.at(now), velocity, now) for name, velocity in velocities.items() if (box := self._render_moving.get(name)) is not None})
         return await super().set_box_velocities(velocities)
 
     async def move_box(self, name: str, pose: Pose) -> bool:
@@ -386,8 +418,8 @@ class Rendered(_Physics):
         return ok
 
     async def shutdown(self) -> None:
-        await register_channels(self.node, [], env=str(self._namespace), caller=self._render_caller())
-        await super().shutdown()
+        await self._register_render([])
+        await asyncio.gather(super().shutdown(), self._render.shutdown())
 
 
 def _adapter(sim: SimSimulator) -> type[BaseSim]:
@@ -413,6 +445,10 @@ def _adapter(sim: SimSimulator) -> type[BaseSim]:
 
 def _renderer(sim: SimSimulator) -> type[Renderer]:
     match sim:
+        case SimSimulator.GAZEBO:
+            from arena_runtime.sim.gazebo_simulator import GazeboRenderer
+
+            return GazeboRenderer
         case SimSimulator.ISAAC:
             from arena_runtime.sim.isaac_simulator import IsaacRenderer
 
