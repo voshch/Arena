@@ -220,13 +220,18 @@ class MujocoHost(SimLifecycle):
             return 0
         return 1 if res.ret[0] else 0
 
+    @property
+    def step_dt(self) -> float:
+        """One ROS exchange, the whole tick a mujoco/Step request never splits."""
+        return self.rates.ros
+
     async def step_seconds(self, seconds: float) -> float:
-        n = max(1, round(seconds / self.step_dt))
+        n = max(1, round(seconds / self.step_dt)) * round(self.rates.ros / self.rates.physics)
         start = self._node.sim_time
         res = await self._step_client.call_forever(Step.Request(n=n))
         if not res.success:
             raise RuntimeError(f"mujoco/Step({n}) failed")
-        target = start + Time.from_float((n - 0.5) * self.step_dt)
+        target = start + Time.from_float((n - 0.5) * self.rates.physics)
         while not await self._node.await_sim_time(target, freeze_timeout=10.0):
             self._logger.warning(f"waiting on mujoco sim clock >= {target.to_seconds():.3f}s (at {self._node.sim_time.to_seconds():.3f}s)")
         return (self._node.sim_time - start).to_seconds()

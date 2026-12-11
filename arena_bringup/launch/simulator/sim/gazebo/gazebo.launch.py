@@ -14,10 +14,9 @@ import xml.etree.ElementTree as ET
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription, SomeSubstitutionsType
 from launch.actions import ExecuteProcess, GroupAction, LogInfo, OpaqueFunction, SetEnvironmentVariable
-from launch.conditions import IfCondition, UnlessCondition
+from launch.conditions import IfCondition
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.actions import Node
-from launch_ros.substitutions import FindPackageShare
 
 from arena_bringup.future import IfElseSubstitution, PythonExpression  # noqa
 from arena_bringup.gazebo_gui import fixed_viewport_config, parse_resolution
@@ -36,7 +35,7 @@ _VIEWPORT_GUI_PLUGIN = """\
 """
 
 
-_PHYSICS_SYSTEMS = ('CarryWeld', 'gz-sim-physics-system', 'gz-sim-contact-system', 'gz-sim-imu-system')
+_PHYSICS_SYSTEMS = ('CarryWeld', 'ClockPublisher', 'gz-sim-physics-system', 'gz-sim-contact-system', 'gz-sim-imu-system')
 
 
 def _prune_dead_ament_prefixes() -> None:
@@ -240,41 +239,34 @@ def generate_launch_description():
         tree.write(world_sdf_path, xml_declaration=True, encoding='utf-8')
 
     def _inject_world_plugins(world_sdf_path: str, enabled: bool) -> str:
-        """Return a patched world SDF path with CarryWeld and, when enabled, PedSkeletonPlugin injected.
+        """Path of a temp copy of the world SDF with ClockPublisher, CarryWeld and, when enabled, PedSkeletonPlugin in its <world>."""
+        tree = ET.parse(world_sdf_path)
+        root = tree.getroot()
+        world_el = root.find('world')
+        if world_el is None:
+            raise RuntimeError(f"{world_sdf_path} has no <world>")
 
-        Parses the world SDF, appends the plugin elements to the <world> element,
-        writes a temp file, and returns its path.
-        """
-        try:
-            tree = ET.parse(world_sdf_path)
-            root = tree.getroot()
-            world_el = root.find('world')
-            if world_el is None:
-                return world_sdf_path
+        clock_el = ET.SubElement(world_el, 'plugin')
+        clock_el.set('filename', 'ClockPublisher')
+        clock_el.set('name', 'arena_gz_plugins::ClockPublisher')
+        carry_el = ET.SubElement(world_el, 'plugin')
+        carry_el.set('filename', 'CarryWeld')
+        carry_el.set('name', 'arena_gz_plugins::CarryWeld')
+        if enabled:
+            plugin_el = ET.SubElement(world_el, 'plugin')
+            plugin_el.set('filename', 'PedSkeletonPlugin')
+            plugin_el.set('name', 'arena_gz_plugins::PedSkeletonPlugin')
+            enabled_el = ET.SubElement(plugin_el, 'enabled')
+            enabled_el.text = 'true'
+            ET.SubElement(plugin_el, 'topic_suffix').text = '/sim_peds'
 
-            carry_el = ET.SubElement(world_el, 'plugin')
-            carry_el.set('filename', 'CarryWeld')
-            carry_el.set('name', 'arena_gz_plugins::CarryWeld')
-            if enabled:
-                plugin_el = ET.SubElement(world_el, 'plugin')
-                plugin_el.set('filename', 'PedSkeletonPlugin')
-                plugin_el.set('name', 'arena_gz_plugins::PedSkeletonPlugin')
-                enabled_el = ET.SubElement(plugin_el, 'enabled')
-                enabled_el.text = 'true'
-                ET.SubElement(plugin_el, 'topic_suffix').text = '/sim_peds'
-
-            tmp = tempfile.NamedTemporaryFile(
-                mode='wb', suffix='.sdf', delete=False,
-                prefix='arena_world_',
-            )
-            tree.write(tmp, xml_declaration=True, encoding='utf-8')
-            tmp.close()
-            return tmp.name
-
-        except Exception as exc:
-            # Non-fatal: fall back to original world without the plugin.
-            print(f'[gazebo.launch] world plugin injection failed: {exc}', file=sys.stderr)
-            return world_sdf_path
+        tmp = tempfile.NamedTemporaryFile(
+            mode='wb', suffix='.sdf', delete=False,
+            prefix='arena_world_',
+        )
+        tree.write(tmp, xml_declaration=True, encoding='utf-8')
+        tmp.close()
+        return tmp.name
 
     def _world_declares_lights(world_name: str, lighting: str) -> bool:
         """True when any level or zone of the named world declares a light under the world.lighting mode."""
@@ -390,28 +382,6 @@ def generate_launch_description():
 
     gazebo = OpaqueFunction(function=_launch_gazebo)
 
-    clock_bridge = Node(
-        package='ros_gz_bridge',
-        executable='parameter_bridge',
-        output='screen',
-        parameters=[{
-            **use_sim_time.dict,
-            'config_file': PathJoinSubstitution([
-                FindPackageShare('arena_bringup'),
-                'configs',
-                'gazebo',
-                'clock_bridge.yaml',
-            ]),
-        }],
-    )
-
-    clock_relay = Node(
-        package='arena_runtime',
-        executable='clock_relay',
-        output='screen',
-        parameters=[{'use_sim_time': False}],
-    )
-
     services_bridge = Node(
         package='ros_gz_bridge',
         executable='parameter_bridge',
@@ -479,7 +449,6 @@ def generate_launch_description():
             #     PythonLaunchDescriptionSource(random_spawn_launch_file),
             #     condition=IfCondition(random_spawn_test),
             # ),
-            GroupAction([clock_bridge, clock_relay], condition=UnlessCondition(render_only.substitution)),
             GroupAction([services_bridge], condition=IfCondition(render_only.substitution)),
         ]
     )

@@ -216,7 +216,8 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
 
     @property
     def _render_dt(self) -> float:
-        return self._params.DT_RENDER.value or self._params.DT.value
+        period = self._params.DT.value if self._params.DT_RENDER.value is None else self._params.DT_RENDER.value
+        return period or 0.0
 
     async def _apply_loop_rates(self, sim_name: str) -> None:
         """Resolve the sim.dt periods against the simulator's constraints and run it at them when any was given."""
@@ -439,7 +440,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         try:
             while True:
                 self._clock_publisher.publish(Time.from_float(lifecycle.now()).to_rosgraph_msg())
-                await asyncio.sleep(DummyHost.CLOCK_PERIOD)
+                await lifecycle.next_tick()
         except asyncio.CancelledError:
             pass
         except Exception as e:

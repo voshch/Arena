@@ -346,9 +346,9 @@ Gazebo, Isaac and MuJoCo launch each robot's stack (robot_state_publisher, contr
 
 `SimLifecycle.step_seconds(seconds) -> float` advances a held sim by an exact
 sim-time delta, quantized to whole steps of `SimLifecycle.step_dt`, the sim's
-own step: the physics step in MuJoCo, Gazebo, flatsim and dummy, one rendered
-frame in Isaac (see [Loop periods](#loop-periods)). The lockstep ledger steps
-in the same quantum. The base raises `NotImplementedError`.
+own step: the physics step in Gazebo, flatsim and dummy, one ROS exchange in
+MuJoCo, one rendered frame in Isaac (see [Loop periods](#loop-periods)). The
+lockstep ledger steps in the same quantum. The base raises `NotImplementedError`.
 Gazebo sends one `ControlWorld` request with `pause=True` and `multi_step=n`
 (both fields in the same message, else gz free-runs). A step of more than one
 tick first raises gz `real_time_factor` so the limiter does not pace it, and
@@ -515,19 +515,32 @@ lifecycle host (`loop_constraints()`), then runs the simulator at the result
 through `apply_loop_rates()`. Nothing given keeps the defaults below and calls
 nothing.
 
+`sim.dt.ros:=0` and `sim.dt.render:=0` ask for every physics step and settle
+last, at the finest period the constraints leave. With another `sim.physics`,
+`sim.dt.render:=0` keeps the render default instead. `sim.dt:=0` and
+`sim.dt.physics:=0` are errors. Whatever the ros period, `/clock` also goes out at
+the end of every step request and at every pause, and it never runs finer than the
+physics step.
+
 The resolution is best effort. Each period the launch gives is kept unless it
 conflicts with one of higher priority, physics first, then render, then ros, and
-moves to the nearest period that fits. Each period it leaves out starts from the
-default and moves to fit the given ones. Every move is a warning of
+moves to the nearest period that fits. A physics step it leaves out stays at the
+default, and the given periods round to whole steps of it. Each other period it
+leaves out starts from the default and moves to fit the given ones. A period
+below 1 us is an error. Every move is a warning of
 `arena_runtime_node` naming the period, the value used and the rule.
 
 | | default physics / render / ros | constraint | applied through |
 | --- | --- | --- | --- |
 | MuJoCo | 0.002 / 0.02 / 0.02 s | ros a whole multiple of physics, render of ros (cameras render on every n-th tick) | `/mujoco/SetLoopRates` |
 | Isaac | 0.004 / 0.02 / 0.02 s | render a whole multiple of physics, ros of render (the exchange graphs tick through an `IsaacSimulationGate` every n-th frame), an odd number of physics steps per frame under `sim.isaac.physics:=newton` | `/isaac/SetLoopRates` |
-| Gazebo | 0.0333 s for all | one loop, every period follows the first given one | gz `/world/default/set_physics` `max_step_size` |
-| flatsim | the server's `physics_dt` for all | fixed at server start, a different request only warns | none |
-| dummy | 0.0333 s for all | one loop | the synthetic clock |
+| Gazebo | 0.0333 s for all | physics and render in one loop, both follow the first given one, ros any period from the physics step up | gz `/world/default/set_physics` `max_step_size`, `ClockPublisher` `/world/default/clock_period` for `/clock` |
+| flatsim | the server's `physics_dt` for physics and render, the larger of 0.02 s and `physics_dt` for ros | physics and render fixed at server start, a different request only warns, ros any period from the physics step up | the server's `ros_dt` |
+| dummy | 0.0333 s for all | as Gazebo | the synthetic clock |
+
+Under Gazebo `/clock` comes from the arena_gz_plugins `ClockPublisher` in the world
+itself, whose period `arena_runtime_node` sets on `/world/default/clock_period`. No
+relay node sits between gz and `/clock`.
 
 A ROS exchange faster than the render frame is not possible in Isaac: the ROS
 graphs tick on the app frame, so a faster exchange would need them driven from

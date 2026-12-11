@@ -38,7 +38,7 @@ from arena_simulation_setup.utils.geometry import Scale, Vector3
 from arena_simulation_setup.utils.material import MdlUtil
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Quaternion, TransformStamped
 from geometry_msgs.msg import Pose as RosPose
-from gz.msgs10 import boolean_pb2, double_v_pb2, light_pb2, material_color_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
+from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
 from launch import LaunchDescription
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from ros_gz_interfaces.msg import Entity as EntityMsg
@@ -76,7 +76,7 @@ from arena_runtime.sim._interface import resolve_obstacle_box
 from arena_runtime.sim._renderer import Renderer, moving_links
 from arena_runtime.sim._robot import render_robot, rendered_sensors, without_rendered_sensors
 from arena_runtime.sim._walls import realize_renderable, sloped_box
-from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
+from arena_runtime.sim.loop_rates import DEFAULT_ROS, LoopConstraints, LoopRates, resolve
 from arena_runtime.static_tf import StaticTransformBroadcaster
 
 if typing.TYPE_CHECKING:
@@ -99,6 +99,7 @@ _SPAWN_SWEEP_DRAIN_TIMEOUT = 2.0
 _ENTITY_ID_TIMEOUT = 5.0
 _ENTITY_ID_POLL = 0.25
 _RTF_BOOST = 1e6
+_CLOCK_PERIOD_SERVICE = '/world/default/clock_period'
 _SET_PHYSICS_TIMEOUT_MS = 5000
 _SET_PHYSICS_ATTEMPTS = 3
 _CLEANUP_ATTEMPTS = 5
@@ -137,7 +138,7 @@ async def _list_models() -> list[str]:
 
 
 class GazeboHost(SimLifecycle):
-    CONSTRAINTS = LoopConstraints(defaults=LoopRates(physics=0.0333, render=0.0333, ros=0.0333))
+    CONSTRAINTS = LoopConstraints(defaults=LoopRates(physics=0.0333, render=0.0333, ros=DEFAULT_ROS))
 
     def __init__(
         self,
@@ -152,7 +153,7 @@ class GazeboHost(SimLifecycle):
         self._service_control_world = service_control_world
         self._service_delete_entity = service_delete_entity
         self._logger = logger
-        self.rates = self.CONSTRAINTS.defaults
+        self.rates, _ = resolve('gazebo', {}, self.CONSTRAINTS)
         self._rtf = 1.0
         self._rtf_boosted = False
         self._batch_target: Time | None = None
@@ -219,8 +220,11 @@ class GazeboHost(SimLifecycle):
         return self.CONSTRAINTS
 
     async def apply_loop_rates(self, rates: LoopRates) -> None:
-        if not await self._set_physics(self._rtf, rates.physics):
+        if rates.physics != self.rates.physics and not await self._set_physics(self._rtf, rates.physics):
             raise RuntimeError(f"gz max_step_size {rates.physics:g} not accepted by /world/default/set_physics")
+        ok, reply = await asyncio.get_running_loop().run_in_executor(None, self._gz_node.request, _CLOCK_PERIOD_SERVICE, double_pb2.Double(data=rates.ros), double_pb2.Double, boolean_pb2.Boolean, _SET_PHYSICS_TIMEOUT_MS)
+        if not (ok and reply.data):
+            raise RuntimeError(f"gz clock period {rates.ros:g} not accepted by {_CLOCK_PERIOD_SERVICE}")
         self.rates = rates
 
     async def _set_physics_rtf(self, value: float) -> bool:

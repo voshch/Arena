@@ -20,6 +20,7 @@ import launch
 import launch.event_handlers
 import launch_ros.actions
 import numpy as np
+import rclpy.parameter
 import rclpy.qos
 from arena_bringup.constants import SimSimulator
 from arena_people_msgs.msg import PedestrianFrame
@@ -33,7 +34,7 @@ from arena_simulation_setup.tree.Wall import WallSegment
 from flatsim_msgs.msg import Box, DiscFrame, EntityPose, EntityPoses, Fan, Outline, Ring, SensorSpec
 from flatsim_msgs.msg import Floor as FloorMsg
 from flatsim_msgs.srv import AddFloors, AddOutlines, ControlWorld, DeleteEntities, DeletePrefix, DeleteRobot, Republish, SetRobotPose, SpawnBoxes, SpawnRobot
-from rcl_interfaces.srv import GetParameters
+from rcl_interfaces.srv import GetParameters, SetParameters
 
 from arena_runtime.humans import PED_RADIUS
 from arena_runtime.node_params import NodeParams
@@ -43,7 +44,7 @@ from arena_runtime.sim._control import effective_control_yaml, robot_controllers
 from arena_runtime.sim._interface import robot_footprint_radius
 from arena_runtime.sim._robot import render_robot, rendered_sensors
 from arena_runtime.sim._urdf import mock_arm_hardware
-from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
+from arena_runtime.sim.loop_rates import DEFAULT_ROS, LoopConstraints, LoopRates, resolve
 
 from .planar import drive_model
 
@@ -88,23 +89,33 @@ class FlatsimHost(SimLifecycle):
     CLOCK_TIMEOUT = 5.0
 
     def __init__(self, node: ArenaMixinNode) -> None:
-        self.rates = LoopRates(physics=_DEFAULT_DT, render=_DEFAULT_DT, ros=_DEFAULT_DT)
         self._node = node
+        self._run_at(_DEFAULT_DT)
         self._control = node.create_client_wrapper(ControlWorld, f'{SERVER}/control_world', qos_profile=SERVICE_QOS)
         self._delete_prefix = node.create_client_wrapper(DeletePrefix, f'{SERVER}/delete_prefix', qos_profile=SERVICE_QOS)
         self._get_parameters = node.create_client_wrapper(GetParameters, f'{SERVER}/get_parameters')
+        self._set_parameters = node.create_client_wrapper(SetParameters, f'{SERVER}/set_parameters')
+
+    def _run_at(self, dt: float) -> None:
+        self._constraints = LoopConstraints(defaults=LoopRates(physics=dt, render=dt, ros=DEFAULT_ROS), fixed=True)
+        self.rates, _ = resolve('flatsim', {}, self._constraints)
 
     async def ensure_ready(self) -> None:
-        await asyncio.gather(self._control.ensure(), self._delete_prefix.ensure(), self._get_parameters.ensure())
+        await asyncio.gather(self._control.ensure(), self._delete_prefix.ensure(), self._get_parameters.ensure(), self._set_parameters.ensure())
         response = await self._get_parameters.call_timeout(GetParameters.Request(names=['physics_dt']))
         if response is None or not response.values:
             raise SimUnavailable(f'flatsim: no physics_dt from {SERVER}/get_parameters')
-        dt = response.values[0].double_value
-        self.rates = LoopRates(physics=dt, render=dt, ros=dt)
+        self._run_at(response.values[0].double_value)
 
     def loop_constraints(self) -> LoopConstraints:
-        """The server's physics_dt for every loop, set when the server starts."""
-        return LoopConstraints(defaults=self.rates, fixed=True)
+        """The server's physics_dt for physics and render, set when the server starts."""
+        return self._constraints
+
+    async def apply_loop_rates(self, rates: LoopRates) -> None:
+        response = await self._set_parameters.call_timeout(SetParameters.Request(parameters=[rclpy.parameter.Parameter('ros_dt', value=rates.ros).to_parameter_msg()]))
+        if response is None or not response.results[0].successful:
+            raise RuntimeError(f'flatsim: ros_dt {rates.ros:g} not accepted by {SERVER}/set_parameters')
+        self.rates = rates
 
     async def _send(self, pause: bool, steps: int = 0) -> Time:
         response = await self._control.call_timeout(ControlWorld.Request(pause=pause, multi_step=steps))

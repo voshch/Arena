@@ -1,15 +1,23 @@
+import math
+import typing
+
 import rclpy
 from arena_bringup.constants import SimSimulator
-from arena_rclpy_mixins.params import Choices, Param, ParamGroup, Range
+from arena_rclpy_mixins.params import Choices, Param, ParamGroup
+
+
+def _period(raw: object) -> float | None:
+    period = typing.cast(float, raw)
+    return None if math.isnan(period) else period
 
 
 class RuntimeParams(ParamGroup):
     SIM = Param[SimSimulator]('sim', SimSimulator.DUMMY, 'Simulator that shows the envs and draws their visual sensors.')
     PHYSICS = Param[str]('sim.physics', '', 'Simulator that runs the physics (empty = sim).', constraint=Choices('', *(sim.value for sim in SimSimulator)))
-    DT = Param[float]('sim.dt', 0.0, 'Period in seconds of every simulator loop a sim.dt.<loop> key leaves at 0 (0 = the simulator default).', constraint=Range(lo=0.0))
-    DT_PHYSICS = Param[float]('sim.dt.physics', 0.0, 'Physics step of the physics simulator in seconds (0 = sim.dt).', constraint=Range(lo=0.0))
-    DT_RENDER = Param[float]('sim.dt.render', 0.0, 'Render frame period of the visible simulator in seconds (0 = sim.dt).', constraint=Range(lo=0.0))
-    DT_ROS = Param[float]('sim.dt.ros', 0.0, 'ROS exchange period of the simulator in seconds (0 = sim.dt).', constraint=Range(lo=0.0))
+    DT = Param[float | None]('sim.dt', math.nan, 'Period in seconds of every simulator loop a sim.dt.<loop> key leaves unset (nan = the simulator defaults).', parse=_period)
+    DT_PHYSICS = Param[float | None]('sim.dt.physics', math.nan, 'Physics step of the physics simulator in seconds (nan = sim.dt).', parse=_period)
+    DT_RENDER = Param[float | None]('sim.dt.render', math.nan, 'Render frame period of the visible simulator in seconds (nan = sim.dt, 0 = every physics step, or the render default with another sim.physics).', parse=_period)
+    DT_ROS = Param[float | None]('sim.dt.ros', math.nan, 'Period in seconds of /clock and the ROS exchange of the simulator (nan = sim.dt, else 0.02, 0 = every physics step).', parse=_period)
     ISAAC_PHYSICS = Param[str]('sim.isaac.physics', 'physx', 'Physics engine of Isaac Sim.', constraint=Choices('physx', 'newton'))
     HEARTBEAT_PERIOD = Param[float]('heartbeat_period_sec', 1.0, 'Seconds between sweeps of the env heartbeats.')
     HEARTBEAT_TIMEOUT = Param[float]('heartbeat_timeout_sec', 30.0, 'Seconds without a heartbeat before an env is evicted.')

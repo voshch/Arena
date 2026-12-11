@@ -63,7 +63,7 @@ package fails at launch with the install hint.
 The real bringup files live wherever the feature owns them:
 
 ```
-arena_bringup: launch/simulator/sim/gazebo/gazebo.launch.py   (gz-sim 8 + clock bridge)
+arena_bringup: launch/simulator/sim/gazebo/gazebo.launch.py   (gz-sim 8)
 arena_isaac:   run_isaacsim.launch.py                         (Isaac Sim app)
 flatsim:       launch/flatsim.launch.py                       (flatsim server)
 arena_mujoco:  run_mujoco.launch.py                           (MuJoCo server)
@@ -85,7 +85,7 @@ arena_mujoco:  run_mujoco.launch.py                           (MuJoCo server)
   `configs/gazebo/gui.config` with the ViewportCamera plugin added. A
   `viewport.resolution:=WxH` swaps the docked panels for a hidden ViewportCamera and
   sizes the window so the 3D view is exactly `WxH` ([gazebo_gui.py](../../../arena_bringup/gazebo_gui.py)).
-- Starts a `ros_gz_bridge parameter_bridge` for gz's clock on `/gz/clock` and the arena_runtime `clock_relay` that forwards it to `/clock` once per step request and every 50 ms of sim time in between: a paused gz loop republishes the same stamp every iteration, so the first repeat of a stamp ends a request and goes out, other repeats do not.
+- Injects the arena_gz_plugins `ClockPublisher` into the world, which publishes `/clock` from gz itself: at the end of every step request, at every pause and reset, and every `sim.dt.ros` of sim time in between.
 - With `render_only:=true` the world loses its physics systems (`gz-sim-physics-system`,
   contact, imu, `CarryWeld`, `ClockPublisher`) and its `<physics>`, gets an ignored
   physics at real time factor 0 and the arena_gz_plugins `RenderPoses` plugin, so it
