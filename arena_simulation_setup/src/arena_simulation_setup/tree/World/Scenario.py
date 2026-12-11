@@ -18,6 +18,7 @@ from arena_simulation_setup.utils.articulation import Articulation
 from arena_simulation_setup.utils.cattrs import ArenaConverter, Parseable, Serializable, converter
 
 ObjectEntry: typing.TypeAlias = Obstacle | ObstacleSpec
+PlacementValidator: typing.TypeAlias = Callable[[Obstacle, Sequence[Obstacle]], bool]
 
 ROBOT_KEYS = frozenset({"name", "model", "start", "level", "goal_level", "phases", "conditions"})
 
@@ -197,6 +198,8 @@ class Scenario:
         rng: np.random.Generator,
         robots: Mapping[str, Pose] | None = None,
         zones: Callable[[str], Position] | None = None,
+        is_valid: Callable[[Obstacle, Sequence[Obstacle]], bool] | None = None,
+        attempts: int = 64,
     ) -> list[Obstacle]:
         """Turn every placement spec into the obstacle its `place` names, in authored order.
 
@@ -204,16 +207,27 @@ class Scenario:
         placements realized before them. `robots` maps live robot names to
         their map-frame start poses. `zones` samples a point inside a named
         zone/door/elevator and is only needed for `zone:<name>` anchors.
+
+        `is_valid` receives the candidate and the placements accepted before
+        it; a rejected candidate is sampled again, up to `attempts` times.
         """
         if not self.placements:
             return self.objects
+        if attempts < 1:
+            raise ValueError(f'attempts must be at least 1, got {attempts}')
 
         robots = robots or {}
         static = list(self.objects)
         realized: list[Obstacle] = []
         for spec in self.placements:
             anchor = self._anchor_pose(spec, robots, zones, [*static, *realized])
-            realized.append(spec.realize(spec.place.resolve(anchor, rng)))
+            for _ in range(attempts):
+                obstacle = spec.realize(spec.place.resolve(anchor, rng))
+                if is_valid is None or is_valid(obstacle, realized):
+                    break
+            else:
+                raise ValueError(f'placed object {spec.name!r}: no valid pose after {attempts} attempts for anchor {spec.place.anchor!r}')
+            realized.append(obstacle)
 
         self.objects = [*static, *realized]
         self.placements = []

@@ -204,7 +204,8 @@ class Task(NodeInterface["ArenaMixinNode"]):
 
     async def reset_obstacles(self, plan: ResetPlan, record: EpisodeRecord) -> None:
         """Reset the obstacle mode into the plan, once the robots' part is applied."""
-        plan.obstacles, plan.dynamic_obstacles = await self.tm_obstacles.reset(seed=record.seed)
+        starts = {name: entry.start_pose for name, entry in plan.robots.items()}
+        plan.obstacles, plan.dynamic_obstacles = await self.tm_obstacles.reset(seed=record.seed, robots=starts)
         plan.lights = self.tm_obstacles.lights
 
     def after_reset(self) -> None:

@@ -13,7 +13,7 @@ from typing_extensions import Self
 
 from task_generator.tasks import identifier_to_available
 from task_generator.tasks.mode import TaskModeKwargs
-from task_generator.tasks.obstacles import Obstacles, TM_Obstacles
+from task_generator.tasks.obstacles import Obstacles, RobotStarts, TM_Obstacles
 from task_generator.tasks.obstacles.random import RandomParams
 
 
@@ -33,7 +33,7 @@ class TM_Random(TM_Obstacles):
 
     _config: RandomParams
 
-    async def reset(self, *, seed: int) -> Obstacles:
+    async def reset(self, *, seed: int, robots: RobotStarts | None = None) -> Obstacles:
         rng = self._ctx.conf.RNG.stream("obstacles", "random")
 
         def count(bounds: tuple[float, float]) -> int:
