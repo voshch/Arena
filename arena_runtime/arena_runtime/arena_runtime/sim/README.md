@@ -602,7 +602,8 @@ instantiated via `SimulatorRegistry.get(key, **kwargs)`.
 
 ## Split rendering
 
-`sim` is the simulator to see and `sim.physics` the one that runs the physics.
+`sim` is the simulator to see and `sim.physics` the one that runs the physics,
+MuJoCo by default under `sim:=isaac`.
 When they differ, [`render.py`](render.py) builds the env's simulator as the
 physics adapter with the `Rendered` mixin on top, and one physics-off instance
 of the visible simulator, shared by every env, shows its world:

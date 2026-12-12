@@ -399,7 +399,7 @@ Default is `arena settings sim [auto|dummy|<simulator>]`, read by every launch w
 
 ### sim.physics:=
 
-`sim:=` is the simulator you see: the window, lights, ceilings, doors, pedestrians, cameras and other visual sensors. `sim.physics:=` is the one that runs the physics: robot dynamics, ros2_control, odometry, tf, joint states, IMU, contacts and `/clock`. Without it both are the same simulator.
+`sim:=` is the simulator you see: the window, lights, ceilings, doors, pedestrians, cameras and other visual sensors. `sim.physics:=` is the one that runs the physics: robot dynamics, ros2_control, odometry, tf, joint states, IMU, contacts and `/clock`. Without it MuJoCo runs the physics of `sim:=isaac`, every other simulator runs its own.
 
 | `sim.physics` \ `sim` | `isaac` | `gazebo` | `mujoco` |
 |---|---|---|---|
@@ -456,7 +456,7 @@ The rviz viewport has its own key with the same grammar, `viz.viewport.resolutio
 
 | Key | Default | Meaning |
 |---|---|---|
-| `sim.isaac.physics` | `physx` | Physics engine, `physx` or `newton`. |
+| `sim.isaac.physics` | `physx` | Isaac physics engine, `physx` or `newton`. Acts only under `sim.physics:=isaac`, `sim:=isaac` alone runs MuJoCo physics. |
 | `sim.isaac.render.sync` | `false` | `true` makes Isaac finish each frame of another simulator's physics before it takes the next pose packet instead of keeping two in flight, which halves its frame rate. |
 | `sim.isaac.render.write` | `fabric` | Where Isaac writes the pose packets, `fabric` or `usd`. |
 | `sim.isaac.viewport.preset` | `photoreal` | Base viewport render preset, `photoreal` or `boring`. The keys below and `sim.viewport.resolution` override single fields of the chosen preset and keep the preset value when empty. |

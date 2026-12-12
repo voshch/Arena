@@ -27,7 +27,7 @@ and follow the prompts. This will create a ROS 2 workspace at your target locati
 ```sh
 cd ~/arena_ws # replace with your actual workspace path
 source arena
-arena feature isaac install # optional
+arena feature isaac install # optional, installs mujoco for its physics (also on `arena update` of an existing isaac install)
 arena feature gazebo install # optional
 arena feature mujoco install # optional: MuJoCo simulator (sim:=mujoco)
 arena feature flatsim install # optional: 2D simulator without a renderer (sim:=flatsim)

@@ -58,7 +58,7 @@ def generate_launch_description():
     LaunchArgument(
         name='sim.physics',
         default_value='',
-        description='Simulator that runs the physics, the clock, odometry, contacts and IMUs. Empty = the same as sim.',
+        description='Simulator that runs the physics, the clock, odometry, contacts and IMUs. Empty = mujoco under sim:=isaac, otherwise the same as sim.',
     )
 
     use_sim_time = LaunchArgument(

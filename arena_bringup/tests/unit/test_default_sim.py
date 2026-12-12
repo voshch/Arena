@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from arena_bringup.defaults import SIM_ORDER, available_sims, env_setting, installed_features, resolve_sim
+from arena_bringup.defaults import SIM_ORDER, available_sims, default_physics, env_setting, installed_features, resolve_sim
 from arena_bringup.constants import SimSimulator
 
 DUMMY = SimSimulator.DUMMY.value
@@ -76,3 +76,39 @@ def test_default_sim_warns_about_an_uninstalled_setting(tmp_path):
     done = _default_sim({"ARENA_WS_DIR": str(tmp_path), "ARENA_ENV_FILE": "", "INSTALLED": str(tmp_path / ".installed")})
     assert done.stdout.strip() == LAST
     assert f"ARENA_SIM={FIRST} is not an installed simulator" in done.stderr
+
+
+def test_mujoco_runs_the_physics_of_isaac_only():
+    assert {sim: default_physics(sim) for sim in ("isaac", "gazebo", "mujoco", "flatsim", "dummy")} == {
+        "isaac": "mujoco",
+        "gazebo": "gazebo",
+        "mujoco": "mujoco",
+        "flatsim": "flatsim",
+        "dummy": "dummy",
+    }
+
+
+def _require_isaac_default(installed: Path) -> subprocess.CompletedProcess[str]:
+    package = Path(__file__).parents[2]
+    script = (
+        "import importlib.util, launch\n"
+        "from arena_bringup.defaults import default_physics\n"
+        f"spec = importlib.util.spec_from_file_location('sim_launch', {str(package / 'launch/simulator/sim/sim.launch.py')!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "context = launch.LaunchContext()\n"
+        "context.launch_configurations.update({'sim': 'isaac', 'sim.physics': default_physics('isaac')})\n"
+        "module._require_split(context)\n"
+    )
+    full = {**os.environ, "INSTALLED": str(installed), "PYTHONPATH": os.pathsep.join([str(package), os.environ.get("PYTHONPATH", "")])}
+    return subprocess.run([sys.executable, "-c", script], env=full, capture_output=True, text=True)
+
+
+def test_isaac_without_mujoco_fails_at_launch_with_the_install_hint(tmp_path):
+    installed = tmp_path / ".installed"
+    installed.write_text("isaac\n")
+    done = _require_isaac_default(installed)
+    assert done.returncode != 0
+    assert "install it with `arena feature mujoco install`" in done.stderr
+    installed.write_text("isaac\nmujoco\n")
+    assert _require_isaac_default(installed).returncode == 0

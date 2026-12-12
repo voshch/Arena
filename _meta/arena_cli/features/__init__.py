@@ -165,21 +165,23 @@ def default_install(name: str, update: Callable[[], int]) -> int:
     return 1
 
 
-def lifecycle_verbs(name: str, update_fn: Callable[[], int], deinit: str | None = None) -> list[Verb]:
-    """Shared install/update/uninstall verbs for simple features."""
+def lifecycle_verbs(name: str, update_fn: Callable[[], int], deinit: str | None = None, also: Callable[[], int] | None = None) -> list[Verb]:
+    """Shared install/update/uninstall verbs for simple features, `also` installs what the feature needs beside it on install and update."""
 
     def install(argv: list[str]) -> None:
         """Install the feature (pull repos, register, run its update)."""
         if argv:
             raise CLIError("unexpected arguments")
-        sys.exit(default_install(name, update_fn))
+        rc = default_install(name, update_fn)
+        sys.exit(also() if rc == 0 and also is not None else rc)
 
     def update(argv: list[str]) -> None:
         """Update the feature to the latest state."""
         if argv:
             raise CLIError("unexpected arguments")
         _reg_require(name)
-        sys.exit(update_fn())
+        rc = update_fn()
+        sys.exit(also() if rc == 0 and also is not None else rc)
 
     def uninstall(argv: list[str]) -> None:
         """Uninstall and unregister the feature."""

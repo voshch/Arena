@@ -6,7 +6,7 @@ import sys
 from arena_cli import common
 from arena_cli.common import Verb, make_verb
 from arena_cli.complete import LaunchArgs
-from arena_cli.features import Health, _install_virtualgl, fetched, lifecycle_verbs, source_verb
+from arena_cli.features import Health, _install_virtualgl, default_install, fetched, lifecycle_verbs, source_verb
 
 NAME = "mujoco"
 
@@ -55,6 +55,11 @@ def _update() -> int:
         return rc
 
     return common._resourced("arena build")
+
+
+def install() -> int:
+    """Install MuJoCo, the default physics under sim:=isaac."""
+    return default_install(NAME, _update)
 
 
 def launch(argv: list[str]) -> None:
