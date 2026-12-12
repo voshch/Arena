@@ -1,17 +1,19 @@
 import asyncio
+import math
 import typing
 
 import attrs
 from arena_rclpy_mixins.params import ParamHandle
 from arena_runtime.env.task_api import Stop
-from arena_runtime.shared import WORLD_ENTITY_PREFIX, DynamicObstacle, Position, Region
+from arena_runtime.shared import WORLD_ENTITY_PREFIX, DynamicObstacle, Obstacle, Position, Region
 from arena_simulation_setup.shared.lane import shift_lane_points
 from arena_simulation_setup.tree.assets.Animation import AnimationIdentifier
 from arena_simulation_setup.tree.World import WorldIdentifier, anchor_light, point_scenario_assets
 from arena_simulation_setup.tree.World.Scenario import Scenario, ScenarioView, articulation_problems
+from arena_simulation_setup.utils.articulation import Box
 
 from task_generator.tasks.mode import TaskModeKwargs
-from task_generator.tasks.obstacles import Obstacles, TM_Obstacles
+from task_generator.tasks.obstacles import Obstacles, RobotStarts, TM_Obstacles
 from task_generator.tasks.obstacles._itinerary import attach_itinerary
 from task_generator.tasks.obstacles._validation import make_is_valid
 from task_generator.tasks.obstacles.scenario import ScenarioParams
@@ -21,7 +23,7 @@ class TM_Scenario(TM_Obstacles):
     _params: ScenarioParams
     _config: ParamHandle[str]
 
-    async def reset(self, *, seed: int) -> Obstacles:
+    async def reset(self, *, seed: int, robots: RobotStarts | None = None) -> Obstacles:
         scenario_name = self._config.value
         await self._ctx.environment_manager.configure_contact(self._params.CONTACT_MODE.value, self._params.STANDING_DISTANCE.value)
         await self._ctx.environment_manager.configure_gestures(self._params.GESTURE_MODE.value)
@@ -37,6 +39,14 @@ class TM_Scenario(TM_Obstacles):
         scenario_view = WorldIdentifier(self._ctx.world_manager.loaded_world).resolve_sync().scenario(scenario_name).resolve_sync()
         point_scenario_assets(scenario_view.path)
         scenario = scenario_view.load(converter=zone_conv)
+
+        placement_rng = self._ctx.conf.RNG.stream("obstacles", "scenario", "placement")
+        scenario.resolve_placements(
+            rng=placement_rng,
+            robots=robots,
+            zones=world_description.point_resolver(placement_rng, is_valid=is_valid).resolve,
+            is_valid=self._placement_validator(robots),
+        )
         self.scenario = scenario
         self.lights = [anchor_light(light, scenario.objects) for light in scenario.lights]
         await self._check_clips(scenario_view, scenario)
@@ -58,7 +68,57 @@ class TM_Scenario(TM_Obstacles):
         self._ctx.episode.register_timeline(scenario.timeline, seed)
         self._ctx.episode.register_conditions(scenario.conditions)
 
-        return scenario.objects, [self._with_itinerary(obstacle) for obstacle in scenario.humans]
+        return scenario.resolved_objects, [self._with_itinerary(obstacle) for obstacle in scenario.humans]
+
+    def _placement_validator(self, robots: RobotStarts | None) -> typing.Callable[[Obstacle, typing.Sequence[Obstacle]], bool]:
+        """Reject a candidate whose footprint overlaps a robot or an earlier placement.
+
+        Two placements overlap only if their XY discs and their map-frame z
+        ranges both overlap: a cube resting on a tabletop is clear, two cubes
+        on the same floor are not. Robots are checked in XY only; a robot
+        manager has no height, and these placements are floor objects. An
+        asset without an annotated extent keeps the old XY-only verdict.
+        """
+        starts = robots or {}
+        extents: dict[str, Box | None] = {}
+
+        def extent(obstacle: Obstacle) -> Box | None:
+            name = obstacle.model.name
+            if name not in extents:
+                extents[name] = obstacle.model.resolve_sync().extent
+            return extents[name]
+
+        def radius(obstacle: Obstacle) -> float:
+            box = extent(obstacle)
+            return 0.0 if box is None else max(math.hypot(x, y) for x in box[0] for y in box[1])
+
+        def z_span(obstacle: Obstacle) -> tuple[float, float] | None:
+            box = extent(obstacle)
+            if box is None:
+                return None
+            heights = [(obstacle.pose * Position(x, y, z)).z for x in box[0] for y in box[1] for z in box[2]]
+            return min(heights), max(heights)
+
+        def overlaps(a: Obstacle, b: Obstacle) -> bool:
+            pa, pb = a.pose.position, b.pose.position
+            if math.hypot(pa.x - pb.x, pa.y - pb.y) >= radius(a) + radius(b):
+                return False
+            a_span, b_span = z_span(a), z_span(b)
+            if a_span is None or b_span is None:
+                return True
+            return min(a_span[1], b_span[1]) - max(a_span[0], b_span[0]) > 1e-6
+
+        def is_valid(obstacle: Obstacle, placed: typing.Sequence[Obstacle]) -> bool:
+            if any(overlaps(obstacle, earlier) for earlier in placed):
+                return False
+            position = obstacle.pose.position
+            for name, pose in starts.items():
+                manager = self._ctx.robots.get(name)
+                if manager is not None and math.hypot(position.x - pose.position.x, position.y - pose.position.y) < manager.radius + radius(obstacle):
+                    return False
+            return True
+
+        return is_valid
 
     def _region_config(self, config: dict, polygon: typing.Sequence[Position]) -> dict:
         """Region config with its lane points moved from level-local to the map frame."""

@@ -1,0 +1,21 @@
+format: arena-scenario/2
+objects:
+- name: cube_on_table
+  model: cube
+  place:
+    anchor: map
+    offset: [7.0, 5.0, 0.76]
+    x_spread: [-0.70, 0.70]
+    y_spread: [-1.05, 1.05]
+    z_spread: [0.0, 0.0]
+    yaw_spread: [-3.141592653589793, 3.141592653589793]
+
+- name: cube_around_robot
+  model: cube
+  place:
+    anchor: robot
+    offset: [0.0, 0.0, 0.01]
+    x_spread: [-0.90, 0.90]
+    y_spread: [-0.90, 0.90]
+    z_spread: [0.0, 0.0]
+    yaw_spread: [-3.141592653589793, 3.141592653589793]

@@ -8,7 +8,7 @@ from arena_runtime.shared import DynamicObstacle, Obstacle, Orientation, Pose, P
 from arena_simulation_setup.tree.configs.parametrized import ParametrizedConfig
 
 from task_generator.tasks.mode import TaskModeKwargs
-from task_generator.tasks.obstacles import TM_Obstacles
+from task_generator.tasks.obstacles import RobotStarts, TM_Obstacles
 from task_generator.tasks.obstacles.parametrized import ParametrizedParams
 
 
@@ -36,7 +36,7 @@ class TM_Parametrized(TM_Obstacles):
             polygon=polygon,
         )
 
-    async def reset(self, *, seed: int) -> tuple[list[Obstacle], list[DynamicObstacle]]:
+    async def reset(self, *, seed: int, robots: RobotStarts | None = None) -> tuple[list[Obstacle], list[DynamicObstacle]]:
         rng = self._ctx.conf.RNG.stream("obstacles", "parametrized")
         dynamic_obstacles: list[DynamicObstacle] = []
         obstacles: list[Obstacle] = []
