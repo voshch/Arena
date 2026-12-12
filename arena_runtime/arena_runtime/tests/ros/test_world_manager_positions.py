@@ -19,6 +19,7 @@ try:
     from arena_runtime.env.world_manager.utils import MultiLevelMap, WorldLayers, WorldMap, WorldOccupancy
     from arena_runtime.env.world_manager.world_manager import (
         WorldManager,
+        _ClearanceCache,
         _occupancy_to_available,
         _sample_grid_positions,
         _zone_mask,
@@ -86,6 +87,22 @@ class TestOccupancyToAvailable:
         assert len(avail) == 0
 
 
+class TestClearanceCache:
+    def test_matches_a_full_recompute_while_cells_get_blocked_and_freed(self):
+        rng = np.random.default_rng(7)
+        walls = empty_grid(120, 90)
+        walls[rng.random(walls.shape) < 0.01] = WorldOccupancy.FULL
+        walls[40:44, 10:70] = WorldOccupancy.FULL
+        cache = _ClearanceCache()
+        for _ in range(4):
+            grid = walls.copy()
+            for _ in range(6):
+                row, col = int(rng.integers(-5, 120)), int(rng.integers(-5, 90))
+                grid[max(row, 0) : row + int(rng.integers(1, 12)), max(col, 0) : col + int(rng.integers(1, 12))] = WorldOccupancy.FULL
+                for sd in (0.5, 2.0, 3.7, 9.0):
+                    np.testing.assert_array_equal(cache.available(grid, sd), _occupancy_to_available(grid, sd))
+
+
 class TestSampleGridPositions:
     def test_returns_n_distinct_cells(self):
         grid = empty_grid(40, 40)
@@ -142,12 +159,11 @@ class TestGetPositionsOnMap:
     @staticmethod
     def make_wm(grid: np.ndarray, resolution: float = 0.05, seed: int = 0) -> WorldManager:
         wm = WorldManager.__new__(WorldManager)
-        wm._map = make_map(grid, resolution=resolution)
-        wm._stair_masks = {}
         episode_rng = EpisodeRng()
         episode_rng.reseed(seed)
         fake_node = SimpleNamespace(conf=SimpleNamespace(General=SimpleNamespace(RNG=episode_rng)))
         wm._NodeInterface__node = fake_node  # NodeInterface uses name-mangled storage
+        wm.update_world(make_map(grid, resolution=resolution), World())
         return wm
 
     def test_returns_n_positions(self):
@@ -195,6 +211,39 @@ class TestGetPositionsOnMap:
         for p in out:
             assert not (1.5 <= p.x <= 2.5 and 1.5 <= p.y <= 2.5), f"{p.x},{p.y} inside forbidden zone"
 
+    def test_world_swap_drops_the_cached_clearance(self):
+        wm = self.make_wm(empty_grid(40, 40))
+        blocked = empty_grid(40, 40)
+        blocked[:, :20] = WorldOccupancy.FULL
+        wm.get_positions_on_map(n=1, safe_dist=0.3, forbid=False)
+        wm.update_world(make_map(blocked), World())
+        for _ in range(20):
+            p = wm.get_positions_on_map(n=1, safe_dist=0.3, forbid=False)[0]
+            assert p.x >= 1.0 + 0.3 - wm.resolution, f"{p.x},{p.y} inside the new world's blocked half"
+
+    def test_clearance_is_kept_per_level(self):
+        wm = WorldManager.__new__(WorldManager)
+        episode_rng = EpisodeRng()
+        episode_rng.reseed(0)
+        wm._NodeInterface__node = SimpleNamespace(conf=SimpleNamespace(General=SimpleNamespace(RNG=episode_rng)))
+        whole = empty_grid(40, 80)
+        whole[:, 40:] = WorldOccupancy.FULL
+        lower = empty_grid(40, 40)
+        upper = empty_grid(40, 40)
+        upper[:, :20] = WorldOccupancy.FULL
+        multi = MultiLevelMap(maps={"0": make_map(lower), "1": make_map(upper)})
+        room = [GeoPosition(0, 0), GeoPosition(2, 0), GeoPosition(2, 2), GeoPosition(0, 2)]
+        world = World(levels={level_id: Level(id=level_id, zones=[Zone(name=f"room_{level_id}", polygon=room)]) for level_id in ("0", "1")})
+        whole_map = make_map(whole)
+        whole_map.level_origins = {"0": (0.0, 0.0), "1": (2.0, 0.0)}
+        wm.update_world(whole_map, world, multi_level_map=multi)
+        lower_xs, upper_xs = [], []
+        for _ in range(20):
+            lower_xs.append(wm.get_positions_on_map(n=1, safe_dist=0.3, forbid=False, level_id="0")[0].x)
+            upper_xs.append(wm.get_positions_on_map(n=1, safe_dist=0.3, forbid=False, level_id="1")[0].x)
+        assert min(lower_xs) < 1.0
+        assert min(upper_xs) >= 1.0 + 0.3 - wm.resolution
+
 
 class TestCoordinateTransforms:
     def test_round_trip_asymmetric(self):
@@ -231,13 +280,10 @@ class TestRenderedSampling:
     @staticmethod
     def make_wm_from_level(level: Level, seed: int = 0) -> WorldManager:
         wm = WorldManager.__new__(WorldManager)
-        wm._map = WorldMap.from_world_description(level, resolution=0.05, time=Time())
-        wm._multi_map = None
-        wm._zone_masks = {}
-        wm._stair_masks = {}
         episode_rng = EpisodeRng()
         episode_rng.reseed(seed)
         wm._NodeInterface__node = SimpleNamespace(conf=SimpleNamespace(General=SimpleNamespace(RNG=episode_rng)))
+        wm.update_world(WorldMap.from_world_description(level, resolution=0.05, time=Time()), World())
         return wm
 
     def test_positions_land_inside_rendered_zone(self):

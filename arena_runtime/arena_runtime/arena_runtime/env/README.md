@@ -474,7 +474,7 @@ obstacle and robot placement.
 | `world` | `World`: levels with their zones, walls, doors and objects, world-scope schedules and signals, the KG |
 | `map` | `WorldMap`: occupancy grid + resolution + origin |
 | `update_world(world_map, world_description)` | replace the active world; marks world-entity cells as occupied |
-| `get_positions_on_map(n, safe_dist, ...)` | sample `n` free positions with mutual safe distance |
+| `get_positions_on_map(n, safe_dist, ...)` | sample `n` free positions with mutual safe distance. The obstacle clearance is cached per level, patched around newly blocked cells and recomputed in full once a cell frees |
 | `get_position_on_map(safe_dist, ...)` | single-position convenience wrapper |
 | `forbid(zones)` | mark `PositionRadius` zones as forbidden for subsequent sampling |
 | `forbid_clear()` | clear all dynamically forbidden cells |
