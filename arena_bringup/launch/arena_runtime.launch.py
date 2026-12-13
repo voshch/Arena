@@ -4,7 +4,7 @@ import launch
 import launch.event_handlers
 import launch_ros.actions
 from arena_bringup.actions import IsolatedGroupAction
-from arena_bringup.defaults import SIM_ORDER, default_physics, default_sim, gz_discovery_env, unused_options
+from arena_bringup.defaults import SIM_ORDER, default_physics, default_sim, gz_discovery_env, render_slot, unused_options
 from arena_bringup.extensions.NodeLogLevelExtension import SetGlobalLogLevelAction
 from arena_bringup.substitutions import deprecated_launch_args
 from arena_rclpy_mixins.launch_argument import LaunchArgument
@@ -76,8 +76,8 @@ def generate_launch_description():
 
     LaunchArgument(
         name='sim.render.slot',
-        default_value='0',
-        description='Index of this runtime on the shared renderer, distinct per runtime: env ids start at 100 x slot, world slots at 1 km x slot along y.',
+        default_value='',
+        description='Index of this runtime on the shared renderer, distinct per runtime: env ids start at 100 x slot, world slots at 1 km x slot along y (empty = 0).',
     )
 
     use_sim_time = LaunchArgument(
@@ -204,7 +204,7 @@ def generate_launch_description():
         params: dict = {'sim': sim.substitution, 'sim.physics': context.launch_configurations['sim.physics']}
         params.update({key: float(value) for key in _LOOP_KEYS if (value := context.launch_configurations.get(key, ''))})
         if context.launch_configurations.get('sim.render.shared', ''):
-            params['sim.render.slot'] = int(context.launch_configurations.get('sim.render.slot', '0'))
+            params['sim.render.slot'] = render_slot(context.launch_configurations.get('sim.render.slot', ''))
         if isaac_physics := context.launch_configurations.get('sim.isaac.physics', ''):
             params['sim.isaac.physics'] = isaac_physics
         if env_args:

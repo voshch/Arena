@@ -678,8 +678,11 @@ Several runtimes can share one physics-off Gazebo (`sim.render.shared` and
 runtime keeps its own ROS domain, physics and lockstep. The shared Gazebo lists
 their domains in `ARENA_RENDER_DOMAINS`, takes the pose packets of all of them
 and steps its clock to the earliest head stamp once each domain holds a packet,
-so every runtime's frames carry its own stamps, and a runtime that stops
-publishing for 30 s no longer holds the others back. A runtime's entities are
+and a runtime that stops publishing for 30 s no longer holds the others back.
+A runtime behind the shared clock (it joined late or restarted) runs at an
+offset to it, and its render bridge goes through `render_restamp` of
+arena_gz_plugins, which moves every frame back by that offset, so every
+runtime's frames carry its own stamps. A runtime's entities are
 named `env_<100 x slot + i>` and placed from 1 km x slot along y, which keeps
 the runtimes apart in the one world. A shared physics-off Isaac
 (`render_domains:=`) serves the same runtimes with one ROS node per domain: it

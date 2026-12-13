@@ -7,6 +7,7 @@ import asyncio
 import itertools
 import json
 import math
+import os
 import re
 import time
 import traceback
@@ -1534,7 +1535,7 @@ class GazeboRenderer(Renderer, GazeboSimulator):
                     launch.LaunchDescription(
                         [
                             launch_ros.actions.PushRosNamespace(namespace=namespace),
-                            launch_ros.actions.Node(package='ros_gz_bridge', executable='parameter_bridge', name='render_bridge', output='screen', arguments=mappings.as_args(), remappings=mappings.as_remappings(), parameters=[{'use_sim_time': True}]),
+                            *_render_bridge(mappings, shared=bool(os.environ.get('ARENA_RENDER_SHARED'))),
                         ]
                     ),
                 )
@@ -1548,6 +1549,17 @@ class GazeboRenderer(Renderer, GazeboSimulator):
             self._cameras.pop(robot.sim_path, None)
         self._publish_cameras()
         return await super().robot_delete(robots)
+
+
+def _render_bridge(mappings: BridgeConfiguration, shared: bool) -> list[launch_ros.actions.Node]:
+    """The bridge of a render-only Gazebo's sensor outputs, through render_restamp on a shared Gazebo, whose clock may run ahead of this runtime's."""
+    if not shared:
+        return [launch_ros.actions.Node(package='ros_gz_bridge', executable='parameter_bridge', name='render_bridge', output='screen', arguments=mappings.as_args(), remappings=mappings.as_remappings(), parameters=[{'use_sim_time': True}])]
+    relayed, rows = mappings.restamped()
+    return [
+        launch_ros.actions.Node(package='ros_gz_bridge', executable='parameter_bridge', name='render_bridge', output='screen', arguments=relayed.as_args(), remappings=relayed.as_remappings(), parameters=[{'use_sim_time': True}]),
+        launch_ros.actions.Node(package='arena_gz_plugins', executable='render_restamp', name='render_restamp', output='screen', parameters=[{'topics': rows}]),
+    ]
 
 
 def root_link(urdf: str) -> str:
