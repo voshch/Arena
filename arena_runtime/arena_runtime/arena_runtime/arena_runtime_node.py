@@ -37,7 +37,7 @@ from std_srvs.srv import Trigger
 from arena_runtime.env.task_layer import task_layer_entry_point
 from arena_runtime.holds import HoldRegistry
 from arena_runtime.lockstep import LockstepConfig, LockstepScheduler, _parse_channel_spec, spec_from_msg
-from arena_runtime.registry import EnvRegistry, _extent_eq, sweep_verdict
+from arena_runtime.registry import _SLOT_IDS, EnvRegistry, _extent_eq, sweep_verdict
 from arena_runtime.runtime_params import RuntimeParams
 from arena_runtime.sim import LifecycleRegistry, SimLifecycle, SimUnavailable, loop_rates
 from arena_runtime.sim.dummy_simulator import DummyHost
@@ -48,7 +48,6 @@ _LATCHED = rclpy.qos.QoSProfile(
     durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL,
 )
 _ENV_DISPOSE_GRACE_S = 15.0
-_SLOT_IDS = 100
 _SLOT_SPAN = 1000.0
 
 

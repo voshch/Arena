@@ -79,7 +79,7 @@ The next episode is one function of `EpisodeRuntime.pending` (a
 explicit world or seed: its id is the current one plus one, its world the
 explicit one, else `pending.world`, else the loaded world, else the current one,
 its seed the explicit one (when not negative), else `pending.seed` (when not
-negative), else derived from `run_seed|world|episode_id`, and its modes the live
+negative), else derived from `run_seed|env|world|episode_id` (`env` the env's index in its runtime, its id less 100 x `sim.render.slot`), and its modes the live
 `task_params.resolve(pending.modes)`, the full selection the build then selects
 (an empty value on a single-mode axis keeps the live mode, an empty modules axis
 leaves the always-on modules). `state/queue` is published
@@ -278,7 +278,7 @@ episode is running.
 
 Episode state is tracked in `EpisodeRecord` (an `attrs.define` dataclass in
 [`task_layer.py`](task_layer.py)). Key fields: `episode_id`, `world`, `seed`
-(derived via blake2b from `run_seed|world|episode_id`, or chosen by the runtime),
+(derived via blake2b from `run_seed|env|world|episode_id`, or chosen by the runtime),
 `modes` (the selection per axis), `outcome_state`,
 `outcome_info`, `goal_uuid`, and `integrity`. A new record is created at every
 NEXT reset. `integrity` lists why the episode is compromised and starts empty:

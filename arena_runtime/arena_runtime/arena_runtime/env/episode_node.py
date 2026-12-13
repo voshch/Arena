@@ -80,6 +80,7 @@ from arena_runtime.env.task_layer import (
 )
 from arena_runtime.env.task_markers import task_markers
 from arena_runtime.node_params import TASK_LAYER
+from arena_runtime.registry import _SLOT_IDS
 from arena_runtime.shared import DynamicObstacle, Obstacle, Orientation, Pose, Position, Robot, footprint_radius
 
 if typing.TYPE_CHECKING:
@@ -142,9 +143,9 @@ def take_label(world: str, scenario: str, episode_id: int) -> str:
     return "/".join([*(part for part in (world, scenario) if part), f"ep{episode_id:03d}"])
 
 
-def _derive_seed(run_seed: str, world: str, episode_id: int) -> int:
+def _derive_seed(run_seed: str, env_id: int, world: str, episode_id: int) -> int:
     digest = hashlib.blake2b(
-        f"{run_seed}|{world}|{episode_id}".encode(),
+        f"{run_seed}|{env_id % _SLOT_IDS}|{world}|{episode_id}".encode(),
         digest_size=8,
     ).digest()
     return int.from_bytes(digest, "big") & 0x7FFFFFFFFFFFFFFF
@@ -671,7 +672,7 @@ class EpisodeNode(EnvNode):
         resolved_world = world or pending.world or self._loaded_world or self._episodes.current.world
         run_seed = self._episode_params.RUN_SEED.value or self._episodes.run_seed
         if seed < 0:
-            seed = pending.seed if pending.seed >= 0 else _derive_seed(run_seed, resolved_world, episode_id)
+            seed = pending.seed if pending.seed >= 0 else _derive_seed(run_seed, self._env_id, resolved_world, episode_id)
         return EpisodeRecord(episode_id=episode_id, world=resolved_world, seed=seed, modes=self.task_params.resolve(pending.modes))
 
     def _publish_queue_state(self) -> None:

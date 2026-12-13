@@ -6,6 +6,8 @@ import builtin_interfaces.msg
 
 from arena_runtime.env.constants import Constants
 
+_SLOT_IDS = 100
+
 
 def _extent_eq(a: arena_runtime_msgs.msg.WorldExtent, b: arena_runtime_msgs.msg.WorldExtent) -> bool:
     return a.x_min == b.x_min and a.y_min == b.y_min and a.x_max == b.x_max and a.y_max == b.y_max
