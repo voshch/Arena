@@ -410,6 +410,11 @@ Default is `arena settings sim [auto|dummy|<simulator>]`, read by every launch w
 
 `sim:=flatsim` and `sim:=dummy` show nothing and take no other physics. A simulator that is not installed fails at launch with the command that installs it. An option that has no effect under the chosen pair warns at launch. See [sim/README.md](../arena_runtime/arena_runtime/arena_runtime/sim/README.md#split-rendering).
 
+| Key | Default | Meaning |
+|---|---|---|
+| `sim.render.shared` | empty | `sim:=gazebo sim.physics:=mujoco` only. ROS domain of a physics-off Gazebo that shows several runtimes, started by `arena feature gazebo launch render_only:=true` with `ARENA_RENDER_DOMAINS` set in its environment before it starts: the comma separated ROS domains of every runtime it shows (`ARENA_RENDER_DOMAINS=7,8,9 ROS_DOMAIN_ID=99`), read once when its plugins load. The runtime starts no Gazebo, only its gz services bridge. The runtime launch and the supervisor (and so every env launch) take the gz discovery ports of that domain (`GZ_DISCOVERY_MSG_PORT` 5500 + 2 x domain, `GZ_DISCOVERY_SRV_PORT` one above) and `GZ_PARTITION=arena-<domain>` instead of their own. Empty: the runtime starts its own. |
+| `sim.render.slot` | `0` | Index of this runtime on the shared renderer, distinct per runtime (0, 1, 2, ...): its env ids start at 100 x slot (`env_100`, `env_101`, ... for slot 1) and its world slots are packed from (0, 1000 x slot) m, so names and places do not collide in the shared world. |
+
 ### sim.flatsim.*
 
 | Key | Default | Meaning |

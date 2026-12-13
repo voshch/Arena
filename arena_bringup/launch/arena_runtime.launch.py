@@ -23,6 +23,8 @@ _RUNTIME_OWNED = frozenset(
         'sim.isaac.render.sync',
         'sim.isaac.render.write',
         'sim.physics',
+        'sim.render.shared',
+        'sim.render.slot',
         *_LOOP_KEYS,
         'sim.viewport.resolution',
         *(f'sim.isaac.viewport.{k}' for k in ('preset', 'scale', 'dlss', 'lighting', 'overlays', 'ceilings')),
@@ -37,6 +39,11 @@ _RUNTIME_OWNED = frozenset(
         'env.heartbeat_timeout',
     }
 )
+
+
+def _gz_env(context: launch.LaunchContext) -> list[launch.Action]:
+    env = gz_discovery_env(int(os.environ.get('ROS_DOMAIN_ID', '0')), context.launch_configurations.get('sim.render.shared', ''))
+    return [launch.actions.SetEnvironmentVariable(k, v) for k, v in env.items()]
 
 
 def generate_launch_description():
@@ -59,6 +66,18 @@ def generate_launch_description():
         name='sim.physics',
         default_value='',
         description='Simulator that runs the physics, the clock, odometry, contacts and IMUs. Empty = mujoco under sim:=isaac, otherwise the same as sim.',
+    )
+
+    render_shared = LaunchArgument(
+        name='sim.render.shared',
+        default_value='',
+        description='ROS domain of a running physics-off Gazebo to show the envs in instead of starting one (empty = start one).',
+    )
+
+    LaunchArgument(
+        name='sim.render.slot',
+        default_value='0',
+        description='Index of this runtime on the shared renderer, distinct per runtime: env ids start at 100 x slot, world slots at 1 km x slot along y.',
     )
 
     use_sim_time = LaunchArgument(
@@ -154,6 +173,7 @@ def generate_launch_description():
             **world.dict,
             'headless': headless.substitution,
             'sim.physics': launch.substitutions.LaunchConfiguration('sim.physics'),
+            'sim.render.shared': render_shared.substitution,
             'sim.isaac.render.sync': launch.substitutions.LaunchConfiguration('sim.isaac.render.sync', default='false'),
             'sim.isaac.render.write': launch.substitutions.LaunchConfiguration('sim.isaac.render.write', default='fabric'),
         }.items(),
@@ -183,6 +203,8 @@ def generate_launch_description():
         env_args = [f'{k}:={v}' for k, v in given_args.items() if k not in _RUNTIME_OWNED]
         params: dict = {'sim': sim.substitution, 'sim.physics': context.launch_configurations['sim.physics']}
         params.update({key: float(value) for key in _LOOP_KEYS if (value := context.launch_configurations.get(key, ''))})
+        if context.launch_configurations.get('sim.render.shared', ''):
+            params['sim.render.slot'] = int(context.launch_configurations.get('sim.render.slot', '0'))
         if isaac_physics := context.launch_configurations.get('sim.isaac.physics', ''):
             params['sim.isaac.physics'] = isaac_physics
         if env_args:
@@ -220,7 +242,7 @@ def generate_launch_description():
     return launch.LaunchDescription(
         [
             launch.actions.OpaqueFunction(function=_aliases),
-            *(launch.actions.SetEnvironmentVariable(k, v) for k, v in gz_discovery_env(int(os.environ.get('ROS_DOMAIN_ID', '0'))).items()),
+            launch.actions.OpaqueFunction(function=_gz_env),
             *ld_items,
             SetGlobalLogLevelAction(log_level.substitution),
             launch.actions.OpaqueFunction(function=_resolve_physics),

@@ -16,8 +16,9 @@ from launch import LaunchDescription, SomeSubstitutionsType
 from launch.actions import ExecuteProcess, GroupAction, LogInfo, OpaqueFunction, SetEnvironmentVariable
 from launch.conditions import IfCondition
 from launch.substitutions import PathJoinSubstitution
-from launch_ros.actions import Node
 
+from arena_bringup.actions import gz_services_bridge
+from arena_bringup.defaults import gz_discovery_env
 from arena_bringup.future import IfElseSubstitution, PythonExpression  # noqa
 from arena_bringup.gazebo_gui import fixed_viewport_config, parse_resolution
 from arena_rclpy_mixins.launch_argument import LaunchArgument
@@ -382,18 +383,9 @@ def generate_launch_description():
 
     gazebo = OpaqueFunction(function=_launch_gazebo)
 
-    services_bridge = Node(
-        package='ros_gz_bridge',
-        executable='parameter_bridge',
-        name='gz_services_bridge',
-        output='screen',
-        arguments=[
-            '/world/default/create@ros_gz_interfaces/srv/SpawnEntity',
-            '/world/default/remove@ros_gz_interfaces/srv/DeleteEntity',
-            '/world/default/set_pose@ros_gz_interfaces/srv/SetEntityPose',
-            '/world/default/control@ros_gz_interfaces/srv/ControlWorld',
-        ],
-    )
+    services_bridge = gz_services_bridge()
+    domain = os.environ.get('ROS_DOMAIN_ID', '0')
+    shared_env = gz_discovery_env(int(domain), domain) if os.environ.get('ARENA_RENDER_DOMAINS') else {}
 
     # Point gz-sim at <install>/lib so it can load PedSkeletonPlugin.
     try:
@@ -441,6 +433,7 @@ def generate_launch_description():
             SetEnvironmentVariable(
                 "GZ_GUI_PLUGIN_PATH", gz_gui_plugin_path
             ),
+            GroupAction([SetEnvironmentVariable(name, value) for name, value in shared_env.items()], condition=IfCondition(render_only.substitution), scoped=False),
             gazebo,
             # robot_state_publisher,
             # joint_state_publisher,

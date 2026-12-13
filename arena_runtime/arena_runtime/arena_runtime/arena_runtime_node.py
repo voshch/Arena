@@ -48,6 +48,8 @@ _LATCHED = rclpy.qos.QoSProfile(
     durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL,
 )
 _ENV_DISPOSE_GRACE_S = 15.0
+_SLOT_IDS = 100
+_SLOT_SPAN = 1000.0
 
 
 def _tee_subprocess_output(
@@ -251,7 +253,8 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
 
         period = self._params.HEARTBEAT_PERIOD.value
 
-        self._env_registry = EnvRegistry(slot_buffer=self._params.SLOT_BUFFER.value)
+        slot = self._params.RENDER_SLOT.value
+        self._env_registry = EnvRegistry(slot_buffer=self._params.SLOT_BUFFER.value, first_id=_SLOT_IDS * slot, origin=(0.0, _SLOT_SPAN * slot))
         self._pending_cleanup: list[str] = []
 
         self._pub_paused = self.create_publisher(

@@ -22,10 +22,13 @@ DEFAULT_HUMAN: dict[str, str] = {
 GZ_DISCOVERY_BASE_PORT = 5500
 
 
-def gz_discovery_env(domain_id: int) -> dict[str, str]:
-    """gz-transport discovery ports of one ROS domain: a private pair per domain, below the DDS port blocks."""
-    msg_port = GZ_DISCOVERY_BASE_PORT + 2 * domain_id
-    return {"GZ_DISCOVERY_MSG_PORT": str(msg_port), "GZ_DISCOVERY_SRV_PORT": str(msg_port + 1)}
+def gz_discovery_env(domain_id: int, shared: str = "") -> dict[str, str]:
+    """gz-transport discovery ports of one ROS domain, a private pair per domain below the DDS port blocks, or of the shared renderer's domain `shared` with its partition."""
+    msg_port = GZ_DISCOVERY_BASE_PORT + 2 * int(shared or domain_id)
+    env = {"GZ_DISCOVERY_MSG_PORT": str(msg_port), "GZ_DISCOVERY_SRV_PORT": str(msg_port + 1)}
+    if shared:
+        env["GZ_PARTITION"] = f"arena-{shared}"
+    return env
 
 
 def default_human(sim: str) -> str:

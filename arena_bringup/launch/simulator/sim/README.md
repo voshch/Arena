@@ -49,6 +49,10 @@ as `render_sync`, `sim.isaac.render.write` as `render_write` and every
 `headless`/`log_level` and `viewport.resolution` when set. gazebo gets
 `use_sim_time`/`headless`/`world` and `viewport.resolution` when set.
 
+With `sim.render.shared` set (only `sim:=gazebo sim.physics:=mujoco`), no
+renderer starts here, the envs show in a shared physics-off Gazebo and this
+launch starts only the gz services bridge (create, remove, set_pose, control).
+
 ## Feature-gated delegation
 
 The real simulators run via their feature `launch` verb: `sim.launch.py`
