@@ -36,8 +36,6 @@ from arena_simulation_setup.shared.conditions import (
 from arena_simulation_setup.shared.world import PASSAGE_CLEARANCE
 
 if typing.TYPE_CHECKING:
-    import shapely
-
     from arena_simulation_setup.shared.task import GoToPhase, TaskPhase
     from arena_simulation_setup.tree.World import Level
 
@@ -146,8 +144,6 @@ class Sample:
 
 def zone_polygons(level: Level) -> dict[str, shapely.Polygon | shapely.MultiPolygon]:
     """Zone, door, elevator and stair polygons of a compacted level, keyed by name."""
-    import shapely
-
     polygons: dict[str, shapely.Polygon | shapely.MultiPolygon] = {}
     for name in level.zone_ref_names():
         corners = level.lookup_zone_polygon(name)
@@ -173,8 +169,6 @@ def values_equal(recorded: str, expected: str) -> bool:
 
 def atom_holds(atom: Atom, sample: Sample, zones: Zones, robot: str = 'robot') -> bool | None:
     """Truth of one atom on one sample, None when an input it needs is missing."""
-    import shapely
-
     if isinstance(atom, NotAtom):
         inner = atom_holds(atom.atom, sample, zones, robot)
         return None if inner is None else not inner
