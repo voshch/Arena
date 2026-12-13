@@ -18,7 +18,7 @@ from arena_bringup.substitutions import deprecated_launch_args
 from arena_rclpy_mixins import launch_str_to_value
 from arena_rclpy_mixins.launch_argument import LaunchArgument, forwarded
 from arena_rclpy_mixins.shared import FrameNamespace
-from arena_runtime.env.constants.runtime import EPISODE_PARAMS, ArenaParams, HumanParams, RobotParams
+from arena_runtime.env.constants.runtime import EPISODE_PARAMS, ArenaParams, EpisodeParams, HumanParams, RobotParams
 from arena_runtime.env.task_layer import TASK_PARAM_PREFIX, mode_param
 from arena_runtime.flags import expand_flag_namespace, truthy
 from arena_runtime.hearing import nav2_overlay
@@ -179,6 +179,7 @@ def generate_launch_description() -> launch.LaunchDescription:
     )
     for param in EPISODE_PARAMS.values():
         LaunchArgument.from_param(param)
+    LaunchArgument.from_param(EpisodeParams.RUN_SEED)
     scenario_file = LaunchArgument(
         name='task.scenario.file',
         default_value='',
@@ -404,7 +405,7 @@ def generate_launch_description() -> launch.LaunchDescription:
         )
 
         declared = {a.name for a in ld_items}
-        dotted_overrides: dict[str, object] = forwarded(context, (TASK_LAYER, *EPISODE_PARAMS.values()))
+        dotted_overrides: dict[str, object] = forwarded(context, (TASK_LAYER, *EPISODE_PARAMS.values(), EpisodeParams.RUN_SEED))
         for k, v in context.launch_configurations.items():
             if k in declared:
                 continue
