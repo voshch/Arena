@@ -38,6 +38,7 @@ _SOURCED = 'source /opt/arena_ws/source >/dev/null; eval "$1"'
 _SOURCE_DIR = "/opt/arena_ws/.fork-source"
 _DOMAIN_RE = re.compile(r"(\d+)(?:-(\d+))?")
 _CLAIM_RE = re.compile(r"__d(\d+)\.claim$")
+_CPU_LIST_RE = re.compile(r"\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*")
 _HOST_SCAN = """
 import os, sys
 claims, proc = os.path.join(sys.argv[1], sys.argv[2]), sys.argv[3]
@@ -702,6 +703,81 @@ def split_lanes(argv: list[str]) -> tuple[int | None, list[str]]:
     return None, argv
 
 
+def _cpu_list(text: str) -> list[int]:
+    """CPU numbers of a kernel CPU list such as `0-3,16-19`."""
+    if not _CPU_LIST_RE.fullmatch(text.strip()):
+        raise CLIError(f"'{text}' is no CPU list, expected numbers and ranges like 0-3,16-19")
+    cpus: list[int] = []
+    for part in text.strip().split(","):
+        low, _, high = part.partition("-")
+        cpus.extend(range(int(low), int(high or low) + 1))
+    return sorted(set(cpus))
+
+
+def _cpu_text(cpus: Iterable[int]) -> str:
+    """Kernel CPU list of the given CPU numbers, ranges merged."""
+    ranges: list[list[int]] = []
+    for cpu in sorted(set(cpus)):
+        if ranges and cpu == ranges[-1][1] + 1:
+            ranges[-1][1] = cpu
+        else:
+            ranges.append([cpu, cpu])
+    return ",".join(str(low) if low == high else f"{low}-{high}" for low, high in ranges)
+
+
+def _topology(allowed: Iterable[int] | None = None, sys_cpu: str = "/sys/devices/system/cpu") -> list[list[tuple[int, ...]]]:
+    """The L3 cache groups of the allowed CPUs (default: this process's affinity), each a list of cores as SMT sibling tuples."""
+    usable = set(os.sched_getaffinity(0) if allowed is None else allowed)
+    groups: dict[str, list[tuple[int, ...]]] = {}
+    seen: set[int] = set()
+    for cpu in sorted(usable):
+        if cpu in seen:
+            continue
+        base = pathlib.Path(sys_cpu, f"cpu{cpu}")
+        siblings_file = base / "topology" / "thread_siblings_list"
+        siblings = tuple(c for c in _cpu_list(siblings_file.read_text()) if c in usable) if siblings_file.is_file() else (cpu,)
+        l3_file = base / "cache" / "index3" / "shared_cpu_list"
+        l3 = l3_file.read_text().strip() if l3_file.is_file() else ""
+        seen.update(siblings)
+        groups.setdefault(l3, []).append(siblings)
+    return list(groups.values())
+
+
+def lane_cpusets(n: int, groups: list[list[tuple[int, ...]]]) -> list[str]:
+    """CPU lists for n lanes: lanes go round robin over the L3 groups, each lane a contiguous share of its group's cores with their SMT siblings."""
+    sets = [""] * n
+    for g, cores in enumerate(groups):
+        lanes = list(range(g, n, len(groups)))
+        for j, lane in enumerate(lanes):
+            if len(lanes) <= len(cores):
+                chunk = cores[j * len(cores) // len(lanes) : (j + 1) * len(cores) // len(lanes)]
+            else:
+                chunk = [cores[j % len(cores)]]
+            sets[lane] = _cpu_text(cpu for core in chunk for cpu in core)
+    return sets
+
+
+def split_lane_cpus(n: int, argv: list[str]) -> tuple[list[str] | None, list[str]]:
+    """Take `--lane-cpus auto|off|<cpus>/<cpus>/...` out of argv, returning the CPU list of each of the n lanes (None for off) and the rest."""
+    value = _flag(argv, "--lane-cpus") or "auto"
+    rest = [a for i, a in enumerate(argv) if not (a.startswith("--lane-cpus=") or a == "--lane-cpus" or (i and argv[i - 1] == "--lane-cpus"))]
+    if value == "off":
+        return None, rest
+    if value == "auto":
+        return lane_cpusets(n, _topology()), rest
+    sets = value.split("/")
+    if len(sets) != n:
+        raise CLIError(f"--lane-cpus got {len(sets)} CPU lists for {n} lanes: give one per lane separated by '/' (e.g. 16-19/20-23), 'auto' (default, lanes spread over the L3 caches) or 'off' (no pinning)")
+    return [_cpu_text(_cpu_list(s)) for s in sets], rest
+
+
+def lane_command(argv: list[str], cpus: str | None) -> str:
+    """Shell command running argv in a lane, under taskset on its CPU list (printing the affinity it got) when it has one."""
+    if cpus is None:
+        return shlex.join(argv)
+    return shlex.join(["taskset", "-c", cpus, "bash", "-c", 'echo "lanes: $(taskset -pc $$)"; exec "$@"', "bash", *argv])
+
+
 def split_viz(argv: list[str]) -> tuple[bool, str | None, list[str]]:
     """Take `--viz` and `--viz-port N` (or `--viz-port=N`) out of argv, returning (viz, port or None, the rest)."""
     port = _flag(argv, "--viz-port")
@@ -749,6 +825,7 @@ def run_shared(n: int, args: list[str]) -> None:
     _require_dev()
     if _flag(args, "--shared") is not None:
         raise CLIError("--lanes sets --shared itself")
+    cpusets, args = split_lane_cpus(n, args)
     run_id = _flag(args, "--resume") or _flag(args, "--run-id")
     if run_id is None:
         suite = _flag(args, "--suite") or "basic"
@@ -759,17 +836,18 @@ def run_shared(n: int, args: list[str]) -> None:
     viz, viz_port, args = split_viz(args)
     dashboard = _start_dashboard(run_id, viz_port, _flag(args, "--data-root")) if viz else None
     try:
-        _run_lanes(n, args, run_id, data_root)
+        _run_lanes(n, args, run_id, data_root, cpusets)
     finally:
         if dashboard is not None:
             _stop_dashboard(dashboard)
 
 
-def _run_lanes(n: int, args: list[str], run_id: str, data_root: str) -> None:
+def _run_lanes(n: int, args: list[str], run_id: str, data_root: str, cpusets: list[str] | None) -> None:
     pool = _pool(n)
 
     token = secrets.token_hex(4)
-    cmd = shlex.join(["arena", "evaluation", "benchmark", *args, "--shared", token])
+    argv = ["arena", "evaluation", "benchmark", *args, "--shared", token]
+    lane_cpus = dict(zip(pool, cpusets or [None] * n, strict=True))
     procs: dict[str, subprocess.Popen[str]] = {}
 
     def pump(fork: str, proc: subprocess.Popen[str]) -> None:
@@ -778,7 +856,9 @@ def _run_lanes(n: int, args: list[str], run_id: str, data_root: str) -> None:
 
     print(f"lanes: run {run_id} on {' '.join(pool)}, token {token}", flush=True)
     for fork in pool:
-        compose = ["bash", "-c", 'arena_docker_compose "$@"', "arena_docker_compose", "exec", "-T", "arena", "/entrypoint.sh", "bash", "--norc", "-c", _SOURCED, "bash", cmd]
+        if lane_cpus[fork] is not None:
+            print(f"lanes: {fork} on CPUs {lane_cpus[fork]}", flush=True)
+        compose = ["bash", "-c", 'arena_docker_compose "$@"', "arena_docker_compose", "exec", "-T", "arena", "/entrypoint.sh", "bash", "--norc", "-c", _SOURCED, "bash", lane_command(argv, lane_cpus[fork])]
         procs[fork] = subprocess.Popen(compose, env=_fork_env(fork), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     pumps = [threading.Thread(target=pump, args=(fork, proc), daemon=True) for fork, proc in procs.items()]
     for th in pumps:

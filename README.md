@@ -113,6 +113,8 @@ arena fork down <name>                     # delete a fork and its edits
 arena evaluation benchmark ... --lanes 4   # one benchmark run across 4 lanes, each in a pool fork
 ```
 
+`--lanes N` pins each lane to its own CPUs (`--lane-cpus auto`, the default): lanes go round robin over the L3 caches, each takes a contiguous share of its cache's cores together with their SMT siblings, and its runner starts under `taskset`. `--lane-cpus 0-3/8-11/...` gives one CPU list per lane, `--lane-cpus off` leaves the lanes unpinned. The run prints `lanes: <fork> on CPUs <list>` for each lane, and each runner prints the affinity it got.
+
 Planner venvs live once in `$ARENA_WS_DIR/.uv/venvs`, keyed by a hash of each planner's inputs and hardlinked from the uv cache in `$ARENA_WS_DIR/.uv/cache`. Every build tree, dev, releases and forks, links `build/<planner>/venv` to its entry, so a fork rebuilds a planner only when the planner's content changes. Containers see the store read-only at `/opt/arena_ws/.venvs`, and `arena build` and fork cleanup delete entries no build tree has linked for a day.
 
 `arena fork new` inside a fork forks that fork after building its stale packages. `--from <fork>` in the dev container instead snapshots that fork as it stands, without building it: a helper container on the dev container's mounts reads the fork's volumes read-only, so the source may run any older release and nothing in it changes. Every fork sees `build/.forks` at `/opt/arena_ws/.forks`, and a release cut from a fork keeps the git objects the fork added, so its commits resolve in the new fork. Such a release never becomes the latest one the dev container forks from.

@@ -604,3 +604,98 @@ def test_run_shared_refuses_explicit_shared_and_a_bare_resume(ws: pathlib.Path) 
         fork.run_shared(2, ["--shared", "tok"])
     with pytest.raises(CLIError, match="--resume needs a value"):
         fork.run_shared(2, ["--resume"])
+
+
+BOX = [[(c, c + 16) for c in range(0, 8)], [(c, c + 16) for c in range(8, 16)]]
+
+
+@pytest.mark.parametrize("text", ["0-3,16-19", "5", "0,2,4", "8-15,24-31"])
+def test_cpu_lists_round_trip(text: str) -> None:
+    assert fork._cpu_text(fork._cpu_list(text)) == text
+
+
+@pytest.mark.parametrize("text", ["", "a-b", "0-", "1,,2", "0 1"])
+def test_cpu_list_rejects_what_is_no_kernel_cpu_list(text: str) -> None:
+    with pytest.raises(CLIError, match="no CPU list"):
+        fork._cpu_list(text)
+
+
+@pytest.mark.parametrize(
+    ("n", "expected"),
+    [
+        (1, ["0-7,16-23"]),
+        (2, ["0-7,16-23", "8-15,24-31"]),
+        (4, ["0-3,16-19", "8-11,24-27", "4-7,20-23", "12-15,28-31"]),
+        (3, ["0-3,16-19", "8-15,24-31", "4-7,20-23"]),
+    ],
+)
+def test_lane_cpusets_spread_lanes_over_the_l3_caches(n: int, expected: list[str]) -> None:
+    assert fork.lane_cpusets(n, BOX) == expected
+
+
+def test_lane_cpusets_give_every_lane_whole_cores_and_no_lane_shares_one() -> None:
+    sets = [fork._cpu_list(s) for s in fork.lane_cpusets(16, BOX)]
+    assert all(len(s) == 2 and s[1] == s[0] + 16 for s in sets)
+    assert sorted(c for s in sets for c in s) == list(range(32))
+
+
+def test_lane_cpusets_share_cores_once_lanes_outnumber_them() -> None:
+    sets = fork.lane_cpusets(40, BOX)
+    assert len(sets) == 40
+    assert all(sets)
+    assert sets[0] == sets[32] == "0,16"
+
+
+def test_topology_groups_cores_by_l3_cache_with_their_siblings(tmp_path: pathlib.Path) -> None:
+    for cpu in range(8):
+        core, l3 = cpu % 4, "0-1,4-5" if cpu % 4 < 2 else "2-3,6-7"
+        write(tmp_path / f"cpu{cpu}" / "topology" / "thread_siblings_list", f"{core},{core + 4}\n")
+        write(tmp_path / f"cpu{cpu}" / "cache" / "index3" / "shared_cpu_list", f"{l3}\n")
+    assert fork._topology(range(8), str(tmp_path)) == [[(0, 4), (1, 5)], [(2, 6), (3, 7)]]
+    assert fork._topology([0, 1, 2], str(tmp_path)) == [[(0,), (1,)], [(2,)]]
+
+
+def test_topology_of_this_machine_covers_the_affinity_once() -> None:
+    groups = fork._topology()
+    cpus = [c for group in groups for core in group for c in core]
+    assert sorted(cpus) == sorted(os.sched_getaffinity(0))
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["--suite", "s"], ["--suite", "s"]),
+        (["--lane-cpus", "16-19/20-23", "--suite", "s"], ["--suite", "s"]),
+        (["--suite", "s", "--lane-cpus=16-19/20-23"], ["--suite", "s"]),
+    ],
+)
+def test_split_lane_cpus_takes_the_option_out(argv: list[str], expected: list[str]) -> None:
+    sets, rest = fork.split_lane_cpus(2, argv)
+    assert rest == expected
+    assert sets is not None and len(sets) == 2
+
+
+def test_split_lane_cpus_reads_explicit_lists_and_off() -> None:
+    assert fork.split_lane_cpus(2, ["--lane-cpus", "16-19,0/20-23"]) == (["0,16-19", "20-23"], [])
+    assert fork.split_lane_cpus(2, ["--lane-cpus", "off"]) == (None, [])
+
+
+def test_split_lane_cpus_rejects_a_wrong_count_or_a_bad_list() -> None:
+    with pytest.raises(CLIError, match="2 CPU lists for 3 lanes.*'auto'.*'off'"):
+        fork.split_lane_cpus(3, ["--lane-cpus", "0-3/4-7"])
+    with pytest.raises(CLIError, match="no CPU list"):
+        fork.split_lane_cpus(2, ["--lane-cpus", "0-3/x"])
+    with pytest.raises(CLIError, match="needs a value"):
+        fork.split_lane_cpus(2, ["--lane-cpus"])
+
+
+def test_lane_command_runs_the_lane_on_its_cpus_and_prints_the_affinity() -> None:
+    cpu = min(os.sched_getaffinity(0))
+    argv = [sys.executable, "-c", "import os; print(sorted(os.sched_getaffinity(0)))"]
+    out = subprocess.run(["bash", "-c", 'eval "$1"', "bash", fork.lane_command(argv, str(cpu))], capture_output=True, text=True, check=True).stdout.splitlines()
+    assert re.fullmatch(rf"lanes: pid \d+'s current affinity list: {cpu}", out[0])
+    assert out[1] == f"[{cpu}]"
+
+
+def test_lane_command_without_cpus_runs_argv_as_is() -> None:
+    assert fork.lane_command(["arena", "evaluation", "benchmark", "--suite", "a b"], None) == "arena evaluation benchmark --suite 'a b'"

@@ -669,7 +669,7 @@ Benchmark runs are driven by the `arena evaluation benchmark` CLI verb.
 arena evaluation benchmark sim:=gazebo headless:=true suite:=basic contest:=basic
 ```
 
-`--lanes N` runs one benchmark across N lanes, each in its own fork, see [Shared Runs](../arena_evaluation/arena_evaluation/arena_evaluation/benchmark/README.md#shared-runs).
+`--lanes N` runs one benchmark across N lanes, each in its own fork pinned to its own CPUs (`--lane-cpus auto|off|<cpus>/<cpus>/...`), see [Shared Runs](../arena_evaluation/arena_evaluation/arena_evaluation/benchmark/README.md#shared-runs).
 
 ```bash
 arena evaluation benchmark sim:=gazebo suite:=basic contest:=basic --lanes 4
