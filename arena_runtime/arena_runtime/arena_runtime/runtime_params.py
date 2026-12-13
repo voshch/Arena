@@ -13,7 +13,7 @@ def _period(raw: object) -> float | None:
 
 class RuntimeParams(ParamGroup):
     SIM = Param[SimSimulator]('sim', SimSimulator.DUMMY, 'Simulator that shows the envs and draws their visual sensors.')
-    PHYSICS = Param[str]('sim.physics', '', 'Simulator that runs the physics (empty = sim).', constraint=Choices('', *(sim.value for sim in SimSimulator)))
+    PHYSICS = Param[str]('sim.physics', '', 'Simulator that runs the physics (empty = mujoco under sim:=isaac when installed, else sim, resolved by the launch).', constraint=Choices('', *(sim.value for sim in SimSimulator)))
     DT = Param[float | None]('sim.dt', math.nan, 'Period in seconds of every simulator loop a sim.dt.<loop> key leaves unset (nan = the simulator defaults).', parse=_period)
     DT_PHYSICS = Param[float | None]('sim.dt.physics', math.nan, 'Physics step of the physics simulator in seconds (nan = sim.dt).', parse=_period)
     DT_RENDER = Param[float | None]('sim.dt.render', math.nan, 'Render frame period of the visible simulator in seconds (nan = sim.dt, 0 = every physics step, or the render default with another sim.physics).', parse=_period)
