@@ -130,36 +130,20 @@ class Nav2Adapter(MobileAdapter):
                 import geometry_msgs.msg
 
                 publisher = self._goal_update_pub = robot.node.create_publisher(geometry_msgs.msg.PoseStamped, str(robot.namespace(GOAL_UPDATE_TOPIC)), 10)
-            publisher.publish(self._stamped(goal, robot))
+            publisher.publish(robot.map_pose_stamped(goal))
             return
         message = GotoPose.Goal()
-        message.target = self._stamped(goal, robot)
+        message.target = robot.map_pose_stamped(goal)
         message.follow = True
         self._resend_follow(message, robot)
-
-    @staticmethod
-    def _stamped(goal: Pose, robot: RobotManager) -> geometry_msgs.msg.PoseStamped:
-        import geometry_msgs.msg
-
-        msg = geometry_msgs.msg.PoseStamped()
-        msg.header.frame_id = "map"
-        msg.header.stamp = robot.node.sim_time.to_msg()
-        msg.pose = goal.to_msg()
-        return msg
 
     def _phase_to_pose_stamped(
         self,
         phase: GoToPhase,
         robot: RobotManager,
     ) -> geometry_msgs.msg.PoseStamped:
-        import geometry_msgs.msg
-
-        msg = geometry_msgs.msg.PoseStamped()
-        msg.header.frame_id = "map"
-        msg.header.stamp = robot.node.sim_time.to_msg()
         assert phase.pose is not None
-        msg.pose = phase.pose.to_msg()
-        return msg
+        return robot.map_pose_stamped(phase.pose)
 
     def on_phase_tick(self, phase: TaskPhase, robot: RobotManager) -> None:
         if robot.waiting or not self.client.is_done():

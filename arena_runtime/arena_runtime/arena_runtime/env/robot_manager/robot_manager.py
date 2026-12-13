@@ -452,14 +452,18 @@ class RobotManager(NodeInterface):
         """Whether this episode's reset has landed the robot, before that its pose is the previous one."""
         return self._placed
 
-    def publish_goal(self, goal: Pose) -> None:
-        """Make the map-frame `goal` the robot's goal and publish it once on `<ns>/goal_pose`."""
-        self._goal_pos = goal
+    def map_pose_stamped(self, pose: Pose) -> geometry_msgs.msg.PoseStamped:
+        """`pose` in the map frame, stamped with the current sim time."""
         msg = geometry_msgs.msg.PoseStamped()
         msg.header.frame_id = "map"
         msg.header.stamp = self.node.sim_time.to_msg()
-        msg.pose = goal.to_msg()
-        self._goal_pub.publish(msg)
+        msg.pose = pose.to_msg()
+        return msg
+
+    def publish_goal(self, goal: Pose) -> None:
+        """Make the map-frame `goal` the robot's goal and publish it once on `<ns>/goal_pose`."""
+        self._goal_pos = goal
+        self._goal_pub.publish(self.map_pose_stamped(goal))
 
     def publish_task_pose(self, pose: Pose) -> None:
         """Pose the judge sees this tick, in the env-local `<prefix>/map` frame, recorded so replay judges the same pose."""
