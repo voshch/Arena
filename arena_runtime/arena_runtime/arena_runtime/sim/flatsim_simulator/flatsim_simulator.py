@@ -39,7 +39,7 @@ from rcl_interfaces.srv import GetParameters, SetParameters
 from arena_runtime.humans import PED_RADIUS
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import DynamicObstacle, Floor, Obstacle, Pose, Robot, Wall
-from arena_runtime.sim import BaseSim, SimKwargs, SimLifecycle, SimUnavailable
+from arena_runtime.sim import BaseSim, SimKwargs, SimLifecycle, SimUnavailable, step_link
 from arena_runtime.sim._control import effective_control_yaml, robot_controllers, state_publisher_node
 from arena_runtime.sim._interface import robot_footprint_radius
 from arena_runtime.sim._robot import render_robot, rendered_sensors
@@ -83,6 +83,21 @@ def body_ring(caps: RobotCaps, robot_name: str, logger: RcutilsLogger) -> Ring:
     return Ring(x=[float(point[0]) for point in outline], y=[float(point[1]) for point in outline])
 
 
+class _ControlWorldLink:
+    """Steps as paused control_world requests over the RMW. The runtime learns the new time from /clock."""
+
+    feeds_clock = False
+
+    def __init__(self, host: FlatsimHost) -> None:
+        self._host = host
+
+    async def ensure(self) -> None:
+        await self._host._control.ensure()
+
+    async def step(self, n: int) -> float:
+        return (await self._host._send(True, n)).to_seconds()
+
+
 class FlatsimHost(SimLifecycle):
     """Pauses and steps the flatsim server, which owns /clock, and removes what a departed env left in its world."""
 
@@ -95,13 +110,14 @@ class FlatsimHost(SimLifecycle):
         self._delete_prefix = node.create_client_wrapper(DeletePrefix, f'{SERVER}/delete_prefix', qos_profile=SERVICE_QOS)
         self._get_parameters = node.create_client_wrapper(GetParameters, f'{SERVER}/get_parameters')
         self._set_parameters = node.create_client_wrapper(SetParameters, f'{SERVER}/set_parameters')
+        self._step_link = step_link.create(node, lambda: _ControlWorldLink(self))
 
     def _run_at(self, dt: float) -> None:
         self._constraints = LoopConstraints(defaults=LoopRates(physics=dt, render=dt, ros=DEFAULT_ROS), fixed=True)
         self.rates, _ = resolve('flatsim', {}, self._constraints)
 
     async def ensure_ready(self) -> None:
-        await asyncio.gather(self._control.ensure(), self._delete_prefix.ensure(), self._get_parameters.ensure(), self._set_parameters.ensure())
+        await asyncio.gather(self._control.ensure(), self._delete_prefix.ensure(), self._get_parameters.ensure(), self._set_parameters.ensure(), self._step_link.ensure())
         response = await self._get_parameters.call_timeout(GetParameters.Request(names=['physics_dt']))
         if response is None or not response.values:
             raise SimUnavailable(f'flatsim: no physics_dt from {SERVER}/get_parameters')
@@ -134,7 +150,7 @@ class FlatsimHost(SimLifecycle):
         return True
 
     async def step_seconds(self, seconds: float) -> float:
-        """Take whole physics steps on the paused server, returns once /clock carries the last one."""
+        """Take whole physics steps on the paused server, returns once the runtime holds the time of the last one."""
         n = round(seconds / self.step_dt)
         if seconds > 0:
             n = max(1, n)
@@ -143,8 +159,10 @@ class FlatsimHost(SimLifecycle):
         chunk = max(1, round(1.0 / self.step_dt))
         reached = self._node.sim_time
         for start in range(0, n, chunk):
-            reached = await self._send(True, min(chunk, n - start))
-        if not await self._node.await_sim_time(reached - Time.from_float(_EPS), freeze_timeout=self.CLOCK_TIMEOUT):
+            reached = Time.from_float(await self._step_link.step(min(chunk, n - start)))
+        if self._step_link.feeds_clock:
+            self._node.note_sim_time(reached)
+        elif not await self._node.await_sim_time(reached - Time.from_float(_EPS), freeze_timeout=self.CLOCK_TIMEOUT):
             raise SimUnavailable(f'flatsim: /clock silent for {self.CLOCK_TIMEOUT}s after a step')
         return n * self.step_dt
 

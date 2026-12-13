@@ -362,15 +362,19 @@ iterations, and gz pauses itself when they run out, so after an unpause the host
 watches the stats until the clock has run 10 s and unpauses gz again whenever
 two reports show it paused with no pause or step called since. Isaac calls
 `/isaac/StepSimulationN` and awaits `/clock` reaching the projected target.
-MuJoCo calls `/mujoco/Step` with `seconds / step_dt` physics steps (the server
+MuJoCo asks for the physics steps of `seconds / step_dt` ROS exchanges, at
+least one, in one request over the [step link](#step-link) (the server
 publishes `/clock` and drains its sensor and control pumps every ROS exchange
-tick of sim time inside the call) and awaits `/clock` the same way. Its pause, unpause
+tick of sim time inside the call). A socket reply sets the runtime's clock to
+the time it carries, over `/mujoco/Step` the host awaits `/clock` reaching the
+last step. Its pause, unpause
 and namespace cleanup calls are idempotent and are resent every 10 s until
 answered, so a request or reply lost in transit cannot hold an env forever.
 The dummy host adds the delta to its synthetic clock, so `sim:=dummy` runs the
-whole control plane without a physics engine. The flatsim host sends
-`control_world` with `multi_step` to its server and awaits `/clock` reaching
-the time the server returns (see [flatsim backend](#flatsim-backend)). The
+whole control plane without a physics engine. The flatsim host steps its server over the
+step link, over ROS as `control_world` with `multi_step`, and holds the time the
+server returns, from a socket reply at once, over ROS once `/clock` reaches it
+(see [flatsim backend](#flatsim-backend)). The
 dummy, flatsim and gazebo hosts are what
 [`tests/ros/`](../../tests/ros/) exercises (gazebo against a headless gz server on an empty world), the gate math itself is
 [`lockstep_gates.py`](../lockstep_gates.py) and has ROS-free unit tests.
@@ -502,6 +506,25 @@ with `{env}` expanded per env. CLI: `arena lockstep run [rtf:=N] [ungated]`
 (blocks, ctrl-c pauses), `on [rtf:=N] [ungated]`, `off`, `pause`, `resume`,
 `status`, and `arena lockstep gate [engine|peds|<spec> ...]` to register
 extra channels under caller `cli`.
+
+### Step link
+
+MuJoCo and flatsim take their steps over the link [step_link.py](step_link.py)
+builds from `ARENA_STEP_LINK` in the runtime's environment. `socket` sends each
+request over the UNIX seqpacket socket `/tmp/arena-step-<ROS_DOMAIN_ID>.sock`,
+waiting until the physics server binds it, `ros` calls the server's ROS service
+(`/mujoco/Step`, flatsim's `control_world`), and `auto` (default) waits in
+`ensure_ready` for the ROS service, then gives the socket 2 s to appear and
+answer a zero-step request, and keeps the socket when it does, else falls back
+to ROS with a warning. `auto` chooses once. Any other value raises. Both servers bind
+the socket at start unless `ARENA_STEP_LINK=ros`. A link `feeds_clock` when its
+reply carries the new sim time (the socket): the host passes it to
+`note_sim_time` and returns without waiting for `/clock`. Over ROS, and in
+`auto` before it chose, the host waits for `/clock`. The socket link drops its
+connection on any connection error (reset, broken pipe, short read, a step
+canceled mid-request) and reconnects on the next step, so it survives a
+physics server restart, and its steps, connect included, run one at a time
+under one lock.
 
 ## Loop periods
 
@@ -656,8 +679,8 @@ messages. Its interface is documented in the flatsim README, the notes here
 are what Arena sends it.
 
 - [`FlatsimHost`](flatsim_simulator/flatsim_simulator.py): `pause` and `unpause` are
-  `control_world` calls. `step_seconds` sends `multi_step` in chunks of at
-  most one sim second, the server takes the steps before it answers, and the
+  `control_world` calls. `step_seconds` steps over the [step link](#step-link)
+  in chunks of at most one sim second, the server takes the steps before it answers, and the
   call returns once arena_runtime_node's own clock carries the returned time.
   `cleanup_namespace` deletes every entity, floor and robot whose name starts
   with the env prefix `env_<id>/`.

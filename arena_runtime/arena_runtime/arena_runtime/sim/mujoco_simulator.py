@@ -92,7 +92,7 @@ from arena_runtime.shared import (
 )
 from arena_runtime.shared import Floor as FloorDefinition
 from arena_runtime.shared import Wall as WallDefinition
-from arena_runtime.sim import BaseSim, SimKwargs, SimLifecycle
+from arena_runtime.sim import BaseSim, SimKwargs, SimLifecycle, step_link
 from arena_runtime.sim._articulation import ArticulatedObject, command_fields, link_message
 from arena_runtime.sim._articulation import JointCommand as ArticulatedCommand
 from arena_runtime.sim._carry import Carry
@@ -120,6 +120,24 @@ _SPAWN_ASSETS_TIMEOUT_S = 300.0
 _RESEND_AFTER_S = 10.0
 _PRIM_BATCH_WINDOW_S = 0.02
 _WELD_REACH_M = 1.0
+
+
+class RosStepLink:
+    """mujoco/Step over the RMW. The runtime learns the new time from /clock."""
+
+    feeds_clock = False
+
+    def __init__(self, node: ArenaMixinNode, service: str) -> None:
+        self._client = node.create_client_wrapper(Step, service)
+
+    async def ensure(self) -> None:
+        await self._client.ensure()
+
+    async def step(self, n: int) -> float:
+        res = await self._client.call_forever(Step.Request(n=n))
+        if not res.success:
+            raise RuntimeError(f"Step({n}) failed")
+        return res.sim_time
 
 
 class _PrimBatch:
@@ -172,10 +190,7 @@ class MujocoHost(SimLifecycle):
             DeletePrims,
             "/mujoco/DeletePrims",
         )
-        self._step_client: ClientWrapper = node.create_client_wrapper(
-            Step,
-            "/mujoco/Step",
-        )
+        self._step_link = step_link.create(node, lambda: RosStepLink(node, "/mujoco/Step"))
         self._loop_rates_client: ClientWrapper = node.create_client_wrapper(
             SetLoopRates,
             "/mujoco/SetLoopRates",
@@ -187,7 +202,7 @@ class MujocoHost(SimLifecycle):
             self._pause_client.ensure(),
             self._unpause_client.ensure(),
             self._delete_prims_client.ensure(),
-            self._step_client.ensure(),
+            self._step_link.ensure(),
             self._loop_rates_client.ensure(),
         )
 
@@ -228,9 +243,10 @@ class MujocoHost(SimLifecycle):
     async def step_seconds(self, seconds: float) -> float:
         n = max(1, round(seconds / self.step_dt)) * round(self.rates.ros / self.rates.physics)
         start = self._node.sim_time
-        res = await self._step_client.call_forever(Step.Request(n=n))
-        if not res.success:
-            raise RuntimeError(f"mujoco/Step({n}) failed")
+        sim_time = await self._step_link.step(n)
+        if self._step_link.feeds_clock:
+            self._node.note_sim_time(Time.from_float(sim_time))
+            return (self._node.sim_time - start).to_seconds()
         target = start + Time.from_float((n - 0.5) * self.rates.physics)
         while not await self._node.await_sim_time(target, freeze_timeout=10.0):
             self._logger.warning(f"waiting on mujoco sim clock >= {target.to_seconds():.3f}s (at {self._node.sim_time.to_seconds():.3f}s)")
