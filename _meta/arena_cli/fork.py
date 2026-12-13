@@ -40,9 +40,16 @@ _DOMAIN_RE = re.compile(r"(\d+)(?:-(\d+))?")
 _CLAIM_RE = re.compile(r"__d(\d+)\.claim$")
 _CPU_LIST_RE = re.compile(r"\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*")
 _HOST_SCAN = """
-import os, sys
+import fcntl, os, re, sys
 claims, proc = os.path.join(sys.argv[1], sys.argv[2]), sys.argv[3]
 for name in sorted(os.listdir(claims)) if os.path.isdir(claims) else []:
+    try:
+        with open(os.path.join(claims, name), "rb") as f:
+            if re.fullmatch(rb".+ training lanes, pid \\d+\\n", f.read()):
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                continue
+    except OSError:
+        pass
     print("claim", name)
 counts = {}
 for pid in filter(str.isdigit, os.listdir(proc)):

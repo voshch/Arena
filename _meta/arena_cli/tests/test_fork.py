@@ -1,5 +1,6 @@
 """Tests for fork releases, pruning, domain allocation and lane arguments against real trees and git repos."""
 
+import fcntl
 import json
 import os
 import pathlib
@@ -489,6 +490,18 @@ def test_host_scan_reports_claim_files_and_process_domains(tmp_path: pathlib.Pat
     assert held[141] == ["claim papers__lane-b__d141.claim"]
     assert held[142] == ["claim drl__d142.claim"]
     assert held[domain] == ["1 process"]
+
+
+def test_host_scan_skips_lanes_claims_whose_launch_died(tmp_path: pathlib.Path) -> None:
+    claims = tmp_path / "tmp" / "box-lanes"
+    write(claims / "arena-lanes-5__d143.claim", "arena-lanes-5 training lanes, pid 5\n")
+    write(claims / "arena-lanes-6__d144.claim", "arena-lanes-6 training lanes, pid 6\n")
+    with open(claims / "arena-lanes-6__d144.claim", "rb") as live:
+        fcntl.flock(live, fcntl.LOCK_EX)
+        out = subprocess.run([sys.executable, "-c", fork._HOST_SCAN, str(tmp_path), "tmp/box-lanes", "/proc"], capture_output=True, text=True, check=True).stdout
+    held = fork._scan_holders(out)
+    assert 143 not in held
+    assert held[144] == ["claim arena-lanes-6__d144.claim"]
 
 
 def test_host_scan_without_a_claims_dir_reports_processes_only(tmp_path: pathlib.Path) -> None:
