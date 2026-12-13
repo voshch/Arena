@@ -1536,6 +1536,9 @@ wheels = [
 name = "human-steering"
 version = "0.0.0"
 source = { virtual = "utils/human_steering" }
+dependencies = [
+    { name = "numpy" },
+]
 
 [package.optional-dependencies]
 test = [
@@ -1543,7 +1546,10 @@ test = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pytest", marker = "extra == 'test'", specifier = ">=7" }]
+requires-dist = [
+    { name = "numpy" },
+    { name = "pytest", marker = "extra == 'test'", specifier = ">=7" },
+]
 provides-extras = ["test"]
 
 [[package]]

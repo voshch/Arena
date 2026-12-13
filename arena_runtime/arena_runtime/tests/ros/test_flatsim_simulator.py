@@ -49,8 +49,8 @@ async def _run(dynamics: str, scenario: typing.Callable[..., typing.Awaitable[No
     from arena_rclpy_mixins.spin import create_executor
     from arena_runtime.env.realizer import Realizer
     from arena_runtime.shared import Pose, Robot
-
     from arena_runtime.sim.flatsim_simulator.flatsim_simulator import FlatsimHost, FlatsimSimulator
+
     from flatsim.server import FlatsimServer
 
     class Bench(ArenaMixinNode):
@@ -151,8 +151,10 @@ def _caps() -> typing.Any:
 
 async def _drives_and_scans(bench: typing.Any, sim: typing.Any, robot: typing.Any, cmd_vel: typing.Any) -> None:
     import geometry_msgs.msg
-    from arena_people_msgs.msg import Pedestrian, Pedestrians
+    from arena_people_msgs.msg import Pedestrian
     from arena_runtime.humans import PED_RADIUS
+    from arena_runtime.humans.wire import pedestrian_frame
+    from std_msgs.msg import Header
 
     params = _mobile()
     mobile = params.caps.mobile
@@ -171,10 +173,10 @@ async def _drives_and_scans(bench: typing.Any, sim: typing.Any, robot: typing.An
     walker = Pedestrian(name="walker")
     walker.pose.position.x = 1.5
     walker.pose.orientation.w = 1.0
-    assert list(await sim.pedestrian_update(Pedestrians(pedestrians=[walker]))) == [True]
+    assert list(await sim.pedestrian_update(pedestrian_frame([walker], Header()))) == [True]
     await bench.seen(sim, lambda: _ahead(bench.scans[-1]) == pytest.approx(gap - (WALL_X - 0.05) + 1.5 - PED_RADIUS, abs=1e-3), "scan hitting the pedestrian disc")
     walker.pose.position.y = 4.0
-    await sim.pedestrian_update(Pedestrians(pedestrians=[walker]))
+    await sim.pedestrian_update(pedestrian_frame([walker], Header()))
     await bench.seen(sim, lambda: _ahead(bench.scans[-1]) == pytest.approx(gap, abs=1e-3), "scan back on the wall")
 
     speed, travelled = 0.0, 0.0
@@ -245,7 +247,6 @@ async def _two_envs_share_the_world(bench: typing.Any, sim: typing.Any, robot: t
     from arena_rclpy_mixins.shared import Namespace
     from arena_runtime.env.realizer import Realizer
     from arena_runtime.shared import Pose
-
     from arena_runtime.sim.flatsim_simulator import FlatsimSimulator
 
     gap = _ahead(bench.scans[-1])
@@ -286,7 +287,9 @@ def _points(cloud: typing.Any) -> typing.Any:
 async def _lidar_points(bench: typing.Any, sim: typing.Any, robot: typing.Any, cmd_vel: typing.Any) -> None:
     import numpy as np
     import sensor_msgs.msg
-    from arena_people_msgs.msg import Pedestrian, Pedestrians
+    from arena_people_msgs.msg import Pedestrian
+    from arena_runtime.humans.wire import pedestrian_frame
+    from std_msgs.msg import Header
 
     cloud = bench.clouds[-1]
     await _until(lambda: any(scan.header.stamp == cloud.header.stamp for scan in bench.scans), 30.0, "scan of the cloud's cast")
@@ -309,7 +312,7 @@ async def _lidar_points(bench: typing.Any, sim: typing.Any, robot: typing.Any, c
     walker = Pedestrian(name="walker")
     walker.pose.position.x = 0.65
     walker.pose.orientation.w = 1.0
-    assert list(await sim.pedestrian_update(Pedestrians(pedestrians=[walker]))) == [True]
+    assert list(await sim.pedestrian_update(pedestrian_frame([walker], Header()))) == [True]
 
     def on_walker() -> set[int]:
         latest = _points(bench.clouds[-1])

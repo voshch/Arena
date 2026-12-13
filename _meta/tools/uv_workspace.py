@@ -690,6 +690,74 @@ def run_check(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
+def own_packages(root: pathlib.Path) -> set[str]:
+    """Canonical names of the tree's ROS packages and workspace members, which colcon installs."""
+    names = {canonical(here.name) for here, files in walk(root, strict=False) if "package.xml" in files}
+    for member in compute_members(root):
+        project = (load_toml(root / member / "pyproject.toml") or {}).get("project", {})
+        if isinstance(project.get("name"), str):
+            names.add(canonical(project["name"]))
+    return names
+
+
+def install_requires(setup_path: pathlib.Path) -> list[str]:
+    call = setup_call(ast.parse(setup_path.read_text(encoding="utf-8")))
+    for keyword in call.keywords if call is not None else []:
+        if keyword.arg == "install_requires":
+            try:
+                value = ast.literal_eval(keyword.value)
+            except ValueError:
+                return []
+            return [str(text) for text in value]
+    return []
+
+
+def tree_requirements(root: pathlib.Path) -> list[tuple[str, str, bool]]:
+    """(declaring package, requirement, whether uv syncs it) for the root project, every member and every ament_python package outside the workspace."""
+    out = [(".", text, True) for text in load_root(root).get("project", {}).get("dependencies", [])]
+    for member in compute_members(root):
+        project = (load_toml(root / member / "pyproject.toml") or {}).get("project", {})
+        out += [(member, text, True) for text in project.get("dependencies", [])]
+    for here, files in walk(root, strict=True):
+        if "package.xml" in files and "setup.py" in files and member_for_package(here, root) is None:
+            out += [(rel_posix(here, root), text, False) for text in install_requires(here / "setup.py")]
+    return out
+
+
+def venv_report(root: pathlib.Path) -> dict[str, list[str]]:
+    """Requirements the tree declares that the running interpreter does not meet, split by whether uv syncs them."""
+    from importlib import metadata
+
+    try:
+        from packaging.requirements import Requirement
+    except ImportError as exc:
+        raise WorkspaceError(f"packaging is not installed in {sys.prefix}") from exc
+    own = own_packages(root)
+    owners: dict[tuple[str, bool], list[str]] = {}
+    for owner, text, synced in tree_requirements(root):
+        owners.setdefault((text, synced), []).append(owner)
+    report: dict[str, list[str]] = {"unmet": [], "outside": []}
+    for (text, synced), declared_by in sorted(owners.items()):
+        requirement = Requirement(text)
+        if canonical(requirement.name) in own or (requirement.marker is not None and not requirement.marker.evaluate({"extra": ""})):
+            continue
+        try:
+            version = metadata.version(requirement.name)
+        except metadata.PackageNotFoundError:
+            version = None
+        if version is not None and requirement.specifier.contains(version, prereleases=True):
+            continue
+        state = "not installed" if version is None else f"has {version}"
+        report["unmet" if synced else "outside"].append(f"{text} ({', '.join(declared_by)}, {state})")
+    return report
+
+
+def run_venv(args: argparse.Namespace) -> int:
+    report = venv_report(args.root)
+    print(json.dumps(report))
+    return 1 if any(report.values()) else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", type=pathlib.Path, default=argparse.SUPPRESS, help="repo root (default: parent of _meta)")
@@ -709,6 +777,8 @@ def build_parser() -> argparse.ArgumentParser:
     hook.set_defaults(run=run_hook)
     verify = sub.add_parser("check", parents=[common], help="validate repo manifests, repo locks and every member manifest, exit 1 on problems")
     verify.set_defaults(run=run_check)
+    venv = sub.add_parser("venv", parents=[common], help="check the running interpreter against the requirements the tree declares, print JSON, exit 1 on problems")
+    venv.set_defaults(run=run_venv)
     return parser
 
 

@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import uuid
 
+import numpy as np
 import pytest
-from arena_people_msgs.msg import Gesture, Pedestrian, Pedestrians
+from arena_people_msgs.msg import Gesture, Pedestrian, PedestrianFrame, Pedestrians
 from arena_simulation_setup.shared.body import body_to_semantic
 
 
@@ -33,6 +34,7 @@ def _head_yaws(stamps: list[float]) -> list[float]:
     from arena_runtime.acoustics.noop import NoopAcousticsSimulator
     from arena_runtime.env.realizer import Realizer
     from arena_runtime.humans.noop import NoopHumanSimulator
+    from arena_runtime.humans.wire import frame_pedestrians
     from arena_runtime.sim.dummy_simulator import DummySimulator
 
     published: list[Pedestrians] = []
@@ -50,7 +52,7 @@ def _head_yaws(stamps: list[float]) -> list[float]:
             realizer = Realizer(Realizer._Configuration(x=0.0, y=0.0, prefix=""))
             simulator = DummySimulator(node=node, namespace=ns, realizer=realizer)
             human = NoopHumanSimulator(node=node, namespace=ns, simulator=simulator, realizer=realizer, acoustics=NoopAcousticsSimulator(node=node, namespace=ns))
-            node.create_subscription(Pedestrians, str(ns("arena_peds")), published.append, 10)
+            node.create_subscription(PedestrianFrame, str(ns("arena_peds")), lambda frame: published.append(Pedestrians(header=frame.header, pedestrians=frame_pedestrians(frame))), 10)
             for stamp in stamps:
                 seen = len(published)
                 human.publish_arena_peds(_roster(stamp))
@@ -60,7 +62,7 @@ def _head_yaws(stamps: list[float]) -> list[float]:
                         break
                 assert len(published) > seen
                 body = published[-1].pedestrians[0].body
-                rotations = {joint: (q.x, q.y, q.z, q.w) for joint, q in zip(body.joints, body.rotations, strict=True)}
+                rotations = {joint: tuple(q) for joint, q in zip(body.joints, np.frombuffer(body.rotations, dtype=np.float32).reshape(-1, 4).astype(np.float64), strict=True)}
                 yaws.append(body_to_semantic(rotations)["y_head"])
         finally:
             node.destroy_node()

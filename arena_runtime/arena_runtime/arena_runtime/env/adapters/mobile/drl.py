@@ -93,7 +93,7 @@ class DrlAdapter(MobileAdapter):
 
         depends = manifest_dict.get("depends") or {}
         self._depends_global_plan: bool = bool(depends.get("global_plan", False))
-        self._controls_orientation: bool = bool(manifest_dict.get("controls_orientation", True))
+        self._controls_orientation: bool = bool(manifest_dict.get("controls_orientation", False))
         self._signals: frozenset[str] = frozenset(str(s) for s in manifest_dict.get("signals") or ())
         self._global_planner: str = str(bringup_kwargs.get("global_planner", "nav2/navfn"))
 
@@ -404,15 +404,17 @@ class DrlAdapter(MobileAdapter):
             self.client.cancel()
         await super().on_reset(robot, ctx)
         self._parked = False
-        if self._edge_node is not None and isinstance(self._current_phase, FollowPhase):
-            await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=self._follow_initial_state(self._current_phase))
+        if self._edge_node is None:
+            return
+        phase = robot.active_dispatch_phase()
+        if isinstance(phase, GoToPhase):
+            await self.dispatch_phase(phase, robot)
+            return
+        if isinstance(phase, FollowPhase):
+            await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=self._follow_initial_state(phase))
             robot.force_follow_goal()
-        elif self._edge_node is not None and self._current_phase is not None:
-            assert isinstance(self._current_phase, GoToPhase)
-            await self._edge_node.request_reset(
-                episode_id=str(uuid.uuid4().hex),
-                initial_state=self._reset_payload(self._current_phase),
-            )
+            return
+        await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=None)
 
     async def before_move(
         self,

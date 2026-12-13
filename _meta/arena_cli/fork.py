@@ -36,6 +36,27 @@ _PRUNE_GRACE_S = 600
 _DEV_SRC = "/opt/arena_ws/.dev-src"
 _SOURCED = 'source /opt/arena_ws/source >/dev/null; eval "$1"'
 _SOURCE_DIR = "/opt/arena_ws/.fork-source"
+_DOMAIN_RE = re.compile(r"(\d+)(?:-(\d+))?")
+_CLAIM_RE = re.compile(r"__d(\d+)\.claim$")
+_HOST_SCAN = """
+import os, sys
+claims, proc = os.path.join(sys.argv[1], sys.argv[2]), sys.argv[3]
+for name in sorted(os.listdir(claims)) if os.path.isdir(claims) else []:
+    print("claim", name)
+counts = {}
+for pid in filter(str.isdigit, os.listdir(proc)):
+    try:
+        with open(os.path.join(proc, pid, "environ"), "rb") as f:
+            env = f.read().split(b"\\0")
+    except OSError:
+        continue
+    for entry in env:
+        if entry.startswith(b"ROS_DOMAIN_ID="):
+            value = entry[14:].decode(errors="replace")
+            counts[value] = counts.get(value, 0) + 1
+for value, n in sorted(counts.items()):
+    print("process", value, n)
+"""
 
 
 @dataclasses.dataclass
@@ -359,18 +380,67 @@ def _dds_domains() -> set[int]:
     return domains
 
 
-def _free_domain() -> int:
-    """Lowest ROS domain from ARENA_FORK_DOMAIN_BASE up that no fork holds, no running container uses and no ROS process has bound."""
+def _domains(var: str) -> set[int]:
+    """ROS domains the comma-separated domains and `a-b` ranges in env var `var` name, empty when unset."""
+    domains: set[int] = set()
+    for entry in filter(None, (e.strip() for e in os.environ.get(var, "").split(","))):
+        m = _DOMAIN_RE.fullmatch(entry)
+        if m is None or int(m[1]) > int(m[2] or m[1]) or int(m[2] or m[1]) > 232:
+            raise CLIError(f"{var}: '{entry}' is no ROS domain or range like 70-101 within 0-232, set comma-separated domains and ranges in .env, e.g. {var}=20-69,90")
+        domains.update(range(int(m[1]), int(m[2] or m[1]) + 1))
+    return domains
+
+
+def _scan_holders(text: str) -> dict[int, list[str]]:
+    """Domain -> holders in the claim and process lines of the host scan."""
+    held: dict[int, list[str]] = {}
+    for line in text.splitlines():
+        kind, _, rest = line.partition(" ")
+        if kind == "claim" and (m := _CLAIM_RE.search(rest)):
+            held.setdefault(int(m[1]), []).append(f"claim {rest}")
+        elif kind == "process" and len(rest.split()) == 2 and rest.split()[0].isdigit():
+            value, n = rest.split()
+            held.setdefault(int(value), []).append(f"{n} process{'' if n == '1' else 'es'}")
+    return held
+
+
+def _host_holders() -> dict[int, list[str]]:
+    """Domain -> claim files in ARENA_DOMAIN_CLAIMS_DIR (default ~/tmp/box-lanes on the host) and host processes running with it as ROS_DOMAIN_ID, read by a helper container, empty without a container engine."""
+    if features.engine_output(["ps", "-q"]) is None:
+        return {}
+    claims = os.environ.get("ARENA_DOMAIN_CLAIMS_DIR")
+    source, rel = (claims, ".") if claims else (os.path.dirname(_env("HOST_ARENA_WS_DIR")), os.path.join("tmp", "box-lanes"))
+    argv = ["run", "--rm", "--pid", "host", "--network", "none", "--user", "0", "--cap-add", "SYS_PTRACE", "-v", f"{source}:/claims:ro"]
+    out = features.engine_output([*argv, "--entrypoint", "python3", _env("ARENA_IMAGE"), "-c", _HOST_SCAN, "/claims", rel, "/proc"])
+    if out is None:
+        raise CLIError(f"could not read the claim files in {os.path.join(source, rel)} and the host's process environments through a helper container on {_env('ARENA_IMAGE')}")
+    return _scan_holders(out)
+
+
+def _held_domains() -> dict[int, list[str]]:
+    """Domain -> what holds it: forks, running containers' ROS_DOMAIN_ID, bound RTPS ports, claim files and host processes' ROS_DOMAIN_ID."""
     root = _root()
-    held = {_domain(name) for name in os.listdir(root) if os.path.isfile(os.path.join(root, name, "domain"))} if os.path.isdir(root) else set()
-    held |= {int(d) for d in _used_domains() if d.isdigit()}
-    held |= _dds_domains()
-    domain = int(os.environ.get("ARENA_FORK_DOMAIN_BASE", "20"))
-    while domain in held:
-        domain += 1
-    if domain > 232:
-        raise CLIError("no free ROS domain up to 232, delete a fork or lower ARENA_FORK_DOMAIN_BASE in .env")
-    return domain
+    held: dict[int, list[str]] = {}
+    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        if os.path.isfile(os.path.join(root, name, "domain")):
+            held.setdefault(_domain(name), []).append(f"fork {name}")
+    for domain, container in _used_domains().items():
+        if domain.isdigit():
+            held.setdefault(int(domain), []).append(f"container {container}")
+    for domain in _dds_domains():
+        held.setdefault(domain, []).append("bound RTPS port")
+    for domain, holders in _host_holders().items():
+        held.setdefault(domain, []).extend(holders)
+    return dict(sorted(held.items()))
+
+
+def _free_domain() -> int:
+    """Lowest ROS domain in ARENA_FORK_DOMAINS (default ARENA_FORK_DOMAIN_BASE up to 232) and not in ARENA_FORK_DOMAINS_DENY that nothing in `_held_domains` holds."""
+    allowed = _domains("ARENA_FORK_DOMAINS") if os.environ.get("ARENA_FORK_DOMAINS") else set(range(int(os.environ.get("ARENA_FORK_DOMAIN_BASE", "20")), 233))
+    free = sorted(allowed - _domains("ARENA_FORK_DOMAINS_DENY") - _held_domains().keys())
+    if not free:
+        raise CLIError("no free ROS domain in ARENA_FORK_DOMAINS (default ARENA_FORK_DOMAIN_BASE up to 232) minus ARENA_FORK_DOMAINS_DENY, delete a fork or widen the range in .env")
+    return free[0]
 
 
 def _containers() -> dict[str, dict[str, str]]:
@@ -504,9 +574,11 @@ def new(argv: list[str]) -> None:
     source's robots, features, builds, commits and uncommitted edits, and its
     own edits, builds and commits land in build/.forks/<fork> without touching
     the source. It has its own hostname, gz partition and the lowest ROS domain
-    from ARENA_FORK_DOMAIN_BASE (default 20) up that no fork holds and no
-    running container or ROS process uses, and ARENA_FORK_CPUS and
-    ARENA_FORK_MEM in .env cap it. It stays until `arena fork down <fork>`
+    that `arena fork domains` does not list as held, among
+    ARENA_FORK_DOMAINS (comma-separated domains and a-b ranges, default
+    ARENA_FORK_DOMAIN_BASE, 20, up to 232) minus ARENA_FORK_DOMAINS_DENY,
+    and ARENA_FORK_CPUS and ARENA_FORK_MEM in .env cap it, ARENA_FORK_SHM
+    sizes its /dev/shm (default 1g). It stays until `arena fork down <fork>`
     names it.
     """
     usage = "usage: arena fork new [<fork>] [--from <source>]"
@@ -566,6 +638,24 @@ def ls(argv: list[str]) -> None:
         using = " ".join(n for n, fork in forks.items() if fork["release"] == rid)
         tag = " (latest)" if rid == latest else ""
         print(f"{rid:<17}{meta.get('created', '?'):<21}{changed:>9}{copied / 1e9:>9.2f}GB  {using or '-'}{tag}")
+
+
+def domains(argv: list[str]) -> None:
+    """List the ROS domains in use or held on this machine and what holds each.
+
+    `arena fork domains`, in the dev container or a fork. A domain is held
+    when a fork owns it, a running container sets it, a ROS process has bound
+    one of its RTPS ports, a process on the host runs with it as
+    ROS_DOMAIN_ID, or a claim file `<owner>__<lane>__d<domain>.claim` in
+    ARENA_DOMAIN_CLAIMS_DIR (default ~/tmp/box-lanes on the host) books it.
+    `arena fork new` takes none of them. Book a domain for a run that has not
+    started yet with a claim file.
+    """
+    if argv:
+        raise CLIError("unexpected arguments, usage: arena fork domains")
+    print(f"{'DOMAIN':<8}HELD BY")
+    for domain, holders in _held_domains().items():
+        print(f"{domain:<8}{', '.join(holders)}")
 
 
 def exec_(argv: list[str]) -> None:
@@ -751,6 +841,7 @@ COMMANDS: dict[str, Verb] = {
     for v in [
         make_verb("new", new, title="New Fork"),
         make_verb("ls", ls),
+        make_verb("domains", domains),
         make_verb("exec", exec_, passthrough=True),
         make_verb("down", down, title="Delete Fork"),
     ]

@@ -10,7 +10,7 @@ import time
 import typing
 from collections.abc import Sequence
 
-from arena_people_msgs.msg import Pedestrians
+from arena_people_msgs.msg import PedestrianFrame
 from arena_simulation_setup.shared import Stairs
 
 from arena_runtime.shared import Door, DynamicObstacle, Elevator, Entity, Floor, Obstacle, Robot, Wall
@@ -129,9 +129,9 @@ class DummySimulator(BaseSim):
         return self.__delete_entity(robots)
 
     # assorted
-    async def pedestrian_update(self, pedestrians: Pedestrians) -> Sequence[bool]:
-        self._logger.debug(f'updating {len(pedestrians.pedestrians)} pedestrians')
-        return tuple(True for _ in pedestrians.pedestrians)
+    async def pedestrian_update(self, frame: PedestrianFrame) -> Sequence[bool]:
+        self._logger.debug(f'updating {len(frame.id)} pedestrians')
+        return tuple(True for _ in frame.id)
 
     # world interface
     async def spawn_walls(self, walls: Sequence[Wall], clear_existing: bool = True) -> bool:

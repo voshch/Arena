@@ -16,7 +16,7 @@ from arena_viz.style import StyleSpec
 from arena_runtime.acoustics import AcousticsSimulatorOptions, BaseAcousticsSimulator, PedestrianHearing, SoundEmission
 
 if typing.TYPE_CHECKING:
-    from arena_auditory_msgs.msg import ContinuousAudioSourceState, ContinuousHeardSoundState
+    from arena_auditory_msgs.msg import ContinuousAudioSourceState, ContinuousReceptions
     from builtin_interfaces.msg import Time as TimeMsg
 
     from arena_runtime.humans import BaseHumanSimulator
@@ -105,23 +105,24 @@ class ArenaAcousticsSimulator(BaseAcousticsSimulator):
         return tuple(RecordedTopic(**dict(zip(_RECORDED_TOPIC_FIELDS, row, strict=True))) for row in recorded_topics())
 
     def pedestrian_hearing(self, human: BaseHumanSimulator) -> PedestrianHearing:
-        from arena_auditory_msgs.msg import ContinuousHeardSoundState
+        from arena_auditory_msgs.msg import ContinuousReceptions
 
         from arena_auditory.api import CONTINUOUS_HEARD_SOUNDS, ListenerId, ListenerKind
 
         hearing = PedestrianHearing(human)
 
-        async def on_heard_sound(msg: ContinuousHeardSoundState) -> None:
-            try:
-                listener = ListenerId.parse(msg.reception.listener_id)
-            except ValueError:
-                return
-            if listener.kind is not ListenerKind.AGENT:
-                return
-            await hearing.on_heard(int(listener.owner), msg.source.kind, msg.source.id, bool(msg.source.active and msg.reception.audible))
+        async def on_heard_sound(msg: ContinuousReceptions) -> None:
+            for listener_id, audible, stopped in zip(msg.listener_id, msg.audible, msg.stopped, strict=True):
+                try:
+                    listener = ListenerId.parse(listener_id)
+                except ValueError:
+                    continue
+                if listener.kind is not ListenerKind.AGENT:
+                    continue
+                await hearing.on_heard(int(listener.owner), msg.source.kind, msg.source.id, bool(msg.source.active and audible and not stopped))
 
         human.node.create_subscription(
-            ContinuousHeardSoundState,
+            ContinuousReceptions,
             human.node.service_namespace(CONTINUOUS_HEARD_SOUNDS),
             on_heard_sound,
             best_effort(CONTINUOUS_QOS_DEPTH),

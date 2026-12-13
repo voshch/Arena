@@ -89,7 +89,7 @@ def render_ros2_control_yaml(
 ) -> str:
     """Render and write a ros2_control YAML to /tmp.
 
-    Prefixes bare frame_id values and writes the result to a deterministic temp
+    Prefixes bare frame_id values and atomically replaces the file at a deterministic temp
     path. Returns the absolute output path. ``data`` is the caller's merged
     effective control dict.
     """
@@ -98,8 +98,15 @@ def render_ros2_control_yaml(
         rendered = {(k if k.startswith('/') else f'/**/{k}'): v for k, v in rendered.items()}
 
     out_path = os.path.join(tempfile.gettempdir(), f"arena_control_{sim_path.replace('/', '_')}.yaml")
-    with open(out_path, 'w') as f:
-        yaml.safe_dump(rendered, f, sort_keys=False)
+    fd, staged = tempfile.mkstemp(dir=os.path.dirname(out_path), prefix='.arena_control_', suffix='.yaml')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            yaml.safe_dump(rendered, f, sort_keys=False)
+        os.chmod(staged, 0o644)
+        os.replace(staged, out_path)
+    except BaseException:
+        os.unlink(staged)
+        raise
     return out_path
 
 

@@ -105,6 +105,18 @@ class ChannelRegistry:
             self.version += 1
         return dropped
 
+    def drop_callers(self, namespace: str) -> list[str]:
+        """Drop every registration whose caller lies under a namespace, returning the dropped callers."""
+        prefix = namespace.rstrip('/')
+        if not prefix:
+            raise ValueError("lockstep drop: namespace must be nonempty")
+        dropped = [caller for caller in self._entries if caller == prefix or caller.startswith(prefix + '/')]
+        for caller in dropped:
+            del self._entries[caller]
+        if dropped:
+            self.version += 1
+        return dropped
+
     def desired(self, env_ids: Iterable[int], skip: Iterable[str] = ()) -> dict[str, tuple[ChannelSpec, str]]:
         """Union of all registrations keyed by resolved topic, first registrant wins, without the registrations of envs in `skip`."""
         ids = list(env_ids)

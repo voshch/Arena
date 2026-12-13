@@ -16,6 +16,10 @@ class Constants:
         NONE = "none"
         ARENA = "arena"
 
+    class Renderer(Enum):
+        NONE = "none"
+        ISAAC = "isaac"
+
     HUMAN_PARAM_NAMESPACES = {HumanSimulator.ARENA: "humansim"}
     HUMAN_PARAM_RESERVED = "human"
 

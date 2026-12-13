@@ -311,6 +311,12 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
             self._cb_lockstep_register,
             callback_group=srv_cb_group,
         )
+        self._srv_lockstep_drop = self.create_service(
+            arena_runtime_msgs.srv.LockstepDrop,
+            self.service_namespace("sim_lifecycle", "lockstep", "drop"),
+            self._cb_lockstep_drop,
+            callback_group=srv_cb_group,
+        )
         self._srv_lockstep_stop = self.create_service(
             Trigger,
             self.service_namespace("sim_lifecycle", "lockstep", "stop"),
@@ -762,6 +768,21 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
                 registration.env,
                 [spec_from_msg(ch) for ch in registration.channels],
             )
+        except ValueError as e:
+            response.success = False
+            response.error_msg = str(e)
+            return response
+        response.success = True
+        response.error_msg = ""
+        return response
+
+    async def _cb_lockstep_drop(
+        self,
+        request: arena_runtime_msgs.srv.LockstepDrop.Request,
+        response: arena_runtime_msgs.srv.LockstepDrop.Response,
+    ) -> arena_runtime_msgs.srv.LockstepDrop.Response:
+        try:
+            self._lockstep.drop_callers(request.prefix)
         except ValueError as e:
             response.success = False
             response.error_msg = str(e)

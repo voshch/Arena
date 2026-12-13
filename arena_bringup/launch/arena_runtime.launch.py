@@ -20,6 +20,8 @@ _RUNTIME_OWNED = frozenset(
         'sim.flatsim.dynamics',
         'sim.flatsim.physics',
         'sim.isaac.physics',
+        'render.sync',
+        'render.write',
         *_LOOP_KEYS,
         'sim.viewport.resolution',
         *(f'sim.isaac.viewport.{k}' for k in ('preset', 'scale', 'dlss', 'lighting', 'overlays', 'ceilings')),
@@ -144,6 +146,9 @@ def generate_launch_description():
             **sim.dict,
             **world.dict,
             'headless': headless.substitution,
+            'render': launch.substitutions.LaunchConfiguration('render', default='none'),
+            'render.sync': launch.substitutions.LaunchConfiguration('render.sync', default='false'),
+            'render.write': launch.substitutions.LaunchConfiguration('render.write', default='fabric'),
         }.items(),
     )
 

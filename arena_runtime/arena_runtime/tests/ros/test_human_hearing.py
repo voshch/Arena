@@ -22,14 +22,15 @@ MARKER_KIND = "marker_kind"
 
 
 def _heard_state(listener_id: str, sound_type: str, audible: bool, *, source_id: str = "environment:alarm_0", active: bool = True):
-    from arena_auditory_msgs.msg import ContinuousHeardSoundState
+    from arena_auditory_msgs.msg import ContinuousReceptions
 
-    msg = ContinuousHeardSoundState()
-    msg.reception.listener_id = listener_id
+    msg = ContinuousReceptions()
+    msg.listener_id = [listener_id]
     msg.source.id = source_id
     msg.source.kind = sound_type
     msg.source.active = active
-    msg.reception.audible = audible
+    msg.audible = [audible]
+    msg.stopped = [False]
     return msg
 
 
@@ -90,13 +91,13 @@ def _stimuli(backend: str, drive, expected: int) -> list[tuple[int, str, float]]
 
 def _published(messages: list):
     async def drive(node, human) -> None:
-        from arena_auditory_msgs.msg import ContinuousHeardSoundState
+        from arena_auditory_msgs.msg import ContinuousReceptions
         from arena_rclpy_mixins.qos import best_effort
         from arena_runtime.acoustics.arena.arena import CONTINUOUS_QOS_DEPTH
 
         from arena_auditory.api import CONTINUOUS_HEARD_SOUNDS
 
-        publisher = node.create_publisher(ContinuousHeardSoundState, str(node.service_namespace(CONTINUOUS_HEARD_SOUNDS)), best_effort(CONTINUOUS_QOS_DEPTH))
+        publisher = node.create_publisher(ContinuousReceptions, str(node.service_namespace(CONTINUOUS_HEARD_SOUNDS)), best_effort(CONTINUOUS_QOS_DEPTH))
         deadline = time.monotonic() + 20.0
         while publisher.get_subscription_count() == 0:
             assert time.monotonic() < deadline, "subscription never matched"

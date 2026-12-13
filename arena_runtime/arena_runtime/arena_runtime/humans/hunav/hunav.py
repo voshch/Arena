@@ -147,7 +147,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
                 LockstepChannel(
                     name="roster",
                     topic=str(self._namespace("arena_peds")),
-                    type="arena_people_msgs/msg/Pedestrians",
+                    type="arena_people_msgs/msg/PedestrianFrame",
                     period_s=0.15,
                     hard=True,
                 ),

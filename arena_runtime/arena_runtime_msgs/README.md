@@ -14,6 +14,7 @@ rosidl interfaces of arena_runtime: the runtime's (`arena_runtime_node`: env reg
 | `LifecycleUnpauseWindow.srv` | Acquire or release the exclusive unpause window. |
 | `LifecycleStep.srv` | Advance the held sim by an exact sim-time delta (quantized to physics steps). |
 | `LockstepAdvance.srv` | Advance a driven lockstep run by `seconds` of sim time, returning once the gates cover the new time. |
+| `LockstepDrop.srv` | Drop every registration whose caller lies under a namespace (a despawned robot). |
 | `LockstepRegister.srv` | Register (or replace, or clear) a caller's set of lockstep data channels. |
 | `LockstepStart.srv` | Start or reconfigure the lockstep scheduler, paced to a target RTF or driven by advance requests, gated or ungated. |
 | `CleanupEnv.srv` | Delete the sim entities of `env_id`, under the prefix the active simulator derives from it. |

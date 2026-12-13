@@ -28,6 +28,7 @@ INTERPRETER_RE = re.compile(r"(python|ruby)[\d.]*")
 STACK_PROGRAM_RE = re.compile(r"(^|/)(arena_bringup|arena_runtime|arena_humansim)[/.]|(^|/)(gzserver|gz (sim|server)|ros2 (launch|run))$")
 SUBCOMMAND_PROGRAMS = {"gz", "ros2"}
 STACK_GRACE_S = proc.GRACE_INT_S + proc.GRACE_TERM_S + proc.GRACE_KILL_S
+HEALTH_FAIL = re.compile(r"^(\S+(?: \S+)?)\s+\[FAIL\] ?(.*)$", re.MULTILINE)
 
 ArgValue = str | int | float | bool
 
@@ -427,9 +428,18 @@ async def system_healthcheck(
     launch: Annotated[bool, Field(description="also run the preflight launch (two map_empty episodes) in every installed simulator, False for the install and feature checks only")] = True,
     args: Annotated[dict[str, ArgValue] | None, Field(description="launch arguments for the preflights, {'sim': 'gazebo'} launches that simulator alone")] = None,
 ) -> dict[str, Any]:
-    """Run `arena healthcheck` (shell, first boot, venv, stale build, every installed feature, then a preflight launch per installed simulator) as a job, exit 0 when everything passes."""
+    """Run `arena healthcheck` (shell, first boot, venv, python requirements and locks, rosdep system packages, stale build, every installed feature, then a preflight launch per installed simulator) as a job, exit 0 when everything passes.
+
+    The result lists each failed check with the reason and the command that fixes it.
+    """
     tokens = ([] if launch else ["--no-launch"]) + launch_tokens({}, args)
-    return (await cli.job("healthcheck", f"arena healthcheck {' '.join(tokens)}".strip(), "healthcheck", *tokens, result=_tail_result(60))).as_dict()
+    return (await cli.job("healthcheck", f"arena healthcheck {' '.join(tokens)}".strip(), "healthcheck", *tokens, result=_health_result)).as_dict()
+
+
+def _health_result(job: Job) -> dict[str, Any]:
+    text = JOBS.tail(job.id, 60)
+    failed = {match.group(1): match.group(2) for match in HEALTH_FAIL.finditer(text)}
+    return {"exit_code": job.exit_code, "failed": failed, "tail": text}
 
 
 @domain.tool(destructive=True, open_world=True)

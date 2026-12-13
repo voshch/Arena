@@ -138,6 +138,25 @@ def test_registry_drop_env_by_fqn_containment() -> None:
     assert reg.version == version + 1
 
 
+def test_registry_drop_callers_under_a_robot_namespace() -> None:
+    reg = ChannelRegistry()
+    reg.register("/arena/env_0/arena_env_node/dingo/lockstep/nav", "/arena/env_0/arena_env_node", [_spec("nav/dingo", 0.05)])
+    reg.register("/arena/env_0/arena_env_node/dingo/lockstep/reach", "/arena/env_0/arena_env_node", [_spec("reach/dingo", 0.05)])
+    reg.register("/arena/env_0/arena_env_node/dingo_2/lockstep/nav", "/arena/env_0/arena_env_node", [_spec("nav/dingo_2", 0.05)])
+    reg.register("/arena/env_0/arena_env_node", "/arena/env_0", [_spec("engine", 0.05)])
+    version = reg.version
+    assert set(reg.drop_callers("/arena/env_0/arena_env_node/dingo/")) == {
+        "/arena/env_0/arena_env_node/dingo/lockstep/nav",
+        "/arena/env_0/arena_env_node/dingo/lockstep/reach",
+    }
+    assert reg.version == version + 1
+    assert set(reg.desired([0])) == {"/nav/dingo_2", "/engine"}
+    assert reg.drop_callers("/arena/env_0/arena_env_node/absent") == []
+    assert reg.version == version + 1
+    with pytest.raises(ValueError, match="nonempty"):
+        reg.drop_callers("/")
+
+
 def test_registry_skips_the_registrations_of_skipped_envs() -> None:
     reg = ChannelRegistry()
     reg.register("/arena/env_0/arena_env_node", "/arena/env_0", [_spec("engine", 0.05)])

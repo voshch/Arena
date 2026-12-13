@@ -99,19 +99,21 @@ class Stage:
 
     async def peds(self, tracker, *peds: tuple) -> None:
         """Publish pedestrians (name, x, y[, held device])."""
-        from arena_people_msgs.msg import HeldDevice, Pedestrian, Pedestrians
+        from arena_people_msgs.msg import HeldDevice, Pedestrian, PedestrianFrame
+        from arena_runtime.humans.wire import pedestrian_frame
+        from std_msgs.msg import Header
 
-        publisher = self.probe.create_publisher(Pedestrians, "/arena_peds", 10)
-        msg = Pedestrians()
+        publisher = self.probe.create_publisher(PedestrianFrame, "/arena_peds", 10)
+        roster = []
         for name, x, y, *device in peds:
             ped = Pedestrian(name=name, device=device[0] if device else HeldDevice())
             ped.pose.position.x = x
             ped.pose.position.y = y
             ped.pose.orientation.w = 1.0
-            msg.pedestrians.append(ped)
+            roster.append(ped)
         await _until(lambda: publisher.get_subscription_count() >= len(self.trackers), "the arena_peds subscriptions")
-        publisher.publish(msg)
-        await _until(lambda: tracker._peds_msg is not None and len(tracker._peds_msg.pedestrians) == len(peds), "the pedestrians to arrive")
+        publisher.publish(pedestrian_frame(roster, Header()))
+        await _until(lambda: tracker._peds_msg is not None and len(tracker._peds_msg.id) == len(peds), "the pedestrians to arrive")
 
     async def tick(self, tracker, received: list) -> list:
         seen = len(received)

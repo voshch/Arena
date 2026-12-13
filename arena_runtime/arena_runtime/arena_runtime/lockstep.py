@@ -51,6 +51,7 @@ _LATCHED = rclpy.qos.QoSProfile(
 
 
 LOCKSTEP_REGISTER_SERVICE = "/arena/sim_lifecycle/lockstep/register"
+LOCKSTEP_DROP_SERVICE = "/arena/sim_lifecycle/lockstep/drop"
 
 
 async def register_channels(
@@ -79,6 +80,23 @@ async def register_channels(
         return False
     if not response.success:
         node.get_logger().warning(f"lockstep channel registration rejected: {response.error_msg}")
+        return False
+    return True
+
+
+async def drop_channels(node: AsyncNode, namespace: str, *, timeout: float = 3.0) -> bool:
+    """Best-effort drop of every lockstep registration whose caller lies under namespace. True when accepted."""
+    client = node.create_client_wrapper(arena_runtime_msgs.srv.LockstepDrop, LOCKSTEP_DROP_SERVICE, timeout=timeout)
+    try:
+        if not await client.ensure(timeout_sec=timeout):
+            return False
+        response = await client.call_timeout(arena_runtime_msgs.srv.LockstepDrop.Request(prefix=namespace))
+    finally:
+        node.destroy_client(client.client)
+    if response is None:
+        return False
+    if not response.success:
+        node.get_logger().warning(f"lockstep drop of {namespace} rejected: {response.error_msg}")
         return False
     return True
 
@@ -178,6 +196,12 @@ class LockstepScheduler:
     def drop_env(self, env: str) -> None:
         """Drop all registrations owned by a despawned env."""
         if self._registry.drop_env(env):
+            self._publish_status()
+            self.wake()
+
+    def drop_callers(self, namespace: str) -> None:
+        """Drop all registrations whose caller lies under a namespace. Raises ValueError on an empty one."""
+        if self._registry.drop_callers(namespace):
             self._publish_status()
             self.wake()
 

@@ -32,6 +32,7 @@ set(msg_files
   "msg/Pedestrian.msg"
   "msg/Pedestrians.msg"
   "msg/SpawnPedestrian.msg"
+  "msg/PedestrianFrame.msg"
 )
 
 # Generate messages

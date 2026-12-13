@@ -2,6 +2,7 @@
 
 import os
 import sys
+from collections.abc import Mapping
 
 from arena_cli import common, features
 from arena_cli.common import CLIError, Verb, make_verb
@@ -174,6 +175,14 @@ def _arena_ros_versions() -> str:
     return done.stdout.strip()
 
 
+RMW_ENV = ("RMW_IMPLEMENTATION", "FASTRTPS_DEFAULT_PROFILES_FILE", "CYCLONEDDS_URI", "ROS_AUTOMATIC_DISCOVERY_RANGE")
+
+
+def rmw_env_args(environ: Mapping[str, str]) -> list[str]:
+    """`compose exec` flags that carry the caller's ROS middleware settings into the isaac container."""
+    return [f"--env={key}={environ[key]}" for key in RMW_ENV if key in environ]
+
+
 def launch_container(argv: list[str]) -> None:
     """Launch Isaac Sim in its container, on bridge messages built from this workspace."""
     import signal
@@ -192,6 +201,7 @@ def launch_container(argv: list[str]) -> None:
             [
                 "exec",
                 "-T",
+                *rmw_env_args(os.environ),
                 "isaac",
                 "bash",
                 "-c",

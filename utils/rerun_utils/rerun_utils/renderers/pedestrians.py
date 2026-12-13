@@ -1,4 +1,4 @@
-"""DisplayKind.PEDESTRIANS renderer: the env's arena_people_msgs/Pedestrians (`<env>/arena_peds`) → standing capsules.
+"""DisplayKind.PEDESTRIANS renderer: the env's arena_people_msgs/PedestrianFrame (`<env>/arena_peds`) to standing capsules.
 
 The display's own topic is the ROS4HRI `humans` namespace, which rviz draws as skeletons; rerun has no skeleton
 plugin, so this reads the env's pedestrian roster instead: one capsule per person in the roster's frame, labelled with
@@ -7,8 +7,9 @@ the name and agent type, its walking direction as an arrow.
 
 from __future__ import annotations
 
+import numpy as np
 import rerun as rr
-from arena_people_msgs.msg import Pedestrian, Pedestrians
+from arena_people_msgs.msg import Pedestrian, PedestrianFrame
 from arena_runtime_msgs.msg import AdapterDisplay, RobotDescriptor
 from arena_viz import DisplayKind, StyleSpec
 from rclpy.qos import QoSProfile, ReliabilityPolicy
@@ -20,17 +21,17 @@ RADIUS, HEIGHT = 0.22, 1.7
 WALKING, IDLE = (60, 130, 230), (150, 150, 160)
 
 
-def _label(p: Pedestrian) -> str:
-    name = p.name.rsplit("/", 1)[-1]
-    return f"{name} ({p.agent_type})" if p.agent_type else name
+def _label(name: str, agent_type: str) -> str:
+    short = name.rsplit("/", 1)[-1]
+    return f"{short} ({agent_type})" if agent_type else short
 
 
-def body_centers(peds: list[Pedestrian]) -> list[list[float]]:
-    return [[p.pose.position.x, p.pose.position.y, p.pose.position.z + RADIUS] for p in peds]
+def body_centers(position: np.ndarray) -> np.ndarray:
+    return position + (0.0, 0.0, RADIUS)
 
 
-def heading_origins(peds: list[Pedestrian]) -> list[list[float]]:
-    return [[p.pose.position.x, p.pose.position.y, p.pose.position.z + HEIGHT * 0.6] for p in peds]
+def heading_origins(position: np.ndarray) -> np.ndarray:
+    return position + (0.0, 0.0, HEIGHT * 0.6)
 
 
 @register(DisplayKind.PEDESTRIANS)
@@ -41,20 +42,24 @@ def render_pedestrians(d: AdapterDisplay, robot: RobotDescriptor | None, ctx: Re
     entity = display_path(ctx.env_id, robot, d.name)
     color = style.color or WALKING
 
-    def cb(msg: Pedestrians) -> None:
-        peds = list(msg.pedestrians)
+    def cb(msg: PedestrianFrame) -> None:
+        n = len(msg.id)
         frame = in_frame(msg.header.frame_id)
-        if not peds:
+        if not n:
             ctx.stream.log(entity, rr.Clear(recursive=True), stamp=msg.header.stamp)
             return
+        position = np.frombuffer(msg.position, dtype=np.float64).reshape(n, 3)
+        linear = np.frombuffer(msg.linear, dtype=np.float64).reshape(n, 3)
+        idle = np.frombuffer(msg.animation_state, dtype=np.uint8) == Pedestrian.IDLE
+        colors = np.where(idle[:, None], IDLE, color).astype(np.uint8)
         ctx.stream.log(
             f"{entity}/bodies",
             rr.Capsules3D(
-                lengths=[HEIGHT - 2 * RADIUS] * len(peds),
-                radii=[RADIUS] * len(peds),
-                translations=body_centers(peds),
-                colors=[color if p.animation_state != Pedestrian.IDLE else IDLE for p in peds],
-                labels=[_label(p) for p in peds],
+                lengths=np.full(n, HEIGHT - 2 * RADIUS),
+                radii=np.full(n, RADIUS),
+                translations=body_centers(position),
+                colors=colors,
+                labels=[_label(name, agent_type) for name, agent_type in zip(msg.name, msg.agent_type, strict=True)],
                 fill_mode="solid",
             ),
             *frame,
@@ -63,8 +68,8 @@ def render_pedestrians(d: AdapterDisplay, robot: RobotDescriptor | None, ctx: Re
         ctx.stream.log(
             f"{entity}/headings",
             rr.Arrows3D(
-                origins=heading_origins(peds),
-                vectors=[[p.twist.linear.x * 0.6, p.twist.linear.y * 0.6, 0.0] for p in peds],
+                origins=heading_origins(position),
+                vectors=np.column_stack((linear[:, :2] * 0.6, np.zeros(n))),
                 colors=[color],
             ),
             *frame,
@@ -72,7 +77,7 @@ def render_pedestrians(d: AdapterDisplay, robot: RobotDescriptor | None, ctx: Re
         )
 
     topic = peds_topic(ctx.env_namespace)
-    ctx.node.create_subscription(Pedestrians, topic, ctx.stream.subscriber(topic, cb), QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT))
+    ctx.node.create_subscription(PedestrianFrame, topic, ctx.stream.subscriber(topic, cb), QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT))
 
 
 def peds_topic(env_namespace: str) -> str:

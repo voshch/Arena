@@ -60,7 +60,7 @@ services:
       - ROSNAV_AGENTS_DIR=/opt/arena_ws/data/agents
       - HF_HOME=/opt/arena_ws/data/hf
       - LLM_API_ENDPOINT
-      - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+      - RMW_IMPLEMENTATION=rmw_${ARENA_RMW:-fastrtps}_cpp
       - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-1}
       - GZ_PARTITION=arena-${ROS_DOMAIN_ID:-1}
       - GZ_IP=127.0.0.1
