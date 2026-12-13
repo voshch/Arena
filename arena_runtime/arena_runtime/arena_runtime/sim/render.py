@@ -16,6 +16,7 @@ import rclpy.clock
 import rclpy.publisher
 import rclpy.qos
 import rclpy.time
+import rclpy.timer
 import tf2_ros
 from arena_bringup.constants import SimSimulator
 from arena_people_msgs.msg import PedestrianFrame
@@ -132,6 +133,7 @@ class Rendered(_Physics):
     _render_tasks: set[asyncio.Task[None]]
     _render_manifest: list[Mapping[str, typing.Any]]
     _render_pub: rclpy.publisher.Publisher
+    _render_timer: rclpy.timer.Timer | None
 
     def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
         super().__init__(**kwargs)
@@ -148,6 +150,7 @@ class Rendered(_Physics):
         self._render_tasks = set()
         self._render_manifest = []
         self._render_pub = self.node.create_publisher(TFMessage, f'/{self._render.SIM_NAME}/render/poses', _RELIABLE)
+        self._render_timer = None
 
     @classmethod
     async def create(cls, **kwargs: typing.Unpack[SimKwargs]) -> typing.Self:
@@ -160,7 +163,7 @@ class Rendered(_Physics):
         await self._render.setup()
         self.node.create_subscription(String, self._render.cameras_topic, self._on_cameras, _LATCHED)
         self.node.create_subscription(Clock, '/clock', self._on_clock, _CLOCK)
-        self.node.create_timer(0.002, self._flush, clock=rclpy.clock.Clock(clock_type=rclpy.clock.ClockType.STEADY_TIME))
+        self._render_timer = self.node.create_timer(0.002, self._flush, clock=rclpy.clock.Clock(clock_type=rclpy.clock.ClockType.STEADY_TIME), autostart=False)
 
     def _namespaces(self) -> list[str]:
         return [robot.namespace for robot in self._rendered_robots.values()]
@@ -201,6 +204,7 @@ class Rendered(_Physics):
             return
         self._render_next = due
         self._render_pending.append((rclpy.time.Time.from_msg(msg.clock), time.monotonic()))
+        self._flush()
 
     def _lookup(self, target: str, source: str, stamp: rclpy.time.Time, expired: bool) -> Transform | None:
         if self._mechanism_tf_buffer is None:
@@ -210,11 +214,11 @@ class Rendered(_Physics):
         except tf2_ros.ExtrapolationException:
             if not expired:
                 raise
-        except (tf2_ros.LookupException, tf2_ros.ConnectivityException):
+        except tf2_ros.TransformException:
             return None
         try:
             return self._mechanism_tf_buffer.lookup_transform(target, source, rclpy.time.Time()).transform
-        except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException):
+        except tf2_ros.TransformException:
             return None
 
     def _packet(self, stamp: rclpy.time.Time, expired: bool) -> list[TransformStamped]:
@@ -245,10 +249,14 @@ class Rendered(_Physics):
             try:
                 transforms = self._packet(stamp, time.monotonic() - queued > _TF_WAIT_S)
             except tf2_ros.ExtrapolationException:
+                if self._render_timer is not None and self._render_timer.is_canceled():
+                    self._render_timer.reset()
                 return
             self._render_pending.pop(0)
             if transforms:
                 self._render_pub.publish(TFMessage(transforms=transforms))
+        if self._render_timer is not None:
+            self._render_timer.cancel()
 
     async def _render_spawn(self, robot: Robot) -> None:
         try:
