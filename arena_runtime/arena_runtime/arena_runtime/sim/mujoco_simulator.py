@@ -385,6 +385,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
                         cmd_vel_topic=self.node.service_namespace(robot.name, 'cmd_vel'),
                         joint_states_topic=self.node.service_namespace(robot.name, 'joint_states'),
                         odom_topic='' if relays_odom else self.node.service_namespace(robot.name, 'odom'),
+                        tf_topic=self.node.resolve_topic_name('/tf'),
                         sensors=[sensor for sensor in sensor_messages(robot, robot_config, ns) if sensor.sensor not in rendered],
                     )
                 )

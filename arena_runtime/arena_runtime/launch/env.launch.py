@@ -280,9 +280,8 @@ def generate_launch_description() -> launch.LaunchDescription:
 
         env_tf_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(env_tf.substitution))
         if env_tf_val == "auto":
-            train_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(train_mode.substitution))
-            env_tf_val = "global" if arena_physics in ("isaac", "mujoco") or truthy(train_val) else "env"
-        if env_tf_val == "env" and arena_physics in ("isaac", "mujoco"):
+            env_tf_val = "global" if arena_physics == "isaac" else "env"
+        if env_tf_val == "env" and arena_physics == "isaac":
             raise RuntimeError(f"env.tf:=env is not supported with sim.physics {arena_physics}, its robot odom tf is published on /tf")
         env_ns = os.path.dirname(allocated_ns).strip("/")
         tf_namespace = f"/{env_ns}" if env_tf_val == "env" and env_ns else ""
