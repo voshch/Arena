@@ -125,7 +125,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._judge_zones: dict = {}
         self._judge_walls: WallGrid | None = None
         self._occluder_height: float | None = None
-        self._occluded_walls: dict[tuple[str, float], WallGrid] = {}
+        self._occluded_walls: tuple[tuple[str, float], WallGrid] | None = None
         self._known_subjects: set[str] = set()
         self._sample = Sample(t=0.0)
         self._tick_loop_task: asyncio.Task | None = None
@@ -754,9 +754,9 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         if self._occluder_height is None:
             return WallGrid.of_level(compacted)
         key = (self._world_manager.loaded_world, self._occluder_height)
-        if key not in self._occluded_walls:
-            self._occluded_walls[key] = WallGrid.of_level(compacted, occluder_height=self._occluder_height)
-        return self._occluded_walls[key]
+        if self._occluded_walls is None or self._occluded_walls[0] != key:
+            self._occluded_walls = (key, WallGrid.of_level(compacted, occluder_height=self._occluder_height))
+        return self._occluded_walls[1]
 
     async def _tick_robots(self) -> dict[str, PhaseState]:
         if self._robots_manager is None:
