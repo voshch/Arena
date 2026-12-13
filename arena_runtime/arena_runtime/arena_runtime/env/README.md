@@ -450,7 +450,8 @@ window open) or does not answer it within 10 s, the teleport runs inside an
 unpause window instead and polls TF for up to 2 s per attempt.
 
 `_launch_robot` order: unpause window, one sim step, tracked launch, adapter
-readiness, `bring_up_controllers()`, for a robot with a walking policy a wait of
+readiness, `bring_up_controllers()`, for a robot whose simulator runs its
+`policy_controller` (listed in the simulator's `robot_controllers`) a wait of
 up to `task.episode.timeout.robot_ready` and at most 120 s for the policy's first action on
 `legged/action` (raising when none comes), `adapter.on_controllers_active` (arm
 adapters park every arm at its `stow` pose and wait until it settled), window
