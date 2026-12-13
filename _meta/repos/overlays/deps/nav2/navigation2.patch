@@ -200,7 +200,7 @@ index 6ccd7ea6..7e74f903 100644
        // Check if a new detection arrived
        if (detected_dynamic_pose_.header.stamp != builtin_interfaces::msg::Time{}) {
 diff --git a/nav2_lifecycle_manager/include/nav2_lifecycle_manager/lifecycle_manager.hpp b/nav2_lifecycle_manager/include/nav2_lifecycle_manager/lifecycle_manager.hpp
-index 0728df7d..243eae5c 100644
+index 0728df7d..f74d4386 100644
 --- a/nav2_lifecycle_manager/include/nav2_lifecycle_manager/lifecycle_manager.hpp
 +++ b/nav2_lifecycle_manager/include/nav2_lifecycle_manager/lifecycle_manager.hpp
 @@ -197,6 +197,12 @@ protected:
@@ -208,8 +208,8 @@ index 0728df7d..243eae5c 100644
      std::uint8_t transition);
  
 +  /**
-+   * @brief Poll a node until it settles in a primary state
-+   * @return Whether that state is the given one
++   * @brief Poll a node until it reaches the state, settles elsewhere or 24 timeouts pass
++   * @return Whether it reached the given state
 +   */
 +  bool waitForState(const std::string & node_name, std::uint8_t state);
 +
@@ -225,18 +225,10 @@ index 0728df7d..243eae5c 100644
    // A map of all nodes to check bond connection
    std::map<std::string, std::shared_ptr<bond::Bond>> bond_map_;
 diff --git a/nav2_lifecycle_manager/src/lifecycle_manager.cpp b/nav2_lifecycle_manager/src/lifecycle_manager.cpp
-index e37f53cf..33aba43c 100644
+index e37f53cf..8f22e6c7 100644
 --- a/nav2_lifecycle_manager/src/lifecycle_manager.cpp
 +++ b/nav2_lifecycle_manager/src/lifecycle_manager.cpp
-@@ -21,6 +21,7 @@
- #include <vector>
- 
- #include "rclcpp/rclcpp.hpp"
-+#include "nav2_util/rate.hpp"
- 
- using namespace std::chrono_literals;
- using namespace std::placeholders;
-@@ -42,6 +43,7 @@ LifecycleManager::LifecycleManager(const rclcpp::NodeOptions & options)
+@@ -42,6 +42,7 @@ LifecycleManager::LifecycleManager(const rclcpp::NodeOptions & options)
    declare_parameter("node_names", rclcpp::PARAMETER_STRING_ARRAY);
    declare_parameter("autostart", rclcpp::ParameterValue(false));
    declare_parameter("bond_timeout", 4.0);
@@ -244,7 +236,7 @@ index e37f53cf..33aba43c 100644
    declare_parameter("bond_respawn_max_duration", 10.0);
    declare_parameter("attempt_respawn_reconnection", true);
  
-@@ -54,6 +56,11 @@ LifecycleManager::LifecycleManager(const rclcpp::NodeOptions & options)
+@@ -54,6 +55,11 @@ LifecycleManager::LifecycleManager(const rclcpp::NodeOptions & options)
    bond_timeout_ = std::chrono::duration_cast<std::chrono::milliseconds>(
      std::chrono::duration<double>(bond_timeout_s));
  
@@ -256,32 +248,13 @@ index e37f53cf..33aba43c 100644
    double respawn_timeout_s;
    get_parameter("bond_respawn_max_duration", respawn_timeout_s);
    bond_respawn_max_duration_ = rclcpp::Duration::from_seconds(respawn_timeout_s);
-@@ -87,13 +94,15 @@ LifecycleManager::LifecycleManager(const rclcpp::NodeOptions & options)
-   transition_label_map_[Transition::TRANSITION_UNCONFIGURED_SHUTDOWN] =
-     std::string("Shutting down ");
- 
--  init_timer_ = this->create_wall_timer(
-+  init_timer_ = nav2_util::create_timer(
-+    this,
-     0s,
-     [this]() -> void {
-       init_timer_->cancel();
-       createLifecycleServiceClients();
-       if (autostart_) {
--        init_timer_ = this->create_wall_timer(
-+        init_timer_ = nav2_util::create_timer(
-+          this,
-           0s,
-           [this]() -> void {
-             init_timer_->cancel();
-@@ -245,9 +254,28 @@ LifecycleManager::changeStateForNode(const std::string & node_name, std::uint8_t
+@@ -245,9 +251,26 @@ LifecycleManager::changeStateForNode(const std::string & node_name, std::uint8_t
  {
    message(transition_label_map_[transition] + node_name);
  
 -  if (!node_map_[node_name]->change_state(transition) ||
 -    !(node_map_[node_name]->get_state() == transition_state_map_[transition]))
 -  {
-+  // A node that shut down may be gone, every other transition leaves it there to ask
 +  const bool stays = transition != Transition::TRANSITION_UNCONFIGURED_SHUTDOWN;
 +  try {
 +    if (!node_map_[node_name]->change_state(transition, service_timeout_, service_timeout_)) {
@@ -292,7 +265,6 @@ index e37f53cf..33aba43c 100644
 +    if (!stays || std::string(e.what()).find("not available") != std::string::npos) {
 +      throw;
 +    }
-+    // The transition may still be running or its response was lost, the state decides
 +    RCLCPP_WARN(
 +      get_logger(), "No response while %s%s (%s), waiting for its state",
 +      transition_label_map_[transition].c_str(), node_name.c_str(), e.what());
@@ -306,7 +278,7 @@ index e37f53cf..33aba43c 100644
      RCLCPP_ERROR(get_logger(), "Failed to change state for node: %s", node_name.c_str());
      return false;
    }
-@@ -261,6 +289,30 @@ LifecycleManager::changeStateForNode(const std::string & node_name, std::uint8_t
+@@ -261,6 +284,32 @@ LifecycleManager::changeStateForNode(const std::string & node_name, std::uint8_t
    return true;
  }
  
@@ -314,22 +286,24 @@ index e37f53cf..33aba43c 100644
 +LifecycleManager::waitForState(const std::string & node_name, std::uint8_t state)
 +{
 +  const auto deadline = std::chrono::steady_clock::now() + 24 * service_timeout_;
++  bool started = false;
 +  while (rclcpp::ok() && std::chrono::steady_clock::now() < deadline) {
 +    try {
 +      const std::uint8_t current = node_map_[node_name]->get_state(service_timeout_);
 +      if (current == state) {
 +        return true;
 +      }
-+      if (current <= State::PRIMARY_STATE_FINALIZED) {
++      if (current > State::PRIMARY_STATE_FINALIZED) {
++        started = true;
++      } else if (started || current == State::PRIMARY_STATE_FINALIZED) {
 +        return false;
 +      }
-+      std::this_thread::sleep_for(100ms);
 +    } catch (const std::runtime_error & e) {
 +      if (std::string(e.what()).find("not available") != std::string::npos) {
 +        return false;
 +      }
-+      // Busy in the transition or the response was lost, ask again
 +    }
++    std::this_thread::sleep_for(100ms);
 +  }
 +  return false;
 +}
@@ -337,27 +311,7 @@ index e37f53cf..33aba43c 100644
  bool
  LifecycleManager::changeStateForAllNodes(std::uint8_t transition, bool hard_change)
  {
-@@ -428,7 +480,8 @@ LifecycleManager::createBondTimer()
-   }
- 
-   message("Creating bond timer...");
--  bond_timer_ = this->create_wall_timer(
-+  bond_timer_ = nav2_util::create_timer(
-+    this,
-     200ms,
-     std::bind(&LifecycleManager::checkBondConnections, this),
-     callback_group_);
-@@ -503,7 +556,8 @@ LifecycleManager::checkBondConnections()
-       // Initialize the bond respawn timer to check if server comes back online
-       // after a failure, within a maximum timeout period.
-       if (attempt_respawn_reconnection_) {
--        bond_respawn_timer_ = this->create_wall_timer(
-+        bond_respawn_timer_ = nav2_util::create_timer(
-+          this,
-           1s,
-           std::bind(&LifecycleManager::checkBondRespawnConnection, this),
-           callback_group_);
-@@ -538,7 +592,7 @@ LifecycleManager::checkBondRespawnConnection()
+@@ -538,7 +587,7 @@ LifecycleManager::checkBondRespawnConnection()
      }
  
      try {
@@ -496,10 +450,10 @@ index 38c772e6..ab48971c 100644
      client.is_active(std::chrono::nanoseconds(1000000000)));
 diff --git a/nav2_lifecycle_manager/test/test_dropped_response.cpp b/nav2_lifecycle_manager/test/test_dropped_response.cpp
 new file mode 100644
-index 00000000..116c60bf
+index 00000000..a7be5eb0
 --- /dev/null
 +++ b/nav2_lifecycle_manager/test/test_dropped_response.cpp
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,120 @@
 +// Copyright (c) 2026 Arena-Rosnav
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -533,8 +487,6 @@ index 00000000..116c60bf
 +using lifecycle_msgs::srv::ChangeState;
 +using lifecycle_msgs::srv::GetState;
 +
-+// Applies every transition but never answers change_state for configure and activate,
-+// the way a response lost in the middleware looks to the lifecycle manager
 +class DroppedResponseNode : public rclcpp::Node
 +{
 +public:
@@ -545,10 +497,16 @@ index 00000000..116c60bf
 +      "~/change_state",
 +      [this](std::shared_ptr<rmw_request_id_t> header, ChangeState::Request::SharedPtr request) {
 +        const auto transition = request->transition.id;
++        if (transition == Transition::TRANSITION_CONFIGURE) {
++          late_ = std::thread(
++            [this, transition]() {
++              std::this_thread::sleep_for(1s);
++              state_ = target(transition);
++            });
++          return;
++        }
 +        state_ = target(transition);
-+        if (transition != Transition::TRANSITION_CONFIGURE &&
-+        transition != Transition::TRANSITION_ACTIVATE)
-+        {
++        if (transition != Transition::TRANSITION_ACTIVATE) {
 +          ChangeState::Response response;
 +          response.success = true;
 +          change_state_->send_response(*header, response);
@@ -559,6 +517,13 @@ index 00000000..116c60bf
 +      [this](GetState::Request::SharedPtr, GetState::Response::SharedPtr response) {
 +        response->current_state.id = state_.load();
 +      });
++  }
++
++  ~DroppedResponseNode()
++  {
++    if (late_.joinable()) {
++      late_.join();
++    }
 +  }
 +
 +  std::uint8_t state() const {return state_.load();}
@@ -580,6 +545,7 @@ index 00000000..116c60bf
 +  }
 +
 +  std::atomic<std::uint8_t> state_{State::PRIMARY_STATE_UNCONFIGURED};
++  std::thread late_;
 +  rclcpp::Service<ChangeState>::SharedPtr change_state_;
 +  rclcpp::Service<GetState>::SharedPtr get_state_;
 +};
@@ -682,7 +648,7 @@ index e02ce105..c65cf8fd 100644
    rclcpp::spin_all(node->get_node_base_interface(), std::chrono::milliseconds(50));
  
 diff --git a/nav2_util/CMakeLists.txt b/nav2_util/CMakeLists.txt
-index 6a82f015..c0cad7ef 100644
+index 6a82f015..430530ba 100644
 --- a/nav2_util/CMakeLists.txt
 +++ b/nav2_util/CMakeLists.txt
 @@ -19,6 +19,16 @@ find_package(tf2_geometry_msgs REQUIRED)
@@ -695,8 +661,8 @@ index 6a82f015..c0cad7ef 100644
 +string(REGEX MATCH "[0-9.]+" _overlay_nav2 "${_overlay_nav2}")
 +if(NOT _apt_nav2 STREQUAL _overlay_nav2)
 +  message(FATAL_ERROR
-+    "jazzy-simtime overlay is nav2 ${_overlay_nav2} but apt nav2 is ${_apt_nav2}, "
-+    "rebase the overlay onto the ${_apt_nav2} tag")
++    "sim-time nav2 overlay is nav2 ${_overlay_nav2} but apt nav2 is ${_apt_nav2}, "
++    "run arena update to put the overlay on the ${_apt_nav2} tag with the patch merged")
 +endif()
 +
  nav2_package()
@@ -901,7 +867,7 @@ index ebc15507..d0640feb 100644
      [this]() -> void {
        autostart_timer_->cancel();
 diff --git a/nav2_util/src/lifecycle_service_client.cpp b/nav2_util/src/lifecycle_service_client.cpp
-index 70656d9f..47def246 100644
+index 70656d9f..5e8113d7 100644
 --- a/nav2_util/src/lifecycle_service_client.cpp
 +++ b/nav2_util/src/lifecycle_service_client.cpp
 @@ -22,6 +22,7 @@
@@ -929,7 +895,7 @@ index 70656d9f..47def246 100644
 +  request->transition.id = transition;
 +  if (transition_timeout > 0ms) {
 +    auto response = change_state_.invoke(request, transition_timeout);
-+    return response.get();
++    return response->success;
 +  } else {
 +    auto response = std::make_shared<lifecycle_msgs::srv::ChangeState::Response>();
 +    return change_state_.invoke(request, response);
@@ -1129,22 +1095,6 @@ index 2a853700..9e6e26d2 100644
    std::mutex mutex_;
    rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr subscription_;
  };
-diff --git a/nav2_waypoint_follower/include/nav2_waypoint_follower/plugins/photo_at_waypoint.hpp b/nav2_waypoint_follower/include/nav2_waypoint_follower/plugins/photo_at_waypoint.hpp
-index 1e6048ae..896c3b28 100644
---- a/nav2_waypoint_follower/include/nav2_waypoint_follower/plugins/photo_at_waypoint.hpp
-+++ b/nav2_waypoint_follower/include/nav2_waypoint_follower/plugins/photo_at_waypoint.hpp
-@@ -34,7 +34,11 @@
- #include "nav2_core/waypoint_task_executor.hpp"
- #include "opencv2/core.hpp"
- #include "opencv2/opencv.hpp"
-+#if __has_include("cv_bridge/cv_bridge.hpp")
- #include "cv_bridge/cv_bridge.hpp"
-+#else
-+#include "cv_bridge/cv_bridge.h"
-+#endif
- #include "image_transport/image_transport.hpp"
- 
- 
 diff --git a/nav2_waypoint_follower/plugins/input_at_waypoint.cpp b/nav2_waypoint_follower/plugins/input_at_waypoint.cpp
 index b6b4f84b..46a890a5 100644
 --- a/nav2_waypoint_follower/plugins/input_at_waypoint.cpp

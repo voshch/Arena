@@ -1,10 +1,11 @@
+import json
 import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
-from arena_cli import pull
+from arena_cli import build, pull
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-c", "advice.detachedHead=false"]
 
@@ -191,3 +192,45 @@ def test_overlay_releases_are_none_when_apt_knows_no_patched_package(overlay):
 
 def test_apt_release_is_none_for_an_unknown_package():
     assert pull._apt_release("arena-no-such-package-anywhere", dict(os.environ)) is None
+
+
+def test_a_failed_tag_fetch_is_a_failed_step(overlay):
+    clone = overlay["clone"]
+    git(clone, "remote", "set-url", "origin", str(overlay["ws"] / "gone"))
+    assert apply(overlay, "9.9.9") == {"deps/up": (False, "apt, the fetch of 9.9.9 failed")}
+    assert ignored(clone) == {"pkg_a", "pkg_b", "nested/pkg_c", "pkg_d"}
+
+
+def test_a_clone_that_is_no_checkout_fails_and_is_left_untouched(overlay):
+    clone = overlay["clone"]
+    shutil.rmtree(clone / ".git")
+    before = sorted(path.relative_to(clone).as_posix() for path in clone.rglob("*"))
+    assert apply(overlay, "1.0.0") == {"deps/up": (False, "no git checkout")}
+    assert sorted(path.relative_to(clone).as_posix() for path in clone.rglob("*")) == before
+
+
+def test_a_clone_reset_by_hand_is_patched_again(overlay):
+    clone = overlay["clone"]
+    apply(overlay, "1.0.0")
+    loop = clone / "pkg_a" / "loop.cpp"
+    loop.write_text(loop.read_text().replace("line 2 on the sim clock\n", "line 2 edited by hand\n"))
+    assert apply(overlay, "1.0.0") == {"deps/up": (False, "apt, the previous patch did not come off")}
+    git(clone, "reset", "-q", "--hard")
+    assert apply(overlay, "1.0.0") == {"deps/up": (True, "patched onto 1.0.0")}
+    assert "line 2 on the sim clock\n" in loop.read_text()
+    assert ignored(clone) == {"pkg_b", "nested/pkg_c", "pkg_d"}
+
+
+def test_an_apply_interrupted_after_its_state_was_written_is_patched_again(overlay):
+    clone = overlay["clone"]
+    git(clone, "checkout", "-q", "--detach", "1.0.0")
+    (clone / ".git" / "arena-overlay.patch").write_text(overlay["patch"].read_text())
+    assert apply(overlay, "1.0.0") == {"deps/up": (True, "patched onto 1.0.0")}
+    assert (clone / "pkg_a" / "loop.cpp").read_text().count("on the sim clock") == 1
+
+
+def test_overlay_builds_skip_the_tests_of_the_patched_packages(overlay, tmp_path):
+    metas = build.overlay_metas(str(overlay["arena"]), str(overlay["ws"] / "src"), str(tmp_path / "build"))
+    assert metas[0] == "--metas" and metas[-1] == str(tmp_path / "build" / "arena-overlays.meta")
+    assert json.loads(Path(metas[-1]).read_text()) == {"names": {"pkg_a": {"cmake-args": ["-DBUILD_TESTING=OFF"]}}}
+    assert build.overlay_metas(str(tmp_path / "no-arena"), str(overlay["ws"] / "src"), str(tmp_path / "build")) == []

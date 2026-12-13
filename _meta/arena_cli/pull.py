@@ -161,6 +161,12 @@ def overlay_releases(arena_dir: str, ws_src: str, distro: str, env: dict[str, st
     return releases
 
 
+def overlay_packages(arena_dir: str, ws_src: str) -> list[str]:
+    """Names of the packages the overlay clones build, those their patches touch."""
+    clones = {Path(ws_src, rel): patch for rel, patch in overlay_patches(arena_dir).items()}
+    return sorted({name for clone, patch in clones.items() if clone.is_dir() for name in _patched_packages(clone, patch.read_text()).values()})
+
+
 def apply_overlays(arena_dir: str, ws_dir: str, releases: dict[str, str | None], env: dict[str, str]) -> dict[str, tuple[bool, str]]:
     """Put every overlay clone at its apt release with its patch merged on, returning per clone whether no step failed and its state."""
     states: dict[str, tuple[bool, str]] = {}
@@ -181,8 +187,13 @@ def _apply_overlay(clone: Path, patch: Path, release: str | None, ws_dir: Path, 
         run_env = {**env, "GIT_INDEX_FILE": index} if index else env
         return subprocess.run(["git", "-C", str(clone), *args], env=run_env, input=stdin, capture_output=True, text=True, check=False)
 
-    git_dir = Path(clone, git("rev-parse", "--git-dir").stdout.strip())
-    stored, source_copy, ignores = (git_dir / name for name in OVERLAY_STATE)
+    located = git("rev-parse", "--show-toplevel", "--absolute-git-dir")
+    paths = located.stdout.splitlines()
+    if located.returncode or len(paths) != 2 or Path(paths[0]).resolve() != clone.resolve():
+        print(f"overlay {clone.name}: {clone} is no git checkout, move it away so arena update clones it again", file=sys.stderr)
+        return False, "no git checkout"
+    stored, source_copy, ignores = (Path(paths[1], name) for name in OVERLAY_STATE)
+    reset = f"reset it with git -C {clone} reset --hard"
     source = patch.read_text()
     tag = f"refs/tags/{release}^{{commit}}" if release else ""
 
@@ -195,9 +206,11 @@ def _apply_overlay(clone: Path, patch: Path, release: str | None, ws_dir: Path, 
 
     print(f"applying overlay {clone.name} onto {release or 'no apt release'}...", flush=True)
     if stored.is_file():
-        reverted = git("apply", "-R", "--index", str(stored))
+        reverted = git("diff", "--quiet", "HEAD")
         if reverted.returncode:
-            print(f"overlay {clone.name}: could not take the previous patch back off: {reverted.stderr.strip()}", file=sys.stderr)
+            reverted = git("apply", "-R", "--index", str(stored))
+        if reverted.returncode:
+            print(f"overlay {clone.name}: could not take the previous patch back off, {reset}: {reverted.stderr.strip()}", file=sys.stderr)
             _leave_to_apt(clone, ws_dir, ignores)
             return False, "apt, the previous patch did not come off"
         stored.unlink()
@@ -208,7 +221,11 @@ def _apply_overlay(clone: Path, patch: Path, release: str | None, ws_dir: Path, 
         _leave_to_apt(clone, ws_dir, ignores)
         return True, "apt, no apt release"
     if not rev(tag):
-        git("fetch", "--quiet", "--tags", "origin")
+        fetched = git("fetch", "--quiet", "--tags", "origin")
+        if fetched.returncode:
+            print(f"overlay {clone.name}: could not fetch the tags to find {release}, using apt: {fetched.stderr.strip()}", file=sys.stderr)
+            _leave_to_apt(clone, ws_dir, ignores)
+            return False, f"apt, the fetch of {release} failed"
     if not rev(tag):
         print(f"overlay {clone.name}: no tag {release} in the clone, using apt", file=sys.stderr)
         _leave_to_apt(clone, ws_dir, ignores)
@@ -225,16 +242,17 @@ def _apply_overlay(clone: Path, patch: Path, release: str | None, ws_dir: Path, 
         merged = git("apply", "--cached", "--3way", str(patch), index=index)
         if merged.returncode:
             errors = [line for line in (merged.stderr + merged.stdout).splitlines() if line.startswith(("error", "U "))]
-            print(f"overlay {clone.name}: the patch does not apply to {release}: {'; '.join(errors)}", file=sys.stderr)
+            print(f"overlay {clone.name}: the patch does not apply to {release}: {', '.join(errors)}", file=sys.stderr)
             _leave_to_apt(clone, ws_dir, ignores)
             return True, f"apt, the patch does not apply to {release}"
         rebased = git("diff", "--cached", "--binary", "HEAD", index=index).stdout
+    stored.write_text(rebased)
     applied = git("apply", "--index", stdin=rebased)
     if applied.returncode:
-        print(f"overlay {clone.name}: could not apply the merged patch: {applied.stderr.strip()}", file=sys.stderr)
+        stored.unlink()
+        print(f"overlay {clone.name}: could not apply the merged patch, {reset}: {applied.stderr.strip()}", file=sys.stderr)
         _leave_to_apt(clone, ws_dir, ignores)
         return False, "apt, the merged patch did not apply"
-    stored.write_text(rebased)
     source_copy.write_text(source)
     _ignore_packages(clone, ws_dir, _patched_packages(clone, source), ignores)
     return True, f"patched onto {release}"
@@ -349,15 +367,6 @@ def pull_main(argv: list[str]) -> int:
                 print(f"no repos imported into {deps_dir} (vcs: {shutil.which('vcs')}), the workspace cannot build", file=sys.stderr)
                 return 1
 
-            for name in _reg_list():
-                if features.load(name) is None:
-                    continue
-                if _reg_pull(name):
-                    skipped.append(f"{name}.repos")
-                if _cli("feature", name, "update"):
-                    print(f"failed to update feature {name}, ignoring", file=sys.stderr)
-                    skipped.append(f"feature {name}")
-
             overlays_file = os.path.join(arena_dir, "_meta", "repos", "overlays.repos")
             if os.path.isfile(overlays_file):
                 if subprocess.run(["vcs", "import", "--input", overlays_file, "--skip-existing", ws_src], env=env, check=False).returncode:
@@ -367,6 +376,15 @@ def pull_main(argv: list[str]) -> int:
                 states = apply_overlays(arena_dir, arena_ws_dir, releases, env)
                 skipped.extend(f"overlay {rel}" for rel, (ok, _) in states.items() if not ok)
                 overlays = ", ".join(f"{rel} {state}" for rel, (_, state) in states.items()) or "none"
+
+            for name in _reg_list():
+                if features.load(name) is None:
+                    continue
+                if _reg_pull(name):
+                    skipped.append(f"{name}.repos")
+                if _cli("feature", name, "update"):
+                    print(f"failed to update feature {name}, ignoring", file=sys.stderr)
+                    skipped.append(f"feature {name}")
 
         missing = "not checked (ROSDEP=0)"
         if do_rosdep and not rosdep_ok:

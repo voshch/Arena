@@ -1,6 +1,7 @@
 """colcon build wrapper: package-skip and cmake-args logic for the workspace."""
 
 import glob
+import json
 import os
 import shutil
 import sys
@@ -217,6 +218,20 @@ def _selects_packages(args: list[str]) -> bool:
     return any(a.startswith("--packages-") and not a.startswith(("--packages-skip", "--packages-ignore")) for a in args)
 
 
+def overlay_metas(arena_dir: str, ws_src: str, build_base: str) -> list[str]:
+    """colcon args that build the overlay packages without their tests, empty when the overlays build none."""
+    from arena_cli import pull
+
+    names = pull.overlay_packages(arena_dir, ws_src)
+    if not names:
+        return []
+    meta = os.path.join(build_base, "arena-overlays.meta")
+    os.makedirs(build_base, exist_ok=True)
+    with open(meta, "w") as f:
+        json.dump({"names": {name: {"cmake-args": ["-DBUILD_TESTING=OFF"]} for name in names}}, f, indent=2)
+    return ["--metas", *(["./colcon.meta"] if os.path.isfile("colcon.meta") else []), meta]
+
+
 def build_main(argv: list[str]) -> int:
     """Run colcon build with the workspace package-skip and cmake-args logic, then collect the venv store. Assumes cwd is ARENA_WS_DIR."""
     import subprocess
@@ -252,6 +267,10 @@ def build_main(argv: list[str]) -> int:
     print(f"Using install base: {ws.install_base}")
     display_args += ["--install-base", ws.install_base]
     exec_args += ["--install-base", ws.install_base]
+
+    metas = overlay_metas(_env("ARENA_DIR"), os.path.join(_env("ARENA_WS_DIR"), "src"), ws.build_base)
+    display_args += metas
+    exec_args += metas
 
     print(f"Building paths: {' '.join(ws.paths)}")
 
