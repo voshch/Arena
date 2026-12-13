@@ -698,6 +698,7 @@ def stair_height(stairs: typing.Iterable[Stairs], x: float, y: float, travel: ty
 
 
 STOREY = 3.0
+PASSAGE_CLEARANCE = 2.0
 
 
 @attrs.define
