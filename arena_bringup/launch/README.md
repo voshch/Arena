@@ -38,7 +38,7 @@ Old flat names (`tm_robots`, `mobile`, `env_n`, ...) still work with a warning, 
 | `sim.isaac.render.sync` | bool string | `false` | `sim:=isaac` with another `sim.physics` only. `true` makes Isaac finish each frame before it takes the next pose packet, which halves its frame rate. |
 | `sim.isaac.render.write` | string | `fabric` | `sim:=isaac` with another `sim.physics` only. Where Isaac writes the pose packets, `fabric` or `usd`. |
 | `sim.flatsim.dynamics` | string | `rigid` | `sim:=flatsim` only, a runtime argument. `rigid` = walls and obstacles stop or push the robot, pedestrians touch it without pushing, `kinematic` = the robot passes through. |
-| `sim.flatsim.physics` | string | `auto` | `sim:=flatsim` only, a runtime argument. `box2d`, `warp`, or `auto` = `warp` when GPU passthrough is on, else `box2d`. |
+| `sim.flatsim.physics` | string | `auto` | `sim:=flatsim` only, a runtime argument. `box2d`, `warp`, `batch`, or `auto` = `warp` when GPU passthrough is on, else `box2d`. |
 | `sim.viewport.resolution` | string | `` (empty) | A runtime argument. `WxH` = render size of the simulator viewport and its captures (gazebo, isaac, mujoco), empty = the simulator default. See [BRINGUP.md](../BRINGUP.md#simviewportresolution). |
 | `headless` | bool string | `False` | `true` = hide sim GUI (server-only). `arena launch` also suppresses rviz unless `rviz:=true` is explicit. |
 | `viz` | bool string | `true` | `arena launch` only: run `arena viz --all` after envs are up. Forced `false` when `headless:=true` unless overridden. |

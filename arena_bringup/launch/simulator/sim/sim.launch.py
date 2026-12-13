@@ -77,7 +77,7 @@ def generate_launch_description():
     flatsim_physics = LaunchArgument(
         name='sim.flatsim.physics',
         default_value='auto',
-        choices=['auto', 'box2d', 'warp'],
+        choices=['auto', 'box2d', 'warp', 'batch'],
         description='Physics engine of flatsim.',
     )
 
