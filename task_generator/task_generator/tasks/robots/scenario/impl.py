@@ -95,6 +95,7 @@ class TM_Scenario(TM_Robots):
     _mechanism_map: ParamHandle[bool]
     _follow_noise: ParamHandle[float]
     _follow_delay: ParamHandle[float]
+    _occluder_height: ParamHandle[float]
 
     def robot_goals(self, entries: Sequence[RobotGoal], humans: frozenset[str]) -> list[RobotGoal]:
         """The scenario's robot entries as this mode runs them."""
@@ -149,6 +150,9 @@ class TM_Scenario(TM_Robots):
                 entry.task = TaskRequest(phases=phases, conditions=list(config.conditions))
             plan.forbidden_zones.extend(forbidden)
 
+        height = self._occluder_height.value
+        self._ctx.episode.register_occluder_height(height if height >= 0.0 else None)
+
         agents = [name for robot in managed_robots for name in (robot.name, robot.robot.sim_path) if name]
         self._ctx.world_manager.set_mechanism_map(bool(self._mechanism_map.value), agents)
         return plan
@@ -176,3 +180,4 @@ class TM_Scenario(TM_Robots):
         self._mechanism_map = params.MECHANISM_MAP
         self._follow_noise = params.FOLLOW_NOISE
         self._follow_delay = params.FOLLOW_DELAY
+        self._occluder_height = params.SEES_OCCLUDER_HEIGHT

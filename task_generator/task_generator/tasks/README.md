@@ -78,7 +78,8 @@ same names: `RNG`, `HUMAN`, `SAFE_DIST`, `GOAL_TOLERANCE_RADIUS`, `TIMEOUT` and
 
 `EpisodeContext` is what a mode may tell the running episode: `compromise`,
 `abort_episode`, `force_reset`, `register_timeline`, `register_conditions`,
-`register_occluder_height` (the object height that blocks `sees`) and
+`register_occluder_height` (the object height that blocks `sees`, set by both
+`scenario` modes from `sees.occluder_height`) and
 `register_sound_levels`. `InteractiveContext` is the env's rviz side: `markers`, the
 interactive marker hub, `robot_colors` and `tf_buffer`. It is `None` in a
 host that has no rviz side, and the modes that use it assert it where they first need it.
