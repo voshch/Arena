@@ -337,7 +337,7 @@ Overridable hooks (concrete default no-ops):
 | Method | Purpose |
 | --- | --- |
 | `before_reset_episode()` | episode-boundary hook before every reset, for sim work that must not ride the mid-episode pause path; default no-op |
-| `after_reset_episode()` | episode-boundary hook after every reset; default no-op |
+| `after_reset_episode()` | episode-boundary hook after every reset; default no-op. Gazebo steps the held world one sensor period, the longest robot laser period, waiting up to 2 s for `/clock` to confirm each step, so every robot sensor publishes for the new episode |
 | `step(n=1)` | advance simulation by `n` ticks; default no-op returns `True` |
 
 Gazebo, Isaac and MuJoCo launch each robot's stack (robot_state_publisher, controller_manager, urdf_publisher, twist_stamper) through `BaseSim._track_robot_stack`, which stops the stack of the robot's previous spawn first, and `robot_delete` stops it through `BaseSim._stop_robot_stacks`. Isaac and MuJoCo remap the drive controller's odom topic to `odom` on the controller_manager. Isaac's `remove_world` calls `ResetWorld` for the legacy `/World/Walls`, `Doors`, `Floors` and `Elevators` roots and `DeletePrims` for the env's own `env_<id>/Walls`, `Floors` and `Ceilings` roots.

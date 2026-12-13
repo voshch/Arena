@@ -108,6 +108,7 @@ _BATCH_STALL_S = 5.0
 _BATCH_POLL_S = 0.05
 _UNPAUSE_CONFIRM_S = 2.0
 _UNPAUSE_RESENDS = 3
+_RESET_STEP_CONFIRM_S = 2.0
 _FREE_RUN_GUARD_S = 10.0
 _FREE_RUN_GUARD_WALL_S = 60.0
 
@@ -474,6 +475,7 @@ class GazeboSimulator(BaseSim):
         self._entity_ids: dict[str, int] = {}
         self._id_wanted: set[str] = set()
         self._joint_commands: dict[str, gz.transport13.Publisher] = {}
+        self._sensor_periods: dict[str, float] = {}
         self._joint_states: dict[str, list[float]] = {}
 
         # gz leaves a model unactuated after a SetEntityPose issued while the
@@ -636,6 +638,9 @@ class GazeboSimulator(BaseSim):
             await self._robot_bridge(robot, served.description)
             robot_config = arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync()
             self._register_agent_robot(robot, robot_config)
+            laser = robot.caps_of(robot_config).mobile.laser
+            if laser is not None and laser.update_rate > 0:
+                self._sensor_periods[robot.sim_path] = 1.0 / laser.update_rate
             return True
 
         success = await asyncio.gather(*map(impl, robots))
@@ -719,6 +724,7 @@ class GazeboSimulator(BaseSim):
     async def robot_delete(self, robots: Sequence[Robot]) -> Sequence[bool]:
         for robot in robots:
             self._forget_agent_robot(robot.sim_path)
+            self._sensor_periods.pop(robot.sim_path, None)
         await self._stop_robot_stacks(r.sim_path for r in robots)
         return await asyncio.gather(*(self._delete_entity(robot.sim_path) for robot in robots))
 
@@ -1215,6 +1221,23 @@ class GazeboSimulator(BaseSim):
                 self._logger.error(f"Error stepping simulation: {str(e)}")
                 traceback.print_exc()
                 return False
+
+    async def after_reset_episode(self) -> bool:
+        """Step the held world one sensor period so every robot sensor publishes for the new episode."""
+        target = self.node.sim_time + Time.from_float(max(self._sensor_periods.values(), default=0.0))
+        half_step = Time()
+        while self.node.sim_time + half_step < target:
+            before = self.node.sim_time
+            tick = self.node.next_clock()
+            if not await self.step():
+                return False
+            try:
+                await asyncio.wait_for(tick, timeout=_RESET_STEP_CONFIRM_S)
+            except TimeoutError:
+                self._logger.warning(f"gz clock did not move within {_RESET_STEP_CONFIRM_S:g}s of a reset step")
+                return False
+            half_step = Time.from_float((self.node.sim_time - before).to_seconds() / 2)
+        return True
 
     async def _resolve_wall_textures(self, material: MaterialIdentifier | None) -> dict[str, str]:
         """Resolve a wall material to absolute PBR texture paths, cached per identifier. Empty for unset/unresolvable materials."""

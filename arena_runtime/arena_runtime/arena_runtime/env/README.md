@@ -141,8 +141,9 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
 7. Every `RobotManager.reset(...)` runs, placed at the `start_pose` of its entry. Failures are classified: the episode
    fails with the reasons, and a run of consecutive reset failures raises.
 8. `Task.after_reset()` calls `module.after_reset()` for every active module.
-9. `environment_manager.after_reset_episode()` unpauses the simulator, and
-   `reset_end` is published.
+9. The sim time is committed as the episode's `record.start_time`, then
+   `environment_manager.after_reset_episode()` unpauses the simulator (Gazebo first
+   steps the held world one robot laser period), and `reset_end` is published.
 
 Each reset logs one info line, `reset took <s> (<step> <s>, ...)`, with the wall-clock
 seconds of the hold, the world swap and each step above. `setup()` logs `setup took`
@@ -522,7 +523,7 @@ All obstacle/robot operations go through here.
 | `notify_stimulus(agent, stimulus, intensity)` | forwards to the human simulator, `agent` is an engine id or a spawned agent's name or `sim_path` |
 | `reset(purge)` | remove all obstacles at or below `purge` layer |
 | `before_reset_episode()` | delegates to `BaseSim.before_reset_episode()` (pauses sim) |
-| `after_reset_episode()` | delegates to `BaseSim.after_reset_episode()` (unpauses sim) |
+| `after_reset_episode()` | delegates to `BaseSim.after_reset_episode()` (unpauses sim, Gazebo first steps one robot laser period) |
 
 It also publishes the latched `affordance_markers` MarkerArray
 ([`affordance_markers.py`](affordance_markers.py)) with the placed affordance

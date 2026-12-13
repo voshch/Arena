@@ -177,6 +177,7 @@ class EpisodeNode(EnvNode):
 
         self.markers = MarkerHub(self, self.service_namespace("markers"), self._reset_lock)
         self._start_time = self.sim_time
+        self._committed_time = self.sim_time
         self._task: EpisodeTask | None = None
         self._force_reset = False
         self._abort_reason: str | None = None
@@ -752,7 +753,7 @@ class EpisodeNode(EnvNode):
 
             # This is the first instant at which the reset world, robot and
             # pedestrians are all committed. Dataset export clips audio to it.
-            record.start_time = self.sim_time
+            record.start_time = self._committed_time
             record.outcome_state = arena_runtime_msgs.action.RunEpisode.Result.RUNNING
             self._publish_episode_state()
             if self._cam_setup.value:
@@ -984,8 +985,9 @@ class EpisodeNode(EnvNode):
                     self._consecutive_reset_failures = 0
 
                 self._task.after_reset()
-            finally:
+                self._committed_time = self.sim_time
                 await environment.after_reset_episode()
+            finally:
                 clock.lap("after")
 
         except Exception as e:
