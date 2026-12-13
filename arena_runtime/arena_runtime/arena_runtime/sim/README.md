@@ -677,7 +677,11 @@ and steps its clock to the earliest head stamp once each domain holds a packet,
 so every runtime's frames carry its own stamps, and a runtime that stops
 publishing for 30 s no longer holds the others back. A runtime's entities are
 named `env_<100 x slot + i>` and placed from 1 km x slot along y, which keeps
-the runtimes apart in the one world.
+the runtimes apart in the one world. A shared physics-off Isaac
+(`render_domains:=`) serves the same runtimes with one ROS node per domain: it
+renders the head packet of every domain in one frame and publishes each camera,
+lidar and pedestrian in the domain of the runtime that spawned it, with that
+runtime's stamp.
 
 ## flatsim backend
 

@@ -7,7 +7,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from arena_bringup.defaults import SIM_ORDER, available_sims, default_physics, env_setting, installed_features, resolve_sim
+import pytest
+
+from arena_bringup.defaults import SIM_ORDER, available_sims, env_setting, installed_features, resolve_sim
 from arena_bringup.constants import SimSimulator
 
 DUMMY = SimSimulator.DUMMY.value
@@ -78,8 +80,17 @@ def test_default_sim_warns_about_an_uninstalled_setting(tmp_path):
     assert f"ARENA_SIM={FIRST} is not an installed simulator" in done.stderr
 
 
-def test_mujoco_runs_the_physics_of_isaac_only():
-    assert {sim: default_physics(sim) for sim in ("isaac", "gazebo", "mujoco", "flatsim", "dummy")} == {
+def _default_physics(installed: Path, sim: str) -> str:
+    package = str(Path(__file__).parents[2])
+    full = {**os.environ, "INSTALLED": str(installed), "PYTHONPATH": os.pathsep.join([package, os.environ.get("PYTHONPATH", "")])}
+    script = f"from arena_bringup.defaults import default_physics; print(default_physics({sim!r}))"
+    return subprocess.run([sys.executable, "-c", script], env=full, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_mujoco_runs_the_physics_of_isaac_only(tmp_path):
+    installed = tmp_path / ".installed"
+    installed.write_text("isaac\ngazebo\nmujoco\nflatsim\n")
+    assert {sim: _default_physics(installed, sim) for sim in ("isaac", "gazebo", "mujoco", "flatsim", "dummy")} == {
         "isaac": "mujoco",
         "gazebo": "gazebo",
         "mujoco": "mujoco",
@@ -88,7 +99,25 @@ def test_mujoco_runs_the_physics_of_isaac_only():
     }
 
 
-def _require_isaac_default(installed: Path) -> subprocess.CompletedProcess[str]:
+def test_isaac_runs_its_own_physics_without_mujoco(tmp_path):
+    installed = tmp_path / ".installed"
+    installed.write_text("isaac\ngazebo\n")
+    assert _default_physics(installed, "isaac") == "isaac"
+    assert _default_physics(tmp_path / "missing", "isaac") == "isaac"
+
+
+def _launch_available() -> bool:
+    try:
+        import launch.actions  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+_skip = pytest.mark.skipif(not _launch_available(), reason="sim.launch.py needs ROS launch (source ROS)")
+
+
+def _require_split(installed: Path, configs: dict[str, str]) -> subprocess.CompletedProcess[str]:
     package = Path(__file__).parents[2]
     script = (
         "import importlib.util, launch\n"
@@ -97,18 +126,36 @@ def _require_isaac_default(installed: Path) -> subprocess.CompletedProcess[str]:
         "module = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(module)\n"
         "context = launch.LaunchContext()\n"
-        "context.launch_configurations.update({'sim': 'isaac', 'sim.physics': default_physics('isaac')})\n"
-        "module._require_split(context)\n"
+        f"context.launch_configurations.update({configs!r})\n"
+        "configs = context.launch_configurations\n"
+        "configs['sim.physics'] = configs['sim.physics'] or default_physics(configs['sim'])\n"
+        "for entity in module.generate_launch_description().entities:\n"
+        "    if isinstance(entity, launch.actions.OpaqueFunction):\n"
+        "        entity.visit(context)\n"
     )
-    full = {**os.environ, "INSTALLED": str(installed), "PYTHONPATH": os.pathsep.join([str(package), os.environ.get("PYTHONPATH", "")])}
+    full = {**os.environ, "INSTALLED": str(installed), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": os.pathsep.join([str(package), os.environ.get("PYTHONPATH", "")])}
     return subprocess.run([sys.executable, "-c", script], env=full, capture_output=True, text=True)
 
 
-def test_isaac_without_mujoco_fails_at_launch_with_the_install_hint(tmp_path):
+@_skip
+def test_isaac_launches_on_mujoco_only_when_installed(tmp_path):
     installed = tmp_path / ".installed"
     installed.write_text("isaac\n")
-    done = _require_isaac_default(installed)
+    assert _require_split(installed, {"sim": "isaac", "sim.physics": ""}).returncode == 0
+    done = _require_split(installed, {"sim": "isaac", "sim.physics": "mujoco"})
     assert done.returncode != 0
     assert "install it with `arena feature mujoco install`" in done.stderr
     installed.write_text("isaac\nmujoco\n")
-    assert _require_isaac_default(installed).returncode == 0
+    assert _require_split(installed, {"sim": "isaac", "sim.physics": ""}).returncode == 0
+
+
+@_skip
+def test_a_shared_renderer_takes_gazebo_or_isaac_over_mujoco_only(tmp_path):
+    installed = tmp_path / ".installed"
+    installed.write_text("gazebo\nisaac\nmujoco\nflatsim\n")
+    for sim in ("gazebo", "isaac"):
+        assert _require_split(installed, {"sim": sim, "sim.physics": "mujoco", "sim.render.shared": "99"}).returncode == 0
+    for sim, physics in (("isaac", "isaac"), ("gazebo", "gazebo"), ("flatsim", "mujoco")):
+        done = _require_split(installed, {"sim": sim, "sim.physics": physics, "sim.render.shared": "99"})
+        assert done.returncode != 0
+        assert "sim.render.shared" in done.stderr

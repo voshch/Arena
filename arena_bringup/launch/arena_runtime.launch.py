@@ -71,7 +71,7 @@ def generate_launch_description():
     render_shared = LaunchArgument(
         name='sim.render.shared',
         default_value='',
-        description='ROS domain of a running physics-off Gazebo to show the envs in instead of starting one (empty = start one).',
+        description='ROS domain of a running physics-off Gazebo or Isaac Sim to show the envs in instead of starting one (empty = start one).',
     )
 
     LaunchArgument(

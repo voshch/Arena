@@ -25,8 +25,8 @@ def _require_flatsim(context: launch.LaunchContext) -> None:
 def _require_split(context: launch.LaunchContext) -> None:
     configs = context.launch_configurations
     sim, physics = configs['sim'], configs['sim.physics']
-    if configs.get('sim.render.shared', '') and (sim, physics) != (SimSimulator.GAZEBO.value, SimSimulator.MUJOCO.value):
-        raise RuntimeError(f'sim.render.shared shows the envs in a shared physics-off gazebo, it needs sim:=gazebo sim.physics:=mujoco, not sim:={sim} sim.physics:={physics}')
+    if configs.get('sim.render.shared', '') and (sim not in (SimSimulator.GAZEBO.value, SimSimulator.ISAAC.value) or physics != SimSimulator.MUJOCO.value):
+        raise RuntimeError(f'sim.render.shared shows the envs in a shared physics-off gazebo or isaac, it needs sim:=gazebo or sim:=isaac with sim.physics:=mujoco, not sim:={sim} sim.physics:={physics}')
     if sim == physics:
         return
     if sim in (SimSimulator.DUMMY.value, SimSimulator.FLATSIM.value):
@@ -293,7 +293,7 @@ def generate_launch_description():
         *ld,
         launch.actions.OpaqueFunction(function=_require_split),
         launch.actions.GroupAction([launch_renderer], condition=launch.conditions.IfCondition(launch.substitutions.AndSubstitution(split, launch.substitutions.NotSubstitution(shared)))),
-        launch.actions.GroupAction([shared_services], condition=launch.conditions.IfCondition(launch.substitutions.AndSubstitution(split, shared))),
+        launch.actions.GroupAction([shared_services], condition=launch.conditions.IfCondition(launch.substitutions.AndSubstitution(shared, launch.substitutions.EqualsSubstitution(launch.substitutions.LaunchConfiguration('sim'), SimSimulator.GAZEBO.value)))),
         launch.actions.SetLaunchConfiguration('headless', 'true', condition=launch.conditions.IfCondition(split)),
         launch_simulator,
     ])
