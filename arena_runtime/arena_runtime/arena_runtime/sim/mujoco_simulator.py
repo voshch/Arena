@@ -98,7 +98,6 @@ from arena_runtime.sim._articulation import JointCommand as ArticulatedCommand
 from arena_runtime.sim._carry import Carry
 from arena_runtime.sim._control import (
     effective_control_yaml,
-    odom_relay_node,
     robot_controllers,
     state_publisher_node,
     twist_stamper_node,
@@ -357,7 +356,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
 
                 control_spec = robot_params.control
                 is_ros2_control = control_spec is not None and control_spec.is_ros2_control
-                relays_odom = control_spec is not None and is_ros2_control and body.odom_topic != "odom"
+                controller_odom = control_spec is not None and is_ros2_control and body.odom_topic != "odom"
 
                 bridge_urdf_path = os.path.join('/tmp', f"arena_bridge_{robot.frame.sanitize()}.urdf")
                 transform_urdf_for_bridge(
@@ -384,7 +383,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
                         pose=self._placed(robot.pose).to_msg(),
                         cmd_vel_topic=self.node.service_namespace(robot.name, 'cmd_vel'),
                         joint_states_topic=self.node.service_namespace(robot.name, 'joint_states'),
-                        odom_topic='' if relays_odom else self.node.service_namespace(robot.name, 'odom'),
+                        odom_topic='' if controller_odom else self.node.service_namespace(robot.name, 'odom'),
                         tf_topic=self.node.resolve_topic_name('/tf'),
                         sensors=[sensor for sensor in sensor_messages(robot, robot_config, ns) if sensor.sensor not in rendered],
                     )
@@ -470,6 +469,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
                 name='controller_manager',
                 output='screen',
                 parameters=cm_params,
+                remappings=[] if body.odom_topic == "odom" else [(body.odom_topic, "odom")],
             )
             ld.add_action(cm_node)
             urdf_pub_node = launch_ros.actions.Node(
@@ -493,8 +493,6 @@ class MujocoSimulator(BaseSim, NodeInterface):
                     robot.frame.tf(body.base_frame),
                 )
             )
-            if body.odom_topic != "odom":
-                ld.add_action(odom_relay_node(body.odom_topic))
 
         await self._track_robot_stack(robot.sim_path, ld)
 

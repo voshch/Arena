@@ -96,7 +96,6 @@ from arena_runtime.sim._articulation import ArticulatedObject, command_fields, l
 from arena_runtime.sim._articulation import JointCommand as ArticulatedCommand
 from arena_runtime.sim._control import (
     effective_control_yaml,
-    odom_relay_node,
     robot_controllers,
     state_publisher_node,
     twist_stamper_node,
@@ -302,7 +301,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
 
                 control_spec = robot_params.control
                 is_ros2_control = control_spec is not None and control_spec.is_ros2_control
-                relays_odom = control_spec is not None and is_ros2_control and body.odom_topic != "odom"
+                controller_odom = control_spec is not None and is_ros2_control and body.odom_topic != "odom"
 
                 spawn_res = await self._clients.SpawnUrdf.call_timeout(
                     SpawnUrdf.Request(
@@ -316,7 +315,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                         pose=self._placed(robot.pose).to_msg(),
                         cmd_vel_topic=self.node.service_namespace(robot.name, 'cmd_vel'),
                         joint_states_topic=self.node.service_namespace(robot.name, 'joint_states'),
-                        odom_topic='' if relays_odom else self.node.service_namespace(robot.name, 'odom'),
+                        odom_topic='' if controller_odom else self.node.service_namespace(robot.name, 'odom'),
                     )
                 )
                 if spawn_res is None or not spawn_res.path:
@@ -413,6 +412,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                 name='controller_manager',
                 output='screen',
                 parameters=cm_params,
+                remappings=[] if body.odom_topic == "odom" else [(body.odom_topic, "odom")],
             )
             ld.add_action(cm_node)
             urdf_pub_node = launch_ros.actions.Node(
@@ -436,8 +436,6 @@ class IsaacSimulator(BaseSim, NodeInterface):
                     robot.frame.tf(body.base_frame),
                 )
             )
-            if body.odom_topic != "odom":
-                ld.add_action(odom_relay_node(body.odom_topic))
 
         await self._track_robot_stack(robot.sim_path, ld)
 
