@@ -429,7 +429,7 @@ Key public surface:
 | `goal` | pose of the first `GoToPhase` in the current `TaskRequest`, or `None` |
 | `submit_task(request, start=None)` | hand a typed `TaskRequest` to the adapter, routed across levels from `start` (the live pose when omitted), loop bodies routed and defaulted like top-level phases, dropping the unfinished phases of the previous request |
 | `stop_task()` | drop the unfinished phases and cancel the in-flight adapter goals |
-| `move(pose)` | teleport the robot via `EnvironmentManager.move_robot`, blocking until TF shows it at the target |
+| `move(pose, stand=False)` | teleport the robot via `EnvironmentManager.move_robot`, blocking until TF shows it at the target, `stand` (set by the reset) also puts its joints at their initial positions |
 | `is_done` | whether the current task request is satisfied |
 | `accepts` | `frozenset[TaskKind]`: the set of task kinds this robot's adapter handles |
 | `set_up_robot(node_paths)` | async; spawn robot, bind adapter, start navigation stack |
@@ -517,7 +517,7 @@ All obstacle/robot operations go through here.
 | `spawn_obstacles(setups)` | spawn episode-scoped static obstacles (`INUSE`) |
 | `spawn_dynamic_obstacles(setups)` | spawn episode-scoped dynamic obstacles (`INUSE`) |
 | `spawn_robot(robots)` | spawn robots in both sim and human-sim layers |
-| `move_robot(robots)` | teleport robots |
+| `move_robot(robots, stand=False)` | teleport robots, with `stand` also to their initial joint positions |
 | `remove_robot(robots)` | remove robots from both layers |
 | `respawn(callback)` | `unuse_obstacles()` → `callback()` → `remove_obstacles(UNUSED)` |
 | `notify_stimulus(agent, stimulus, intensity)` | forwards to the human simulator, `agent` is an engine id or a spawned agent's name or `sim_path` |

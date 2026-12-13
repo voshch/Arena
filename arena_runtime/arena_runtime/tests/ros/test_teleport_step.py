@@ -96,7 +96,8 @@ async def _run(scenario: typing.Callable[..., typing.Awaitable[None]], *, follow
             del position
             return 0.0
 
-        async def move_robot(self, robots: typing.Sequence[types.SimpleNamespace]) -> tuple[bool, ...]:
+        async def move_robot(self, robots: typing.Sequence[types.SimpleNamespace], *, stand: bool = False) -> tuple[bool, ...]:
+            del stand
             self._body.pending = (robots[0].pose.position.x, robots[0].pose.position.y)
             return (True,)
 

@@ -611,10 +611,10 @@ class MujocoSimulator(BaseSim, NodeInterface):
             return tuple(False for _ in pedestrians)
         return tuple(r == MovePedestrians.Response.SUCCESS for r in res.results)
 
-    async def robot_move(self, robots: Sequence[Robot]) -> Sequence[bool]:
+    async def robot_move(self, robots: Sequence[Robot], *, stand: bool = False) -> Sequence[bool]:
         async def move_robot(robot: Robot) -> bool:
             try:
-                if not await self._move_entity(self._robot_prims.get(robot.sim_path, self._NS_ROBOT(robot.name)), robot.pose):
+                if not await self._move_entity(self._robot_prims.get(robot.sim_path, self._NS_ROBOT(robot.name)), robot.pose, stand=stand):
                     return False
                 self._track_level(robot.sim_path, robot.pose)
                 return True
@@ -957,10 +957,10 @@ class MujocoSimulator(BaseSim, NodeInterface):
             return (False,) * len(names)
         return tuple(res.ret)
 
-    async def _move_entity(self, name: str, pose: Pose) -> bool:
-        return (await self._move_entities([(name, pose)]))[0]
+    async def _move_entity(self, name: str, pose: Pose, *, stand: bool = False) -> bool:
+        return (await self._move_entities([(name, pose)], stand=stand))[0]
 
-    async def _move_entities(self, actions: Sequence[tuple[str, Pose]]) -> Sequence[bool]:
+    async def _move_entities(self, actions: Sequence[tuple[str, Pose]], *, stand: bool = False) -> Sequence[bool]:
         req = EditPrims.Request(
             env_id=self._env_id,
             prims=[
@@ -971,6 +971,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
                 for name, pose in actions
             ],
             pose=True,
+            stand=stand,
         )
 
         response = await self._clients.EditPrims.call_timeout(req)

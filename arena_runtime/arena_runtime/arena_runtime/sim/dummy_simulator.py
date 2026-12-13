@@ -123,7 +123,8 @@ class DummySimulator(BaseSim):
     async def pedestrian_move(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
         return self.__move_entity(pedestrians)
 
-    async def robot_move(self, robots: Sequence[Robot]) -> Sequence[bool]:
+    async def robot_move(self, robots: Sequence[Robot], *, stand: bool = False) -> Sequence[bool]:
+        del stand
         return self.__move_entity(robots)
 
     # fake delete

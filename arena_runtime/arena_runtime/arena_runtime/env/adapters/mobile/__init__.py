@@ -136,7 +136,7 @@ class MobileAdapter(Adapter):
 
     async def on_reset(self, robot: RobotManager, ctx: ResetContext) -> None:
         if ctx.start_pose is not None:
-            await robot.move(ctx.start_pose)
+            await robot.move(ctx.start_pose, stand=True)
 
     def _resolve_tolerances(self, phase: GoToPhase, robot: RobotManager) -> tuple[float, float]:
         """Effective (distance, yaw) tolerances, resolved exactly as the tier-3

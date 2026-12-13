@@ -680,11 +680,11 @@ class EnvironmentManager(NodeInterface):
         """Hand frame and the pose in it of each object the robot carries, by authored name."""
         return self._simulator.carry_offsets(robot)
 
-    async def move_robot(self, robots: Sequence[Robot]) -> Sequence[bool]:
+    async def move_robot(self, robots: Sequence[Robot], *, stand: bool = False) -> Sequence[bool]:
         """
         Moves given robot
         """
-        return await self._human_simulator.move_robot(tuple(map(self.realize, robots)))
+        return await self._human_simulator.move_robot(tuple(map(self.realize, robots)), stand=stand)
 
     async def remove_robot(self, robots: Sequence[Robot]) -> Sequence[bool]:
         """

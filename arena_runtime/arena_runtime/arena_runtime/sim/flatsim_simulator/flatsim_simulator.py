@@ -428,7 +428,8 @@ class FlatsimSimulator(BaseSim):
         request = SetRobotPose.Request(name=self._name(sim_path), x=pose.position.x, y=pose.position.y, z=pose.position.z, yaw=pose.orientation.to_yaw())
         return _answer(await self._set_robot_pose.call_timeout(request)).success
 
-    async def robot_move(self, robots: Sequence[Robot]) -> Sequence[bool]:
+    async def robot_move(self, robots: Sequence[Robot], *, stand: bool = False) -> Sequence[bool]:
+        del stand
         return await asyncio.gather(*(self.set_robot_pose(robot.sim_path, robot.pose) for robot in robots))
 
     async def robot_delete(self, robots: Sequence[Robot]) -> Sequence[bool]:

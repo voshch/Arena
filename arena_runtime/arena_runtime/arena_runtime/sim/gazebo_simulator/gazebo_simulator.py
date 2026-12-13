@@ -661,7 +661,9 @@ class GazeboSimulator(BaseSim):
         # Ped pose is owned by PedSkeletonPlugin (driven from the arena_peds topic).
         return tuple(True for _ in pedestrians)
 
-    async def robot_move(self, robots: Sequence[Robot]) -> Sequence[bool]:
+    async def robot_move(self, robots: Sequence[Robot], *, stand: bool = False) -> Sequence[bool]:
+        del stand
+
         async def impl(robot: Robot) -> bool:
             if not await self._move_entity(robot):
                 return False
