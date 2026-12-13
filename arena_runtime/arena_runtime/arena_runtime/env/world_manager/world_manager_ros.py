@@ -56,6 +56,12 @@ _MAP_SERVER_NEXT_TRANSITION = {
     lifecycle_msgs.msg.State.PRIMARY_STATE_UNCONFIGURED: lifecycle_msgs.msg.Transition.TRANSITION_CONFIGURE,
     lifecycle_msgs.msg.State.PRIMARY_STATE_INACTIVE: lifecycle_msgs.msg.Transition.TRANSITION_ACTIVATE,
 }
+_MAP_SERVER_SHUTDOWN_TRANSITION = {
+    lifecycle_msgs.msg.State.PRIMARY_STATE_UNCONFIGURED: lifecycle_msgs.msg.Transition.TRANSITION_UNCONFIGURED_SHUTDOWN,
+    lifecycle_msgs.msg.State.PRIMARY_STATE_INACTIVE: lifecycle_msgs.msg.Transition.TRANSITION_INACTIVE_SHUTDOWN,
+    lifecycle_msgs.msg.State.PRIMARY_STATE_ACTIVE: lifecycle_msgs.msg.Transition.TRANSITION_ACTIVE_SHUTDOWN,
+}
+_MAP_SERVER_GONE_S = 10.0
 
 
 def map_server_launch_description(namespace: str, log_spec: str) -> launch.LaunchDescription:
@@ -124,18 +130,37 @@ class MapServerHandler(NodeInterface):
 
             self._logger.warn('shutting down map server...')
 
-            try:
-                await self.node.change_lifecycle_state_async(map_server, lifecycle_msgs.msg.Transition.TRANSITION_DESTROY, timeout=wait_interval)
-            except TimeoutError:
-                self._logger.warn('map server unresponsive to destroy.')
-            else:
+            shutdown = _MAP_SERVER_SHUTDOWN_TRANSITION.get(state.id) if state is not None else None
+            if shutdown is not None:
+                try:
+                    if not await self.node.change_lifecycle_state_async(map_server, shutdown, timeout=wait_interval):
+                        self._logger.warn(f'map server refused transition {shutdown}.')
+                except TimeoutError:
+                    self._logger.warn(f'map server did not answer transition {shutdown}.')
+            if self._map_server_launch is not None:
+                await self._map_server_launch.shutdown()
+                self._map_server_launch = None
+            if await self._left_graph(map_server, _MAP_SERVER_GONE_S):
                 self._logger.warn('map server shut down.')
+            else:
+                self._logger.warn(f'map server still on the graph after {_MAP_SERVER_GONE_S:.0f} s.')
 
             self._logger.warn('relaunching map server...')
 
             await self.launch_map_server(self._env_log_spec())
 
         self._logger.info('map server launched.')
+
+    async def _left_graph(self, node: object, timeout: float) -> bool:
+        """Whether the node named `node` leaves the ROS graph within `timeout` seconds."""
+        namespace, name = str(node).rsplit('/', 1)
+        namespace = namespace or '/'
+        deadline = asyncio.get_running_loop().time() + timeout
+        while (name, namespace) in self.node.get_node_names_and_namespaces():
+            if asyncio.get_running_loop().time() >= deadline:
+                return False
+            await asyncio.sleep(0.2)
+        return True
 
 
 class WorldManagerROS(MapServerHandler, WorldManager):

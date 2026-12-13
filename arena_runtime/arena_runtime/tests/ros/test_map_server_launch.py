@@ -113,7 +113,9 @@ def test_relaunch_replaces_the_bringup_in_the_namespace() -> None:
 
 def _ensure_on_unmanaged_map_server(label: str, yaml_filename: str) -> tuple[bool, bool, list[str]]:
     import launch
+    import launch.events.process
     import launch_ros.actions
+    import launch_ros.event_handlers
     import lifecycle_msgs.msg
     import rclpy
     from arena_rclpy_mixins.LifecycleClient import AsyncLifecycleClient
@@ -141,15 +143,23 @@ def _ensure_on_unmanaged_map_server(label: str, yaml_filename: str) -> tuple[boo
         threading.Thread(target=executor.spin, daemon=True).start()
         handler = MapServerHandler(node=node)
         map_server = f"{namespace}/probe/map_server"
+        server = launch_ros.actions.LifecycleNode(
+            package="nav2_map_server",
+            executable="map_server",
+            name="map_server",
+            namespace=f"{namespace}/probe",
+            parameters=[{"topic_name": "map", "frame_id": "map", "yaml_filename": yaml_filename}],
+        )
         unmanaged = launch.LaunchDescription(
             [
-                launch_ros.actions.Node(
-                    package="nav2_map_server",
-                    executable="map_server",
-                    name="map_server",
-                    namespace=f"{namespace}/probe",
-                    parameters=[{"topic_name": "map", "frame_id": "map", "yaml_filename": yaml_filename}],
-                )
+                server,
+                launch.actions.RegisterEventHandler(
+                    launch_ros.event_handlers.OnStateTransition(
+                        target_lifecycle_node=server,
+                        goal_state="finalized",
+                        entities=[launch.actions.EmitEvent(event=launch.events.process.ShutdownProcess(process_matcher=launch.events.matches_action(server)))],
+                    )
+                ),
             ]
         )
         try:
@@ -157,8 +167,12 @@ def _ensure_on_unmanaged_map_server(label: str, yaml_filename: str) -> tuple[boo
             unconfigured = await node.wait_for_lifecycle_state_async(map_server, lifecycle_msgs.msg.State.PRIMARY_STATE_UNCONFIGURED, timeout=60.0)
             await asyncio.wait_for(handler.ensure_map_server(), timeout=150.0)
             active = await node.wait_for_lifecycle_state_async(map_server, lifecycle_msgs.msg.State.PRIMARY_STATE_ACTIVE, timeout=5.0)
-            names = [name for name, ns in node.get_node_names_and_namespaces() if ns == f"{namespace}/probe"]
-            return unconfigured, active, names
+            deadline = asyncio.get_running_loop().time() + 5.0
+            while True:
+                names = [name for name, ns in node.get_node_names_and_namespaces() if ns == f"{namespace}/probe"]
+                if "lifecycle_manager_map_server" in names or asyncio.get_running_loop().time() >= deadline:
+                    return unconfigured, active, names
+                await asyncio.sleep(0.1)
         finally:
             await node.kill_launches()
             executor.shutdown()
@@ -184,3 +198,4 @@ def test_ensure_relaunches_an_answering_map_server_that_does_not_advance() -> No
     assert unconfigured
     assert active
     assert "lifecycle_manager_map_server" in names
+    assert names.count("map_server") == 1
