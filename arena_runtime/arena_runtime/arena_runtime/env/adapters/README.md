@@ -54,8 +54,11 @@ hook sends nothing, so a planner that takes the pedestrian itself reads `target`
 A planner that takes point goals turns it into a standoff goal `distance` short
 of the pedestrian with `standoff_goal`, which emits only once the goal moves
 0.2 m or turns 15 degrees, and `RobotManager.publish_goal` puts it on
-`<ns>/goal_pose`. `cancel_goals()` and `cancel_and_wait()` stop the `drl`
-planner when they end a follow.
+`<ns>/goal_pose`. An adapter that replaces its action goal sends it with
+`_resend_follow`, so the judge tick does not wait for the server: a goal the
+server rejects or never answers is logged and resent on the next due tick, and
+one accepted after the follow ended is cancelled. `cancel_goals()` and
+`cancel_and_wait()` stop the `drl` planner when they end a follow.
 
 ## MoveIt arm scene
 
@@ -122,7 +125,7 @@ Follow goals use the mobile adapter as follows:
 
 | Adapter | Follow behavior |
 |---|---|
-| `nav2` | Sends an action goal, then updates it through `GoalUpdater` on `<ns>/goal_update` with the `follow_point` interplanner; other interplanners cancel and resend. Resends at most once a second while no goal runs and none arrived. |
+| `nav2` | Sends an action goal, then updates it through `GoalUpdater` on `<ns>/goal_update` with the `follow_point` interplanner; other interplanners cancel and resend at most every 0.5 s. Resends at most once a second while no goal runs and none arrived. |
 | `drl` | Resets the planner once for the phase, then publishes live goals on `<ns>/goal_pose`. |
 | `meshnav` | Cancels and resends the action goal at most every 0.5 s, and once a second while no goal runs and none arrived. |
 | `rosnav_rl`, `external` | Publish live goals on `<ns>/goal_pose`. |

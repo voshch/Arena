@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import math
 from typing import TYPE_CHECKING, ClassVar
 
@@ -16,6 +17,9 @@ from arena_runtime.env.robot_manager.collision_tracker import CollisionTrackerNo
 from arena_runtime.env.robot_manager.follow_goal import StandoffGoals
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from arena_robots.task_kinds import TaskKind
     from arena_simulation_setup.utils.geometry import Pose, Position
 
     from arena_runtime.env.adapters import ResetContext
@@ -23,6 +27,7 @@ if TYPE_CHECKING:
     from arena_runtime.env.robot_manager.robot_manager import RobotManager
 
 _FOLLOW_IDLE_RESEND_S = 1.0
+_FOLLOW_RESEND_MIN_S = 0.5
 _TRAIL_STEP = 0.05
 _TRAIL_POINTS = 2000
 _TRAIL_QOS = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
@@ -45,6 +50,9 @@ class MobileAdapter(Adapter):
         self.rm.watch(self._restart_trail)
         self._standoff = StandoffGoals()
         self._idle_forced = -math.inf
+        self._follow_send: asyncio.Task | None = None
+        self._follow_sent = -math.inf
+        self._follow_epoch = 0
         self._collision: CollisionTrackerNode | None = None
         mobile = self.rm.caps.mobile
         polys = mobile.polygons_dict
@@ -83,6 +91,40 @@ class MobileAdapter(Adapter):
         if client.is_done() is not False and client.status != GotoPose.Result.STATUS_SUCCEEDED and now - self._idle_forced >= _FOLLOW_IDLE_RESEND_S:
             self._idle_forced = now
             self._standoff.force()
+
+    def _resend_due(self, robot: RobotManager) -> bool:
+        """Whether a replacing follow goal may go out: none in flight, and the last one `_FOLLOW_RESEND_MIN_S` ago or the planner idles."""
+        if self._follow_send is not None and not self._follow_send.done():
+            return False
+        idle_forced = self._idle_forced
+        self._force_if_idle(robot)
+        return self._idle_forced != idle_forced or robot.node.sim_time.to_seconds() - self._follow_sent >= _FOLLOW_RESEND_MIN_S
+
+    def _resend_follow(self, goal: GotoPose.Goal, robot: RobotManager) -> None:
+        """Replace the running goal with `goal` without the tick waiting for the server."""
+        self._follow_sent = robot.node.sim_time.to_seconds()
+        self._follow_send = robot.node.event_loop.create_task(self._replace_goal(goal, robot, self._follow_epoch))
+
+    async def _replace_goal(self, goal: GotoPose.Goal, robot: RobotManager, epoch: int) -> None:
+        """Cancel the running goal and send `goal`, cancelling it again when its follow ended meanwhile."""
+        if self.client.is_done() is False:
+            self.client.cancel()
+        try:
+            await self.client.send_goal(goal)
+        except RuntimeError as exc:
+            robot.node.get_logger().warning(f"robot {robot.name!r}: follow goal not sent ({exc})")
+            self._standoff.force()
+            return
+        if epoch != self._follow_epoch:
+            self.client.cancel()
+
+    def cancel_goals(self) -> None:
+        self._follow_epoch += 1
+        super().cancel_goals()
+
+    async def cancel_and_wait(self, kinds: Iterable[TaskKind] | None = None) -> None:
+        self._follow_epoch += 1
+        await super().cancel_and_wait(kinds)
 
     def standoff_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> Pose | None:
         """The next map-frame standoff goal toward `target`, None below the update thresholds or without a robot pose."""
@@ -167,6 +209,7 @@ class MobileAdapter(Adapter):
         await super().teardown()
 
     async def on_reset(self, robot: RobotManager, ctx: ResetContext) -> None:
+        self._follow_epoch += 1
         if ctx.start_pose is not None:
             await robot.move(ctx.start_pose)
 

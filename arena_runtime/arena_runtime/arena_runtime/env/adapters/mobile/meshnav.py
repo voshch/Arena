@@ -32,7 +32,6 @@ if TYPE_CHECKING:
     from arena_runtime.shared import Pose
 
 _REDISPATCH_MIN_S = 2.0
-_FOLLOW_RESEND_MIN_S = 0.5
 _LOCATE_REACH = 1.0
 NAVMESH_DIR = Path(tempfile.gettempdir()) / "arena_meshnav"
 
@@ -80,7 +79,6 @@ class MeshNavAdapter(MobileAdapter):
         super().__init__(robot_manager, **kwargs)
         self._odom_frame = ""
         self._last_redispatch: float = -_REDISPATCH_MIN_S
-        self._follow_sent: float = -_FOLLOW_RESEND_MIN_S
         self._mesh: NavMesh | None = None
         self._components: np.ndarray | None = None
 
@@ -130,21 +128,15 @@ class MeshNavAdapter(MobileAdapter):
         await self.client.send_goal(goal)
 
     async def update_follow_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> None:
-        """Replace the running goal with the standoff goal, at most every `_FOLLOW_RESEND_MIN_S` unless the planner idles."""
-        idle_forced = self._idle_forced
-        self._force_if_idle(robot)
-        now = robot.node.sim_time.to_seconds()
-        if self._idle_forced == idle_forced and now - self._follow_sent < _FOLLOW_RESEND_MIN_S:
+        """Replace the running goal with the standoff goal, at most every 0.5 s unless the planner idles."""
+        if not self._resend_due(robot):
             return
         goal = self.standoff_goal(phase, target, robot)
         if goal is None:
             return
-        self._follow_sent = now
-        if self.client.is_done() is False:
-            self.client.cancel()
         message = GotoPose.Goal()
         message.target = self.placed_target(goal, robot)
-        await self.client.send_goal(message)
+        self._resend_follow(message, robot)
 
     def unreachable(self, phase: GoToPhase, robot: RobotManager) -> str | None:
         """Why the mesh cannot carry the robot to a map-frame goal, None when it can or either end lies off the mesh."""

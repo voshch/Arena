@@ -117,13 +117,14 @@ class Nav2Adapter(MobileAdapter):
         await self.client.send_goal(goal)
 
     async def update_follow_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> None:
-        """Move the running goal on `goal_update` under `follow_point`, else send the standoff goal as a new goal."""
-        self._force_if_idle(robot)
+        """Move the running goal on `goal_update` under `follow_point`, else replace it with the standoff goal at most every 0.5 s."""
+        update = self.client.is_done() is False and self._bringup_kwargs.get("inter_planner") == FOLLOW_INTER_PLANNER
+        if not update and not self._resend_due(robot):
+            return
         goal = self.standoff_goal(phase, target, robot)
         if goal is None:
             return
-        running = self.client.is_done() is False
-        if running and self._bringup_kwargs.get("inter_planner") == FOLLOW_INTER_PLANNER:
+        if update:
             publisher = self._goal_update_pub
             if publisher is None:
                 import geometry_msgs.msg
@@ -131,12 +132,10 @@ class Nav2Adapter(MobileAdapter):
                 publisher = self._goal_update_pub = robot.node.create_publisher(geometry_msgs.msg.PoseStamped, str(robot.namespace(GOAL_UPDATE_TOPIC)), 10)
             publisher.publish(self._stamped(goal, robot))
             return
-        if running:
-            self.client.cancel()
         message = GotoPose.Goal()
         message.target = self._stamped(goal, robot)
         message.follow = True
-        await self.client.send_goal(message)
+        self._resend_follow(message, robot)
 
     @staticmethod
     def _stamped(goal: Pose, robot: RobotManager) -> geometry_msgs.msg.PoseStamped:
