@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 
 from arena_cli import features, venv_store
 from arena_cli.common import CLIError, Verb, _env, make_verb
@@ -533,18 +533,24 @@ def _delete(fork: str, forks: dict[str, dict[str, str]]) -> None:
         _prune()
 
 
-def _pool(n: int) -> list[str]:
-    """Run N pool forks on a release of the dev tree as it is now, recreating pool forks on older releases."""
-    release = _release()
-    forks = _forks()
+def _pool_forks(n: int, forks: dict[str, dict[str, str]], busy: Collection[str]) -> list[str]:
+    """The n lowest pool fork names p1, p2, ... that are neither kept forks nor busy."""
     pool: list[str] = []
     i = 0
     while len(pool) < n:
         i += 1
         fork = f"p{i}"
-        if fork in forks and forks[fork]["kind"] == "kept":
-            continue
-        pool.append(fork)
+        if fork not in busy and not (fork in forks and forks[fork]["kind"] == "kept"):
+            pool.append(fork)
+    return pool
+
+
+def _pool(n: int, busy: Collection[str] = ()) -> list[str]:
+    """Run N pool forks that are not busy on a release of the dev tree as it is now, recreating pool forks on older releases."""
+    release = _release()
+    forks = _forks()
+    pool = _pool_forks(n, forks, busy)
+    for fork in pool:
         if fork in forks and forks[fork]["release"] != release:
             _delete(fork, forks)
             del forks[fork]
@@ -751,7 +757,9 @@ def _topology(allowed: Iterable[int] | None = None, sys_cpu: str = "/sys/devices
 
 
 def lane_cpusets(n: int, groups: list[list[tuple[int, ...]]]) -> list[str]:
-    """CPU lists for n lanes: lanes go round robin over the L3 groups, each lane a contiguous share of its group's cores with their SMT siblings."""
+    """CPU lists for n lanes: whole L3 groups dealt round robin while groups outnumber lanes, else lanes round robin over the groups, each lane a contiguous share of its group's cores with their SMT siblings."""
+    if n < len(groups):
+        return [_cpu_text(cpu for group in groups[lane::n] for core in group for cpu in core) for lane in range(n)]
     sets = [""] * n
     for g, cores in enumerate(groups):
         lanes = list(range(g, n, len(groups)))
@@ -764,25 +772,65 @@ def lane_cpusets(n: int, groups: list[list[tuple[int, ...]]]) -> list[str]:
     return sets
 
 
-def split_lane_cpus(n: int, argv: list[str]) -> tuple[list[str] | None, list[str]]:
-    """Take `--lane-cpus auto|off|<cpus>/<cpus>/...` out of argv, returning the CPU list of each of the n lanes (None for off) and the rest."""
-    value = _flag(argv, "--lane-cpus") or "auto"
+def _lane_holds(root: str) -> dict[str, list[int]]:
+    """Fork -> CPUs of the live --lanes run holding it, from the `lane` files in root that a run keeps locked."""
+    holds: dict[str, list[int]] = {}
+    for name in os.listdir(root) if os.path.isdir(root) else []:
+        try:
+            with open(os.path.join(root, name, "lane")) as lane:
+                try:
+                    fcntl.flock(lane, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    text = lane.read().strip()
+                    holds[name] = _cpu_list(text) if text else []
+        except OSError:
+            continue
+    return holds
+
+
+def _hold_lane(root: str, fork: str, cpus: str | None) -> int:
+    """Lock fork's `lane` file in root with its CPU list for as long as the returned descriptor stays open."""
+    path = os.path.join(root, fork, "lane")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    staged = f"{path}.{os.getpid()}"
+    fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    os.write(fd, f"{cpus or ''}\n".encode())
+    os.replace(staged, path)
+    return fd
+
+
+def split_lane_cpus(n: int, argv: list[str], held: Iterable[int] = ()) -> tuple[list[str] | None, list[str]]:
+    """Take `--lane-cpus auto|off|<cpus>/<cpus>/...` out of argv, returning the CPU list of each of the n lanes (None for off, auto avoids the held CPUs) and the rest."""
+    value = _flag(argv, "--lane-cpus")
+    if value == "":
+        raise CLIError("--lane-cpus needs a value: 'auto' (default, lanes spread over the L3 caches), 'off' (no pinning) or one CPU list per lane separated by '/' (e.g. 16-19/20-23)")
+    value = value or "auto"
     rest = [a for i, a in enumerate(argv) if not (a.startswith("--lane-cpus=") or a == "--lane-cpus" or (i and argv[i - 1] == "--lane-cpus"))]
     if value == "off":
         return None, rest
     if value == "auto":
-        return lane_cpusets(n, _topology()), rest
+        free = set(os.sched_getaffinity(0)) - set(held)
+        if not free:
+            raise CLIError("every CPU this process may use is held by other --lanes runs: wait for them, or pass --lane-cpus off or one CPU list per lane")
+        return lane_cpusets(n, _topology(free)), rest
     sets = value.split("/")
     if len(sets) != n:
         raise CLIError(f"--lane-cpus got {len(sets)} CPU lists for {n} lanes: give one per lane separated by '/' (e.g. 16-19/20-23), 'auto' (default, lanes spread over the L3 caches) or 'off' (no pinning)")
-    return [_cpu_text(_cpu_list(s)) for s in sets], rest
+    lists = [_cpu_list(s) for s in sets]
+    usable = os.sched_getaffinity(0)
+    if missing := {c for cpus in lists for c in cpus} - usable:
+        raise CLIError(f"--lane-cpus names CPUs {_cpu_text(missing)} this process may not run on, it may use {_cpu_text(usable)}")
+    if shared := {c for i, cpus in enumerate(lists) for c in cpus if any(c in other for other in lists[i + 1 :])}:
+        raise CLIError(f"--lane-cpus gives CPUs {_cpu_text(shared)} to more than one lane: give each lane its own CPUs, or pass 'auto'")
+    return [_cpu_text(cpus) for cpus in lists], rest
 
 
 def lane_command(argv: list[str], cpus: str | None) -> str:
-    """Shell command running argv in a lane, under taskset on its CPU list (printing the affinity it got) when it has one."""
+    """Shell command running argv in a lane, pinning its own shell to the lane's CPU list (printing the affinity it got) when it has one."""
     if cpus is None:
         return shlex.join(argv)
-    return shlex.join(["taskset", "-c", cpus, "bash", "-c", 'echo "lanes: $(taskset -pc $$)"; exec "$@"', "bash", *argv])
+    return f'taskset -cp {shlex.quote(cpus)} $$ >/dev/null && echo "lanes: $(taskset -pc $$)" && {shlex.join(argv)}'
 
 
 def split_viz(argv: list[str]) -> tuple[bool, str | None, list[str]]:
@@ -832,7 +880,6 @@ def run_shared(n: int, args: list[str]) -> None:
     _require_dev()
     if _flag(args, "--shared") is not None:
         raise CLIError("--lanes sets --shared itself")
-    cpusets, args = split_lane_cpus(n, args)
     run_id = _flag(args, "--resume") or _flag(args, "--run-id")
     if run_id is None:
         suite = _flag(args, "--suite") or "basic"
@@ -841,20 +888,34 @@ def run_shared(n: int, args: list[str]) -> None:
         args = [*args, "--run-id", run_id]
     data_root = _flag(args, "--data-root") or "$ARENA_DATA_DIR/benchmarks"
     viz, viz_port, args = split_viz(args)
-    dashboard = _start_dashboard(run_id, viz_port, _flag(args, "--data-root")) if viz else None
-    try:
-        _run_lanes(n, args, run_id, data_root, cpusets)
-    finally:
-        if dashboard is not None:
-            _stop_dashboard(dashboard)
+    with contextlib.ExitStack() as held:
+        os.makedirs(_root(), exist_ok=True)
+        with open(os.path.join(_root(), ".lanes.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            holds = _lane_holds(_root())
+            cpusets, args = split_lane_cpus(n, args, (c for cpus in holds.values() for c in cpus))
+            pool = _pool(n, holds)
+            locks = {fork: _hold_lane(_root(), fork, cpus) for fork, cpus in zip(pool, cpusets or [None] * n, strict=True)}
+            for fd in locks.values():
+                held.callback(os.close, fd)
+        dashboard = _start_dashboard(run_id, viz_port, _flag(args, "--data-root")) if viz else None
+        try:
+            _run_lanes(locks, args, run_id, data_root, cpusets)
+        finally:
+            if dashboard is not None:
+                _stop_dashboard(dashboard)
 
 
-def _run_lanes(n: int, args: list[str], run_id: str, data_root: str, cpusets: list[str] | None) -> None:
-    pool = _pool(n)
+def _lane_client(cmd: list[str], env: dict[str, str], lock: int) -> subprocess.Popen[str]:
+    """Start a lane's client in its own session, holding the lane's lock for as long as it runs."""
+    return subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True, pass_fds=(lock,))
 
+
+def _run_lanes(locks: dict[str, int], args: list[str], run_id: str, data_root: str, cpusets: list[str] | None) -> None:
+    pool = list(locks)
     token = secrets.token_hex(4)
     argv = ["arena", "evaluation", "benchmark", *args, "--shared", token]
-    lane_cpus = dict(zip(pool, cpusets or [None] * n, strict=True))
+    lane_cpus = dict(zip(pool, cpusets or [None] * len(pool), strict=True))
     procs: dict[str, subprocess.Popen[str]] = {}
 
     def pump(fork: str, proc: subprocess.Popen[str]) -> None:
@@ -866,7 +927,7 @@ def _run_lanes(n: int, args: list[str], run_id: str, data_root: str, cpusets: li
         if lane_cpus[fork] is not None:
             print(f"lanes: {fork} on CPUs {lane_cpus[fork]}", flush=True)
         compose = ["bash", "-c", 'arena_docker_compose "$@"', "arena_docker_compose", "exec", "-T", "arena", "/entrypoint.sh", "bash", "--norc", "-c", _SOURCED, "bash", lane_command(argv, lane_cpus[fork])]
-        procs[fork] = subprocess.Popen(compose, env=_fork_env(fork), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        procs[fork] = _lane_client(compose, _fork_env(fork), locks[fork])
     pumps = [threading.Thread(target=pump, args=(fork, proc), daemon=True) for fork, proc in procs.items()]
     for th in pumps:
         th.start()

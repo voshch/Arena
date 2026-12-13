@@ -1,7 +1,7 @@
 """arena evaluation: recording, metrics, benchmarking."""
 
 from arena_cli import common
-from arena_cli.common import Verb, make_verb
+from arena_cli.common import CLIError, Verb, make_verb
 
 DESCRIPTION = "arena_evaluation for recording, metrics, and benchmarking."
 
@@ -17,6 +17,8 @@ def benchmark(argv: list[str]) -> None:
 
     n, rest = fork.split_lanes(argv)
     if n is None:
+        if any(a == "--lane-cpus" or a.startswith("--lane-cpus=") for a in rest):
+            raise CLIError("--lane-cpus pins the lanes of a --lanes run: add --lanes N, or drop --lane-cpus")
         common._exec(*benchmark_argv(rest))
     else:
         fork.run_shared(n, rest)
