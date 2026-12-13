@@ -437,11 +437,15 @@ nanosecond resolution: the gate asks whether the producer has covered the
 clock, never whether it landed on a window boundary, so a producer whose
 own grid is phased against the ledger's cannot deadlock the run. Windows
 only pick the step sizes the scheduler takes: each step is a whole number of
-`physics_dt` steps up to the earliest due channel, so every channel due
-inside that last step, across all envs, shares one tick. A covered hard channel's
-next check falls at its latest stamp plus `period_s`, so one beat never
-covers more than one period past its stamp, even when physics steps
-overshoot the due tick. A producer driven by the sim
+`physics_dt` steps up to the earliest due channel, moved on to each later
+due while no channel it passes would be left due for longer than its own
+period minus the fastest active period, so every channel due inside that
+span, across all envs, shares one tick. A covered hard channel's next check
+falls at its latest stamp plus `period_s`, so one beat never covers more
+than one period past its stamp, even when physics steps overshoot the due
+tick. A tick that comes a step or more past a channel's due schedules its
+next check from the earlier of its due and its latest stamp, so a late tick
+does not push the channel off its grid. A producer driven by the sim
 clock registers `period_s` equal to its own tick length, which paces the
 sim to the producer's true coverage. An elapsed-based rate loop registers
 a period strictly above its interval. The arena_humansim engine ticks off
