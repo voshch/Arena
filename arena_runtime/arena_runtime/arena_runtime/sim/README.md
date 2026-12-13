@@ -518,9 +518,10 @@ builds from `ARENA_STEP_LINK` in the runtime's environment. `socket` sends each
 request over the UNIX seqpacket socket `/tmp/arena-step-<ROS_DOMAIN_ID>.sock`,
 waiting until the physics server binds it, `ros` calls the server's ROS service
 (`/mujoco/Step`, flatsim's `control_world`), and `auto` (default) waits in
-`ensure_ready` for the ROS service, then gives the socket 2 s to appear and
-answer a zero-step request, and keeps the socket when it does, else falls back
-to ROS with a warning. `auto` chooses once. Any other value raises. Both servers bind
+`ensure_ready` for the ROS service, then gives the socket 7 s (the server's 5 s
+takeover wait and 2 s) to appear and answer a zero-step request, retrying a
+refused connect, and keeps the socket when it does, else falls back to ROS with
+a warning. `auto` chooses once. Any other value raises. Both servers bind
 the socket at start unless `ARENA_STEP_LINK=ros`. A link `feeds_clock` when its
 reply carries the new sim time (the socket): the host passes it to
 `note_sim_time` and returns without waiting for `/clock`. Over ROS, and in
@@ -528,7 +529,10 @@ reply carries the new sim time (the socket): the host passes it to
 connection on any connection error (reset, broken pipe, short read, a step
 canceled mid-request) and reconnects on the next step, so it survives a
 physics server restart, and its steps, connect included, run one at a time
-under one lock.
+under one lock. It warns every 10 s while no server takes its connect or a step
+stays unanswered, and fails a step with `SimUnavailable` on a connection error,
+which the lockstep retries. The reply time is rounded to the nanosecond, as the
+server stamps `/clock`.
 
 ## Loop periods
 

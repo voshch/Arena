@@ -8,13 +8,17 @@ import socket
 import typing
 from collections.abc import Callable
 
-from arena_rclpy_mixins.step_socket import REPLY, REQUEST, STEP_LINK_ENV, socket_path
+from arena_rclpy_mixins.step_socket import REPLY, REQUEST, STEP_LINK_ENV, TAKEOVER_S, socket_path
+
+from arena_runtime.sim._interface import SimUnavailable
 
 if typing.TYPE_CHECKING:
     from arena_rclpy_mixins import ArenaMixinNode
 
-_PROBE_S = 2.0
+_PROBE_S = TAKEOVER_S + 2.0
 _PROBE_POLL_S = 0.05
+_RECONNECT_S = 0.2
+_WAIT_LOG_S = 10.0
 
 
 def selected() -> str:
@@ -40,8 +44,9 @@ class SocketStepLink:
 
     feeds_clock = True
 
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, warn: Callable[[str], object]) -> None:
         self._path = path
+        self._warn = warn
         self._sock: socket.socket | None = None
         self._lock = asyncio.Lock()
 
@@ -51,15 +56,22 @@ class SocketStepLink:
 
     async def _connect(self) -> socket.socket:
         loop = asyncio.get_running_loop()
+        since = logged = loop.time()
         while self._sock is None:
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
             sock.setblocking(False)
             try:
                 await loop.sock_connect(sock, self._path)
-            except (FileNotFoundError, ConnectionRefusedError):
+            except (FileNotFoundError, ConnectionRefusedError) as exc:
                 sock.close()
-                await asyncio.sleep(0.2)
+                if loop.time() - logged >= _WAIT_LOG_S:
+                    logged = loop.time()
+                    self._warn(f"step link: no server on {self._path} for {logged - since:.0f} s ({exc!r})")
+                await asyncio.sleep(_RECONNECT_S)
                 continue
+            except BaseException:
+                sock.close()
+                raise
             self._sock = sock
         return self._sock
 
@@ -76,38 +88,58 @@ class SocketStepLink:
             if loop.time() >= deadline:
                 return False
             await asyncio.sleep(_PROBE_POLL_S)
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        sock.setblocking(False)
+        while True:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            sock.setblocking(False)
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await loop.sock_connect(sock, self._path)
+                    await loop.sock_sendall(sock, REQUEST.pack(0))
+                    reply = await loop.sock_recv(sock, REPLY.size)
+            except (FileNotFoundError, ConnectionRefusedError):
+                sock.close()
+                if loop.time() + _PROBE_POLL_S >= deadline:
+                    return False
+                await asyncio.sleep(_PROBE_POLL_S)
+                continue
+            except (OSError, TimeoutError):
+                sock.close()
+                return False
+            except BaseException:
+                sock.close()
+                raise
+            if len(reply) != REPLY.size or not REPLY.unpack(reply)[0]:
+                sock.close()
+                return False
+            self._sock = sock
+            return True
+
+    async def _exchange(self, sock: socket.socket, n: int) -> bytes:
+        loop = asyncio.get_running_loop()
+        await loop.sock_sendall(sock, REQUEST.pack(n))
+        reply = loop.create_task(loop.sock_recv(sock, REPLY.size))
+        since = loop.time()
         try:
-            async with asyncio.timeout_at(deadline):
-                await loop.sock_connect(sock, self._path)
-                await loop.sock_sendall(sock, REQUEST.pack(0))
-                reply = await loop.sock_recv(sock, REPLY.size)
-        except (OSError, TimeoutError):
-            sock.close()
-            return False
-        if len(reply) != REPLY.size or not REPLY.unpack(reply)[0]:
-            sock.close()
-            return False
-        self._sock = sock
-        return True
+            while not (await asyncio.wait({reply}, timeout=_WAIT_LOG_S))[0]:
+                self._warn(f"step link: Step({n}) on {self._path} unanswered for {loop.time() - since:.0f} s")
+        finally:
+            reply.cancel()
+        return reply.result()
 
     async def step(self, n: int) -> float:
-        loop = asyncio.get_running_loop()
         async with self._lock:
-            sock = await self._connect()
             try:
-                await loop.sock_sendall(sock, REQUEST.pack(n))
-                reply = await loop.sock_recv(sock, REPLY.size)
+                sock = await self._connect()
+                reply = await self._exchange(sock, n)
             except OSError as exc:
                 self._drop()
-                raise RuntimeError(f"step link {self._path}: {exc!r}") from exc
+                raise SimUnavailable(f"step link {self._path}: {exc!r}") from exc
             except asyncio.CancelledError:
                 self._drop()
                 raise
             if len(reply) != REPLY.size:
                 self._drop()
-                raise RuntimeError(f"step link {self._path} closed")
+                raise SimUnavailable(f"step link {self._path} closed")
         ok, sim_time = REPLY.unpack(reply)
         if not ok:
             raise RuntimeError(f"Step({n}) failed")
@@ -120,7 +152,7 @@ class AutoStepLink:
     def __init__(self, node: ArenaMixinNode, ros: StepLink, path: str) -> None:
         self._node = node
         self._ros = ros
-        self._socket = SocketStepLink(path)
+        self._socket = SocketStepLink(path, node.get_logger().warning)
         self._path = path
         self._link: StepLink | None = None
         self._choosing = asyncio.Lock()
@@ -153,5 +185,5 @@ def create(node: ArenaMixinNode, ros: Callable[[], StepLink], path: str | None =
     if name == "ros":
         return ros()
     if name == "socket":
-        return SocketStepLink(path or socket_path())
+        return SocketStepLink(path or socket_path(), node.get_logger().warning)
     return AutoStepLink(node, ros(), path or socket_path())

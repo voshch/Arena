@@ -159,7 +159,7 @@ class FlatsimHost(SimLifecycle):
         chunk = max(1, round(1.0 / self.step_dt))
         reached = self._node.sim_time
         for start in range(0, n, chunk):
-            reached = Time.from_float(await self._step_link.step(min(chunk, n - start)))
+            reached = Time.from_nanoseconds(round(await self._step_link.step(min(chunk, n - start)) * 1e9))
         if self._step_link.feeds_clock:
             self._node.note_sim_time(reached)
         elif not await self._node.await_sim_time(reached - Time.from_float(_EPS), freeze_timeout=self.CLOCK_TIMEOUT):

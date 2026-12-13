@@ -68,7 +68,7 @@ def test_the_auto_link_steps_flatsim_over_control_world_when_no_socket_exists(tm
     assert kind == "ros"
     assert times == pytest.approx([10 * DT, 15 * DT], abs=1e-6)
     assert now == pytest.approx(15 * DT, abs=1e-9)
-    assert 1.5 < chose < 5.0
+    assert 6.5 < chose < 10.0
 
 
 def test_the_auto_link_steps_flatsim_over_control_world_when_the_socket_stays_silent(tmp_path):
@@ -82,7 +82,7 @@ def test_the_auto_link_steps_flatsim_over_control_world_when_the_socket_stays_si
     assert kind == "ros"
     assert times == pytest.approx([10 * DT, 15 * DT], abs=1e-6)
     assert now == pytest.approx(15 * DT, abs=1e-9)
-    assert 1.5 < chose < 5.0
+    assert 6.5 < chose < 10.0
 
 
 def test_the_flatsim_simulator_imports_without_the_mujoco_messages():

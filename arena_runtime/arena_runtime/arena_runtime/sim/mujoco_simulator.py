@@ -244,7 +244,7 @@ class MujocoHost(SimLifecycle):
         start = self._node.sim_time
         sim_time = await self._step_link.step(n)
         if self._step_link.feeds_clock:
-            self._node.note_sim_time(Time.from_float(sim_time))
+            self._node.note_sim_time(Time.from_nanoseconds(round(sim_time * 1e9)))
             return (self._node.sim_time - start).to_seconds()
         target = start + Time.from_float((n - 0.5) * self.rates.physics)
         while not await self._node.await_sim_time(target, freeze_timeout=10.0):

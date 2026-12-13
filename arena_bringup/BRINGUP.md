@@ -397,6 +397,12 @@ Default is `arena settings sim [auto|dummy|<simulator>]`, read by every launch w
 | `flatsim` | [flatsim](../flatsim/README.md) server, 2D Box2D with no renderer, one world for every env. Needs `arena feature flatsim install`. Odom, tf, laserscans, point clouds, IMU and contacts are computed from geometry, it shows nothing, so `sim:=isaac sim.physics:=flatsim` (or another simulator to see) gives it camera images. `human` defaults to `arena`, `mobile` to `nav2`. |
 | `dummy` | No physics engine; a static `map->dummy` TF is published. For plumbing-only checks (no GPU, no controllers). The default when no simulator is installed. |
 
+`ARENA_STEP_LINK` in the environment picks how the runtime steps MuJoCo and
+flatsim, and must be the same for the runtime and the server: `auto` (default)
+the server's UNIX socket when it answers, else ROS, `socket` the socket only,
+`ros` ROS only, and the server then serves no socket. See
+[Step link](../arena_runtime/arena_runtime/arena_runtime/sim/README.md#step-link).
+
 ### sim.physics:=
 
 `sim:=` is the simulator you see: the window, lights, ceilings, doors, pedestrians, cameras and other visual sensors. `sim.physics:=` is the one that runs the physics: robot dynamics, ros2_control, odometry, tf, joint states, IMU, contacts and `/clock`. Without it MuJoCo runs the physics of `sim:=isaac`, every other simulator runs its own.
