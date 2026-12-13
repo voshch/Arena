@@ -487,8 +487,9 @@ before the first reset.
 
 `require_map_server()` launches `map_server` and its lifecycle manager under
 the task generator namespace, logging by the env's `log_level` rule set. When the server does not report ACTIVE,
-`ensure_map_server()` shuts that bringup down and launches a fresh one in the
-same namespace.
+`ensure_map_server()` asks a server that answers `get_state` to configure or
+activate, and shuts that bringup down and launches a fresh one in the same
+namespace only when the server does not answer or is finalized.
 
 It also publishes the latched `world_markers` MarkerArray
 ([`world_manager/markers.py`](world_manager/markers.py)): zone outlines and

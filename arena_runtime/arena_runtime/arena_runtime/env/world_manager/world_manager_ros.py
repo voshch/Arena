@@ -52,6 +52,12 @@ _DEFAULT_RESOLUTION = 0.05
 _DOOR_MASK_BUFFER_M = 0.2
 
 
+_MAP_SERVER_NEXT_TRANSITION = {
+    lifecycle_msgs.msg.State.PRIMARY_STATE_UNCONFIGURED: lifecycle_msgs.msg.Transition.TRANSITION_CONFIGURE,
+    lifecycle_msgs.msg.State.PRIMARY_STATE_INACTIVE: lifecycle_msgs.msg.Transition.TRANSITION_ACTIVATE,
+}
+
+
 def map_server_launch_description(namespace: str, log_spec: str) -> launch.LaunchDescription:
     """The map_server bringup with its lifecycle manager under namespace, logging by the rule set log_spec."""
     return launch.LaunchDescription(
@@ -86,21 +92,40 @@ class MapServerHandler(NodeInterface):
         return self.node.conf.General.LOG_LEVEL.value or rclpy.logging.get_logger_effective_level(self.node.get_logger().name).name.lower()
 
     async def ensure_map_server(self):
-        """Restart the map server if it is not active."""
+        """Bring the map server to active, moving it along its lifecycle while it answers and advances and relaunching it once it does not."""
 
         wait_interval = 15.0
+        map_server = self.node.service_namespace('map_server')
+        last_state = None
 
         while not await self.node.wait_for_lifecycle_state_async(
-            self.node.service_namespace('map_server'),
+            map_server,
             lifecycle_msgs.msg.State.PRIMARY_STATE_ACTIVE,
             timeout=wait_interval,
         ):
             wait_interval = min(wait_interval * 2, 60.0)
 
+            try:
+                state = await self.node.get_lifecycle_state_async(map_server, timeout=wait_interval)
+            except TimeoutError:
+                state = None
+            if state is not None and state.id not in (lifecycle_msgs.msg.State.PRIMARY_STATE_FINALIZED, last_state):
+                last_state = state.id
+                transition = _MAP_SERVER_NEXT_TRANSITION.get(state.id)
+                if transition is not None:
+                    self._logger.warn(f'map server is {state.label}, requesting transition {transition}...')
+                    try:
+                        if not await self.node.change_lifecycle_state_async(map_server, transition, timeout=wait_interval):
+                            self._logger.warn(f'map server refused transition {transition}.')
+                    except TimeoutError:
+                        self._logger.warn(f'map server did not answer transition {transition}.')
+                continue
+            last_state = None
+
             self._logger.warn('shutting down map server...')
 
             try:
-                await self.node.change_lifecycle_state_async(self.node.service_namespace('map_server'), lifecycle_msgs.msg.Transition.TRANSITION_DESTROY, timeout=wait_interval)
+                await self.node.change_lifecycle_state_async(map_server, lifecycle_msgs.msg.Transition.TRANSITION_DESTROY, timeout=wait_interval)
             except TimeoutError:
                 self._logger.warn('map server unresponsive to destroy.')
             else:

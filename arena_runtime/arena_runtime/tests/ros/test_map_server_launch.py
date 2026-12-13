@@ -109,3 +109,78 @@ def test_relaunch_replaces_the_bringup_in_the_namespace() -> None:
     assert first_gone
     assert relaunch_active
     assert map_servers == [("map_server", f"{namespace}/probe")]
+
+
+def _ensure_on_unmanaged_map_server(label: str, yaml_filename: str) -> tuple[bool, bool, list[str]]:
+    import launch
+    import launch_ros.actions
+    import lifecycle_msgs.msg
+    import rclpy
+    from arena_rclpy_mixins.LifecycleClient import AsyncLifecycleClient
+    from arena_rclpy_mixins.ROSParamServer import ROSParamServer
+    from arena_rclpy_mixins.ServiceNamespace import ServiceNamespace
+    from rclpy.context import Context
+    from rclpy.executors import SingleThreadedExecutor
+
+    from arena_runtime.env.constants.runtime import Configuration
+    from arena_runtime.env.world_manager.world_manager_ros import MapServerHandler
+
+    class Probe(AsyncLifecycleClient, ServiceNamespace, ROSParamServer):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args, **kwargs)
+            self.conf = Configuration(self)
+
+    namespace = f"/map_server_{label}_{os.getpid()}"
+    context = Context()
+    rclpy.init(context=context)
+
+    async def main() -> tuple[bool, bool, list[str]]:
+        node = Probe("probe", namespace=namespace, context=context)
+        executor = SingleThreadedExecutor(context=context)
+        executor.add_node(node)
+        threading.Thread(target=executor.spin, daemon=True).start()
+        handler = MapServerHandler(node=node)
+        map_server = f"{namespace}/probe/map_server"
+        unmanaged = launch.LaunchDescription(
+            [
+                launch_ros.actions.Node(
+                    package="nav2_map_server",
+                    executable="map_server",
+                    name="map_server",
+                    namespace=f"{namespace}/probe",
+                    parameters=[{"topic_name": "map", "frame_id": "map", "yaml_filename": yaml_filename}],
+                )
+            ]
+        )
+        try:
+            await node.do_launch_tracked(unmanaged)
+            unconfigured = await node.wait_for_lifecycle_state_async(map_server, lifecycle_msgs.msg.State.PRIMARY_STATE_UNCONFIGURED, timeout=60.0)
+            await asyncio.wait_for(handler.ensure_map_server(), timeout=150.0)
+            active = await node.wait_for_lifecycle_state_async(map_server, lifecycle_msgs.msg.State.PRIMARY_STATE_ACTIVE, timeout=5.0)
+            names = [name for name, ns in node.get_node_names_and_namespaces() if ns == f"{namespace}/probe"]
+            return unconfigured, active, names
+        finally:
+            await node.kill_launches()
+            executor.shutdown()
+            node.destroy_node()
+
+    try:
+        return asyncio.run(main())
+    finally:
+        rclpy.shutdown(context=context)
+
+
+def test_ensure_moves_an_answering_map_server_to_active_without_a_relaunch() -> None:
+    unconfigured, active, names = _ensure_on_unmanaged_map_server("unmanaged", "")
+
+    assert unconfigured
+    assert active
+    assert "lifecycle_manager_map_server" not in names
+
+
+def test_ensure_relaunches_an_answering_map_server_that_does_not_advance() -> None:
+    unconfigured, active, names = _ensure_on_unmanaged_map_server("stuck", "/nonexistent/map.yaml")
+
+    assert unconfigured
+    assert active
+    assert "lifecycle_manager_map_server" in names
