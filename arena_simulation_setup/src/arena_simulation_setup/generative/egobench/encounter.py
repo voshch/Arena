@@ -26,9 +26,13 @@ LEAD_IN_M = 5.0  # walk before the encounter point
 LEAD_OUT_M = 4.0  # walk after a crossing
 GAP_M = 3.0  # head start of a followed or leading pedestrian
 MIN_RELEASE_M = 0.5  # robot travel before a release, so the trigger never holds at the start
+START_LAG_S = 1.9  # s from the release trigger until a released pedestrian keeps its schedule at full speed
 ENCOUNTER_AT = 0.5  # fraction of the robot's leg where the encounter is designed
 PED_NAME = "ped_0"
 FIXED_PLANNER = "straight"  # HumanSim local planner that ignores every neighbour
+SETTLE_M = 3.0  # walk before the encounter point with the gaze held on the robot
+GAZE_DWELL_S = 1.0
+GLANCE_MIN_M = 1.5  # shortest step that alternates its gaze with the goal, which is that step's own target on the floor
 
 PARALLEL = (Encounter.ONCOMING, Encounter.OVERTAKE, Encounter.OVERTAKEN, Encounter.FOLLOW, Encounter.LEAD, Encounter.STANDING)
 CROSSING = (Encounter.CROSSING_LEFT, Encounter.CROSSING_RIGHT)
@@ -95,10 +99,10 @@ def _heading(a: Point, b: Point) -> float:
 def walked(sample: Sample, robot: Leg, meet: Point, robot_at_meet: float, v: Point, path: Sequence[Point], *, lead_in: float = LEAD_IN_M) -> Placement | Rejected:
     """A pedestrian walking `v` into `meet` as the robot reaches `robot_at_meet`, released early enough to get there."""
     travel = lead_in / sample.ped_speed
-    release = robot_at_meet - sample.robot_speed * travel
+    release = robot_at_meet - sample.robot_speed * (travel + START_LAG_S)
     if release < MIN_RELEASE_M:
         release = MIN_RELEASE_M
-        travel = (robot_at_meet - release) / sample.robot_speed
+        travel = (robot_at_meet - release) / sample.robot_speed - START_LAG_S
         if travel <= 0:
             return Rejected(f"the robot reaches the encounter {robot_at_meet:.2f} m along its leg before any release")
     spawn = _along(meet, v, -sample.ped_speed * travel)
@@ -203,6 +207,48 @@ def episode_time(sample: Sample, placement: Placement) -> float:
     return round(placement.robot.length / sample.robot_speed, 2)
 
 
+def _gaze(at: list[str], at_z: float | None) -> dict[str, object]:
+    gaze: dict[str, object] = {"at": at, "dwell": GAZE_DWELL_S, "advance": "dwell"}
+    if at_z is not None:
+        gaze["at_z"] = at_z
+    return {"gaze": gaze, "face": False}
+
+
+def _on_segment(p: Point, a: Point, b: Point) -> bool:
+    return abs(math.dist(a, p) + math.dist(p, b) - math.dist(a, b)) < 1e-6
+
+
+def _walk(sample: Sample, placement: Placement) -> dict[str, object]:
+    """The walking steps of the route; with a named robot the gaze alternates between goal and robot, then settles on its screen until a body clear past the encounter."""
+    route = placement.ped_route()
+    legs = list(zip(route, route[1:], strict=False))
+    if sample.robot is None or not legs or not _on_segment(placement.meet, *legs[0]):
+        return {f"to_{i}": _go_to(b, _heading(a, b)) for i, (a, b) in enumerate(legs, start=1)}
+    camera = cameras.robot_camera(sample.robot)
+    target = f"robot:{sample.robot}"
+    (a, b), meet = legs[0], placement.meet
+    marks: list[tuple[Point, dict[str, object] | None]] = []
+    approach, leg = math.dist(a, meet), math.dist(a, b)
+    v = ((b[0] - a[0]) / leg, (b[1] - a[1]) / leg)
+    if approach > SETTLE_M + GLANCE_MIN_M:
+        marks.append((_along(meet, v, -SETTLE_M), _gaze(["goal", target], None)))
+    past = min(approach + ROBOT_RADIUS + PED_RADIUS + CLEARANCE, leg)
+    release = _along(a, v, past)
+    marks.append((release, _gaze([target], camera.screen_z)))
+    if past < leg:
+        marks.append((b, None))
+    marks.extend((end, None) for _, end in legs[1:])
+    steps: dict[str, object] = {}
+    previous = a
+    for i, (point, attention) in enumerate(marks, start=1):
+        step = _go_to(point, _heading(previous, point))
+        if attention is not None:
+            step["attention"] = attention
+        steps[f"to_{i}"] = step
+        previous = point
+    return steps
+
+
 def build(sample: Sample, placement: Placement, notes: Sequence[str] = ()) -> Generated:
     """The scenario, its agent types and the provenance of one placed sample."""
     rng = random.Random(f"{sample.world_key}:{sample.scenario_key}")
@@ -210,12 +256,11 @@ def build(sample: Sample, placement: Placement, notes: Sequence[str] = ()) -> Ge
     ref = files.standing(sample.agent_type, PED_NAME)
     timeline: list[dict[str, object]] = []
     if placement.release is not None:
-        route = placement.ped_route()
-        steps: dict[str, object] = {f"to_{i}": _go_to(b, _heading(a, b)) for i, (a, b) in enumerate(zip(route, route[1:], strict=False), start=1)}
+        steps = _walk(sample, placement)
         steps["stay"] = dict(STAND_STEP)
         ref = files.switching(ref, need=GO, to="walk", steps=steps)
         stimulus = [{"agents": [PED_NAME], "need": GO}]
-        if placement.release <= 0.0 or sample.pedestrian is Pedestrian.FIXED:
+        if placement.release <= 0.0:
             timeline.append({"at": release_time(sample, placement), "stimulus": stimulus})
         else:
             point, radius = release_point([placement.robot.start, placement.robot.end], placement.release)
@@ -254,5 +299,5 @@ def build(sample: Sample, placement: Placement, notes: Sequence[str] = ()) -> Ge
         "notes": list(notes),
     }
     framed = [robot.start, robot.end, *placement.ped_route()]
-    rig = cameras.rig(PED_NAME, framed, robot.heading, cameras.duration(meet_time(sample, placement), episode_time(sample, placement)))
+    rig = cameras.rig(PED_NAME, framed, robot.heading, cameras.duration(meet_time(sample, placement), episode_time(sample, placement)), sample.robot, sample.ped_fov)
     return Generated(scenario=scenario, types={ref[2:]: doc for ref, doc in files.docs.items()}, provenance=provenance, cameras={cameras.RIG: rig})

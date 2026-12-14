@@ -472,7 +472,7 @@ The rviz viewport has its own key with the same grammar, `viz.viewport.resolutio
 | `sim.isaac.render.write` | `fabric` | Where Isaac writes the pose packets, `fabric` or `usd`. |
 | `sim.isaac.viewport.preset` | `photoreal` | Base viewport render preset, `photoreal` or `boring`. The keys below and `sim.viewport.resolution` override single fields of the chosen preset and keep the preset value when empty. |
 | `sim.isaac.viewport.scale` | preset | Resolution scale factor applied on top of the render size. |
-| `sim.isaac.viewport.dlss` | preset | DLSS mode, `auto`, `quality`, `balanced` or `performance`. |
+| `sim.isaac.viewport.dlss` | preset | DLSS mode, `auto`, `quality`, `balanced` or `performance`, `dlaa` for DLSS antialiasing at full resolution, or `off` to render without DLSS. |
 | `sim.isaac.viewport.lighting` | preset | Lighting rig, `lights_off`, `camera_light`, `stage_lights`, `colored_lights`, `default` or `grey_studio`. |
 | `sim.isaac.viewport.overlays` | preset | Overlays drawn in the viewport, comma list of `axis`, `grid`, `bbox`, or `none`. |
 | `sim.isaac.viewport.ceilings` | `auto` | Room ceilings, `auto`, `on` or `off`. `auto` hides them so the GUI looks into the rooms from above, except while the world declares lights, where they close the rooms. `on` shows them to every camera and sensor. At runtime `ros2 service call /isaac/ShowCeilings std_srvs/srv/SetBool "{data: true}"` switches them. |

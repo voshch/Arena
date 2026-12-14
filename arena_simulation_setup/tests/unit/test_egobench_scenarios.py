@@ -1,12 +1,13 @@
-"""EgoBench scenario generators: placement per encounter type in corridor and open worlds."""
+"""Encounter scenario generators: placement per encounter type in corridor, open and rooms worlds."""
 
 import math
 
 import pytest
 import shapely
-from arena_simulation_setup.generative.egobench import cameras, scenario_corridor, scenario_open
+from arena_simulation_setup.generative.egobench import cameras, scenario_corridor, scenario_open, scenario_rooms
+from arena_simulation_setup.generative.core.bodies import CLEARANCE, PED_RADIUS, ROBOT_RADIUS
 from arena_simulation_setup.generative.core.generated import Generated, Rejected
-from arena_simulation_setup.generative.egobench.encounter import FIXED_PLANNER, MIN_RELEASE_M
+from arena_simulation_setup.generative.egobench.encounter import FIXED_PLANNER, MIN_RELEASE_M, SETTLE_M
 from arena_simulation_setup.generative.egobench.manifest import Encounter, Pedestrian, Space
 from arena_simulation_setup.generative.egobench.sampler import Sample
 from arena_simulation_setup.generative.egobench.scenario_corridor import runs
@@ -15,10 +16,10 @@ from arena_simulation_setup.generative.world.layout import Area, Layout, Segment
 from arena_simulation_setup.tree.World.Scenario import parse_scenario
 
 
-def sample(encounter: Encounter, space: Space = Space.CORRIDOR, pedestrian: Pedestrian = Pedestrian.FIXED, **overrides: float) -> Sample:
+def sample(encounter: Encounter, space: Space = Space.CORRIDOR, pedestrian: Pedestrian = Pedestrian.FIXED, robot: str | None = None, **overrides: float) -> Sample:
     values = {"lateral_offset": 1.2, "robot_speed": 0.5, "ped_speed": 1.2}
     values.update(overrides)
-    return Sample(space=space, world={}, world_seed=0, encounter=encounter, pedestrian=pedestrian, agent_type="adult", **values)
+    return Sample(space=space, world={}, world_seed=0, encounter=encounter, pedestrian=pedestrian, agent_type="adult", robot=robot, **values)
 
 
 def corridor(width: float = 3.0, arm: float = 0.0) -> Layout:
@@ -89,13 +90,13 @@ def test_a_reactive_pedestrian_is_released_when_the_robot_has_driven_its_lead():
     assert "local_planner" not in ped_type(result)
 
 
-def test_a_fixed_pedestrian_starts_on_the_clock_when_a_nominal_robot_reaches_the_release():
+def test_a_fixed_pedestrian_starts_when_the_robot_reaches_the_release_whatever_its_speed():
     result = generated(scenario_corridor.generate(corridor(), sample(Encounter.ONCOMING)))
     design = result.provenance["design"]
     (entry,) = result.scenario["timeline"]
-    assert "when" not in entry
-    assert entry["at"] == pytest.approx(design["release_arc"] / 0.5, abs=0.01)
-    assert design["release_time"] == entry["at"]
+    assert entry["when"].startswith("robot within ")
+    assert "at" not in entry
+    assert design["release_arc"] >= MIN_RELEASE_M
 
 
 def test_a_fixed_pedestrian_ignores_the_robot():
@@ -139,6 +140,14 @@ def test_a_crossing_comes_out_of_the_side_branch():
     spawn = d["ped_route"][0]
     assert spawn[0] == pytest.approx(10.0)
     assert spawn[1] > 1.5
+
+
+def test_a_crossing_takes_the_branch_that_leaves_the_pedestrian_its_whole_lead_in():
+    main = [Segment(a=(0.0, 0.0), b=(3.0, 0.0), width=3.0), Segment(a=(3.0, 0.0), b=(14.0, 0.0), width=3.0), Segment(a=(14.0, 0.0), b=(20.0, 0.0), width=3.0)]
+    branches = [Segment(a=(3.0, 0.0), b=(3.0, 8.0), width=3.0), Segment(a=(14.0, 0.0), b=(14.0, 8.0), width=3.0)]
+    d = design(scenario_corridor.generate(Layout(segments=main + branches), sample(Encounter.CROSSING_LEFT, robot_speed=1.0, lateral_offset=1.0)))
+    assert d["ped_route"][0][0] == pytest.approx(14.0)
+    assert d["ped_route"][0][1] == pytest.approx(5.0)
 
 
 def test_a_crossing_from_the_right_drives_the_run_the_other_way():
@@ -224,3 +233,91 @@ def test_the_overhead_view_frames_the_robot_leg_and_the_pedestrian_route(encount
         assert abs((x - tx) * ux + (y - ty) * uy) <= reach
         assert abs(-(x - tx) * uy + (y - ty) * ux) <= reach / cameras.ASPECT
     assert math.dist((ex, ey), (tx, ty)) == pytest.approx(cameras.TILT * height, abs=0.02)
+
+
+def two_rooms(door_width: float = 1.2) -> Layout:
+    generator = WorldGenerator(WorldGeneratorType.ROOMS, {"rows": 1, "cols": 2, "room_min": 8.0, "room_max": 8.0, "door_width": door_width}, seed=0)
+    generator.compute()
+    layout = generator.layout()
+    assert layout is not None
+    return layout
+
+
+@pytest.mark.parametrize("offset", [0.6, 0.8, 1.0, 1.2, 1.4])
+def test_a_door_pass_runs_both_bodies_through_the_door_on_one_line(offset: float):
+    layout = two_rooms()
+    (door,) = scenario_rooms.doors(layout)
+    d = design(scenario_rooms.generate(layout, sample(Encounter.ONCOMING, Space.ROOMS, lateral_offset=offset)))
+    start = d["robot_start"][:2]
+    assert shapely.LineString([start, d["robot_goal"][:2]]).intersects(door)
+    assert lane_distance(d) == pytest.approx(0.0, abs=1e-3)
+    centre = door.centroid
+    assert math.dist(d["meet"], start) - math.dist((centre.x, centre.y), start) == pytest.approx(offset, abs=1e-3)
+
+
+def test_a_crossing_in_a_rooms_world_is_rejected():
+    result = scenario_rooms.generate(two_rooms(), sample(Encounter.CROSSING_LEFT, Space.ROOMS))
+    assert isinstance(result, Rejected)
+    assert "only an oncoming pass through a door" in result.reason
+
+
+def test_a_door_too_narrow_for_the_robot_is_rejected():
+    assert isinstance(scenario_rooms.generate(two_rooms(door_width=0.5), sample(Encounter.ONCOMING, Space.ROOMS)), Rejected)
+
+
+def test_temi_films_from_its_screen_top_camera():
+    result = generated(scenario_corridor.generate(corridor(), sample(Encounter.ONCOMING, robot="temi")))
+    mount = result.cameras[cameras.RIG]["cameras"]["robot"]["mount"]
+    assert mount["at"] == [-0.026, 0.0, 1.022]
+    assert mount["fov"] == pytest.approx(1.211)
+
+
+def test_the_pedestrian_view_films_at_the_sample_field_of_view():
+    result = generated(scenario_corridor.generate(corridor(), sample(Encounter.ONCOMING, ped_fov=1.9199)))
+    assert result.cameras[cameras.RIG]["cameras"]["pedestrian"]["timeline"][0]["pov"]["fov"] == pytest.approx(1.9199)
+
+
+def test_an_unnamed_robot_keeps_the_generic_mount_and_no_gaze():
+    result = generated(scenario_corridor.generate(corridor(), sample(Encounter.ONCOMING)))
+    assert result.cameras[cameras.RIG]["cameras"]["robot"]["mount"]["at"] == list(cameras.GENERIC.at)
+    steps = ped_type(result)["sequences"]["walk"]["steps"]
+    assert not any("attention" in step for step in steps.values())
+
+
+def test_the_pedestrian_looks_between_goal_and_robot_then_settles_on_the_screen_before_the_encounter():
+    result = generated(scenario_corridor.generate(corridor(), sample(Encounter.ONCOMING, robot="temi")))
+    d = result.provenance["design"]
+    steps = ped_type(result)["sequences"]["walk"]["steps"]
+    alternate, settle = steps["to_1"]["attention"]["gaze"], steps["to_2"]["attention"]["gaze"]
+    assert alternate["at"] == ["goal", "robot:temi"]
+    assert "at_z" not in alternate
+    assert settle == {"at": ["robot:temi"], "dwell": 1.0, "advance": "dwell", "at_z": 0.98}
+    settle_point = (steps["to_1"]["target_pose"]["x"], steps["to_1"]["target_pose"]["y"])
+    released = (steps["to_2"]["target_pose"]["x"], steps["to_2"]["target_pose"]["y"])
+    assert math.dist(settle_point, tuple(d["meet"])) == pytest.approx(SETTLE_M, abs=0.01)
+    assert math.dist(tuple(d["meet"]), released) == pytest.approx(ROBOT_RADIUS + PED_RADIUS + CLEARANCE, abs=0.01)
+    assert "attention" not in steps["to_3"]
+    assert (steps["to_3"]["target_pose"]["x"], steps["to_3"]["target_pose"]["y"]) == pytest.approx(tuple(d["ped_route"][1]), abs=0.01)
+
+
+def test_a_short_approach_starts_with_the_gaze_on_the_screen():
+    result = generated(scenario_corridor.generate(corridor(arm=8.0), sample(Encounter.CROSSING_LEFT, robot="temi", robot_speed=2.0)))
+    first = ped_type(result)["sequences"]["walk"]["steps"]["to_1"]["attention"]["gaze"]
+    assert first["at"] == ["robot:temi"]
+    assert first["at_z"] == pytest.approx(0.98)
+
+
+def test_no_crossing_waypoint_lies_in_the_robot_lane():
+    result = generated(scenario_corridor.generate(corridor(arm=8.0), sample(Encounter.CROSSING_LEFT, robot="temi")))
+    d = result.provenance["design"]
+    (sx, sy, _), (gx, gy, _) = d["robot_start"], d["robot_goal"]
+    for step in ped_type(result)["sequences"]["walk"]["steps"].values():
+        if "target_pose" in step:
+            px, py = step["target_pose"]["x"], step["target_pose"]["y"]
+            lane = abs((gx - sx) * (sy - py) - (sx - px) * (gy - sy)) / math.dist((sx, sy), (gx, gy))
+            assert lane >= ROBOT_RADIUS + PED_RADIUS + CLEARANCE - 0.01
+
+
+def test_gaze_keeps_the_designed_route():
+    plain, gazing = (design(scenario_corridor.generate(corridor(arm=8.0), sample(Encounter.CROSSING_LEFT, robot=robot))) for robot in (None, "temi"))
+    assert plain["ped_route"] == gazing["ped_route"]

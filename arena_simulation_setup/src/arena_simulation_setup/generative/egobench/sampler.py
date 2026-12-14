@@ -11,6 +11,7 @@ from arena_simulation_setup.generative.core.axes import Axis, Scalar, axis_draw,
 from arena_simulation_setup.generative.study.manifest import digest
 from arena_simulation_setup.generative.world import WorldGenerator, WorldGeneratorType
 
+from .cameras import FOV
 from .manifest import Encounter, Manifest, Pedestrian, Space
 
 
@@ -25,6 +26,8 @@ class Sample:
     robot_speed: float
     ped_speed: float
     agent_type: str
+    robot: str | None = None
+    ped_fov: float = FOV
 
     @property
     def generator(self) -> WorldGeneratorType:
@@ -51,6 +54,8 @@ class Sample:
             "robot_speed": self.robot_speed,
             "ped_speed": self.ped_speed,
             "agent_type": self.agent_type,
+            "robot": self.robot or "",
+            "ped_fov": self.ped_fov,
         }
 
     @classmethod
@@ -68,6 +73,8 @@ class Sample:
             robot_speed=float(_scalar(data["robot_speed"])),
             ped_speed=float(_scalar(data["ped_speed"])),
             agent_type=str(_scalar(data["agent_type"])),
+            robot=str(_scalar(data.get("robot", ""))) or None,
+            ped_fov=float(_scalar(data.get("ped_fov", FOV))),
         )
 
 
@@ -94,6 +101,8 @@ def _make(manifest: Manifest, space: Space, world: dict[str, Scalar], variant: i
         robot_speed=float(robot),
         ped_speed=float(ped),
         agent_type=str(agent),
+        robot=manifest.robot,
+        ped_fov=manifest.ped_fov,
     )
 
 

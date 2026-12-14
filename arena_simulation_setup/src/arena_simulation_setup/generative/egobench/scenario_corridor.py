@@ -11,7 +11,7 @@ from arena_simulation_setup.generative.core.generated import Generated, Rejected
 from arena_simulation_setup.generative.world.layout import Layout, Segment
 from arena_simulation_setup.shared.pathing import Point
 
-from .encounter import CROSSING, LEAD_IN_M, LEAD_OUT_M, Leg, Placement, build, crossed, crossing_direction, fits, parallel
+from .encounter import CROSSING, LEAD_IN_M, LEAD_OUT_M, MIN_RELEASE_M, START_LAG_S, Leg, Placement, build, crossed, crossing_direction, fits, parallel
 from .sampler import Sample
 
 _EPS = 1e-6
@@ -150,13 +150,25 @@ def _crossing(sample: Sample, run: Run, arm: Arm) -> Placement | Rejected:
     return crossed(sample, robot, arm.arc, path, lead_in=min(LEAD_IN_M, arm.length))
 
 
+def _full_lead(sample: Sample, arm: Arm) -> bool:
+    """Whether the robot reaches the release after its first `MIN_RELEASE_M`, so the pedestrian walks its whole lead-in."""
+    return arm.arc - abs(sample.lateral_offset) - sample.robot_speed * (min(LEAD_IN_M, arm.length) / sample.ped_speed + START_LAG_S) >= MIN_RELEASE_M
+
+
 def generate(layout: Layout, sample: Sample) -> Generated | Rejected:
-    """The first placement of `sample` that fits the corridor world, else why none did."""
+    """The first placement of `sample` that fits the corridor world, a crossing with a full lead-in first, else why none did."""
     free = layout.geometry()
     reasons: list[str] = []
     margin = ROBOT_RADIUS + CLEARANCE
     usable = [found.trimmed(margin) for found in runs(layout) if found.leg.length > 2 * margin]
-    for run in (driven for found in usable for driven in (found, found.reversed())):
+    driven_runs = [driven for found in usable for driven in (found, found.reversed())]
+    if sample.encounter in CROSSING:
+        for run in driven_runs:
+            for arm in run.arms:
+                placement = _crossing(sample, run, arm) if _full_lead(sample, arm) else None
+                if isinstance(placement, Placement) and fits(placement, free) is None:
+                    return build(sample, placement, notes=[f"corridor run of {run.leg.length:.2f} m, {run.width:.2f} m wide"])
+    for run in driven_runs:
         if sample.encounter in CROSSING:
             candidates = [_crossing(sample, run, arm) for arm in run.arms]
             if not candidates:
