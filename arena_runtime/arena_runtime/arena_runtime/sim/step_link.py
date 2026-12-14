@@ -32,7 +32,8 @@ def selected() -> str:
 class StepLink(typing.Protocol):
     """One request for n physics steps, answered with the server's sim time once they ran."""
 
-    feeds_clock: bool
+    @property
+    def feeds_clock(self) -> bool: ...
 
     async def ensure(self) -> None: ...
 

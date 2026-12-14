@@ -244,10 +244,12 @@ def test_a_step_queued_behind_a_dropped_one_reaches_the_restarted_server(tmp_pat
 
     path = str(tmp_path / "step.sock")
     servers: list[Server] = []
+    restarted = threading.Event()
 
     def restart(n: int) -> float:
         servers[-1].die()
         servers.append(Server(path, float))
+        restarted.set()
         return 1.0
 
     servers.append(Server(path, restart))
@@ -258,6 +260,7 @@ def test_a_step_queued_behind_a_dropped_one_reaches_the_restarted_server(tmp_pat
 
     try:
         dropped, queued = asyncio.run(asyncio.wait_for(drive(), 10.0))
+        assert restarted.wait(10.0)
     finally:
         servers[-1].die()
     assert isinstance(dropped, RuntimeError)

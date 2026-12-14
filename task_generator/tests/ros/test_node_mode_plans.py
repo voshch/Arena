@@ -67,6 +67,7 @@ def _reset(key: object, registry: object, world: _World, names: tuple[str, ...])
                 world_manager=world,
                 realizer=Realizer(level_origins={"0": (100.0, 0.0)}),
                 conf=SimpleNamespace(RNG=rng),
+                episode=SimpleNamespace(register_occluder_height=lambda height: None),
             )
             mode = registry.get(key)(ctx=ctx, namespace=registry.meta(key).namespace, node=node)
             return await mode.reset()

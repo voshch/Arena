@@ -112,8 +112,9 @@ class _ClearanceCache:
         if blocked.any():
             clearance = clearance.copy()
             pad = math.ceil(safe_dist_cells) + 1
-            labels, _ = scipy.ndimage.label(blocked)
-            for rows, cols in scipy.ndimage.find_objects(labels):
+            labelled = scipy.ndimage.label(blocked)
+            assert isinstance(labelled, tuple)
+            for rows, cols in scipy.ndimage.find_objects(labelled[0]):
                 window = (slice(max(rows.start - pad, 0), rows.stop + pad), slice(max(cols.start - pad, 0), cols.stop + pad))
                 local = scipy.ndimage.distance_transform_edt(~blocked[window])
                 assert isinstance(local, np.ndarray)

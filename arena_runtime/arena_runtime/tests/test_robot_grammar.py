@@ -103,7 +103,7 @@ class TestPresetEntries:
 
     def test_every_counted_instance_carries_the_preset_parts(self):
         configs = Config.parse(desugar_robot_entry("ridgeback_plus[2]"))
-        assert [(config.robot, config.parts) for config in configs] == [("ridgeback", {"arm": ["ur5e"]})] * 2
+        assert [(config.robot, config.parts) for config in configs] == [("ridgeback", {"arm": ["ur5e[moveit.servo.enabled=true]"]})] * 2
 
 
 class TestCapOverrideGrammar:

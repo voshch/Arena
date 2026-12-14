@@ -64,6 +64,7 @@ def _adapter(rm: SimpleNamespace, phase: TaskPhase, revealed: frozenset[str] = f
     adapter._controls_orientation = False
     adapter._run_loop_task = None
     adapter._parked = False
+    adapter._follow_epoch = 0
     adapter._edge_node = _Planner()
     adapter._clients = {kind_of(phase): adapter._edge_node}
     return adapter

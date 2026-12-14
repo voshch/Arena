@@ -115,9 +115,10 @@ class MapServerHandler(NodeInterface):
                 state = await self.node.get_lifecycle_state_async(map_server, timeout=wait_interval)
             except TimeoutError:
                 state = None
-            if state is not None and state.id not in (lifecycle_msgs.msg.State.PRIMARY_STATE_FINALIZED, last_state):
-                last_state = state.id
-                transition = _MAP_SERVER_NEXT_TRANSITION.get(state.id)
+            state_id: int | None = None if state is None else state.id
+            if state is not None and state_id is not None and state_id not in (lifecycle_msgs.msg.State.PRIMARY_STATE_FINALIZED, last_state):
+                last_state = state_id
+                transition = _MAP_SERVER_NEXT_TRANSITION.get(state_id)
                 if transition is not None:
                     self._logger.warn(f'map server is {state.label}, requesting transition {transition}...')
                     try:
@@ -130,7 +131,7 @@ class MapServerHandler(NodeInterface):
 
             self._logger.warn('shutting down map server...')
 
-            shutdown = _MAP_SERVER_SHUTDOWN_TRANSITION.get(state.id) if state is not None else None
+            shutdown = _MAP_SERVER_SHUTDOWN_TRANSITION.get(state_id) if state_id is not None else None
             if shutdown is not None:
                 try:
                     if not await self.node.change_lifecycle_state_async(map_server, shutdown, timeout=wait_interval):
