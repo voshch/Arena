@@ -632,3 +632,4 @@ wrapping whichever of the above resolved first. Call `view.load()` to parse
 | `reception` | Reception area |
 | `stairs_demo` | Two levels joined by a stair, an up escalator on a belt and a down escalator on steps |
 | `ramp_demo` | One level with a 24 m ramp up to a level deck, a robot and two walkers shuttling over it |
+| `lever_door_testbed` | A room and a hall joined by a latched lever door, scenarios `pose_1` to `pose_3` for the arena_robots `lever_door_opener` on MuJoCo |

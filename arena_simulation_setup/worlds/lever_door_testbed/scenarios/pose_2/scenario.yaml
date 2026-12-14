@@ -1,0 +1,7 @@
+format: arena-scenario/2
+robots:
+- start: [6.0, 2.5, -0.2]
+  phases:
+  - {until: "robot in hall", text: "Open the lever door and drive through it."}
+conditions:
+- {op: eventually, p: {field: lever_door.openness.hinge, ge: 0.5}, text: "Open the door at least halfway."}

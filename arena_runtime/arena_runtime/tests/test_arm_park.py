@@ -70,11 +70,34 @@ class _Publisher:
         self.sent.append(msg)
 
 
+class _ActionClient:
+    def __init__(self, server: bool, lost: int) -> None:
+        self.server = server
+        self.lost = lost
+        self.goals: list = []
+
+    async def ensure(self, timeout_sec: float | None = None) -> bool:
+        return self.server
+
+    async def send_goal_timeout(self, goal, timeout_sec: float | None = None) -> object | None:
+        self.goals.append(goal)
+        if len(self.goals) <= self.lost:
+            return None
+        return object()
+
+
 class _Node:
-    def __init__(self, now: Time) -> None:
+    def __init__(self, now: Time, server: bool = False, lost: int = 0) -> None:
         self.sim_time = now
         self.waited: list[Time] = []
         self.publishers: dict[str, _Publisher] = {}
+        self.actions: dict[str, _ActionClient] = {}
+        self._server = server
+        self._lost = lost
+
+    def create_action_client_wrapper(self, action_type, action_name: str, timeout: float = 60.0) -> _ActionClient:
+        self.actions[action_name] = _ActionClient(self._server, self._lost)
+        return self.actions[action_name]
 
     def create_publisher(self, msg_type, topic: str, depth: int) -> _Publisher:
         self.publishers[topic] = _Publisher()
@@ -119,6 +142,19 @@ class TestParkArms:
         assert traj.points[0].time_from_start.sec == 7
         assert traj.points[0].time_from_start.nanosec == pytest.approx(5e8, abs=1)
         assert [t.to_seconds() for t in node.waited] == [pytest.approx(10.0 + 7.5 + 1.0)]
+
+    @pytest.mark.parametrize("lost", [0, 2])
+    def test_the_park_goes_to_the_trajectory_action_until_it_is_acknowledged(self, lost: int):
+        node = _Node(Time.from_float(10.0), server=True, lost=lost)
+        arm = _limited_arm({})
+        arm.chain = ["a", "b"]
+        arm.named_poses = {"stow": {"a": -1.57}}
+        asyncio.run(park_arms(_Robot({"top": arm}, node)))  # pyright: ignore[reportArgumentType]
+        goals = node.actions["/env/jackal/top_controller/follow_joint_trajectory"].goals
+        assert len(goals) == lost + 1
+        assert list(goals[-1].trajectory.points[0].positions) == [-1.57, 0.0]
+        assert node.publishers == {}
+        assert [t.to_seconds() for t in node.waited] == [14.0]
 
     def test_a_robot_without_arms_does_not_wait(self):
         node = _Node(Time.from_float(10.0))
