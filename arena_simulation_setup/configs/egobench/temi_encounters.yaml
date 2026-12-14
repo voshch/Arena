@@ -1,0 +1,17 @@
+# Frontal passes and crossings in a corridor and a pass through a door, five offsets each, filmed from temi with the pedestrian looking at its screen.
+# Run with `generate_egobench configs/egobench/temi_encounters.yaml --write`. The planners and seeds are launch arguments, not part of a scenario.
+name: temi_encounters
+seed: 5
+sampling: grid
+world_variants: 1
+robot: temi
+ped_fov: 1.9199  # rad, 110 deg
+worlds:
+  corridor: {corridor_width: 3.0, branches: 10}
+  rooms: {rows: 1, cols: 2, room_min: 8.0, room_max: 8.0, door_width: 1.2}
+encounters: [oncoming, crossing_left]
+pedestrians: [fixed]
+lateral_offset: {min: 0.6, max: 1.4, step: 0.2}  # m: across the lane in a corridor pass, ahead of the robot in a crossing, past the door plane in a rooms pass
+robot_speed: 1.0
+ped_speed: 1.2
+agent_type: adult

@@ -3,6 +3,7 @@
 import random
 from pathlib import Path
 
+import attrs
 import pydantic
 import pytest
 import yaml
@@ -17,6 +18,7 @@ from arena_simulation_setup.tree.World import WorldView
 from arena_simulation_setup.tree.World.Scenario import ScenarioView
 
 MVP = Path(__file__).parents[2] / "configs" / "egobench" / "mvp.yaml"
+TEMI_ENCOUNTERS = Path(__file__).parents[2] / "configs" / "egobench" / "temi_encounters.yaml"
 
 
 def one(encounter: Encounter = Encounter.ONCOMING, space: Space = Space.CORRIDOR, **world: float) -> Sample:
@@ -129,6 +131,29 @@ def test_the_cli_fails_when_nothing_is_placed(tmp_path: Path):
     path = tmp_path / "m.yaml"
     path.write_text(yaml.safe_dump({"name": "none", "worlds": {"corridor": {"corridor_width": 2.0}}, "encounters": ["oncoming"], "lateral_offset": 1.5}))
     assert cli.main([str(path), "--out", str(tmp_path)]) == 1
+
+
+def test_the_temi_manifest_places_a_corridor_pass_a_crossing_and_a_door_pass_at_five_offsets_on_temi():
+    report = cli.run(Manifest.load(TEMI_ENCOUNTERS))
+    placed = [o.item for o in report.outcomes if o.reason is None]
+    assert report.placed == len(placed) == 15
+    assert {(s.space, s.encounter) for s in placed} == {(Space.CORRIDOR, Encounter.ONCOMING), (Space.CORRIDOR, Encounter.CROSSING_LEFT), (Space.ROOMS, Encounter.ONCOMING)}
+    assert {s.robot for s in placed} == {"temi"}
+    assert sorted({s.lateral_offset for s in placed}) == [0.6, 0.8, 1.0, 1.2, 1.4]
+
+
+def test_an_unknown_robot_is_rejected_by_the_manifest_and_the_configuration():
+    with pytest.raises(pydantic.ValidationError, match="no camera known for robot jackal"):
+        manifest(robot="jackal")
+    with pytest.raises(pydantic.ValidationError, match="no camera known for robot jackal"):
+        WorldGeneratorEgoBench({"robot": "jackal"}, random.Random(0))
+
+
+def test_the_generator_carries_the_robot_into_its_rig():
+    generator = WorldGeneratorEgoBench.of(attrs.evolve(one(), robot="temi"))
+    generator.compute()
+    mount = generator.generated().cameras["three_view"]["cameras"]["robot"]["mount"]
+    assert mount["at"] == [-0.026, 0.0, 1.022]
 
 
 def test_the_mvp_manifest_spans_three_encounters_at_five_offsets_for_both_pedestrian_kinds():
