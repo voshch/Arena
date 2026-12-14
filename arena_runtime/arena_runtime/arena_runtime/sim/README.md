@@ -738,7 +738,9 @@ are what Arena sends it.
   base controller and `joint_state_broadcaster` gets a `controller_manager` on `mock_components/GenericSystem`
   (`mock_arm_hardware` in [_urdf.py](_urdf.py)), which keeps only the position-commanded
   and mimic joints, so those joints track their commands kinematically and the same
-  `control.yaml` controllers load. The server leaves these joints out of its joint states.
+  `control.yaml` controllers load, except `policy_controller`: a legged robot drives as a
+  base, its bringup gets `run_policy:=false` and no policy runs. The server leaves these
+  joints out of its joint states.
 - Odometry: the pose is the exact body pose. The twist is the wheel reading,
   the body twist divided by the gain and taken at the pivot, so it tracks the
   command like a wheel-odometry twist does while the IMU reports the body rate.

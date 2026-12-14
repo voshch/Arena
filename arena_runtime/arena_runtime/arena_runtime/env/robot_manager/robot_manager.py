@@ -27,6 +27,7 @@ from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.shared import FrameNamespace, Namespace
 from arena_robots.caps import BodySpec, MobileSpec, typed_fields
 from arena_robots.champ import served_champ_files
+from arena_robots.policies import POLICY_CONTROLLER
 from arena_robots.Robot import RobotView
 from arena_simulation_setup.shared.conditions import render_until
 
@@ -979,11 +980,13 @@ class RobotManager(NodeInterface):
         if bringup is not None:
             bringup_arguments = {
                 'base_frame': self._robot.frame.tf(self.body.base_frame),
+                'odom_frame': self._robot.frame.tf(self._robot.odom_frame(self._config)),
                 'use_sim_time': 'True',
                 'urdf_path': str(self.caps.served_urdf().path),
                 **(
                     {
                         'policy': self.caps.policy_spec.name,
+                        'run_policy': str(self._runs_policy),
                         'contract_path': str(self.caps.policy_spec.contract_path),
                         'sim_tick_s': str(
                             exchange_dt(
@@ -1025,10 +1028,15 @@ class RobotManager(NodeInterface):
             ready_timeout = self.node.conf.Robot.READY_TIMEOUT.value
             await asyncio.gather(*(a.await_ready(self, node_paths, ready_timeout) for a in self._adapter_instances))
             await self.bring_up_controllers()
-            if self.caps.policy_spec is not None:
+            if self._runs_policy:
                 await self._await_policy(min(ready_timeout, _POLICY_TIMEOUT))
             for adapter in self._adapter_instances:
                 await adapter.on_controllers_active(self)
+
+    @property
+    def _runs_policy(self) -> bool:
+        """Whether the simulator gives the robot's policy the joints to drive."""
+        return POLICY_CONTROLLER in self._environment_manager.robot_controllers(self._robot)
 
     async def _await_policy(self, timeout: float) -> None:
         """Wait for the first action of the robot's policy."""

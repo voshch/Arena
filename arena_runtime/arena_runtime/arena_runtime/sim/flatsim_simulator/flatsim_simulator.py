@@ -29,6 +29,7 @@ from arena_rclpy_mixins.Async import ClientWrapper, LaunchHandle
 from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.qos import reliable
 from arena_rclpy_mixins.Time import Time
+from arena_robots.policies import POLICY_CONTROLLER
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
 from arena_simulation_setup.tree.Wall import WallSegment
 from flatsim_msgs.msg import Box, DiscFrame, EntityPose, EntityPoses, Fan, Outline, Ring, SensorSpec
@@ -229,8 +230,8 @@ def _answer[T](response: T | None) -> T:
 
 
 def mock_controllers(names: list[str], base: str) -> list[str]:
-    """The controllers flatsim runs on mock hardware: all but the base controller, none when only the joint_state_broadcaster would remain."""
-    rest = [name for name in names if name != base]
+    """The controllers flatsim runs on mock hardware: all but the base and policy controllers, none when only the joint_state_broadcaster would remain."""
+    rest = [name for name in names if name not in (base, POLICY_CONTROLLER)]
     return rest if any(name != 'joint_state_broadcaster' for name in rest) else []
 
 
