@@ -995,8 +995,8 @@ class EpisodeNode(EnvNode):
 
                 self._task.after_reset()
                 self._committed_time = self.sim_time
-                await environment.after_reset_episode()
             finally:
+                await environment.after_reset_episode()
                 clock.lap("after")
 
         except Exception as e:
