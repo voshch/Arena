@@ -55,6 +55,7 @@ Every simulator loads the URDF of a robot from `render_robot` in [_robot.py](_ro
 | `grasp_attach` | `(Robot, joint: str, obj: str, hand: str) -> bool` |
 | `grasp_detach` | `(Robot, joint: str) -> None` |
 | `held_objects` | `() -> Mapping[str, frozenset[str]] \| None` |
+| `object_poses` | `() -> Mapping[str, ObjectPose]` |
 
 `grasp_attach` carries the world object `obj` (an authored name) with the gripper joint `joint` of the robot until `grasp_detach`, and answers `False` when no such object is within reach. `hand` is the TF frame of the tip of the gripper's arm (the arm the gripper cap names, else the robot's only arm, empty without one). `held_objects` maps each robot name to the authored names its grippers carry, and `None` means the simulator does not measure holding: the env node then leaves `Sample.holding` unset and the `robot` entity without a `holding` field. The gripper adapter calls them through `EnvironmentManager`.
 
@@ -64,11 +65,13 @@ One carry policy in [`_carry.py`](_carry.py) serves every simulator. Each author
 | --- | --- | --- | --- | --- | --- |
 | `_carry_weld(carry)` at the attach | `False` | `CarryWeld` plugin | `/isaac/WeldPrim` | `/mujoco/AttachPrim` | default |
 | `_carry_unweld(carry)` at the release and the reset | `None` | `CarryWeld` plugin | `/isaac/WeldPrim` | `/mujoco/DetachPrim` | default |
-| `_carry_lift(obstacles)` at an attach without a weld | no-op | respawns the model from its SDF without collisions | default | default | removes the outline |
+| `_carry_lift(obstacles)` at an attach without a weld | no-op | respawns the model from its SDF as a static one without collisions | default | default | removes the outline |
 | `_carry_follow(obstacles)` on each tick an unwelded one moved | `obstacle_move` | default | default | default | no-op |
 | `_carry_drop(obstacles)` at the release and the reset | `obstacle_move` | respawns a lifted model at the new pose | default | default | adds the outline at the new pose |
 
 A weld holds the obstacle at its attach pose in the frame of the robot body that carries `hand` on every physics step, its collisions off, until the unweld or the deletion of the robot or the obstacle, and the unweld returns the pose the simulator left it at (the hand frame times the offset when it returns `None`). Without a weld the mechanism tick (30 Hz sim time) places the obstacle at the hand frame times the offset. Gazebo's `CarryWeld` world plugin of `arena_gz_plugins` (`/world/default/carry_weld`) resolves the last segment of `hand` to the link it is attached to, sets the model's world pose and zeroes its velocity each PreUpdate, and gives its collisions bitmask 0. Isaac's server holds the prim to the nearest rigid body at or above the prim named by the last segment of `hand` and switches off its colliders' `collisionEnabled`. MuJoCo's server (see [arena_mujoco](../../../../arena_mujoco/README.md#attach-on-grasp)) carries the obstacle with the body that holds the gripper joint, within 1 m of its geometry, its collision off.
+
+`object_poses` gives the map pose of every object that can move with the sim time it holds at (`None` for now), by authored name: an obstacle whose Gazebo SDF is not `<static>`, from its spawn on, and on every simulator an obstacle a gripper has carried, until it is deleted. Gazebo reads them from the physics (`_measured_poses`) on `/gazebo/object_poses`, where the `ObjectPoses` world plugin of `arena_gz_plugins` sends the non-static models without joints that moved, at most every 30 ms of sim time, and all of them every second. An env subscribes once it spawned its first movable object. Every other obstacle is a static body, so a welded one is at the hand frame times its offset and any other where the runtime last put it. Under split rendering the simulator that runs the physics answers. The env node broadcasts them as TF, see [env/README.md](../env/README.md#object-frames).
 
 ### `WorldITF`
 

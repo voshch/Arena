@@ -38,6 +38,7 @@ from arena_runtime.env.colors import RobotColors
 from arena_runtime.env.constants import Constants
 from arena_runtime.env.constants.runtime import Config, Configuration, migrate_deprecated_params
 from arena_runtime.env.environment_manager import EnvironmentManager
+from arena_runtime.env.object_frames import ObjectFrames
 from arena_runtime.env.phase_clock import PhaseClock
 from arena_runtime.env.realizer import Realizer
 from arena_runtime.env.robot_manager import RobotsManager
@@ -87,6 +88,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
     _acoustics_simulator: BaseAcousticsSimulator
     _hearing: BaseHearing
     _environment_manager: EnvironmentManager
+    _object_frames: ObjectFrames
     _robots_manager: RobotsManager | None = None
     _arena_hold_client: ClientWrapper
     _arena_unpause_window_client: ClientWrapper
@@ -439,6 +441,8 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
             realizer=realizer,
         )
 
+        self._object_frames = ObjectFrames(self, self._environment_manager.object_frame)
+
         self._logger.info("Setting up world manager")
         self._world_manager = WorldManager(node=self, environment_manager=self._environment_manager)
 
@@ -724,6 +728,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                 except asyncio.CancelledError:
                     raise
                 try:
+                    self._object_frames.tick(self._environment_manager.object_poses(), self.sim_time)
                     self._sample = self._build_sample()
                     await self._on_tick(await self._tick_robots())
                     if self._semantics_dirty:
