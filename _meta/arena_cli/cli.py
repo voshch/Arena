@@ -1,6 +1,9 @@
 """arena CLI, invoked by the shell shim in _meta/tools/source."""
 
+import contextlib
+import glob
 import os
+import subprocess
 import sys
 from collections.abc import Callable
 from types import ModuleType
@@ -164,8 +167,17 @@ def _select_args(args: list[str], above: bool = False) -> list[str]:
     return argv
 
 
+def clean_fastdds_shm() -> None:
+    """Remove the Fast DDS shared-memory segments of dead processes when a stack on Fast DDS left any."""
+    if os.environ.get("RMW_IMPLEMENTATION") != "rmw_fastrtps_cpp" or not glob.glob("/dev/shm/fastrtps_*"):
+        return
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run(["fastdds", "shm", "clean"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
+
+
 def _supervisor(*argv: str) -> None:
     require_built_interfaces()
+    clean_fastdds_shm()
     detached, rest = _bg.take_flag(list(argv))
     if detached:
         _bg.launch_supervisor(rest, _bg.state_dir(), _bg.log_dir())
@@ -240,6 +252,7 @@ def runtime(args: list[str]) -> int | None:
             raise CLIError(f"arena runtime down takes no arguments, got {args[1]!r}")
         return _bg.stop(_bg.state_dir())
     require_built_interfaces()
+    clean_fastdds_shm()
     detached, rest = _bg.take_flag(args)
     if not detached:
         _exec("ros2", "launch", "arena_bringup", "arena_runtime.launch.py", *args)
@@ -411,7 +424,7 @@ def cam(args: list[str]) -> None:
 
 _LOCKSTEP_PRESETS = {
     "engine": {"name": "engine", "topic": "/arena/{env}/arena_env_node/agent_states", "type": "arena_humansim_msgs/msg/AgentFrame", "period_s": 0.05, "hard": True},
-    "peds": {"name": "peds", "topic": "/arena/{env}/arena_peds", "type": "arena_people_msgs/msg/Pedestrians", "period_s": 0.15, "hard": True},
+    "peds": {"name": "peds", "topic": "/arena/{env}/arena_peds", "type": "arena_people_msgs/msg/PedestrianFrame", "period_s": 0.15, "hard": True},
 }
 
 
@@ -576,11 +589,28 @@ def lockstep(args: list[str]) -> None:
     )
 
 
-@verb("preload", passthrough=True, complete=Union(Manifest("world"), Flags({"--no-scenarios": "skip scenario assets", "--dry-run": "report what is missing without downloading", "--sounds": "also preload the default sound of every sound kind"})))
+@verb(
+    "preload",
+    passthrough=True,
+    complete=Union(
+        Manifest("world"),
+        Flags(
+            {
+                "--no-scenarios": "skip scenario assets",
+                "--scenario": "only the assets of this scenario, repeatable",
+                "--human": "also this human, repeatable",
+                "--object": "also this object, repeatable",
+                "--dry-run": "report what is missing without downloading",
+                "--sounds": "also preload the default sound of every sound kind",
+            },
+            valued=("--scenario", "--human", "--object"),
+        ),
+    ),
+)
 def preload(args: list[str]) -> None:
-    """Preload a world's assets ahead of launch. `arena launch` does this for you.
+    """Preload a world's assets ahead of launch. `arena launch` and the benchmark runner do this for you.
 
-    `arena preload [<world_name>] [--no-scenarios] [--dry-run] [--sounds]`.
+    `arena preload [<world_name>] [--no-scenarios | --scenario NAME] [--human NAME] [--object NAME] [--dry-run] [--sounds]`.
     """
     if not args:
         raise CLIError("missing argument WORLD (or --sounds)")
@@ -673,14 +703,21 @@ def test(args: list[str]) -> None:
 
 @verb("deps", passthrough=True)
 def deps(args: list[str]) -> None:
-    """Install ROS dependencies for the workspace via rosdep."""
-    excludes = os.environ.get("ROSDEP_EXCLUDES", "libignition-gazebo6-dev gazebo_dev gazebo_ros gazebo_plugins gazebo_ros2_control flir_ptu_description")
-    _exec("rosdep", "install", "--ignore-src", "-r", "-y", "--rosdistro", _env("ARENA_ROS_DISTRO"), "--from-paths", "src", "--skip-keys", excludes, *args)
+    """Install the workspace's ROS system dependencies via rosdep into this container, `arena feature docker commit` keeps them in the image."""
+    from arena_cli import depcheck
+
+    _exec(*depcheck.rosdep_argv("install", "-r", "-y", *args))
 
 
-@verb("update", passthrough=True)
+@verb("update", passthrough=True, complete=Flags({"--commit": "commit the container to its image when it gained system packages"}))
 def update(args: list[str]) -> None:
-    """Pull the Arena repos, apply pending patches and refresh the python env."""
+    """Pull the Arena repos, apply pending patches, install the ROS system deps and refresh the python env, exit 2 when a step was skipped.
+
+    `arena update [--commit]`
+    System packages land in this container's own layer, the venv and the tree are mounted from the host.
+    `--commit`: afterwards commit the container to its image when its layer gained system packages, so a recreated container keeps them.
+    Ends with a summary: system packages installed, rosdep check, python check, image, skipped steps.
+    """
     import subprocess
 
     from arena_cli.pull import pull_main
@@ -792,6 +829,7 @@ def train(args: list[str]) -> None:
 
     `arena train train_config:=<yaml> [launch args]`.
     """
+    clean_fastdds_shm()
     sys.exit(_feature_cmd(["training", "launch", *args]))
 
 

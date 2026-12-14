@@ -13,7 +13,7 @@ from arena_viz.kinds import DisplayKind
 
 from arena_runtime.env.adapters import AdapterDisplayHint, AdapterMeta
 from arena_runtime.env.adapters.mobile import MobileAdapter
-from arena_runtime.env.request import GoToPhase, TaskPhase
+from arena_runtime.env.request import FollowPhase, GoToPhase, TaskPhase
 from arena_runtime.env.world_manager.shims import requires_map_server
 
 if TYPE_CHECKING:
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
     from arena_runtime.env.adapters import ResetContext
     from arena_runtime.env.robot_manager.robot_manager import RobotManager
+    from arena_runtime.shared import Position
 
 
 @AdapterMeta.attach(
@@ -47,6 +48,9 @@ class RosnavRlAdapter(MobileAdapter):
         phase: TaskPhase,
         robot: RobotManager,
     ) -> None:
+        if isinstance(phase, FollowPhase):
+            self._start_follow()
+            return
         assert isinstance(phase, GoToPhase), f"RosnavRlAdapter only accepts GOTO_POSE phases; got {type(phase).__name__} (kind={phase.kind!r})"
         assert phase.pose is not None
         robot._goal_pos = phase.pose  # pylint: disable=protected-access
@@ -61,6 +65,13 @@ class RosnavRlAdapter(MobileAdapter):
         phase = robot.active_dispatch_phase()
         if isinstance(phase, GoToPhase):
             await self._send_goal(phase, robot)
+        elif isinstance(phase, FollowPhase):
+            self._standoff.force()
+
+    async def update_follow_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> None:
+        goal = self.standoff_goal(phase, target, robot)
+        if goal is not None:
+            robot.publish_goal(goal)
 
     async def _send_goal(self, phase: GoToPhase, robot: RobotManager) -> None:
         goal = GotoPose.Goal()

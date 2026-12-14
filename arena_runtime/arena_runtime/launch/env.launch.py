@@ -12,12 +12,19 @@ import launch_ros.actions
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from arena_bringup.actions import IsolatedGroupAction
-from arena_bringup.defaults import default_human
+from arena_bringup.defaults import DEFAULT_PHYSICS_DT_S, default_human
 from arena_bringup.extensions.NodeLogLevelExtension import SetGlobalLogLevelAction, active_spec
-from arena_rclpy_mixins.launch_argument import LaunchArgument, forwarded
 from arena_bringup.substitutions import deprecated_launch_args
 from arena_rclpy_mixins import launch_str_to_value
+from arena_rclpy_mixins.launch_argument import LaunchArgument, forwarded
 from arena_rclpy_mixins.shared import FrameNamespace
+from arena_runtime.env.constants.runtime import EPISODE_PARAMS, ArenaParams, EpisodeParams, HumanParams, RobotParams
+from arena_runtime.env.task_layer import TASK_PARAM_PREFIX, mode_param
+from arena_runtime.flags import expand_flag_namespace, truthy
+from arena_runtime.hearing import nav2_overlay
+from arena_runtime.node_params import TASK_LAYER, NodeParams
+from arena_runtime.sim.loop_rates import DEFAULT_ROS
+from arena_simulation_setup import params as world_params
 from launch.actions import (
     ExecuteProcess,
     IncludeLaunchDescription,
@@ -28,12 +35,6 @@ from launch.event_handlers import OnProcessExit
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
-from arena_simulation_setup import params as world_params
-from arena_runtime.env.constants.runtime import ArenaParams, EPISODE_PARAMS, HumanParams, RobotParams
-from arena_runtime.node_params import TASK_LAYER, NodeParams
-from arena_runtime.env.task_layer import TASK_PARAM_PREFIX, mode_param
-from arena_runtime.hearing import nav2_overlay
-from arena_runtime.flags import expand_flag_namespace, truthy
 
 _REGISTER_RETRY_SEC = 1.0
 _REGISTER_LOG_INTERVAL_SEC = 10.0
@@ -41,7 +42,7 @@ _AUTO_ENV_ID = 0xFFFF
 _HEARING_PREFIX = "robot.hearing."
 
 
-def _allocate_env(env_id: int, ns: str) -> tuple[int, str, str]:
+def _allocate_env(env_id: int, ns: str) -> tuple[int, str, str, str, float, float, float]:
     import rclpy
     from arena_runtime_msgs.srv import RegisterEnv
     from rclpy.node import Node
@@ -81,13 +82,18 @@ def _allocate_env(env_id: int, ns: str) -> tuple[int, str, str]:
             if resp is None:
                 raise RuntimeError("/arena/register_env returned no response")
             if resp.success:
-                return (resp.env_id, resp.ns, resp.sim)
+                return (resp.env_id, resp.ns, resp.sim, resp.physics, resp.render_dt, resp.physics_dt, resp.ros_dt)
             if "not ACTIVE" in resp.error_msg:
                 time.sleep(_REGISTER_RETRY_SEC)
                 continue
             raise RuntimeError(f"/arena/register_env failed: {resp.error_msg}")
     finally:
         node.destroy_node()
+
+
+def _loop_dts(physics: float, ros: float) -> tuple[float, float]:
+    """The physics step and ROS exchange period in seconds, the defaults for any the runtime left unresolved."""
+    return physics if physics > 0.0 else DEFAULT_PHYSICS_DT_S, ros if ros > 0.0 else DEFAULT_ROS
 
 
 def _on_env_node_exit(event: launch.events.process.ProcessExited, context: launch.LaunchContext) -> list[launch.LaunchDescriptionEntity]:
@@ -138,6 +144,18 @@ def generate_launch_description() -> launch.LaunchDescription:
         default_value="auto",
         description="Where the env's tf topics live.",
     )
+    physics = LaunchArgument.from_param(ArenaParams.PHYSICS)
+    render_dt = LaunchArgument.from_param(NodeParams.RENDER_DT, keep_default=True)
+    loop_physics = LaunchArgument(
+        name="sim.loop.physics",
+        default_value="0.0",
+        description="Physics step in seconds the runtime's simulator runs at (0 = the default).",
+    )
+    loop_ros = LaunchArgument(
+        name="sim.loop.ros",
+        default_value="0.0",
+        description="ROS exchange period in seconds the runtime's simulator runs at (0 = the default).",
+    )
     # human/mobile defaults derive from arena's authoritative `sim` (the RegisterEnv
     # response, or the sim arg arena passes for managed envs). Empty here means
     # "use arena_sim". User can still override by passing e.g. human:=dummy explicitly.
@@ -161,6 +179,7 @@ def generate_launch_description() -> launch.LaunchDescription:
     )
     for param in EPISODE_PARAMS.values():
         LaunchArgument.from_param(param)
+    LaunchArgument.from_param(EpisodeParams.RUN_SEED)
     scenario_file = LaunchArgument(
         name='task.scenario.file',
         default_value='',
@@ -240,6 +259,10 @@ def generate_launch_description() -> launch.LaunchDescription:
         allocated_id: int,
         allocated_ns: str,
         arena_sim: str,
+        arena_physics: str,
+        render_period: float,
+        physics_dt: float,
+        ros_dt: float,
         context: launch.LaunchContext,
     ) -> list[launch.LaunchDescriptionEntity]:
         prefix_val = f"env_{allocated_id}"
@@ -258,10 +281,9 @@ def generate_launch_description() -> launch.LaunchDescription:
 
         env_tf_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(env_tf.substitution))
         if env_tf_val == "auto":
-            train_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(train_mode.substitution))
-            env_tf_val = "global" if arena_sim in ("isaac", "mujoco") or truthy(train_val) else "env"
-        if env_tf_val == "env" and arena_sim in ("isaac", "mujoco"):
-            raise RuntimeError(f"env.tf:=env is not supported with sim {arena_sim}, its robot odom tf is published on /tf")
+            env_tf_val = "global" if arena_physics == "isaac" else "env"
+        if env_tf_val == "env" and arena_physics == "isaac":
+            raise RuntimeError(f"env.tf:=env is not supported with sim.physics {arena_physics}, its robot odom tf is published on /tf")
         env_ns = os.path.dirname(allocated_ns).strip("/")
         tf_namespace = f"/{env_ns}" if env_tf_val == "env" and env_ns else ""
         tf_remaps = [launch_ros.actions.SetRemap(topic, tf_namespace + topic) for topic in ("/tf", "/tf_static")] if tf_namespace else []
@@ -383,7 +405,7 @@ def generate_launch_description() -> launch.LaunchDescription:
         )
 
         declared = {a.name for a in ld_items}
-        dotted_overrides: dict[str, object] = forwarded(context, (TASK_LAYER, *EPISODE_PARAMS.values()))
+        dotted_overrides: dict[str, object] = forwarded(context, (TASK_LAYER, *EPISODE_PARAMS.values(), EpisodeParams.RUN_SEED))
         for k, v in context.launch_configurations.items():
             if k in declared:
                 continue
@@ -446,6 +468,10 @@ def generate_launch_description() -> launch.LaunchDescription:
                     "use_sim_time": True,
                     **forwarded(context, (HumanParams.ROBOTS_VISIBLE, NodeParams.OPTIM)),
                     "sim": arena_sim,
+                    "sim.physics": arena_physics,
+                    "sim.dt.render": render_period,
+                    "sim.dt.physics": physics_dt,
+                    "sim.dt.ros": ros_dt,
                     "human": human_val,
                     "acoustics": acoustics_val,
                     "robot.mobile_adapter": mobile_val,
@@ -501,6 +527,10 @@ def generate_launch_description() -> launch.LaunchDescription:
                 '-p',
                 ['record_data_dir:=', record_dir.substitution],
                 '-p',
+                f'sim:={arena_sim}',
+                '-p',
+                f'sim.physics:={arena_physics}',
+                '-p',
                 ['world.lighting:=', world_lighting.substitution],
                 '-p',
                 ['kg.derive:=', kg_derive.substitution],
@@ -530,19 +560,26 @@ def generate_launch_description() -> launch.LaunchDescription:
     def _make_env(context: launch.LaunchContext) -> list[launch.LaunchDescriptionEntity]:
         managed_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(managed.substitution)).lower() in ("true", "1")
         sim_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(sim.substitution))
+        physics_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(physics.substitution))
         if managed_val:
             if not sim_val:
                 raise RuntimeError("env.managed:=true requires sim:= (arena passes it automatically)")
             allocated_id = int(launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(env_id.substitution)))
             allocated_ns = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(ns.substitution)).lstrip("/")
             arena_sim = sim_val
+            arena_physics = physics_val or sim_val
+            render_period = float(launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(render_dt.substitution)))
+            physics_dt = float(launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(loop_physics.substitution)))
+            ros_dt = float(launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(loop_ros.substitution)))
         else:
             requested = int(launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(env_id.substitution)))
             ns_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(ns.substitution))
-            allocated_id, allocated_ns, arena_sim = _allocate_env(requested, ns_val)
+            allocated_id, allocated_ns, arena_sim, arena_physics, render_period, physics_dt, ros_dt = _allocate_env(requested, ns_val)
             if sim_val and sim_val != arena_sim:
                 raise RuntimeError(f"sim:={sim_val} requested but the arena runtime is running {arena_sim}; shut down the runtime or omit sim:=")
-        return _build_env_actions(allocated_id, allocated_ns, arena_sim, context)
+            if physics_val and physics_val != arena_physics:
+                raise RuntimeError(f"sim.physics:={physics_val} requested but the arena runtime is running {arena_physics}, shut down the runtime or omit sim.physics:=")
+        return _build_env_actions(allocated_id, allocated_ns, arena_sim, arena_physics, render_period, *_loop_dts(physics_dt, ros_dt), context)
 
     def _aliases(context: launch.LaunchContext) -> None:
         deprecated_launch_args(context)

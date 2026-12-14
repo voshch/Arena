@@ -30,7 +30,7 @@ from arena_robots.SetupFile import Config as RobotSetupConfig
 from arena_runtime_msgs.msg import AdapterDisplay
 from arena_simulation_setup.shared.conditions import Node
 from arena_simulation_setup.shared.judge import NodeMonitor, zone_polygons
-from arena_simulation_setup.shared.task import GoToPhase, GraspPhase, LoopPhase, ReachPhase, TaskPhase, TaskRequest
+from arena_simulation_setup.shared.task import FollowPhase, GoToPhase, GraspPhase, LoopPhase, ReachPhase, TaskPhase, TaskRequest
 from arena_simulation_setup.tree import DynamicPaths
 from arena_simulation_setup.tree.assets.Camera import collect, pick_camera
 from arena_simulation_setup.tree.World import point_scenario_assets
@@ -80,6 +80,7 @@ from arena_runtime.env.task_layer import (
 )
 from arena_runtime.env.task_markers import task_markers
 from arena_runtime.node_params import TASK_LAYER
+from arena_runtime.registry import _SLOT_IDS
 from arena_runtime.shared import DynamicObstacle, Obstacle, Orientation, Pose, Position, Robot, footprint_radius
 
 if typing.TYPE_CHECKING:
@@ -142,9 +143,9 @@ def take_label(world: str, scenario: str, episode_id: int) -> str:
     return "/".join([*(part for part in (world, scenario) if part), f"ep{episode_id:03d}"])
 
 
-def _derive_seed(run_seed: str, world: str, episode_id: int) -> int:
+def _derive_seed(run_seed: str, env_id: int, world: str, episode_id: int) -> int:
     digest = hashlib.blake2b(
-        f"{run_seed}|{world}|{episode_id}".encode(),
+        f"{run_seed}|{env_id % _SLOT_IDS}|{world}|{episode_id}".encode(),
         digest_size=8,
     ).digest()
     return int.from_bytes(digest, "big") & 0x7FFFFFFFFFFFFFFF
@@ -177,6 +178,7 @@ class EpisodeNode(EnvNode):
 
         self.markers = MarkerHub(self, self.service_namespace("markers"), self._reset_lock)
         self._start_time = self.sim_time
+        self._committed_time = self.sim_time
         self._task: EpisodeTask | None = None
         self._force_reset = False
         self._abort_reason: str | None = None
@@ -272,6 +274,7 @@ class EpisodeNode(EnvNode):
         assert self._robots_manager is not None and self._simulator is not None
         self._robots_manager.bind_abort(self.abort_episode)
         self._robots_manager.bind_collision(self._on_collision)
+        self._robots_manager.bind_fall(lambda: self.fail_episode("fell"))
         self._entities = EntityHandles(self.markers, self._realizer, self._environment_manager)
         self._reset_sim_time = self.sim_time.sec
         self._pub_reset_start = self.create_publisher(Empty, "reset_start", 1)
@@ -295,6 +298,7 @@ class EpisodeNode(EnvNode):
                     force_reset=self.force_reset,
                     register_timeline=self.register_timeline,
                     register_conditions=self.register_conditions,
+                    register_occluder_height=self.register_occluder_height,
                     register_sound_levels=self.register_sound_levels,
                     task_event=self.task_event,
                 ),
@@ -459,6 +463,8 @@ class EpisodeNode(EnvNode):
             return ""
         if isinstance(state.phase, GoToPhase):
             return "holding" if state.phase.hold or state.monitor.held else "navigating"
+        if isinstance(state.phase, FollowPhase):
+            return "following"
         if isinstance(state.phase, ReachPhase):
             return "reaching"
         if isinstance(state.phase, GraspPhase):
@@ -535,6 +541,7 @@ class EpisodeNode(EnvNode):
         self._stimulus_tasks.clear()
         self._stimuli_fired.clear()
         self._episode_conditions = []
+        self._occluder_height = None
         super().reset_timeline()
 
     def register_conditions(self, conditions: "Sequence[EpisodeCondition]") -> None:
@@ -543,6 +550,10 @@ class EpisodeNode(EnvNode):
         if self._robots_manager is not None:
             for manager in self._robots_manager.managers.values():
                 manager.set_episode_conditions(self._episode_conditions)
+
+    def register_occluder_height(self, height: float | None) -> None:
+        """Lowest object top in metres that blocks `sees` this episode, None for walls only."""
+        self._occluder_height = height
 
     def _resolve_timeline_value(self, raw: str, idx: int) -> str:
         """Draw a seeded value for 'random' or a 'lo..hi' range, else return the literal verbatim."""
@@ -669,7 +680,7 @@ class EpisodeNode(EnvNode):
         resolved_world = world or pending.world or self._loaded_world or self._episodes.current.world
         run_seed = self._episode_params.RUN_SEED.value or self._episodes.run_seed
         if seed < 0:
-            seed = pending.seed if pending.seed >= 0 else _derive_seed(run_seed, resolved_world, episode_id)
+            seed = pending.seed if pending.seed >= 0 else _derive_seed(run_seed, self._env_id, resolved_world, episode_id)
         return EpisodeRecord(episode_id=episode_id, world=resolved_world, seed=seed, modes=self.task_params.resolve(pending.modes))
 
     def _publish_queue_state(self) -> None:
@@ -751,7 +762,7 @@ class EpisodeNode(EnvNode):
 
             # This is the first instant at which the reset world, robot and
             # pedestrians are all committed. Dataset export clips audio to it.
-            record.start_time = self.sim_time
+            record.start_time = self._committed_time
             record.outcome_state = arena_runtime_msgs.action.RunEpisode.Result.RUNNING
             self._publish_episode_state()
             if self._cam_setup.value:
@@ -983,8 +994,9 @@ class EpisodeNode(EnvNode):
                     self._consecutive_reset_failures = 0
 
                 self._task.after_reset()
-            finally:
+                self._committed_time = self.sim_time
                 await environment.after_reset_episode()
+            finally:
                 clock.lap("after")
 
         except Exception as e:

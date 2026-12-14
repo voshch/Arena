@@ -18,6 +18,7 @@ services:
       - "$HOST_ARENA_WS_DIR/.env:/opt/arena_ws/.env"
       - "$HOST_ARENA_DATA_DIR:/opt/arena_ws/data"
       - "$HOST_ARENA_SCREENSHOTS_DIR:/opt/arena_ws/screenshots"
+      - "${HOST_ARENA_CLAIMS_DIR:-$HOST_ARENA_WS_DIR/../tmp/box-lanes}:${HOST_ARENA_CLAIMS_DIR:-$HOST_ARENA_WS_DIR/../tmp/box-lanes}"
     hostname: $ARENA_FORK
     environment:
       - DISPLAY
@@ -28,6 +29,7 @@ services:
       - ARENA_FORKS_DIR=/opt/arena_ws/.forks
     cpus: ${ARENA_FORK_CPUS:-0}
     mem_limit: ${ARENA_FORK_MEM:-0}
+    shm_size: ${ARENA_FORK_SHM:-1g}
 volumes:
   shared:
     driver_opts: {type: tmpfs, device: tmpfs, o: "uid=0,gid=0,mode=1777"}

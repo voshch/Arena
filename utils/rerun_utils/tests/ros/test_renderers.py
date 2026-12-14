@@ -192,14 +192,11 @@ def test_the_pedestrian_roster_is_read_from_the_env_namespace() -> None:
 
 
 def test_pedestrians_stand_on_the_z_of_their_pose() -> None:
-    from arena_people_msgs.msg import Pedestrian
-
     from rerun_utils.renderers.pedestrians import HEIGHT, RADIUS, body_centers, heading_origins
 
-    ped = Pedestrian()
-    ped.pose.position.x, ped.pose.position.y, ped.pose.position.z = 1.0, 2.0, 3.0
-    assert body_centers([ped])[0] == pytest.approx([1.0, 2.0, 3.0 + RADIUS])
-    assert heading_origins([ped])[0] == pytest.approx([1.0, 2.0, 3.0 + HEIGHT * 0.6])
+    position = np.array([[1.0, 2.0, 3.0]])
+    assert body_centers(position)[0] == pytest.approx([1.0, 2.0, 3.0 + RADIUS])
+    assert heading_origins(position)[0] == pytest.approx([1.0, 2.0, 3.0 + HEIGHT * 0.6])
 
 
 def test_a_grid_is_an_overlay_when_the_manifest_styles_it_as_a_costmap() -> None:

@@ -1,0 +1,49 @@
+# FollowPhase: the nurse walks a straight line at 1.2 m/s while a group of six crosses between her and the robot; she stops at the end.
+format: arena-scenario/2
+robots:
+- start: [4.0, 12.0, 0.0]
+  phases:
+  - {follow: nurse, distance: 1.2, lost_after: 10.0, until: "nurse within 1.0 of 26.0,12.0 and robot within 2.0 of nurse for 3"}
+humans:
+- name: nurse
+  model: Hospital/nurse_female_caucasian_young
+  pose: [6.0, 12.0, 0.0]
+  agent: {agent_type: adult, desired_velocity: 1.2}
+  waypoint_mode: once
+  waypoints: [[26.0, 12.0]]
+- name: walker_1
+  model: casual_female_caucasian_young
+  pose: [12.6, 19.0, -1.5708]
+  agent: {agent_type: adult, desired_velocity: 1.0}
+  waypoint_mode: once
+  waypoints: [[12.6, 3.0]]
+- name: walker_2
+  model: casual_female_caucasian_young
+  pose: [12.6, 19.8, -1.5708]
+  agent: {agent_type: adult, desired_velocity: 1.0}
+  waypoint_mode: once
+  waypoints: [[12.6, 3.8]]
+- name: walker_3
+  model: casual_female_caucasian_young
+  pose: [12.6, 20.6, -1.5708]
+  agent: {agent_type: adult, desired_velocity: 1.0}
+  waypoint_mode: once
+  waypoints: [[12.6, 4.6]]
+- name: walker_4
+  model: casual_female_caucasian_young
+  pose: [13.4, 19.0, -1.5708]
+  agent: {agent_type: adult, desired_velocity: 1.0}
+  waypoint_mode: once
+  waypoints: [[13.4, 3.0]]
+- name: walker_5
+  model: casual_female_caucasian_young
+  pose: [13.4, 19.8, -1.5708]
+  agent: {agent_type: adult, desired_velocity: 1.0}
+  waypoint_mode: once
+  waypoints: [[13.4, 3.8]]
+- name: walker_6
+  model: casual_female_caucasian_young
+  pose: [13.4, 20.6, -1.5708]
+  agent: {agent_type: adult, desired_velocity: 1.0}
+  waypoint_mode: once
+  waypoints: [[13.4, 4.6]]

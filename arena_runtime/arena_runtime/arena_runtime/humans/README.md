@@ -14,8 +14,8 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
 ```
 
 Holds a `KnownObstacles` table that tracks every spawned obstacle by name,
-its `spawned` flag, and its `ObstacleLayer`. On `__init__` it subscribes to
-`<namespace>/arena_peds`, caches ped positions in `_ped_positions_xy`, and
+its `spawned` flag, and its `ObstacleLayer`. It reads back
+each roster it publishes on `<namespace>/arena_peds`, caches ped positions in `_ped_positions_xy`, and
 calls `self._simulator.attach_human_simulator(self)` so the mechanism shim
 (`MechanismITF`, see [sim interface](../../../../arena_runtime/arena_runtime/arena_runtime/sim/README.md))
 can read ground-truth ped positions and dispatch ped teleports through this
@@ -35,7 +35,7 @@ human-sim `_*_impl` methods:
 | `remove_obstacles(purge)` | remove all obstacles at or below `purge` layer from both layers. `WORLD` survives unless `purge >= WORLD` |
 | `spawn_robot(robots)` | spawn in physics sim, start tracking the robot, then call `_spawn_robot_impl` |
 | `remove_robot(robots)` | remove from physics sim, stop tracking, then call `_remove_robot_impl` |
-| `move_robot(robots)` | move in physics sim, set the tracked pose at rest, then call `_move_robot_impl` |
+| `move_robot(robots, stand=False)` | move in physics sim (`stand` goes to `robot_move`), set the tracked pose at rest, then call `_move_robot_impl` |
 | `tracked_robots()` | every spawned robot as a `TrackedRobot`: map-frame pose from the `map` to base-frame TF and the velocity between its last two TF stamps |
 | `notify_stimulus(agent, stimulus, intensity)` | stimulus seam, returns False by default, fed edge-triggered by the acoustics backend's `PedestrianHearing` (arena: `continuous_heard_sounds` for `agent:<id>` listeners) and by scenario timeline `stimulus` actions. `agent` is an engine id or a spawned agent's name or `sim_path` |
 | `check_stimuli(scenario, humans, timeline)` | raise `ValueError` at scenario load for any timeline stimulus on a backend whose `TAKES_STIMULI` is False (only arena sets it), and for one whose target's agent type does not act on it, judged by `stimuli_taken(obstacle)` (None by default, arena: the type's needs and autonomous step `until` events) |
@@ -83,7 +83,7 @@ joint angles are committed to the `arena_peds` bus.  For each `Pedestrian` in
 the outgoing message it checks `ped.joint_state.name`:
 
 - **non-empty**: upstream backend supplied its own joint state (override path: an upstream producer that already computes joint angles).
-- **empty**: `publish_arena_peds` calls `AnimationManager.compute` (`GaitGenerator` for idle/walk/run, clip playback and overlays for everything else) and fills the field with bare semantic joint names (42 DOF, no body suffix).
+- **empty**: `publish_arena_peds` calls `AnimationManager.compute` (`GaitGenerator` for idle/walk/run, clip playback and overlays for everything else) and fills the field with bare semantic joint names (42 DOF, no body suffix). Each ped steps by the change of the message's header stamp, the pose time the backend stamped it with (node time when unstamped), so gestures and gait move on the clock of the pose they ride on.
   Digit DOFs follow: the hand shape of a playing clip ([`hands.py`](hands.py)) over the grasp of each hand the agent type's `pose.hold: {l|r: <grip radius m> | {radius, angle, curls, wrap}}` names (`angle` turns the cylinder in the palm for a diagonal grip, `curls` gives a character's own curls, e.g. from the retarget's `--hold`, `wrap` closes the thumb over the fingers). `hands.grasp` solves that grasp on the template hand: each finger curls until it touches a cylinder of the radius lying across the palm, the thumb settles where it keeps the most room from the cylinder and the closed index finger. `hands.palm_frame` gives the same cylinder's centre and axis on any posed hand, so a prop can be placed in the fist.
 
 The profile comes from the ped's agent type, or, while the ped is in a humansim interaction (`Pedestrian.interaction_id` >= 0), from the type's
@@ -99,9 +99,9 @@ set on top, whoever filled the field: [`drivers.py`](drivers.py) rolls each whee
 point covered since the last message, and electric bundles add `joystick_pitch` and `joystick_roll`, see the Driven
 joints section of [`JOINTS.md`](JOINTS.md).
 
-The same message goes out again on `<namespace>/sim_peds`, which the Gazebo pedestrian plugin reads: unchanged in a spread
+The same `PedestrianFrame` (parallel arrays, `humans/wire.py` `pedestrian_frame` and `frame_pedestrians`) goes out again on `<namespace>/sim_peds`, which the Gazebo pedestrian plugin reads: unchanged in a spread
 world, every ped moved into the simulator frame by `Realizer.placement()` when the levels are stacked (`world.levels`).
-Each message on `arena_peds` is also broadcast to TF, one transform per ped from the message frame to
+Each roster published on `arena_peds` is also broadcast to TF, one transform per ped from the message frame to
 `<name>/base_link` at its pose.
 
 ## Resting on furniture
@@ -144,7 +144,9 @@ is measured off its skin (`meshes/<name>.dae`) with the arena-assets human build
 The walk and run poses `GaitGenerator` emits come from the gait profiles in [`profiles/`](profiles/)
 ([`profile.py`](profile.py): a mean plus harmonics per joint, read at the gait phase). A library entry
 `{same_as: <stem>, still: true}` is that profile's mean pose with the harmonics dropped, the standing pose of a
-person holding an aid. [`fit.py`](fit.py) turns a walking clip into such a profile:
+person holding an aid. Resolving a gait re-fits its head triple so the head holds its roll and yaw over the pelvis
+while the trunk sways, its nod kept ([`steady.py`](steady.py)). [`fit.py`](fit.py) turns a walking clip into such a
+profile:
 
 ```
 python3 -m arena_runtime.humans.fit walk_slow.npy -o walk_slow.yaml --speed 0.8 --report walk_slow.json
@@ -231,7 +233,7 @@ env level (`<env_ns>/`) and shared by every backend:
 
 | Topic | Producer | QoS | Role |
 | --- | --- | --- | --- |
-| `arena_peds` | each backend (`publish_arena_peds`) | reliable, volatile | Pedestrian state feed (positions/velocities/`body`). `joint_state` carries only driven joints, the bare semantic joint names filled by `GaitGenerator` unless the backend overrides it (non-empty = upstream wins). |
+| `arena_peds` | each backend (`publish_arena_peds`) | reliable, volatile | `PedestrianFrame`, one row per ped: positions/velocities/`body` (float32 quaternion rotations, joints x 4). `joint_state` carries only driven joints, the bare semantic joint names filled by `GaitGenerator` unless the backend overrides it (non-empty = upstream wins). The `arena` backend leaves out engine agents that no simulator body names yet. |
 | `humans/bodies/tracked`, `humans/persons/*`, `humans/bodies/<id>/joint_states` | `hri_producer` node | per REP-155 | **Canonical** ROS4HRI projection of `arena_peds`: id lists, per-person engagement, per-body joint states, per-body URDF on param `human_description_<id>`. |
 | `humans/tf` | `hri_producer` node | reliable, volatile | TF `body_<id>` and the joint frames, kept off the env `/tf` and published only while subscribed. |
 | `pedestrian_markers/extra` | base class (`publish_markers`) | best-effort, volatile | Backend-internal debug overlay (e.g. arena_humansim forwards its module markers and retargets `arena_humansim_viz_node` here with the env offset). Off by default. The arena_humansim adapter subscribes to the engine's `viz` only while this topic has a subscriber, so an unwatched env costs the engine no marker work. |
@@ -387,7 +389,8 @@ advanced along their stored twist since receipt for at most
 `POSSESSION_EXTRAPOLATION_S` (0.2 s), everything else passes through untouched, and the caller's message is never
 mutated (hunav hands a persistent container to both funnels). Substituted
 entries get `gait_phase` re-stamped from the base's own `GaitGenerator`
-phase table, engines never see the publisher's zero. Both funnels compile
+phase table, engines never see the publisher's zero. `publish_arena_peds` never takes a possessed
+ped's `gait_phase` as a phase override, so the generator keeps advancing it. Both funnels compile
 the substituted joint angles into the body pose (`wire.fill_body`), so a
 possessed walker animates in every simulator.
 
@@ -489,6 +492,10 @@ fresh, and the agent resumes from right there when possession ends. Ids
 the engine does not recognize become transient external obstacles in its
 force pool instead. Either way the crowd sees and avoids a possessed ped,
 walking or parked.
+
+The roster goes out on every engine frame and at `TICK_RATE` (50 Hz) of sim time, stamped with its render time:
+`RENDER_LAG_FRAMES` (2) engine dt behind the sim clock, lerped between the three newest engine frames, so the pose
+times of successive rosters advance with the clock.
 
 Every tracked robot goes out twice under one agent id: under its own name
 (`jackal`, `jackal_1`) and under `robot_<i>`, its index in spawn order. The

@@ -16,6 +16,7 @@ import rclpy
 import rclpy.lifecycle
 import rclpy.qos
 import tf2_ros
+from arena_bringup.constants import SimSimulator
 from arena_rclpy_mixins import ArenaMixinNode
 from arena_rclpy_mixins.Async import ClientWrapper
 from arena_rclpy_mixins.params import Param, declare
@@ -92,6 +93,11 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
     _arena_step_client: ClientWrapper
 
     @property
+    def physics(self) -> SimSimulator:
+        """The simulator that runs the physics."""
+        return SimSimulator(self.conf.Arena.PHYSICS.value or self.conf.Arena.SIM.value)
+
+    @property
     def robots_manager(self) -> RobotsManager:
         assert self._robots_manager is not None
         return self._robots_manager
@@ -124,6 +130,8 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._semantic_names: dict[str, str] = {}
         self._judge_zones: dict = {}
         self._judge_walls: WallGrid | None = None
+        self._occluder_height: float | None = None
+        self._occluded_walls: tuple[tuple[str, float], WallGrid] | None = None
         self._known_subjects: set[str] = set()
         self._sample = Sample(t=0.0)
         self._tick_loop_task: asyncio.Task | None = None
@@ -395,13 +403,19 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._realizer = realizer
 
         self._logger.info("Setting up simulator")
-        self._simulator = await SimulatorRegistry.get(
-            self.conf.Arena.SIM.value,
-            node=self,
-            namespace=self._namespace,
-            realizer=realizer,
-            env_id=self._env_id,
-        )
+        sim, physics = self.conf.Arena.SIM.value, self.physics
+        if physics is not sim:
+            from arena_runtime.sim import render
+
+            self._simulator = await render.create(sim, physics, node=self, namespace=self._namespace, realizer=realizer, env_id=self._env_id)
+        else:
+            self._simulator = await SimulatorRegistry.get(
+                sim,
+                node=self,
+                namespace=self._namespace,
+                realizer=realizer,
+                env_id=self._env_id,
+            )
         self._simulator.set_incident_callback(self._compromise)
 
         self._logger.info("Setting up human simulator")
@@ -743,8 +757,13 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         return Sample(t=self.sim_time.to_seconds(), robots=robots, peds=peds, field=self._semantic_value, known=frozenset(self._known_subjects), clips=clips, walls=self._judge_walls, family=self._semantic_family, holding=holding)
 
     def _wall_grid(self, compacted: Level) -> WallGrid:
-        """The loaded world's walls rasterized the way the replay judge rasterizes them."""
-        return WallGrid.of_level(compacted)
+        """The loaded world's sight blockers rasterized the way the replay judge rasterizes them."""
+        if self._occluder_height is None:
+            return WallGrid.of_level(compacted)
+        key = (self._world_manager.loaded_world, self._occluder_height)
+        if self._occluded_walls is None or self._occluded_walls[0] != key:
+            self._occluded_walls = (key, WallGrid.of_level(compacted, occluder_height=self._occluder_height))
+        return self._occluded_walls[1]
 
     async def _tick_robots(self) -> dict[str, PhaseState]:
         if self._robots_manager is None:

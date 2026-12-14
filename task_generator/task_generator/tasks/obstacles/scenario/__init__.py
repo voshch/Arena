@@ -20,6 +20,7 @@ class ScenarioParams(ParamGroup):
     FILE = Param[str]("file", "default", "Scenario file name.", constraint=Catalog("scenarios"))
     CONTACT_MODE = Param[str]("contact_mode", CONTACT_MODES[0], "locomotion_only = motion-matched control: contact interactions (hug, handshake) approach and hold at standing_distance, no contact clip.", constraint=Choices(*CONTACT_MODES))
     STANDING_DISTANCE = Param[float]("standing_distance", 1.2, "Pair separation in m for contact interactions under contact_mode=locomotion_only.", constraint=Range(0.3, 5.0))
+    SEES_OCCLUDER_HEIGHT = Param[float]("sees.occluder_height", -1.0, "Minimum object top height in m that blocks sight, -1 = walls only.")
     GESTURE_MODE = Param[str]("gesture_mode", GESTURE_MODES[0], "disabled = the gesture-off control: agents behave identically but publish no gesture, so nothing renders and no consumer can read one.", constraint=Choices(*GESTURE_MODES))
 
 

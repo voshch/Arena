@@ -65,3 +65,22 @@ def test_sounds_adds_the_default_sound_of_every_kind(tmp_path: Path) -> None:
     result = _preload(tmp_path, '--sounds', '--dry-run')
     assert f'world (none): {len(defaults)} unique asset(s)' in result.stdout, result.stdout + result.stderr
     assert {line.split()[2] for line in result.stdout.splitlines() if ' MISS ' in line or ' OK ' in line} == defaults
+
+
+def test_a_named_scenario_leaves_the_other_scenarios_out(tmp_path: Path) -> None:
+    house = _world(tmp_path / 'preload_pick', {'id': '0', 'zones': [], 'objects': [{'name': 'desk', 'model': 'Preload_Pick_Desk', 'pose': [2.0, 2.0]}]})
+    for name in ('day', 'night'):
+        scenario = house / 'scenarios' / name
+        scenario.mkdir(parents=True)
+        (scenario / 'scenario.yaml').write_text(yaml.safe_dump({'format': 'arena-scenario/2', 'objects': [{'name': name, 'model': f'Preload_Pick_{name}', 'pose': [1.0, 1.0]}]}), encoding='utf-8')
+    result = _preload(tmp_path, 'preload_pick', '--scenario', 'day', '--dry-run')
+    assert 'MISS Common/Object/Preload_Pick_Desk' in result.stdout, result.stdout + result.stderr
+    assert 'MISS Common/Object/Preload_Pick_day' in result.stdout
+    assert 'Preload_Pick_night' not in result.stdout
+    named = _preload(tmp_path, 'preload_pick', '--no-scenarios', '--object', 'Preload_Pick_Desk', '--object', 'Preload_Pick_Lamp', '--human', 'Preload_Pick_Guest', '--dry-run')
+    assert 'world preload_pick: 3 unique asset(s)' in named.stdout, named.stdout + named.stderr
+    assert 'MISS Common/Object/Preload_Pick_Lamp' in named.stdout
+    assert 'MISS Common/Human/Preload_Pick_Guest' in named.stdout
+    unknown = _preload(tmp_path, 'preload_pick', '--scenario', 'dusk', '--dry-run')
+    assert unknown.returncode == 1
+    assert 'has no scenario dusk, only day, night' in unknown.stderr

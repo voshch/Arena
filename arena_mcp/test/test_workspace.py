@@ -97,6 +97,12 @@ def test_fork_and_robot_tables_parse() -> None:
     assert workspace.robot_rows("[x] jackal\n[ ] go1\n[x] arms/ur5\n") == {"ready": ["jackal", "arms/ur5"], "pending": ["go1"]}
 
 
+def test_domain_table_parses_holders_per_domain() -> None:
+    text = "DOMAIN  HELD BY\n20      fork a, container arena-a-1, 1 process\n86      claim papers__lane__d86.claim\n"
+    assert workspace.domain_rows(text) == {20: ["fork a", "container arena-a-1", "1 process"], 86: ["claim papers__lane__d86.claim"]}
+    assert workspace.domain_rows("DOMAIN  HELD BY\n") == {}
+
+
 @pytest.fixture
 def arena_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The ARENA_DIR, ARENA_WS_DIR, INSTALLED and exported _arena_cli of a shell that sourced this checkout, unless the process inherited them."""
@@ -132,6 +138,9 @@ def test_feature_and_setting_arguments_are_validated() -> None:
     with pytest.raises(ToolError, match="unknown value") as net:
         workspace.workspace_settings_net("wan")
     assert net.value.hint == "values: local, lan"
+    with pytest.raises(ToolError, match="unknown value") as rmw:
+        workspace.workspace_settings_rmw("zenoh")
+    assert rmw.value.hint == "values: fastrtps, cyclonedds"
     with pytest.raises(ToolError, match="unknown value") as gpu:
         workspace.workspace_settings_gpu("maybe")
     assert gpu.value.hint == "values: on, off"
@@ -156,6 +165,13 @@ def test_feature_and_setting_arguments_are_validated() -> None:
 def test_net_setting_reads_through_the_real_verb() -> None:
     read = workspace.workspace_settings_net()
     assert read["net"] in ("local", "lan") and read["values"] == ["local", "lan"]
+    assert "applies" not in read
+
+
+@pytest.mark.usefixtures("arena_shell")
+def test_rmw_setting_reads_through_the_real_verb() -> None:
+    read = workspace.workspace_settings_rmw()
+    assert read["rmw"] in ("fastrtps", "cyclonedds") and read["values"] == ["fastrtps", "cyclonedds"]
     assert "applies" not in read
 
 
@@ -231,3 +247,38 @@ def test_status_of_the_live_workspace() -> None:
     assert {"planners", "robots"} <= set(status["features"])
     assert status["settings"]["net"]["net"] in ("local", "lan")
     assert "gpu" in status["settings"]["gpu"] or "unavailable" in status["settings"]["gpu"]
+
+
+def run_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> tuple[str, dict | None]:
+    monkeypatch.setenv("ARENA_DATA_DIR", str(tmp_path))
+
+    async def go() -> tuple[str, dict | None]:
+        job = await JOBS.start_process("update", "arena update --commit", ["sh", "-c", script], result=workspace.update_summary)
+        done = await JOBS.wait(job.id, 60)
+        return done.state, done.result
+
+    return asyncio.run(go())
+
+
+def test_update_result_carries_the_summary_rows_of_an_incomplete_update(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = (
+        "echo 'system:    early output that is no summary'; echo 'update incomplete, skipped: rosdep'; echo 'update summary'; "
+        "echo 'system:    installed 1: ros-jazzy-a'; echo 'rosdep:    1 still missing after rosdep install: apt ros-jazzy-b'; "
+        "echo 'image:     committed sha256:7eaae16f91f1 as arena:arena-arena_ws'; echo 'skipped:   rosdep'; exit 2"
+    )
+    assert run_job(tmp_path, monkeypatch, script) == (
+        "failed",
+        {
+            "exit_code": 2,
+            "system": "installed 1: ros-jazzy-a",
+            "rosdep": "1 still missing after rosdep install: apt ros-jazzy-b",
+            "image": "committed sha256:7eaae16f91f1 as arena:arena-arena_ws",
+            "skipped": "rosdep",
+        },
+    )
+
+
+def test_update_that_stops_before_its_summary_returns_the_log_tail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state, result = run_job(tmp_path, monkeypatch, "echo 'no repos imported into src/deps, the workspace cannot build'; exit 1")
+    assert state == "failed"
+    assert result == {"exit_code": 1, "tail": "no repos imported into src/deps, the workspace cannot build"}

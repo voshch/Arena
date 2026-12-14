@@ -68,3 +68,17 @@ def test_rect_change_moves_only_that_env():
     assert _slot(reg, b, _extent(20.0, 20.0)) == slot_b
     assert not _overlap(new_a, slot_b)
     assert new_a != slot_a
+
+
+def test_render_slots_get_disjoint_ids_and_world_slots():
+    now = builtin_interfaces.msg.Time()
+    first = EnvRegistry(slot_buffer=5.0)
+    second = EnvRegistry(slot_buffer=5.0, first_id=100, origin=(0.0, 1000.0))
+    a, _ = first.reserve(now=now)
+    b, namespace = second.reserve(now=now)
+    assert (a, b) == (0, 100)
+    assert namespace.startswith("arena/env_100/")
+    slot_a = _slot(first, a, _extent(400.0, 400.0))
+    slot_b = _slot(second, b, _extent(400.0, 400.0))
+    assert slot_b[1] >= 1000.0
+    assert not _overlap(slot_a, slot_b)

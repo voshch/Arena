@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -214,3 +215,17 @@ def test_a_legged_robot_control_yaml_has_no_drive_geometry():
     rendered = yaml.safe_load(out.read_text())
     out.unlink()
     assert rendered['/**/joint_group_position_controller'] == yaml.safe_load(yaml.safe_dump(view.control_config()['joint_group_position_controller']))
+
+
+def test_rerendering_a_control_yaml_leaves_an_open_reader_the_whole_previous_file(tmp_path, monkeypatch):
+    monkeypatch.setenv('TMPDIR', str(tmp_path))
+    monkeypatch.setattr(tempfile, 'tempdir', None)
+    out = Path(effective_control_yaml(None, JACKAL, 'env_0/jackal', 'env_0/jackal/', sim=SimSimulator.GAZEBO, urdf=JACKAL_URDF, **JACKAL_FRAMES))
+    first = out.read_bytes()
+    with out.open('rb', buffering=0) as reader:
+        head = reader.read(len(first) // 2)
+        effective_control_yaml(None, JACKAL, 'env_0/jackal', 'env_10/jackal/', sim=SimSimulator.GAZEBO, urdf=JACKAL_URDF, **JACKAL_FRAMES)
+        held = head + reader.read()
+    assert held == first
+    assert out.read_bytes() != first
+    assert [p.name for p in tmp_path.iterdir()] == [out.name]

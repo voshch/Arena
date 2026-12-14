@@ -86,6 +86,7 @@ class EpisodeContext:
     force_reset: Callable[[], None]
     register_timeline: Callable[[Sequence[TimelineEntry], int], None]
     register_conditions: Callable[[Sequence[EpisodeCondition]], None]
+    register_occluder_height: Callable[[float | None], None]
     register_sound_levels: Callable[[dict[str, float]], None]
     task_event: Callable[[TaskEvent], None]
 

@@ -56,7 +56,7 @@ def uninstall(argv: list[str]) -> None:
     """Uninstall and unregister the feature."""
     if argv:
         raise CLIError("unexpected arguments")
-    features.compose(["--profile", "vllm", "down", "--volumes", "--remove-orphans", *_SERVICES], env=_config_env())
+    features.compose(["--profile", "vllm", "down", "--volumes", *_SERVICES], env=_config_env())
     common._reg_remove(NAME)
 
 

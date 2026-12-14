@@ -17,6 +17,7 @@ from arena_runtime.humans.arena_humansim.arena_humansim import ArenaHumanSimulat
 from arena_runtime.humans import hands
 from arena_runtime.humans.hands import Grip, grasp, held_pose
 from arena_runtime.humans.profile import load_library
+from arena_runtime.humans.steady import steady_head
 
 
 class _Logger:
@@ -99,7 +100,7 @@ def test_unsolvable_grips_leave_the_hands_unheld_and_the_push_keeps_its_walk(tmp
     profile = adapter._pose_profiles[str(pusher)]
     pushing = profile.while_in("PUSH_WHEELCHAIR")
     assert profile.hold == {} and pushing.hold == {}
-    assert pushing.walk.joints == load_library()["walk_pushwheelchair"].joints
+    assert pushing.walk.joints == steady_head(load_library()["walk_pushwheelchair"]).joints
     assert sorted("while in PUSH_WHEELCHAIR" in warning for warning in adapter.node.logger.warnings) == [False, True]
 
 

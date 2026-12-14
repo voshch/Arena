@@ -16,7 +16,12 @@ import pytest
 DT = 0.02
 LATCHED_DEPTH = 1
 GZ_WORLD = f"""<?xml version="1.0"?>
-<sdf version="1.9"><world name="default"><physics type="ode"><max_step_size>{DT}</max_step_size><real_time_factor>1.0</real_time_factor></physics></world></sdf>
+<sdf version="1.9"><world name="default"><physics type="ode"><max_step_size>{DT}</max_step_size><real_time_factor>1.0</real_time_factor></physics>
+<plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+<plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+<plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+<plugin filename="ClockPublisher" name="arena_gz_plugins::ClockPublisher"/>
+</world></sdf>
 """
 
 
@@ -162,7 +167,7 @@ async def _run(scenario: typing.Callable[[Rig], typing.Awaitable[None]], sim: st
         servers.append(FlatsimServer(parameter_overrides=[rclpy.parameter.Parameter("physics_dt", value=DT)]))
         executor.add_node(servers[0])
     arena = ArenaRuntimeNode()
-    arena.declare_parameter("physics_dt", DT)
+    arena.declare_parameter("sim.dt", DT)
     arena.declare_parameter("sim", sim)
     probe = Probe()
     executor.add_node(arena)
@@ -230,16 +235,20 @@ def flatsim_rig() -> typing.Callable[[typing.Callable[[Rig], typing.Awaitable[No
 
 @pytest.fixture()
 def gazebo_rig(tmp_path: Path) -> typing.Iterator[typing.Callable[[typing.Callable[[Rig], typing.Awaitable[None]]], None]]:
-    """Runs `scenario(rig)` against a spinning ArenaRuntimeNode(sim=gazebo), a running headless gz server on an empty world and its /clock bridge."""
+    """Runs `scenario(rig)` against a spinning ArenaRuntimeNode(sim=gazebo), a running headless gz server on an empty world."""
     if shutil.which("gz") is None:
         pytest.skip("gz is not on PATH")
     pytest.importorskip("ros_gz_interfaces")
+    from ament_index_python.packages import PackageNotFoundError, get_package_prefix
+
+    try:
+        plugins = Path(get_package_prefix("arena_gz_plugins")) / "lib"
+    except PackageNotFoundError:
+        pytest.skip("arena_gz_plugins is not installed")
     world = tmp_path / "default.sdf"
     world.write_text(GZ_WORLD)
-    processes = [
-        subprocess.Popen(["gz", "sim", "-s", "-r", str(world)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True),
-        subprocess.Popen(["ros2", "run", "ros_gz_bridge", "parameter_bridge", "/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True),
-    ]
+    env = {**os.environ, "GZ_SIM_SYSTEM_PLUGIN_PATH": f"{plugins}:{os.environ.get('GZ_SIM_SYSTEM_PLUGIN_PATH', '')}"}
+    server = subprocess.Popen(["gz", "sim", "-s", "-r", str(world)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
     def run(scenario: typing.Callable[[Rig], typing.Awaitable[None]], *, timeout: float = 120.0) -> None:
         asyncio.run(asyncio.wait_for(_run(scenario, "gazebo"), timeout=timeout))
@@ -247,11 +256,9 @@ def gazebo_rig(tmp_path: Path) -> typing.Iterator[typing.Callable[[typing.Callab
     try:
         yield run
     finally:
-        for process in processes:
-            os.killpg(process.pid, signal.SIGINT)
-        for process in processes:
-            try:
-                process.wait(timeout=15.0)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
+        os.killpg(server.pid, signal.SIGINT)
+        try:
+            server.wait(timeout=15.0)
+        except subprocess.TimeoutExpired:
+            os.killpg(server.pid, signal.SIGKILL)
+            server.wait()

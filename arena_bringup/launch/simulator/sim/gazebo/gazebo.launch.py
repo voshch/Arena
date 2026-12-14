@@ -1,6 +1,8 @@
+import atexit
 import importlib.util
 import itertools
 import os
+import pathlib
 import re
 import shlex
 import shutil
@@ -11,11 +13,12 @@ import xml.etree.ElementTree as ET
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription, SomeSubstitutionsType
-from launch.actions import ExecuteProcess, LogInfo, OpaqueFunction, SetEnvironmentVariable
+from launch.actions import ExecuteProcess, GroupAction, LogInfo, OpaqueFunction, SetEnvironmentVariable
+from launch.conditions import IfCondition
 from launch.substitutions import PathJoinSubstitution
-from launch_ros.actions import Node
-from launch_ros.substitutions import FindPackageShare
 
+from arena_bringup.actions import gz_services_bridge
+from arena_bringup.defaults import gz_discovery_env
 from arena_bringup.future import IfElseSubstitution, PythonExpression  # noqa
 from arena_bringup.gazebo_gui import fixed_viewport_config, parse_resolution
 from arena_rclpy_mixins.launch_argument import LaunchArgument
@@ -31,6 +34,9 @@ _VIEWPORT_GUI_PLUGIN = """\
   </gz-gui>
 </plugin>
 """
+
+
+_PHYSICS_SYSTEMS = ('CarryWeld', 'ClockPublisher', 'gz-sim-physics-system', 'gz-sim-contact-system', 'gz-sim-imu-system')
 
 
 def _prune_dead_ament_prefixes() -> None:
@@ -50,6 +56,36 @@ def _prune_dead_ament_prefixes() -> None:
 
     if len(kept) != len(prefixes):
         os.environ['AMENT_PREFIX_PATH'] = os.pathsep.join(kept)
+
+
+_VGLRUN = '/opt/VirtualGL/bin/vglrun'
+_GLXINFO = '/opt/VirtualGL/bin/glxinfo'
+_VGL = [_VGLRUN, '-d', 'egl']
+_SOFTWARE_RENDERERS = ('llvmpipe', 'softpipe', 'swrast')
+
+
+def _renderer(prefix: list[str]) -> str:
+    """GL renderer string the display gives a window, empty when GL fails."""
+    try:
+        out = subprocess.run([*prefix, _GLXINFO, '-B'], capture_output=True, text=True, timeout=20, check=False).stdout
+    except subprocess.TimeoutExpired:
+        return ''
+    match = re.search(r'OpenGL renderer string: (.*)', out)
+    return match.group(1) if match else ''
+
+
+def _software(renderer: str) -> bool:
+    return any(name in renderer for name in _SOFTWARE_RENDERERS)
+
+
+def _gpu_renderer() -> str:
+    """GPU renderer VirtualGL gives the GUI when the display renders GL in software, else empty."""
+    if not os.environ.get('DISPLAY') or not os.path.exists(_VGLRUN):
+        return ''
+    if not _software(_renderer([])):
+        return ''
+    renderer = _renderer(_VGL)
+    return '' if _software(renderer) else renderer
 
 
 def _select_render_engine() -> str:
@@ -97,6 +133,13 @@ def generate_launch_description():
         'ped_skeleton_enabled',
         default_value='true',
         description='Enable pedestrian skeletal articulation plugin (PedSkeletonPlugin)',
+    )
+
+    render_only = LaunchArgument(
+        'render_only',
+        default_value='false',
+        choices=['true', 'false'],
+        description='true = show the physics of another simulator, with none and no clock here.',
     )
 
     # Set environment variables
@@ -179,42 +222,52 @@ def generate_launch_description():
         else_value=desired_world,
     )
 
+    def _render_only_world(world_sdf_path: str) -> None:
+        """Strip the physics of the world SDF in place, it then steps once per pose packet."""
+        tree = ET.parse(world_sdf_path)
+        world_el = tree.getroot().find('world')
+        if world_el is None:
+            raise RuntimeError(f'{world_sdf_path} holds no world')
+        for plugin_el in world_el.findall('plugin'):
+            if plugin_el.get('filename') in _PHYSICS_SYSTEMS:
+                world_el.remove(plugin_el)
+        for physics_el in world_el.findall('physics'):
+            world_el.remove(physics_el)
+        physics_el = ET.SubElement(world_el, 'physics', name='physics', type='ignored')
+        ET.SubElement(physics_el, 'max_step_size').text = '0.001'
+        ET.SubElement(physics_el, 'real_time_factor').text = '0'
+        ET.SubElement(world_el, 'plugin', filename='RenderPoses', name='arena_gz_plugins::RenderPoses')
+        tree.write(world_sdf_path, xml_declaration=True, encoding='utf-8')
+
     def _inject_world_plugins(world_sdf_path: str, enabled: bool) -> str:
-        """Return a patched world SDF path with CarryWeld and, when enabled, PedSkeletonPlugin injected.
+        """Path of a temp copy of the world SDF with ClockPublisher, CarryWeld and, when enabled, PedSkeletonPlugin in its <world>."""
+        tree = ET.parse(world_sdf_path)
+        root = tree.getroot()
+        world_el = root.find('world')
+        if world_el is None:
+            raise RuntimeError(f"{world_sdf_path} has no <world>")
 
-        Parses the world SDF, appends the plugin elements to the <world> element,
-        writes a temp file, and returns its path.
-        """
-        try:
-            tree = ET.parse(world_sdf_path)
-            root = tree.getroot()
-            world_el = root.find('world')
-            if world_el is None:
-                return world_sdf_path
+        clock_el = ET.SubElement(world_el, 'plugin')
+        clock_el.set('filename', 'ClockPublisher')
+        clock_el.set('name', 'arena_gz_plugins::ClockPublisher')
+        carry_el = ET.SubElement(world_el, 'plugin')
+        carry_el.set('filename', 'CarryWeld')
+        carry_el.set('name', 'arena_gz_plugins::CarryWeld')
+        if enabled:
+            plugin_el = ET.SubElement(world_el, 'plugin')
+            plugin_el.set('filename', 'PedSkeletonPlugin')
+            plugin_el.set('name', 'arena_gz_plugins::PedSkeletonPlugin')
+            enabled_el = ET.SubElement(plugin_el, 'enabled')
+            enabled_el.text = 'true'
+            ET.SubElement(plugin_el, 'topic_suffix').text = '/sim_peds'
 
-            carry_el = ET.SubElement(world_el, 'plugin')
-            carry_el.set('filename', 'CarryWeld')
-            carry_el.set('name', 'arena_gz_plugins::CarryWeld')
-            if enabled:
-                plugin_el = ET.SubElement(world_el, 'plugin')
-                plugin_el.set('filename', 'PedSkeletonPlugin')
-                plugin_el.set('name', 'arena_gz_plugins::PedSkeletonPlugin')
-                enabled_el = ET.SubElement(plugin_el, 'enabled')
-                enabled_el.text = 'true'
-                ET.SubElement(plugin_el, 'topic_suffix').text = '/sim_peds'
-
-            tmp = tempfile.NamedTemporaryFile(
-                mode='wb', suffix='.sdf', delete=False,
-                prefix='arena_world_',
-            )
-            tree.write(tmp, xml_declaration=True, encoding='utf-8')
-            tmp.close()
-            return tmp.name
-
-        except Exception as exc:
-            # Non-fatal: fall back to original world without the plugin.
-            print(f'[gazebo.launch] world plugin injection failed: {exc}', file=sys.stderr)
-            return world_sdf_path
+        tmp = tempfile.NamedTemporaryFile(
+            mode='wb', suffix='.sdf', delete=False,
+            prefix='arena_world_',
+        )
+        tree.write(tmp, xml_declaration=True, encoding='utf-8')
+        tmp.close()
+        return tmp.name
 
     def _world_declares_lights(world_name: str, lighting: str) -> bool:
         """True when any level or zone of the named world declares a light under the world.lighting mode."""
@@ -286,14 +339,20 @@ def generate_launch_description():
         if _world_declares_lights(context.perform_substitution(world.substitution), context.launch_configurations.get('world.lighting', 'authored') or 'authored'):
             resolved_world = _darken_scene(resolved_world)
         resolved_world = _inject_world_plugins(resolved_world, skeleton_on)
+        atexit.register(pathlib.Path(resolved_world).unlink, missing_ok=True)
+        if context.perform_substitution(render_only.substitution) == 'true':
+            _render_only_world(resolved_world)
         engine = _select_render_engine()
         gz_args = resolved_world + f" -r --render-engine {engine}"
+        gpu = ''
         if headless_val.lower() in ("true", "1"):
             gz_args += " -s"
             if engine == "ogre2":
                 gz_args += " --headless-rendering"
         else:
             gz_args += f" --gui-config {_render_gui_config(engine, context.perform_substitution(viewport_resolution.substitution))}"
+            if engine == "ogre2":
+                gpu = _gpu_renderer()
         gz_launch_path = os.path.join(get_package_share_directory('ros_gz_sim'), 'launch', 'gz_sim.launch.py')
         gz_launch_spec = importlib.util.spec_from_file_location('ros_gz_sim_gz_sim_launch', gz_launch_path)
         if gz_launch_spec is None or gz_launch_spec.loader is None:
@@ -311,36 +370,22 @@ def generate_launch_description():
         if gz_bin is None:
             raise RuntimeError("gz not found on PATH")
         gz_server = ExecuteProcess(
-            cmd=['ruby', gz_bin, 'sim', *shlex.split(gz_args), '--force-version', '8'],
+            cmd=[*(_VGL if gpu else []), 'ruby', gz_bin, 'sim', *shlex.split(gz_args), '--force-version', '8'],
             name='gazebo',
             output='screen',
             additional_env=gz_env,
         )
-        return [LogInfo(msg=f"gazebo render engine: {engine} (ogre2 = PBR/textures, needs GPU)"), gz_server]
+        return [
+            LogInfo(msg=f"gazebo render engine: {engine} (ogre2 = PBR/textures, needs GPU)"),
+            *([LogInfo(msg=f"display renders GL in software, gazebo goes through VirtualGL on {gpu}")] if gpu else []),
+            gz_server,
+        ]
 
     gazebo = OpaqueFunction(function=_launch_gazebo)
 
-    clock_bridge = Node(
-        package='ros_gz_bridge',
-        executable='parameter_bridge',
-        output='screen',
-        parameters=[{
-            **use_sim_time.dict,
-            'config_file': PathJoinSubstitution([
-                FindPackageShare('arena_bringup'),
-                'configs',
-                'gazebo',
-                'clock_bridge.yaml',
-            ]),
-        }],
-    )
-
-    clock_relay = Node(
-        package='arena_runtime',
-        executable='clock_relay',
-        output='screen',
-        parameters=[{'use_sim_time': False}],
-    )
+    services_bridge = gz_services_bridge()
+    domain = os.environ.get('ROS_DOMAIN_ID', '0')
+    shared_env = gz_discovery_env(int(domain), domain) if os.environ.get('ARENA_RENDER_DOMAINS') else {}
 
     # Point gz-sim at <install>/lib so it can load PedSkeletonPlugin.
     try:
@@ -375,6 +420,7 @@ def generate_launch_description():
             headless,
             viewport_resolution,
             ped_skeleton_enabled,
+            render_only,
             # SetEnvironmentVariable(
             #     "GZ_SIM_PHYSICS_ENGINE_PATH", GZ_SIM_PHYSICS_ENGINE_PATH
             # ),
@@ -387,6 +433,7 @@ def generate_launch_description():
             SetEnvironmentVariable(
                 "GZ_GUI_PLUGIN_PATH", gz_gui_plugin_path
             ),
+            GroupAction([SetEnvironmentVariable(name, value) for name, value in shared_env.items()], condition=IfCondition(render_only.substitution), scoped=False),
             gazebo,
             # robot_state_publisher,
             # joint_state_publisher,
@@ -395,8 +442,7 @@ def generate_launch_description():
             #     PythonLaunchDescriptionSource(random_spawn_launch_file),
             #     condition=IfCondition(random_spawn_test),
             # ),
-            clock_bridge,
-            clock_relay,
+            GroupAction([services_bridge], condition=IfCondition(render_only.substitution)),
         ]
     )
 

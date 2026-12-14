@@ -19,8 +19,8 @@ class ChannelSpec:
     hard: bool
 
     def __post_init__(self) -> None:
-        if self.period_s <= 0.0:
-            raise ValueError(f"lockstep channel {self.name!r}: period must be > 0")
+        if not (self.period_s > 0.0 and math.isfinite(self.period_s)):
+            raise ValueError(f"lockstep channel {self.name!r}: period must be finite and > 0")
 
 
 def parse_channel_entry(entry: str) -> ChannelSpec:
@@ -99,6 +99,18 @@ class ChannelRegistry:
     def drop_env(self, env: str) -> list[str]:
         """Drop every registration owned by a despawned env, returning the dropped callers."""
         dropped = [caller for caller, reg in self._entries.items() if reg.env and env_match(reg.env, env)]
+        for caller in dropped:
+            del self._entries[caller]
+        if dropped:
+            self.version += 1
+        return dropped
+
+    def drop_callers(self, namespace: str) -> list[str]:
+        """Drop every registration whose caller lies under a namespace, returning the dropped callers."""
+        prefix = namespace.rstrip('/')
+        if not prefix:
+            raise ValueError("lockstep drop: namespace must be nonempty")
+        dropped = [caller for caller in self._entries if caller == prefix or caller.startswith(prefix + '/')]
         for caller in dropped:
             del self._entries[caller]
         if dropped:
@@ -187,10 +199,19 @@ class GateLedger:
         return removed, added
 
     def next_delta(self) -> float:
-        """Sim seconds to the earliest due channel in whole steps, at least one, so every due inside that last step shares the tick."""
-        due = min(ch.next_due for ch in self.active())
-        steps = math.ceil(round((due - self.now) / self.dt, 9))
-        return max(steps, 1) * self.dt
+        """Sim seconds to the next tick in whole steps, at least one: the earliest due channel's step, moved on to each later due while every channel it passes is still within its period past the fastest active period."""
+        channels = sorted(self.active(), key=lambda ch: ch.next_due)
+        fastest = min(ch.period for ch in channels)
+        steps = 0
+        deadline = math.inf
+        for ch in channels:
+            due = max(math.ceil(round((ch.next_due - self.now) / self.dt, 9)), 1)
+            if steps and due > deadline:
+                break
+            steps = due
+            slack = math.floor(round((ch.next_due + ch.period - fastest - self.now) / self.dt, 9))
+            deadline = min(deadline, max(due, slack))
+        return steps * self.dt
 
     def advance(self, seconds: float) -> None:
         self.now += seconds
@@ -227,10 +248,12 @@ class GateLedger:
         return [ch for ch in channels if not self.covers(ch)]
 
     def complete(self, channels: Iterable[Channel]) -> None:
+        """Schedule each served channel's next due from its latest stamp, or from its due when the tick came a step or more past it."""
         gated = False
         for ch in channels:
             if ch.hard and ch.latest_stamp is not None and ch.latest_stamp + ch.period > self.now:
-                ch.next_due = ch.latest_stamp + ch.period
+                late = self.now - ch.next_due >= self.dt - 1e-9
+                ch.next_due = (min(ch.latest_stamp, ch.next_due) if late else ch.latest_stamp) + ch.period
             else:
                 ch.next_due += ch.period
             self.counts[ch.topic].due += 1

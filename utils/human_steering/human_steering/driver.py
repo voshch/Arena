@@ -15,6 +15,7 @@ import time
 from collections import deque
 from typing import TYPE_CHECKING
 
+import numpy as np
 from rviz_utils.hri.rig import wire_angles
 
 from human_steering import clips, compose, integrate
@@ -22,7 +23,7 @@ from human_steering.clips import Clip
 
 if TYPE_CHECKING:
     import rclpy.node
-    from arena_people_msgs.msg import Pedestrian, Pedestrians
+    from arena_people_msgs.msg import Pedestrian, PedestrianFrame, Pedestrians
     from arena_people_msgs.srv import MovePedestrians
     from arena_runtime.humans.gait import LIMITS, GaitGenerator
     from arena_runtime_msgs.msg import EpisodeRecord
@@ -37,12 +38,12 @@ else:
         GaitGenerator = None
         LIMITS = ()
     try:
-        from arena_people_msgs.msg import Pedestrian, Pedestrians
+        from arena_people_msgs.msg import Pedestrian, PedestrianFrame, Pedestrians
         from arena_people_msgs.srv import MovePedestrians
         from arena_runtime_msgs.msg import EpisodeRecord
         from geometry_msgs.msg import Twist
     except ImportError:  # pragma: no cover - exercised only without a sourced ROS install
-        Pedestrian = Pedestrians = MovePedestrians = Twist = EpisodeRecord = None
+        Pedestrian = PedestrianFrame = Pedestrians = MovePedestrians = Twist = EpisodeRecord = None
 
 STREAM_HZ = 20.0
 RUN_THRESHOLD_MPS = 1.8
@@ -266,7 +267,7 @@ class Driver:
         self._roster_speed: dict[str, float] = {}
         self._roster_state: dict[str, int] = {}
 
-        self._pending_peds: Pedestrians | None = None
+        self._pending_peds: PedestrianFrame | None = None
         self._pending_episode_id: int | None = None
         self._pending_cmd_vel: dict[str, tuple[float, float, float, float]] = {}
         self._cmd_vel_subs: dict[str, Subscription] = {}
@@ -287,12 +288,12 @@ class Driver:
 
         self._pub = node.create_publisher(Pedestrians, stream_topic, _stream_qos())
         self._move_client = node.create_client(MovePedestrians, move_topic)
-        self._sub_peds = node.create_subscription(Pedestrians, f"{self._env_ns}/arena_peds", self._on_peds, ROSTER_DEPTH)
+        self._sub_peds = node.create_subscription(PedestrianFrame, f"{self._env_ns}/arena_peds", self._on_peds, ROSTER_DEPTH)
         self._sub_episode = node.create_subscription(EpisodeRecord, f"{self._node_ns}/state/episode", self._on_episode, _episode_qos())
 
     # -- ROS callbacks: stash only, never mutate shared state directly --
 
-    def _on_peds(self, msg: Pedestrians) -> None:
+    def _on_peds(self, msg: PedestrianFrame) -> None:
         self._pending_peds = msg
 
     def _on_episode(self, msg: EpisodeRecord) -> None:
@@ -309,16 +310,23 @@ class Driver:
             return
         self._pending_peds = None
         seen: set[str] = set()
-        for ped in msg.pedestrians:
-            seen.add(ped.name)
-            self._roster_ids[ped.name] = ped.id
-            self._roster_model_uri[ped.name] = ped.model_uri
-            self._roster_speed[ped.name] = math.hypot(ped.twist.linear.x, ped.twist.linear.y)
-            self._roster_state[ped.name] = ped.animation_state
-            yaw = _yaw_from_quat(ped.pose.orientation.x, ped.pose.orientation.y, ped.pose.orientation.z, ped.pose.orientation.w)
-            self._intents.resync(ped.name, ped.pose.position.x, ped.pose.position.y, yaw)
-            if ped.body.joints:
-                self._roster_joint_state[ped.name] = wire_angles(ped)
+        n = len(msg.id)
+        position = np.frombuffer(msg.position, dtype=np.float64).reshape(n, 3)
+        orientation = np.frombuffer(msg.orientation, dtype=np.float64).reshape(n, 4)
+        linear = np.frombuffer(msg.linear, dtype=np.float64).reshape(n, 3)
+        rotations = np.frombuffer(msg.body_rotations, dtype=np.float32).reshape(n, len(msg.joints), 4)
+        has_body = np.asarray(~np.isnan(rotations).all(axis=(1, 2)))
+        joints, model_uri = list(msg.joints), list(msg.model_uri)
+        for i, name in enumerate(msg.name):
+            seen.add(name)
+            self._roster_ids[name] = msg.id[i]
+            self._roster_model_uri[name] = model_uri[i]
+            self._roster_speed[name] = math.hypot(linear[i, 0], linear[i, 1])
+            self._roster_state[name] = msg.animation_state[i]
+            yaw = _yaw_from_quat(*orientation[i])
+            self._intents.resync(name, float(position[i, 0]), float(position[i, 1]), yaw)
+            if has_body[i]:
+                self._roster_joint_state[name] = wire_angles(joints, rotations[i], model_uri[i])
         stale = set(self._roster_ids) - seen
         for name in stale:
             self._roster_ids.pop(name, None)

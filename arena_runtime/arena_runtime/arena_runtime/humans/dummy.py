@@ -79,11 +79,11 @@ class DummyHumanSimulator(NoopHumanSimulator):
         cached.pose = copy.deepcopy(pose)
         self._publish_roster()
 
-    def _publish_roster(self) -> None:
+    def _publish_roster(self) -> Pedestrians:
         out = Pedestrians()
         out.header.frame_id = "map"
         out.pedestrians = snapshot_roster(self._cache)
-        self.publish_arena_peds(out)
+        return self.publish_arena_peds(out)
 
     # keepalive
 

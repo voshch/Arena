@@ -28,7 +28,7 @@ Defined in [`_interface.py`](_interface.py):
 | `pedestrian_spawn` | `(Sequence[DynamicObstacle]) -> Sequence[bool]` |
 | `pedestrian_move` | `(Sequence[DynamicObstacle]) -> Sequence[bool]` |
 | `pedestrian_delete` | `(Sequence[DynamicObstacle]) -> Sequence[bool]` |
-| `pedestrian_update` | `(Pedestrians) -> Sequence[bool]` |
+| `pedestrian_update` | `(PedestrianFrame) -> Sequence[bool]` |
 
 ### `RobotITF`
 
@@ -37,7 +37,7 @@ Defined in [`_interface.py`](_interface.py):
 | Abstract method | Signature |
 | --- | --- |
 | `robot_spawn` | `(Sequence[Robot]) -> Sequence[bool]` |
-| `robot_move` | `(Sequence[Robot]) -> Sequence[bool]` |
+| `robot_move` | `(Sequence[Robot], *, stand: bool = False) -> Sequence[bool]`, `stand` also puts the joints at their initial positions (MuJoCo and Isaac, every episode reset asks for it) |
 | `robot_delete` | `(Sequence[Robot]) -> Sequence[bool]` |
 
 Gazebo spawns a robot from its URDF with the `<dynamics damping>` of the joints ros2_control commands by position set to 0 (`_free_position_joints`), where Isaac and MuJoCo drop it, so the damping cannot hold an arm back from its trajectory. It zeroes the attribute rather than dropping it because urdfdom rejects a `<dynamics>` with neither damping nor friction.
@@ -337,17 +337,17 @@ Overridable hooks (concrete default no-ops):
 | Method | Purpose |
 | --- | --- |
 | `before_reset_episode()` | episode-boundary hook before every reset, for sim work that must not ride the mid-episode pause path; default no-op |
-| `after_reset_episode()` | episode-boundary hook after every reset; default no-op |
+| `after_reset_episode()` | episode-boundary hook after every reset; default no-op. Gazebo steps the held world one sensor period, the longest robot laser period, waiting up to 2 s for `/clock` to confirm each step, so every robot sensor publishes for the new episode |
 | `step(n=1)` | advance simulation by `n` ticks; default no-op returns `True` |
 
-Gazebo, Isaac and MuJoCo launch each robot's stack (robot_state_publisher, controller_manager, urdf_publisher, twist_stamper, odom_relay) through `BaseSim._track_robot_stack`, which stops the stack of the robot's previous spawn first, and `robot_delete` stops it through `BaseSim._stop_robot_stacks`. Isaac's `remove_world` calls `ResetWorld` for the legacy `/World/Walls`, `Doors`, `Floors` and `Elevators` roots and `DeletePrims` for the env's own `env_<id>/Walls`, `Floors` and `Ceilings` roots.
+Gazebo, Isaac and MuJoCo launch each robot's stack (robot_state_publisher, controller_manager, urdf_publisher, twist_stamper) through `BaseSim._track_robot_stack`, which stops the stack of the robot's previous spawn first, and `robot_delete` stops it through `BaseSim._stop_robot_stacks`. Isaac and MuJoCo remap the drive controller's odom topic to `odom` on the controller_manager. Isaac's `remove_world` calls `ResetWorld` for the legacy `/World/Walls`, `Doors`, `Floors` and `Elevators` roots and `DeletePrims` for the env's own `env_<id>/Walls`, `Floors` and `Ceilings` roots.
 
 ## Lockstep
 
 `SimLifecycle.step_seconds(seconds) -> float` advances a held sim by an exact
-sim-time delta, quantized to whole physics steps of `SimLifecycle.physics_dt`,
-the sim's own step: MuJoCo 0.002 s, Isaac one rendered frame of 0.02 s, and for Gazebo, flatsim and
-dummy the `physics_dt` rosparam (default 0.0333, matching `empty.sdf`). The
+sim-time delta, quantized to whole steps of `SimLifecycle.step_dt`, the sim's
+own step: the physics step in Gazebo, flatsim and dummy, one ROS exchange in
+MuJoCo, one rendered frame in Isaac (see [Loop periods](#loop-periods)). The
 lockstep ledger steps in the same quantum. The base raises `NotImplementedError`.
 Gazebo sends one `ControlWorld` request with `pause=True` and `multi_step=n`
 (both fields in the same message, else gz free-runs). A step of more than one
@@ -362,15 +362,19 @@ iterations, and gz pauses itself when they run out, so after an unpause the host
 watches the stats until the clock has run 10 s and unpauses gz again whenever
 two reports show it paused with no pause or step called since. Isaac calls
 `/isaac/StepSimulationN` and awaits `/clock` reaching the projected target.
-MuJoCo calls `/mujoco/Step` with `seconds / 0.002` physics steps (the server
-publishes `/clock` and drains its sensor and control pumps every 20 ms of sim
-time inside the call) and awaits `/clock` the same way. Its pause, unpause
+MuJoCo asks for the physics steps of `seconds / step_dt` ROS exchanges, at
+least one, in one request over the [step link](#step-link) (the server
+publishes `/clock` and drains its sensor and control pumps every ROS exchange
+tick of sim time inside the call). A socket reply sets the runtime's clock to
+the time it carries, over `/mujoco/Step` the host awaits `/clock` reaching the
+last step. Its pause, unpause
 and namespace cleanup calls are idempotent and are resent every 10 s until
 answered, so a request or reply lost in transit cannot hold an env forever.
 The dummy host adds the delta to its synthetic clock, so `sim:=dummy` runs the
-whole control plane without a physics engine. The flatsim host sends
-`control_world` with `multi_step` to its server and awaits `/clock` reaching
-the time the server returns (see [flatsim backend](#flatsim-backend)). The
+whole control plane without a physics engine. The flatsim host steps its server over the
+step link, over ROS as `control_world` with `multi_step`, and holds the time the
+server returns, from a socket reply at once, over ROS once `/clock` reaches it
+(see [flatsim backend](#flatsim-backend)). The
 dummy, flatsim and gazebo hosts are what
 [`tests/ros/`](../../tests/ros/) exercises (gazebo against a headless gz server on an empty world), the gate math itself is
 [`lockstep_gates.py`](../lockstep_gates.py) and has ROS-free unit tests.
@@ -387,12 +391,14 @@ Components self-register their data channels via
 `channels[]` of `{name, topic, type, period_s, hard}`, a `type` without a
 `std_msgs/Header header` is refused). Re-registering under
 a `caller` replaces its set, an empty `channels[]` clears it, per-env
-registrations drop when their env despawns, and registrations merge into a
+registrations drop when their env despawns, every registration under a
+robot's namespace drops when the robot is torn down (`lockstep/drop`, the
+task_server beats of a robot despawned mid-goal), and registrations merge into a
 running lockstep live. The arena_humansim adapter self-registers `engine`
-and `peds` (both hard). Its roster never trails the engine: every `arena_peds`
-is stamped no earlier than the last engine frame, and removing all agents
-publishes an empty roster at that stamp, so `peds` is covered whenever
-`engine` is. The hunav adapter self-registers `roster` (hard).
+(one engine dt) and `peds` (`RENDER_LAG_FRAMES` + 1 engine dt, both hard). Every
+`arena_peds` is stamped `RENDER_LAG_FRAMES` engine dt behind the sim clock, and
+removing all agents publishes an empty roster at the engine's last stamp, so
+`peds` is covered whenever `engine` is. The hunav adapter self-registers `roster` (hard).
 The arena_auditory `array_renderer` registers `audio/<robot>` (hard, one
 render block, 20 ms for `auditory.array.spec:=four_mic`) and renders off
 `/clock` for the same reason as the humansim engine below.
@@ -431,11 +437,15 @@ nanosecond resolution: the gate asks whether the producer has covered the
 clock, never whether it landed on a window boundary, so a producer whose
 own grid is phased against the ledger's cannot deadlock the run. Windows
 only pick the step sizes the scheduler takes: each step is a whole number of
-`physics_dt` steps up to the earliest due channel, so every channel due
-inside that last step, across all envs, shares one tick. A covered hard channel's
-next check falls at its latest stamp plus `period_s`, so one beat never
-covers more than one period past its stamp, even when physics steps
-overshoot the due tick. A producer driven by the sim
+`physics_dt` steps up to the earliest due channel, moved on to each later
+due while no channel it passes would be left due for longer than its own
+period minus the fastest active period, so every channel due inside that
+span, across all envs, shares one tick. A covered hard channel's next check
+falls at its latest stamp plus `period_s`, so one beat never covers more
+than one period past its stamp, even when physics steps overshoot the due
+tick. A tick that comes a step or more past a channel's due schedules its
+next check from the earlier of its due and its latest stamp, so a late tick
+does not push the channel off its grid. A producer driven by the sim
 clock registers `period_s` equal to its own tick length, which paces the
 sim to the producer's true coverage. An elapsed-based rate loop registers
 a period strictly above its interval. The arena_humansim engine ticks off
@@ -501,18 +511,90 @@ with `{env}` expanded per env. CLI: `arena lockstep run [rtf:=N] [ungated]`
 `status`, and `arena lockstep gate [engine|peds|<spec> ...]` to register
 extra channels under caller `cli`.
 
+### Step link
+
+MuJoCo and flatsim take their steps over the link [step_link.py](step_link.py)
+builds from `ARENA_STEP_LINK` in the runtime's environment. `socket` sends each
+request over the UNIX seqpacket socket `/tmp/arena-step-<ROS_DOMAIN_ID>.sock`,
+waiting until the physics server binds it, `ros` calls the server's ROS service
+(`/mujoco/Step`, flatsim's `control_world`), and `auto` (default) waits in
+`ensure_ready` for the ROS service, then gives the socket 7 s (the server's 5 s
+takeover wait and 2 s) to appear and answer a zero-step request, retrying a
+refused connect, and keeps the socket when it does, else falls back to ROS with
+a warning. `auto` chooses once. Any other value raises. Both servers bind
+the socket at start unless `ARENA_STEP_LINK=ros`. A link `feeds_clock` when its
+reply carries the new sim time (the socket): the host passes it to
+`note_sim_time` and returns without waiting for `/clock`. Over ROS, and in
+`auto` before it chose, the host waits for `/clock`. The socket link drops its
+connection on any connection error (reset, broken pipe, short read, a step
+canceled mid-request) and reconnects on the next step, so it survives a
+physics server restart, and its steps, connect included, run one at a time
+under one lock. It warns every 10 s while no server takes its connect or a step
+stays unanswered, and fails a step with `SimUnavailable` on a connection error,
+which the lockstep retries. The reply time is rounded to the nanosecond, as the
+server stamps `/clock`.
+
+## Loop periods
+
+Every simulator runs up to three loops: the physics step, the render frame
+(camera images) and the ROS exchange (joint states, sensors, commands, `/clock`).
+`sim.dt:=<s>` asks for one period for all three, `sim.dt.physics`,
+`sim.dt.render` and `sim.dt.ros` override one each. `arena_runtime_node` takes
+them as the `sim.dt*` params and resolves them in
+[loop_rates.py](loop_rates.py) against the `LoopConstraints` of the simulator's
+lifecycle host (`loop_constraints()`), then runs the simulator at the result
+through `apply_loop_rates()`. Nothing given keeps the defaults below and calls
+nothing.
+
+`sim.dt.ros:=0` and `sim.dt.render:=0` ask for every physics step and settle
+last, at the finest period the constraints leave. With another `sim.physics`,
+`sim.dt.render:=0` keeps the render default instead. `sim.dt:=0` and
+`sim.dt.physics:=0` are errors. Whatever the ros period, `/clock` also goes out at
+the end of every step request and at every pause, and it never runs finer than the
+physics step.
+
+The resolution is best effort. Each period the launch gives is kept unless it
+conflicts with one of higher priority, physics first, then render, then ros, and
+moves to the nearest period that fits. A physics step it leaves out stays at the
+default, and the given periods round to whole steps of it. Each other period it
+leaves out starts from the default and moves to fit the given ones. A period
+below 1 us is an error. Every move is a warning of
+`arena_runtime_node` naming the period, the value used and the rule.
+
+| | default physics / render / ros | constraint | applied through |
+| --- | --- | --- | --- |
+| MuJoCo | 0.002 / 0.02 / 0.02 s | ros a whole multiple of physics, render of ros (cameras render on every n-th tick) | `/mujoco/SetLoopRates` |
+| Isaac | 0.004 / 0.02 / 0.02 s | render a whole multiple of physics, ros of render (the exchange graphs tick through an `IsaacSimulationGate` every n-th frame), an odd number of physics steps per frame under `sim.isaac.physics:=newton` | `/isaac/SetLoopRates` |
+| Gazebo | 0.0333 s for all | physics and render in one loop, both follow the first given one, ros any period from the physics step up | gz `/world/default/set_physics` `max_step_size`, `ClockPublisher` `/world/default/clock_period` for `/clock` |
+| flatsim | the server's `physics_dt` for physics and render, the larger of 0.02 s and `physics_dt` for ros | physics and render fixed at server start, a different request only warns, ros any period from the physics step up | the server's `ros_dt` |
+| dummy | 0.0333 s for all | as Gazebo | the synthetic clock |
+
+`arena_runtime_node` exposes the physics step and ROS period it resolved as its
+params `sim.loop.physics` and `sim.loop.ros` (nan until resolved), and hands them
+to every env, in the `physics_dt` and `ros_dt` of the `RegisterEnv` response or, for
+the envs it spawns, as the `sim.loop.physics` and `sim.loop.ros` launch args (0 =
+the default).
+
+Under Gazebo `/clock` comes from the arena_gz_plugins `ClockPublisher` in the world
+itself, whose period `arena_runtime_node` sets on `/world/default/clock_period`. No
+relay node sits between gz and `/clock`.
+
+A ROS exchange faster than the render frame is not possible in Isaac: the ROS
+graphs tick on the app frame, so a faster exchange would need them driven from
+the physics step (`OnPhysicsStep`), outside the render.
+
 ## Robot control and physics per simulator
 
 | | MuJoCo | Isaac | Gazebo |
 | --- | --- | --- | --- |
-| physics step | 0.002 s (`scene.PHYSICS_DT`) | 0.004 s (`run_isaacsim.PHYSICS_DT`), five per rendered frame of 0.02 s (`RENDERING_DT`), one solver substep under newton | 0.0333 s (`empty.sdf` `max_step_size`) |
-| lockstep quantum | the physics step | the rendered frame (0.02 s) | the physics step |
+| physics step | `sim.dt.physics`, default 0.002 s | `sim.dt.physics`, default 0.004 s, five per rendered frame of 0.02 s (`sim.dt.render`), one solver substep under newton | `sim.dt.physics`, default 0.0333 s (`empty.sdf` `max_step_size`) |
+| lockstep quantum | the physics step | the rendered frame | the physics step |
 | position servo | PD with the `drives` kp and kd of the robot's caps (default revolute kp 100 N m/rad per N m of effort and kd kp/20, prismatic sized for a 2 mm sag and critically damped), force clamped to the effort | the same drive | gz_ros2_control position mode: velocity target `0.1 x update_rate x error`, force clamped to the effort |
 | servo rate (revolute) | 20 per s | 20 per s | 2 per s per 10 Hz of the controller manager's `update_rate` (20 per s at go1's 200 Hz, 5 per s at 50 Hz) |
 | gravity compensation | none | none | none |
 | joint armature | `max(URDF, min(0.2, effort / 50))` kg m^2 | URDF | URDF |
-| command and joint state exchange | every 0.02 s of sim time | every rendered frame (0.02 s) | every physics step |
-| camera rate | URDF `update_rate`, checked every 0.02 s tick | the divisor of the 50 Hz render rate nearest the URDF `update_rate` (a 30 Hz camera runs at 25 Hz) | URDF `update_rate` |
+| command and joint state exchange | every `sim.dt.ros` of sim time (default 0.02 s) | every `sim.dt.ros` (default one rendered frame, 0.02 s) | every physics step |
+| camera rate | URDF `update_rate`, checked every `sim.dt.render` | the divisor of the render rate nearest the URDF `update_rate` (a 30 Hz camera runs at 25 Hz at 50 Hz render) | URDF `update_rate` |
 | `odom` with `odom_topic: odom` | ground truth from the free joint | ground truth from the articulation | `pose_to_tf` from the model pose, twist differenced |
 | command interfaces | position, velocity, effort | position, velocity, effort | position, velocity, effort |
 | effort-commanded joint (`drives.<joint>.command: effort`) | motor actuator applying the commanded effort, a position servo with the joint's `drives` gains holds the spawn pose until the first finite effort command | zero-gain drive after the same spawn hold | effort command, gz_ros2_control's `hold_joints` until a controller claims the joint |
@@ -541,13 +623,72 @@ controller activation lives inside the robot bring-up unpause window.
 | --- | --- | --- | --- |
 | `dummy` | `DummySimulator` | [`dummy_simulator.py`](dummy_simulator.py) | no-op entity verbs; `DummyHost` publishes a synthetic `/clock` (wall time minus paused time plus stepped time, also while paused) and supports `step_seconds` |
 | `flatsim` | `FlatsimSimulator` | [`flatsim_simulator/flatsim_simulator.py`](flatsim_simulator/flatsim_simulator.py) | client of the flatsim server (2D Box2D, no renderer), one world for every env. `FlatsimHost` pauses and steps the server, which owns `/clock`. Optional feature |
-| `gazebo` | `GazeboSimulator` | [`gazebo_simulator/gazebo_simulator.py`](gazebo_simulator/gazebo_simulator.py) | Gazebo (Ignition) via gz-transport. Discovery runs on a port pair per ROS domain (`GZ_DISCOVERY_MSG_PORT` = 5500 + 2 x `ROS_DOMAIN_ID`, `GZ_DISCOVERY_SRV_PORT` one above, below the DDS port blocks), set by `source arena`, by the `arena launch` / `arena env` supervisor for every process it spawns, and by `arena_runtime.launch.py` for everything it starts, so forks and lanes never receive each other's gz discovery. A shell that changes `ROS_DOMAIN_ID` after sourcing re-exports both before calling the `gz` CLI. `pose_to_tf` turns the bridged model pose into `odom -> base` and republishes a ros2_control robot's controller odometry on `odom` with that pose and those frames, so the pose follows teleports and the twist stays the wheel reading. A robot with no controller odometry (`odom_topic: odom`, go1 and a1) gets the pose itself on `odom` with the twist differenced between consecutive poses in the base frame, the ground truth MuJoCo and Isaac publish for it |
+| `gazebo` | `GazeboSimulator` | [`gazebo_simulator/gazebo_simulator.py`](gazebo_simulator/gazebo_simulator.py) | Gazebo (Ignition) via gz-transport. Discovery runs on a port pair per ROS domain (`GZ_DISCOVERY_MSG_PORT` = 5500 + 2 x `ROS_DOMAIN_ID`, `GZ_DISCOVERY_SRV_PORT` one above, below the DDS port blocks), set by `source arena`, by the `arena launch` / `arena env` supervisor for every process it spawns, and by `arena_runtime.launch.py` for everything it starts, so forks and lanes never receive each other's gz discovery. A shell that changes `ROS_DOMAIN_ID` after sourcing re-exports both before calling the `gz` CLI. `pose_to_tf` turns the bridged model pose into `odom -> base` and republishes a ros2_control robot's controller odometry on `odom` with that pose and those frames, so the pose follows teleports and the twist stays the wheel reading. A robot with no controller odometry (`odom_topic: odom`, go1 and a1) gets the pose itself on `odom` with the twist differenced between consecutive poses in the base frame, the ground truth MuJoCo and Isaac publish for it. With the GUI on a display that renders GL in software (Xvfb, xrdp) and VirtualGL reaching a GPU, `gz sim` runs under `vglrun -d egl`, so ogre2 renders on the GPU instead of llvmpipe, and `arena feature gazebo install` installs VirtualGL |
 | `isaac` | `IsaacSimulator` | [`isaac_simulator.py`](isaac_simulator.py) | Isaac Sim integration |
 | `mujoco` | `MujocoSimulator` | [`mujoco_simulator.py`](mujoco_simulator.py) | MuJoCo server over the `/mujoco` services, see [arena_mujoco](../../../../arena_mujoco/README.md) |
 
 Flatland and Unity have stubs (commented out) in `__init__.py`; they are not
 active. The active simulator is selected by `node.conf.Arena.SIM` and
 instantiated via `SimulatorRegistry.get(key, **kwargs)`.
+
+## Split rendering
+
+`sim` is the simulator to see and `sim.physics` the one that runs the physics,
+MuJoCo by default under `sim:=isaac`.
+When they differ, [`render.py`](render.py) builds the env's simulator as the
+physics adapter with the `Rendered` mixin on top, and one physics-off instance
+of the visible simulator, shared by every env, shows its world:
+
+- Walls, floors, obstacles, boxes, pedestrians and the links of articulated
+  objects are spawned in both simulators. Ceilings, lights and the viewport go
+  to the visible one alone, its adapter being a `Renderer`
+  ([`_renderer.py`](_renderer.py)). Robots spawn there from the same URDF
+  without dynamics or control.
+- `Renderer.SENSORS` names the URDF sensor types the visible simulator draws,
+  `RENDERED_SENSORS` on the physics adapter. The physics side loads the URDF
+  without them (`without_rendered_sensors` in [`_robot.py`](_robot.py), written
+  beside the served URDF as `<sha>.physics.urdf`), so each topic has one
+  publisher. Isaac draws color and depth cameras and `gpu_lidar` lidars, Gazebo
+  and MuJoCo draw cameras and every lidar and ray type.
+- Once per render period of sim time, on `/clock`, the env publishes one pose
+  packet on `/<sim>/render/poses` (`tf2_msgs/TFMessage`, every entry stamped
+  with that tick): each robot from TF at the stamp as `world -> <robot>`, each
+  link behind a joint that is not fixed as `<robot> -> <link>`, and every
+  obstacle, door leaf, articulated link, carried object or box moved since the
+  last packet as `world -> <name>`. A lookup waits up to 0.25 s of wall time
+  for TF to reach the stamp, then takes the latest. The render period is
+  `sim.dt.render`, else the period of the env's fastest camera, at most
+  33.3 ms outside Isaac, and 33.3 ms when the env has no camera.
+- The visible simulator's cameras and lidar scans arrive as a latched JSON
+  list of `topic`, `type` (`sensor_msgs/msg/Image` when absent), `period` and
+  `depth` on `Renderer.cameras_topic`. The env claims the ones under its
+  robots' namespaces and registers each as a hard lockstep channel
+  `render<topic>` with period `max(period, render period) x depth`, so
+  lockstep waits for the frame or scan of a packet before it runs `depth`
+  sensor periods ahead.
+
+The visible simulator writes no `/clock`: the physics simulator's host owns
+pause, step and time. Of the visible simulator's `SimLifecycle` the runtime
+calls only `cleanup_namespace`, after the physics simulator's, when an env is
+evicted or cleaned up. Gazebo steps its own clock to the stamp of each packet
+(`RenderPoses` in arena_gz_plugins).
+
+Several runtimes can share one physics-off Gazebo (`sim.render.shared` and
+`sim.render.slot` in [BRINGUP.md](../../../../arena_bringup/BRINGUP.md)). Each
+runtime keeps its own ROS domain, physics and lockstep. The shared Gazebo lists
+their domains in `ARENA_RENDER_DOMAINS`, takes the pose packets of all of them
+and steps its clock to the earliest head stamp once each domain holds a packet,
+and a runtime that stops publishing for 30 s no longer holds the others back.
+A runtime behind the shared clock (it joined late or restarted) runs at an
+offset to it, and its render bridge goes through `render_restamp` of
+arena_gz_plugins, which moves every frame back by that offset, so every
+runtime's frames carry its own stamps. A runtime's entities are
+named `env_<100 x slot + i>` and placed from 1 km x slot along y, which keeps
+the runtimes apart in the one world. A shared physics-off Isaac
+(`render_domains:=`) serves the same runtimes with one ROS node per domain: it
+renders the head packet of every domain in one frame and publishes each camera,
+lidar and pedestrian in the domain of the runtime that spawned it, with that
+runtime's stamp.
 
 ## flatsim backend
 
@@ -563,8 +704,8 @@ messages. Its interface is documented in the flatsim README, the notes here
 are what Arena sends it.
 
 - [`FlatsimHost`](flatsim_simulator/flatsim_simulator.py): `pause` and `unpause` are
-  `control_world` calls. `step_seconds` sends `multi_step` in chunks of at
-  most one sim second, the server takes the steps before it answers, and the
+  `control_world` calls. `step_seconds` steps over the [step link](#step-link)
+  in chunks of at most one sim second, the server takes the steps before it answers, and the
   call returns once arena_runtime_node's own clock carries the returned time.
   `cleanup_namespace` deletes every entity, floor and robot whose name starts
   with the env prefix `env_<id>/`.
@@ -597,7 +738,9 @@ are what Arena sends it.
   base controller and `joint_state_broadcaster` gets a `controller_manager` on `mock_components/GenericSystem`
   (`mock_arm_hardware` in [_urdf.py](_urdf.py)), which keeps only the position-commanded
   and mimic joints, so those joints track their commands kinematically and the same
-  `control.yaml` controllers load. The server leaves these joints out of its joint states.
+  `control.yaml` controllers load, except `policy_controller`: a legged robot drives as a
+  base, its bringup gets `run_policy:=false` and no policy runs. The server leaves these
+  joints out of its joint states.
 - Odometry: the pose is the exact body pose. The twist is the wheel reading,
   the body twist divided by the gain and taken at the pivot, so it tracks the
   command like a wheel-odometry twist does while the IMU reports the body rate.
@@ -605,9 +748,10 @@ are what Arena sends it.
   every env. `rigid` (default) lets walls and obstacles stop or push the robot
   while pedestrians touch it without pushing, `kinematic` lets it pass through.
   Collision events come from the env node's collision tracker in both.
-- `sim.flatsim.physics:=auto|box2d|warp`: a runtime argument, the engine of the
-  server. `box2d` steps on the CPU, `warp` runs physics and every ray cast on the
-  GPU, `auto` takes `warp` when GPU passthrough is on, else `box2d`.
+- `sim.flatsim.physics:=auto|box2d|warp|batch`: a runtime argument, the engine
+  of the server. `box2d` steps on the CPU, `warp` runs physics and every ray cast
+  on the GPU, `batch` runs flatsim's batched Warp core on the GPU or the CPU,
+  `auto` takes `warp` when GPU passthrough is on, else `box2d`.
 - Sensors: `laserscan`, `pointcloud`, `imu` and `contact` specs, each at its
   own update rate rounded to whole physics steps, and every sensor publishes
   once more when an episode reset ends (`republish`). Lidar and camera geometry

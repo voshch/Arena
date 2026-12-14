@@ -2,11 +2,12 @@
 
 import os
 import sys
+from collections.abc import Mapping
 
 from arena_cli import common, features
 from arena_cli.common import CLIError, Verb, make_verb
 from arena_cli.complete import LaunchArgs
-from arena_cli.features import lifecycle_verbs, source_verb
+from arena_cli.features import lifecycle_verbs, mujoco, source_verb
 
 NAME = "isaac"
 ISAAC_VERSION = "4.2.0"
@@ -121,7 +122,7 @@ def _update_container() -> int:
     rc = features.build(["isaac"])
     if rc:
         return rc
-    return features.compose(["up", "-d", "--remove-orphans", "--no-start", "isaac"])
+    return features.compose(["up", "-d", "--no-start", "isaac"])
 
 
 def launch_host(argv: list[str]) -> None:
@@ -174,6 +175,14 @@ def _arena_ros_versions() -> str:
     return done.stdout.strip()
 
 
+RMW_ENV = ("RMW_IMPLEMENTATION", "FASTRTPS_DEFAULT_PROFILES_FILE", "CYCLONEDDS_URI", "ROS_AUTOMATIC_DISCOVERY_RANGE")
+
+
+def rmw_env_args(environ: Mapping[str, str]) -> list[str]:
+    """`compose exec` flags that carry the caller's ROS middleware settings into the isaac container."""
+    return [f"--env={key}={environ[key]}" for key in RMW_ENV if key in environ]
+
+
 def launch_container(argv: list[str]) -> None:
     """Launch Isaac Sim in its container, on bridge messages built from this workspace."""
     import signal
@@ -183,7 +192,7 @@ def launch_container(argv: list[str]) -> None:
     if rc:
         sys.exit(rc)
     versions = _arena_ros_versions()
-    rc = features.compose(["up", "-d", "--remove-orphans", "isaac"])
+    rc = features.compose(["up", "-d", "isaac"])
     if rc:
         sys.exit(rc)
     signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(143))
@@ -192,6 +201,7 @@ def launch_container(argv: list[str]) -> None:
             [
                 "exec",
                 "-T",
+                *rmw_env_args(os.environ),
                 "isaac",
                 "bash",
                 "-c",
@@ -233,7 +243,7 @@ if features.in_container():
     COMMANDS: dict[str, Verb] = {
         v.name: v
         for v in [
-            *lifecycle_verbs(NAME, _update_container),
+            *lifecycle_verbs(NAME, _update_container, also=mujoco.install),
             make_verb("uninstall", uninstall_container),
             make_verb("launch", launch_container, passthrough=True, complete=LaunchArgs("arena_isaac", "run_isaacsim.launch.py")),
             make_verb("exec", exec_, passthrough=True),
@@ -244,7 +254,7 @@ else:
     COMMANDS = {
         v.name: v
         for v in [
-            *lifecycle_verbs(NAME, _update_host, deinit="arena_isaac"),
+            *lifecycle_verbs(NAME, _update_host, deinit="arena_isaac", also=mujoco.install),
             make_verb("launch", launch_host, passthrough=True, complete=LaunchArgs("arena_isaac", "run_isaacsim.launch.py")),
             source_verb(_shell_source),
         ]

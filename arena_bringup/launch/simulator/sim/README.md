@@ -26,6 +26,34 @@ built so that `choices` can be derived from `launch_simulator.keys` - the
 keys registered above. Passing an unregistered value causes a launch-time
 validation error.
 
+## Split rendering
+
+`sim:=` is the simulator to see and `sim.physics:=` the one that runs the
+physics. `launch_simulator` above is keyed on `sim.physics`. When the two
+differ, `_require_split` first refuses pairs that cannot work (dummy or flatsim
+as `sim`, dummy as `sim.physics`, a feature not installed), `headless` is forced
+to `true` for the physics simulator, and `launch_renderer`, keyed on `sim`,
+starts the visible simulator with `render_only:=true`:
+
+```
+sim     ->  action
+------------------------------------------------------------------
+isaac   ->  `arena feature isaac  launch render_only:=true`
+mujoco  ->  `arena feature mujoco launch render_only:=true`
+gazebo  ->  `arena feature gazebo launch render_only:=true`
+```
+
+isaac gets `headless`/`log_level`/`viewport.resolution`, `sim.isaac.render.sync`
+as `render_sync`, `sim.isaac.render.write` as `render_write` and every
+`sim.isaac.viewport.<key>` as `viewport.<key>`. mujoco gets
+`headless`/`log_level` and `viewport.resolution` when set. gazebo gets
+`use_sim_time`/`headless`/`world` and `viewport.resolution` when set.
+
+With `sim.render.shared` set (only `sim:=gazebo` or `sim:=isaac` with
+`sim.physics:=mujoco`), no renderer starts here and the envs show in a shared
+physics-off Gazebo or Isaac. Under `sim:=gazebo` this launch starts only the gz
+services bridge (create, remove, set_pose, control).
+
 ## Feature-gated delegation
 
 The real simulators run via their feature `launch` verb: `sim.launch.py`
@@ -40,7 +68,7 @@ package fails at launch with the install hint.
 The real bringup files live wherever the feature owns them:
 
 ```
-arena_bringup: launch/simulator/sim/gazebo/gazebo.launch.py   (gz-sim 8 + clock bridge)
+arena_bringup: launch/simulator/sim/gazebo/gazebo.launch.py   (gz-sim 8)
 arena_isaac:   run_isaacsim.launch.py                         (Isaac Sim app)
 flatsim:       launch/flatsim.launch.py                       (flatsim server)
 arena_mujoco:  run_mujoco.launch.py                           (MuJoCo server)
@@ -62,7 +90,12 @@ arena_mujoco:  run_mujoco.launch.py                           (MuJoCo server)
   `configs/gazebo/gui.config` with the ViewportCamera plugin added. A
   `viewport.resolution:=WxH` swaps the docked panels for a hidden ViewportCamera and
   sizes the window so the 3D view is exactly `WxH` ([gazebo_gui.py](../../../arena_bringup/gazebo_gui.py)).
-- Starts a `ros_gz_bridge parameter_bridge` for gz's clock on `/gz/clock` and the arena_runtime `clock_relay` that forwards it to `/clock` only when sim time advances (a paused gz loop republishes the same stamp every iteration).
+- Injects the arena_gz_plugins `ClockPublisher` into the world, which publishes `/clock` from gz itself: at the end of every step request, at every pause and reset, and every `sim.dt.ros` of sim time in between.
+- With `render_only:=true` the world loses its physics systems (`gz-sim-physics-system`,
+  contact, imu, `CarryWeld`, `ClockPublisher`) and its `<physics>`, gets an ignored
+  physics at real time factor 0 and the arena_gz_plugins `RenderPoses` plugin, so it
+  steps once per pose packet of the physics simulator and publishes no `/clock`. The
+  gz services bridge (create, remove, set_pose, control) starts alongside.
 
 ### run_isaacsim.launch.py (arena_isaac)
 

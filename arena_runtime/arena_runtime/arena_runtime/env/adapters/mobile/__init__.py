@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import math
 from typing import TYPE_CHECKING, ClassVar
 
@@ -7,17 +8,26 @@ import geometry_msgs.msg
 import nav_msgs.msg
 import rclpy.qos
 from arena_rclpy_mixins.qos import best_effort
+from arena_robots_msgs.action import GotoPose
 from arena_viz.kinds import DisplayKind
 from arena_viz.style import StyleSpec
 
 from arena_runtime.env.adapters import ADAPTERS, Adapter, AdapterDisplayHint
 from arena_runtime.env.robot_manager.collision_tracker import CollisionTrackerNode
+from arena_runtime.env.robot_manager.follow_goal import StandoffGoals
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from arena_robots.task_kinds import TaskKind
+    from arena_simulation_setup.utils.geometry import Pose, Position
+
     from arena_runtime.env.adapters import ResetContext
-    from arena_runtime.env.request import GoToPhase
+    from arena_runtime.env.request import FollowPhase, GoToPhase
     from arena_runtime.env.robot_manager.robot_manager import RobotManager
 
+_FOLLOW_IDLE_RESEND_S = 1.0
+_FOLLOW_RESEND_MIN_S = 0.5
 _TRAIL_STEP = 0.05
 _TRAIL_POINTS = 2000
 _TRAIL_QOS = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
@@ -34,9 +44,15 @@ class MobileAdapter(Adapter):
         self._trail = nav_msgs.msg.Path()
         self._trail.header.frame_id = "map"
         self._trail_start = self.rm.start_pos
+        self._trail_dirty = False
         self._trail_pub = self.rm.node.create_publisher(nav_msgs.msg.Path, str(self.rm.namespace("trail")), _TRAIL_QOS)
         self._trail_sub = self.rm.node.create_subscription(nav_msgs.msg.Odometry, str(self.rm.namespace("odom")), self._extend_trail, best_effort(1))
         self.rm.watch(self._restart_trail)
+        self._standoff = StandoffGoals()
+        self._idle_forced = -math.inf
+        self._follow_send: asyncio.Task | None = None
+        self._follow_sent = -math.inf
+        self._follow_epoch = 0
         self._collision: CollisionTrackerNode | None = None
         mobile = self.rm.caps.mobile
         polys = mobile.polygons_dict
@@ -61,6 +77,65 @@ class MobileAdapter(Adapter):
     def instruction(self) -> dict[str, str] | None:
         """`source` and `text` of the instruction given for the current phase, None without one."""
         return None
+
+    def _start_follow(self) -> None:
+        """Cancel the previous phase's goal and send the next standoff goal at once."""
+        if self.client.is_done() is False:
+            self.client.cancel()
+        self._standoff.force()
+
+    def _force_if_idle(self, robot: RobotManager) -> None:
+        """Send the next standoff goal at once, at most once a second, while the planner runs no goal and has not arrived."""
+        client = self.client
+        now = robot.node.sim_time.to_seconds()
+        if client.is_done() is not False and client.status != GotoPose.Result.STATUS_SUCCEEDED and now - self._idle_forced >= _FOLLOW_IDLE_RESEND_S:
+            self._idle_forced = now
+            self._standoff.force()
+
+    def _resend_due(self, robot: RobotManager) -> bool:
+        """Whether a replacing follow goal may go out: none in flight, and the last one `_FOLLOW_RESEND_MIN_S` ago or the planner idles."""
+        if self._follow_send is not None and not self._follow_send.done():
+            return False
+        idle_forced = self._idle_forced
+        self._force_if_idle(robot)
+        return self._idle_forced != idle_forced or robot.node.sim_time.to_seconds() - self._follow_sent >= _FOLLOW_RESEND_MIN_S
+
+    def _resend_follow(self, goal: GotoPose.Goal, robot: RobotManager) -> None:
+        """Replace the running goal with `goal` without the tick waiting for the server."""
+        self._follow_sent = robot.node.sim_time.to_seconds()
+        self._follow_send = robot.node.event_loop.create_task(self._replace_goal(goal, robot, self._follow_epoch))
+
+    async def _replace_goal(self, goal: GotoPose.Goal, robot: RobotManager, epoch: int) -> None:
+        """Cancel the running goal and send `goal`, cancelling it again when its follow ended meanwhile."""
+        if self.client.is_done() is False:
+            self.client.cancel()
+        try:
+            await self.client.send_goal(goal)
+        except RuntimeError as exc:
+            robot.node.get_logger().warning(f"robot {robot.name!r}: follow goal not sent ({exc})")
+            self._standoff.force()
+            return
+        if epoch != self._follow_epoch:
+            self.client.cancel()
+
+    def cancel_goals(self) -> None:
+        self._follow_epoch += 1
+        super().cancel_goals()
+
+    async def cancel_and_wait(self, kinds: Iterable[TaskKind] | None = None) -> None:
+        self._follow_epoch += 1
+        await super().cancel_and_wait(kinds)
+
+    def standoff_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> Pose | None:
+        """The next map-frame standoff goal toward `target`, None below the update thresholds or without a robot pose."""
+        pose = robot.pose
+        if pose is None:
+            return None
+        return self._standoff.next((pose.position.x, pose.position.y), (target.x, target.y), phase.distance)
+
+    async def update_follow_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> None:
+        """Take the map-frame observed position of the followed pedestrian on each tick it is seen, nothing by default."""
+        return
 
     cap_displays: ClassVar[tuple[AdapterDisplayHint, ...]] = (
         *Adapter.cap_displays,
@@ -103,6 +178,8 @@ class MobileAdapter(Adapter):
         poses = self._trail.poses
         assert isinstance(poses, list)
         if poses and math.hypot(pose.position.x - poses[-1].pose.position.x, pose.position.y - poses[-1].pose.position.y) < _TRAIL_STEP:
+            if self._trail_dirty:
+                self._publish_trail()
             return
         point = geometry_msgs.msg.PoseStamped()
         point.header.frame_id = "map"
@@ -119,6 +196,10 @@ class MobileAdapter(Adapter):
         self._publish_trail()
 
     def _publish_trail(self) -> None:
+        if self._trail_pub.get_subscription_count() == 0:
+            self._trail_dirty = True
+            return
+        self._trail_dirty = False
         self._trail.header.stamp = self.rm.node.sim_time.to_msg()
         self._trail_pub.publish(self._trail)
 
@@ -128,8 +209,9 @@ class MobileAdapter(Adapter):
         await super().teardown()
 
     async def on_reset(self, robot: RobotManager, ctx: ResetContext) -> None:
+        self._follow_epoch += 1
         if ctx.start_pose is not None:
-            await robot.move(ctx.start_pose)
+            await robot.move(ctx.start_pose, stand=True)
 
     def _resolve_tolerances(self, phase: GoToPhase, robot: RobotManager) -> tuple[float, float]:
         """Effective (distance, yaw) tolerances, resolved exactly as the tier-3

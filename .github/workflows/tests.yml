@@ -13,6 +13,13 @@ on:
   schedule:
     - cron: '0 3 * * 1'
 
+env:
+  GATED: >-
+    arena_evaluation/arena_evaluation/arena_evaluation/processing/metrics
+    arena_simulation_setup/src/arena_simulation_setup/shared
+    utils/rviz_utils/rviz_utils/hri
+    task_generator/task_generator/tasks/registry.py
+
 jobs:
   image:
     runs-on: ubuntu-latest
@@ -21,12 +28,20 @@ jobs:
       contents: read
     outputs:
       image: ${{ steps.pick.outputs.image }}
+      shards: ${{ steps.shards.outputs.shards }}
     steps:
       - uses: actions/checkout@v6
         with:
           sparse-checkout: .github/ci
       - id: pick
         run: .github/ci/pick-image.sh
+      - id: shards
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            echo 'shards=["rest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo "shards=$(.github/ci/shards.sh | jq -Rnc '[inputs] + ["rest"]')" >> "$GITHUB_OUTPUT"
+          fi
       - name: request this week's image
         if: github.event_name == 'push' && steps.pick.outputs.image != steps.pick.outputs.current
         env:
@@ -34,6 +49,113 @@ jobs:
         run: gh workflow run ci-image.yml --ref jazzy -f missing_only=true
 
   suites:
+    needs: image
+    name: suites (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ github.event_name == 'schedule' }}
+    container: ${{ needs.image.outputs.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.image.outputs.shards) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CCACHE_DIR: /github/home/.cache/ccache
+      CCACHE_MAXSIZE: 500M
+      UV_CACHE_DIR: /github/home/.cache/uv
+      UV_LINK_MODE: copy
+      ARENA_ASSETS_URL: ${{ github.event_name != 'schedule' && 'http://127.0.0.1:9' || '' }}
+    steps:
+      - run: type -P ccache curl git vcs zstd > /dev/null || { apt-get update && apt-get install -y --no-install-recommends ca-certificates ccache curl git python3-vcstool zstd; }
+      - uses: voshch/ci/trial-merge@v1
+        id: checkout
+        with:
+          base: jazzy
+          head: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+      - name: diff the gated code
+        id: diff
+        if: github.event_name != 'schedule'
+        env:
+          BASE: ${{ steps.checkout.outputs.base || github.event.before }}
+        run: .github/ci/gated-diff.sh "$BASE" >> "$GITHUB_OUTPUT"
+      - name: fetch the dependency repos
+        run: .github/ci/fetch-deps.sh
+      - name: list the packages to test
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            printf '%s\n' arena_assets arena_evaluation arena_runtime arena_simulation_setup | tee tested.txt all.txt
+          else
+            .github/ci/tested-packages.sh > all.txt
+            .github/ci/shard-packages.sh "$SHARD" | tee tested.txt
+          fi
+      - name: install the system dependencies
+        run: .github/ci/system-deps.sh --purge-dropped $(cat all.txt)
+      - uses: actions/cache@v4
+        with:
+          path: /github/home/.cache/uv
+          key: uv-${{ hashFiles('**/uv.lock') }}
+          restore-keys: uv-
+      - name: install the locked python dependencies
+        run: |
+          type -P uv > /dev/null || curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+          python3 _meta/tools/uv_workspace.py compose
+          uv venv --system-site-packages /opt/venv
+          export VIRTUAL_ENV=/opt/venv
+          members=$(python3 -c 'import re, tomllib, pathlib; norm = lambda n: re.sub(r"[-_.]+", "-", n).lower(); ws = pathlib.Path(".uv-workspace"); tested = {norm(n) for n in pathlib.Path("all.txt").read_text().split()}; [print(n) for m in tomllib.load(open(ws / "pyproject.toml", "rb"))["tool"]["uv"]["workspace"]["members"] for n in [tomllib.load(open(ws / m / "pyproject.toml", "rb"))["project"]["name"]] if norm(n) in tested]')
+          .github/ci/sync-python.sh $(printf -- '--package %s ' arena-rosnav arena_cli $members)
+      - name: list the message packages
+        id: msgs
+        run: .github/ci/message-packages.sh $(cat all.txt) >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: msgs-cache
+        with:
+          path: ${{ steps.msgs.outputs.paths }}
+          key: msgs-${{ needs.image.outputs.image }}-${{ steps.msgs.outputs.hash }}
+      - uses: actions/cache@v4
+        with:
+          path: /github/home/.cache/ccache
+          key: ccache-${{ github.workflow }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-${{ github.workflow }}-
+            ccache-
+      - name: build the packages
+        id: build
+        env:
+          CACHED: ${{ steps.msgs-cache.outputs.cache-hit == 'true' && steps.msgs.outputs.packages || '' }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          export PATH=/opt/venv/bin:$PATH
+          export CCACHE_BASEDIR=$GITHUB_WORKSPACE
+          ccache -z
+          colcon build --symlink-install --packages-up-to $(cat all.txt) ${CACHED:+--packages-skip $CACHED} --cmake-args -DPython3_EXECUTABLE=/opt/venv/bin/python -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          ccache --show-stats
+      - name: run every test suite
+        env:
+          GATED: ${{ steps.diff.outputs.gated == 'true' && env.GATED || '' }}
+        run: |
+          source install/setup.bash
+          export PATH=/opt/venv/bin:$PATH
+          .github/ci/run-suites.sh tested.txt
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.diff.outputs.gated == 'true'
+        with:
+          name: coverage-${{ matrix.shard }}
+          path: coverage/
+          if-no-files-found: ignore
+          overwrite: true
+      - name: list the test results
+        if: always()
+        run: /opt/venv/bin/colcon test-result --verbose
+      - name: prune the uv cache
+        if: always()
+        run: uv cache prune --ci
+
+  types:
     needs: image
     runs-on: ubuntu-latest
     continue-on-error: ${{ github.event_name == 'schedule' }}
@@ -46,7 +168,6 @@ jobs:
       CCACHE_MAXSIZE: 500M
       UV_CACHE_DIR: /github/home/.cache/uv
       UV_LINK_MODE: copy
-      PYTEST_ADDOPTS: ${{ github.event_name == 'schedule' && '-m network' || '' }}
       ARENA_ASSETS_URL: ${{ github.event_name != 'schedule' && 'http://127.0.0.1:9' || '' }}
     steps:
       - run: type -P ccache curl git vcs zstd > /dev/null || { apt-get update && apt-get install -y --no-install-recommends ca-certificates ccache curl git python3-vcstool zstd; }
@@ -79,6 +200,14 @@ jobs:
           export VIRTUAL_ENV=/opt/venv
           members=$(python3 -c 'import re, tomllib, pathlib; norm = lambda n: re.sub(r"[-_.]+", "-", n).lower(); ws = pathlib.Path(".uv-workspace"); tested = {norm(n) for n in pathlib.Path("tested.txt").read_text().split()}; [print(n) for m in tomllib.load(open(ws / "pyproject.toml", "rb"))["tool"]["uv"]["workspace"]["members"] for n in [tomllib.load(open(ws / m / "pyproject.toml", "rb"))["project"]["name"]] if norm(n) in tested]')
           .github/ci/sync-python.sh $(printf -- '--package %s ' arena-rosnav arena_cli $members)
+      - name: list the message packages
+        id: msgs
+        run: .github/ci/message-packages.sh $(cat tested.txt) >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: msgs-cache
+        with:
+          path: ${{ steps.msgs.outputs.paths }}
+          key: msgs-${{ needs.image.outputs.image }}-${{ steps.msgs.outputs.hash }}
       - uses: actions/cache@v4
         with:
           path: /github/home/.cache/ccache
@@ -88,30 +217,21 @@ jobs:
             ccache-
       - name: build the packages
         id: build
+        env:
+          CACHED: ${{ steps.msgs-cache.outputs.cache-hit == 'true' && steps.msgs.outputs.packages || '' }}
         run: |
           source /opt/ros/jazzy/setup.bash
           export PATH=/opt/venv/bin:$PATH
           export CCACHE_BASEDIR=$GITHUB_WORKSPACE
-          colcon build --symlink-install --packages-up-to $(cat tested.txt) --cmake-args -DPython3_EXECUTABLE=/opt/venv/bin/python -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          ccache -z
+          colcon build --symlink-install --packages-up-to $(cat tested.txt) ${CACHED:+--packages-skip $CACHED} --cmake-args -DPython3_EXECUTABLE=/opt/venv/bin/python -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           ccache --show-stats
-      - name: run every test suite
-        run: |
-          source install/setup.bash
-          export PATH=/opt/venv/bin:$PATH
-          mkdir -p log/suites
-          status=0
-          awk '{print NR, $1}' tested.txt | xargs -P "$(nproc)" -L 1 bash -c 'ROS_DOMAIN_ID=$((10 + $0)) colcon --log-base "log/suites/$1" test --packages-select "$1" --event-handlers console_cohesion+ --return-code-on-test-failure > "log/suites/$1.txt" 2>&1 && echo "passed $1" || { echo "failed $1"; exit 1; }' || status=$?
-          cat log/suites/*.txt
-          exit $status
       - name: run the arena CLI tests
         if: always() && steps.build.outcome == 'success' && github.event_name != 'schedule'
         run: |
           source install/setup.bash
           export PATH=/opt/venv/bin:$PATH
           python -m pytest _meta/arena_cli/tests
-      - name: list the test results
-        if: always()
-        run: /opt/venv/bin/colcon test-result --verbose
       - name: check the types
         if: always() && steps.build.outcome == 'success'
         run: |
@@ -121,3 +241,40 @@ jobs:
       - name: prune the uv cache
         if: always()
         run: uv cache prune --ci
+
+  coverage:
+    needs: suites
+    if: ${{ !cancelled() && github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: voshch/ci/trial-merge@v1
+        id: checkout
+        with:
+          base: jazzy
+          head: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+      - name: diff the gated code
+        id: diff
+        env:
+          BASE: ${{ steps.checkout.outputs.base || github.event.before }}
+        run: .github/ci/gated-diff.sh "$BASE" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v6
+        if: steps.diff.outputs.gated == 'true'
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        if: steps.diff.outputs.gated == 'true'
+        with:
+          pattern: coverage-*
+          path: coverage
+          merge-multiple: true
+      - name: gate the changed lines
+        if: steps.diff.outputs.gated == 'true'
+        run: |
+          pip install coverage diff-cover==10.6.0
+          printf '[paths]\nsource =\n    %s/\n    /__w/Arena/Arena/\n' "$GITHUB_WORKSPACE" > coverage.rc
+          includes=$(for p in $GATED; do [ -d "$p" ] && echo "$p/*" || echo "$p"; done | paste -sd,)
+          coverage combine --rcfile=coverage.rc coverage/*.coverage
+          python .github/ci/scope-coverage.py .coverage scoped.coverage '^tests/unit/' '^$'
+          COVERAGE_FILE=scoped.coverage coverage xml --include="$includes"
+          diff-cover coverage.xml --diff-file gated.diff --branch-coverage --fail-under 90 --show-uncovered

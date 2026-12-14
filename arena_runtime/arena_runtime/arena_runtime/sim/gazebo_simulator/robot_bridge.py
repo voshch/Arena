@@ -82,3 +82,8 @@ class BridgeConfiguration(list[_TopicMapping]):
         if isinstance(result, bytes):
             return result.decode('utf-8')
         return str(result)
+
+    def restamped(self) -> tuple["BridgeConfiguration", list[str]]:
+        """The same bridge onto `<topic>/world`, and the render_restamp rows that move each frame from there back onto this runtime's clock."""
+        relayed = BridgeConfiguration(attrs.evolve(mapping, ros_topic=f"{mapping.ros_topic}/world") for mapping in self)
+        return relayed, [f"{world.ros_topic}|{mapping.ros_topic}|{mapping.ros_type}" for mapping, world in zip(self, relayed, strict=True)]

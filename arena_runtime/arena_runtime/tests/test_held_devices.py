@@ -10,8 +10,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 from arena_people_msgs.msg import Pedestrian
-from arena_runtime.humans.devices import DeviceSpec, box_footprint, bundle_of, place, shapes, shift
+from std_msgs.msg import Header
+from arena_runtime.humans.devices import DeviceSpec, box_footprint, bundle_of, frame_shapes, place, shift
+from arena_runtime.humans.wire import pedestrian_frame
 from arena_runtime.humans.profile import agent_type_device_section
+
+
+def shapes(ped: Pedestrian, default_radius: float):
+    return frame_shapes(pedestrian_frame([ped], Header()), default_radius)[0]
+
 
 CANE = {"kind": "cane", "bone": "cane"}
 FRAME = {"kind": "walking_frame", "model": "Common/Object/WalkerFitted"}
@@ -139,7 +146,7 @@ def test_the_published_roster_carries_each_holders_device(rclpy_context, tmp_pat
     import rclpy
     import tf2_ros
     import yaml
-    from arena_people_msgs.msg import Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame, Pedestrians
     from arena_rclpy_mixins.Async import AsyncNode
     from arena_rclpy_mixins.ServiceNamespace import ServiceNamespace
     from arena_rclpy_mixins.shared import Namespace
@@ -147,6 +154,7 @@ def test_the_published_roster_carries_each_holders_device(rclpy_context, tmp_pat
     from arena_runtime.env.realizer import Realizer
     from arena_runtime.humans import TrackedRobot, devices
     from arena_runtime.humans.noop import NoopHumanSimulator
+    from arena_runtime.humans.wire import frame_pedestrians
     from arena_runtime.shared import Pose, Position
     from arena_runtime.sim.dummy_simulator import DummySimulator
 
@@ -198,7 +206,7 @@ def test_the_published_roster_carries_each_holders_device(rclpy_context, tmp_pat
             realizer = Realizer(Realizer._Configuration(x=0.0, y=0.0, prefix=""))
             simulator = DummySimulator(node=node, namespace=ns, realizer=realizer)
             human = NoopHumanSimulator(node=node, namespace=ns, simulator=simulator, realizer=realizer, acoustics=NoopAcousticsSimulator(node=node, namespace=ns))
-            node.create_subscription(Pedestrians, str(ns("arena_peds")), published.append, 10)
+            node.create_subscription(PedestrianFrame, str(ns("arena_peds")), lambda frame: published.append(Pedestrians(header=frame.header, pedestrians=frame_pedestrians(frame))), 10)
             assert any(publish(roster()) is not None for _ in range(20))
             for name in ("blind", "far", "gripless"):
                 human._ped_model_uris[name] = "/bundles/caner/rig/caner.sdf"

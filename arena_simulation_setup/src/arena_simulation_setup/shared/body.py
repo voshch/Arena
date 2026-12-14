@@ -185,6 +185,10 @@ _GROUPS = _groups()
 _HEAD_AXES = (_X, _Z, -_Y)
 _NECK_YAW = 0.6
 _NECK_PITCH = 0.35
+_HEAD_CHAINS: dict[str, tuple[tuple[np.ndarray, str, float], ...]] = {
+    "neck": ((_Z, "y_head", _NECK_YAW), (-_Y, "p_head", _NECK_PITCH)),
+    "head": ((_X, "r_head", 1.0), (_Z, "y_head", 1.0 - _NECK_YAW), (-_Y, "p_head", 1.0 - _NECK_PITCH)),
+}
 HANG = {s: axis_rotation(_X, -_MIRROR[s] * math.pi / 2.0) for s in _SIDES}
 DEFAULT_STANCE: dict[str, np.ndarray] = {
     **{f"{side}_{joint}": HANG[s] for s, side in _SIDES.items() for joint in ("shoulder", "elbow", "wrist")},
@@ -227,8 +231,7 @@ def _factors() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             for k in (1, 2, 3):
                 curl = (_curl_axis(s, digit), f"{s}_curl_{digit}", _CURL_GAIN[k - 1])
                 chains[f"{side}_{digit}{k}"] = [(-_Y, f"{s}_spread", _SPREAD_SPLIT[digit]), curl] if k == 1 and digit in _SPREAD_SPLIT else [curl]
-    chains["neck"] = [(_Z, "y_head", _NECK_YAW), (-_Y, "p_head", _NECK_PITCH)]
-    chains["head"] = [(_X, "r_head", 1.0), (_Z, "y_head", 1.0 - _NECK_YAW), (-_Y, "p_head", 1.0 - _NECK_PITCH)]
+    chains.update({joint: list(chain) for joint, chain in _HEAD_CHAINS.items()})
     cross = np.zeros((len(POSED_JOINTS), 3, 3, 3))
     dof = np.zeros((len(POSED_JOINTS), 3), dtype=np.intp)
     gain = np.zeros((len(POSED_JOINTS), 3))
@@ -356,6 +359,24 @@ JOINT_DOFS: dict[str, tuple[str, ...]] = {
     "head": ("r_head", "y_head", "p_head"),
     **{f"{side}_{digit}{k}": (f"{s}_curl_{digit}", f"{s}_spread") if k == 1 and digit in _SPREAD_SPLIT else (f"{s}_curl_{digit}",) for s, side in _SIDES.items() for digit in FINGERS for k in (1, 2, 3)},
 }
+
+
+def rotation_vectors(m: np.ndarray) -> np.ndarray:
+    """Axis times angle (..., 3) of rotation matrices (..., 3, 3)."""
+    v = 0.5 * np.stack([m[..., 2, 1] - m[..., 1, 2], m[..., 0, 2] - m[..., 2, 0], m[..., 1, 0] - m[..., 0, 1]], axis=-1)
+    s = np.linalg.norm(v, axis=-1)
+    angle = np.arctan2(s, 0.5 * (np.trace(m, axis1=-2, axis2=-1) - 1.0))
+    return v * np.where(s > 1e-12, angle / np.maximum(s, 1e-12), 1.0)[..., None]
+
+
+def head_rotations(r_head: float | np.ndarray, y_head: float | np.ndarray, p_head: float | np.ndarray) -> np.ndarray:
+    """Rotations (..., 3, 3) of the head over spine3 for the head DOFs, the neck's share of yaw and pitch included."""
+    dofs = {"r_head": r_head, "y_head": y_head, "p_head": p_head}
+    out = np.eye(3)
+    for chain in _HEAD_CHAINS.values():
+        for axis, dof, gain in chain:
+            out = out @ axis_rotation(axis, gain * np.asarray(dofs[dof], dtype=float))
+    return out
 
 
 def semantic_to_body(angles: Mapping[str, float], stance: Mapping[str, np.ndarray] = DEFAULT_STANCE) -> dict[str, np.ndarray]:

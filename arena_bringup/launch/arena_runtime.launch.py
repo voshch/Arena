@@ -4,7 +4,7 @@ import launch
 import launch.event_handlers
 import launch_ros.actions
 from arena_bringup.actions import IsolatedGroupAction
-from arena_bringup.defaults import SIM_ORDER, default_sim, gz_discovery_env
+from arena_bringup.defaults import SIM_ORDER, default_physics, default_sim, gz_discovery_env, render_slot, unused_options
 from arena_bringup.extensions.NodeLogLevelExtension import SetGlobalLogLevelAction
 from arena_bringup.substitutions import deprecated_launch_args
 from arena_rclpy_mixins.launch_argument import LaunchArgument
@@ -12,6 +12,7 @@ from arena_simulation_setup import params as world_params
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 
+_LOOP_KEYS = ('sim.dt', 'sim.dt.physics', 'sim.dt.render', 'sim.dt.ros')
 _RUNTIME_OWNED = frozenset(
     {
         'log_level',
@@ -19,6 +20,12 @@ _RUNTIME_OWNED = frozenset(
         'sim.flatsim.dynamics',
         'sim.flatsim.physics',
         'sim.isaac.physics',
+        'sim.isaac.render.sync',
+        'sim.isaac.render.write',
+        'sim.physics',
+        'sim.render.shared',
+        'sim.render.slot',
+        *_LOOP_KEYS,
         'sim.viewport.resolution',
         *(f'sim.isaac.viewport.{k}' for k in ('preset', 'scale', 'dlss', 'lighting', 'overlays', 'ceilings')),
         'use_sim_time',
@@ -34,6 +41,11 @@ _RUNTIME_OWNED = frozenset(
 )
 
 
+def _gz_env(context: launch.LaunchContext) -> list[launch.Action]:
+    env = gz_discovery_env(int(os.environ.get('ROS_DOMAIN_ID', '0')), context.launch_configurations.get('sim.render.shared', ''))
+    return [launch.actions.SetEnvironmentVariable(k, v) for k, v in env.items()]
+
+
 def generate_launch_description():
     ld_items = []
     LaunchArgument.auto_append(ld_items)
@@ -47,7 +59,25 @@ def generate_launch_description():
     sim = LaunchArgument(
         name='sim',
         default_value=default_sim(),
-        description=f'simulator, default: arena settings sim, else the first installed of {", ".join(s.value for s in SIM_ORDER)}, else dummy',
+        description=f'simulator to see: window, cameras and every other visual sensor, default: arena settings sim, else the first installed of {", ".join(s.value for s in SIM_ORDER)}, else dummy',
+    )
+
+    LaunchArgument(
+        name='sim.physics',
+        default_value='',
+        description='Simulator that runs the physics, the clock, odometry, contacts and IMUs. Empty = mujoco under sim:=isaac when installed, else the same as sim.',
+    )
+
+    render_shared = LaunchArgument(
+        name='sim.render.shared',
+        default_value='',
+        description='ROS domain of a running physics-off Gazebo or Isaac Sim to show the envs in instead of starting one (empty = start one).',
+    )
+
+    LaunchArgument(
+        name='sim.render.slot',
+        default_value='',
+        description='Index of this runtime on the shared renderer, distinct per runtime: env ids start at 100 x slot, world slots at 1 km x slot along y (empty = 0).',
     )
 
     use_sim_time = LaunchArgument(
@@ -82,6 +112,14 @@ def generate_launch_description():
         default_value='true',
         description='Spawn the data recorder per env when record.dir is set.',
     )
+
+    for key, description in (
+        ('sim.dt', 'Period in seconds of every simulator loop a sim.dt.<loop> key leaves empty. Empty keeps the simulator defaults, 0 is an error.'),
+        ('sim.dt.physics', 'Physics step of the simulator that runs the physics in seconds, empty = sim.dt. 0 is an error.'),
+        ('sim.dt.render', 'Render frame period of the simulator you see in seconds (camera frames), empty = sim.dt, 0 = every physics step, or the render default with another sim.physics.'),
+        ('sim.dt.ros', 'Period in seconds of /clock and the ROS exchange of the simulator (joint states, sensors, commands), empty = sim.dt, else 0.02, 0 = every physics step.'),
+    ):
+        LaunchArgument(name=key, default_value='', description=description)
 
     LaunchArgument(
         name='lockstep',
@@ -134,6 +172,10 @@ def generate_launch_description():
             **sim.dict,
             **world.dict,
             'headless': headless.substitution,
+            'sim.physics': launch.substitutions.LaunchConfiguration('sim.physics'),
+            'sim.render.shared': render_shared.substitution,
+            'sim.isaac.render.sync': launch.substitutions.LaunchConfiguration('sim.isaac.render.sync', default='false'),
+            'sim.isaac.render.write': launch.substitutions.LaunchConfiguration('sim.isaac.render.write', default='fabric'),
         }.items(),
     )
 
@@ -150,9 +192,21 @@ def generate_launch_description():
         deprecated_launch_args(context)
         given_args.update(context.launch_configurations)
 
+    def _resolve_physics(context: launch.LaunchContext) -> None:
+        configs = context.launch_configurations
+        sim = configs['sim']
+        physics = configs['sim.physics'] = configs['sim.physics'] or default_physics(sim)
+        for option, why in unused_options((key for key, value in given_args.items() if value), sim, physics).items():
+            launch.logging.get_logger('arena').warning(f'{option}:={given_args[option]} has no effect under sim:={sim} sim.physics:={physics}, {why}')
+
     def _arena_runtime_node(context: launch.LaunchContext) -> list[launch.Action]:
         env_args = [f'{k}:={v}' for k, v in given_args.items() if k not in _RUNTIME_OWNED]
-        params: dict = {'sim': sim.substitution}
+        params: dict = {'sim': sim.substitution, 'sim.physics': context.launch_configurations['sim.physics']}
+        params.update({key: float(value) for key in _LOOP_KEYS if (value := context.launch_configurations.get(key, ''))})
+        if context.launch_configurations.get('sim.render.shared', ''):
+            params['sim.render.slot'] = render_slot(context.launch_configurations.get('sim.render.slot', ''))
+        if isaac_physics := context.launch_configurations.get('sim.isaac.physics', ''):
+            params['sim.isaac.physics'] = isaac_physics
         if env_args:
             params['env_args'] = env_args
         if context.launch_configurations.get('lockstep', 'false').lower() in ('true', '1'):
@@ -188,9 +242,10 @@ def generate_launch_description():
     return launch.LaunchDescription(
         [
             launch.actions.OpaqueFunction(function=_aliases),
-            *(launch.actions.SetEnvironmentVariable(k, v) for k, v in gz_discovery_env(int(os.environ.get('ROS_DOMAIN_ID', '0'))).items()),
+            launch.actions.OpaqueFunction(function=_gz_env),
             *ld_items,
             SetGlobalLogLevelAction(log_level.substitution),
+            launch.actions.OpaqueFunction(function=_resolve_physics),
             IsolatedGroupAction([launch_sim]),
             world_generator_node,
             launch.actions.OpaqueFunction(function=_arena_runtime_node),

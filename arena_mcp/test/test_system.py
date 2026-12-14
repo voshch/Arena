@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -199,3 +200,28 @@ def test_logs_of_a_job_and_argument_checks(tmp_path):
             del os.environ["ROS_LOG_DIR"]
         else:
             os.environ["ROS_LOG_DIR"] = previous
+
+
+def test_healthcheck_result_lists_each_failed_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ARENA_DATA_DIR", str(tmp_path))
+    rows = tmp_path / "rows"
+    rows.write_text(
+        "shell           [OK]\n"
+        "python          [FAIL] 1 requirement(s) not met: numba (humansim/arena_humansim, not installed), run 'arena update'\n"
+        "rosdep          [FAIL] 1 system package(s) missing: apt ros-jazzy-nav2-controller, run 'arena deps'\n"
+        "launch gazebo   [FAIL] wedged or weak, log /opt/arena_ws/log/healthcheck/gazebo.log\n"
+    )
+
+    async def go() -> tuple[str, dict | None]:
+        job = await JOBS.start_process("healthcheck", "arena healthcheck", ["sh", "-c", f"cat {rows}; exit 1"], result=system._health_result)
+        done = await JOBS.wait(job.id, 60)
+        return done.state, done.result
+
+    state, result = asyncio.run(go())
+    assert state == "failed"
+    assert result is not None and result["exit_code"] == 1
+    assert result["failed"] == {
+        "python": "1 requirement(s) not met: numba (humansim/arena_humansim, not installed), run 'arena update'",
+        "rosdep": "1 system package(s) missing: apt ros-jazzy-nav2-controller, run 'arena deps'",
+        "launch gazebo": "wedged or weak, log /opt/arena_ws/log/healthcheck/gazebo.log",
+    }

@@ -80,10 +80,11 @@ class Signal:
     mean: float
     harmonics: tuple[tuple[float, float], ...] = ()
 
-    def evaluate(self, phi: float, shift: float, gain: float) -> float:
+    def evaluate(self, phi: float, shift: float, gain: float, stride: float = 1.0) -> float:
+        """gain scales the whole signal, stride only its swing about the mean (the held pose)."""
         v = self.mean
         for k, (amp, ph) in enumerate(self.harmonics, start=1):
-            v += amp * math.sin(k * (phi + shift) + ph)
+            v += stride * amp * math.sin(k * (phi + shift) + ph)
         return gain * v
 
     def scaled(self, gain: float) -> Signal:
@@ -201,9 +202,9 @@ class GaitProfile:
     gain: GainLaw = GainLaw()
     limits: Mapping[str, tuple[float, float]] = attrs.field(factory=dict)
 
-    def evaluate(self, phi: float, gain: float) -> dict[str, float]:
+    def evaluate(self, phi: float, gain: float, stride: float = 1.0) -> dict[str, float]:
         phi = self.phase_warp(phi)
-        return {joint: js.signal.evaluate(phi, js.shift, gain) for joint, js in self.joints.items()}
+        return {joint: js.signal.evaluate(phi, js.shift, gain, stride) for joint, js in self.joints.items()}
 
     def targets(self, name: str) -> dict[str, JointSignal]:
         """Joints an op named `name` applies to: a signal key, a bare joint, or (asymmetric only) one side of a pair."""
@@ -397,10 +398,12 @@ def _parse_hold(raw: object) -> dict[str, Grip]:
 
 
 def resolve_pose_profile(pose_section: Mapping[str, Any] | None, library_dir: Path = LIBRARY_DIR) -> PoseProfile:
-    """Build an agent type's PoseProfile from its `pose:` section (walk, run, idle, hold, while), missing gaits take the library defaults.
+    """Build an agent type's PoseProfile from its `pose:` section (walk, run, idle, hold, while), missing gaits take the library defaults, each gait's head steadied.
 
     `while: {<interaction>: <pose section>}` gives the whole profile the agent takes while in that interaction (humansim's
     InteractionType name), resolved on its own: nothing of the outer section carries into it."""
+    from .steady import steady_head
+
     section = dict(pose_section or {})
     if not set(section) <= {*GAITS, "hold", "while"}:
         raise ValueError(f"pose takes {(*GAITS, 'hold', 'while')}, got {sorted(section)}")
@@ -411,7 +414,8 @@ def resolve_pose_profile(pose_section: Mapping[str, Any] | None, library_dir: Pa
     hold = _parse_hold(section.pop("hold") or {}) if "hold" in section else {}
     library = load_library(Path(library_dir))
     walk = _resolve_gait("walk", section.get("walk"), library, None)
-    run = _resolve_gait("run", section.get("run"), library, walk)
+    run = steady_head(_resolve_gait("run", section.get("run"), library, walk))
+    walk = steady_head(walk)
     idle_spec = section.get("idle") or {}
     if not isinstance(idle_spec, Mapping):
         raise ValueError(f"pose.idle takes {{base: {IDLE} | <library name>, ...}}, got {idle_spec!r}")
@@ -419,7 +423,7 @@ def resolve_pose_profile(pose_section: Mapping[str, Any] | None, library_dir: Pa
         if set(idle_spec) - {"base"}:
             raise ValueError(f"pose.idle: the builtin {IDLE} takes no overrides, got {sorted(set(idle_spec) - {'base'})}")
         return PoseProfile(walk=walk, run=run, idle=None, hold=hold, during=during)
-    return PoseProfile(walk=walk, run=run, idle=_resolve_gait("idle", idle_spec, library, None), hold=hold, during=during)
+    return PoseProfile(walk=walk, run=run, idle=steady_head(_resolve_gait("idle", idle_spec, library, None)), hold=hold, during=during)
 
 
 @functools.cache

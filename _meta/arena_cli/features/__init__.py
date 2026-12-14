@@ -24,8 +24,27 @@ HOST_FEATURES = (
 )
 CONTAINER_FEATURES = (*HOST_FEATURES, "docker", "vllm")
 
+_VIRTUALGL_VERSION = "3.1.5"
+
 
 Health = tuple[bool, str]
+
+
+def _install_virtualgl() -> int:
+    """Install VirtualGL from its release .deb unless present."""
+    import subprocess
+    import tempfile
+    import urllib.request
+
+    if os.path.exists("/opt/VirtualGL/bin/vglrun"):
+        return 0
+    arch = subprocess.run(["dpkg", "--print-architecture"], capture_output=True, text=True, check=True).stdout.strip()
+    deb = f"virtualgl_{_VIRTUALGL_VERSION}_{arch}.deb"
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, deb)
+        urllib.request.urlretrieve(f"https://github.com/VirtualGL/virtualgl/releases/download/{_VIRTUALGL_VERSION}/{deb}", path)
+        os.chmod(tmp, 0o755)
+        return subprocess.run(["sudo", "apt-get", "install", "-y", path], check=False).returncode
 
 
 def fetched(name: str, *submodules: str) -> Health:
@@ -101,6 +120,12 @@ def containers(service: str, all_states: bool = False) -> list[str]:
     return _lib("arena_containers", *flags, service, capture=True).stdout.split()
 
 
+def own_containers() -> list[str]:
+    """Ids of the containers this tree's compose started, named <project>-<service>-<n>."""
+    rows = _lib("arena_project_containers", capture=True).stdout.splitlines()
+    return [row.split()[0] for row in rows if row.endswith(" own")]
+
+
 def wait_healthy(*services: str, env: dict[str, str] | None = None) -> int:
     """Block until each service is healthy or running without a healthcheck, 1 once one exits."""
     return _lib("arena_container_wait", *services, env=env).returncode
@@ -140,21 +165,23 @@ def default_install(name: str, update: Callable[[], int]) -> int:
     return 1
 
 
-def lifecycle_verbs(name: str, update_fn: Callable[[], int], deinit: str | None = None) -> list[Verb]:
-    """Shared install/update/uninstall verbs for simple features."""
+def lifecycle_verbs(name: str, update_fn: Callable[[], int], deinit: str | None = None, also: Callable[[], int] | None = None) -> list[Verb]:
+    """Shared install/update/uninstall verbs for simple features, `also` installs what the feature needs beside it on install and update."""
 
     def install(argv: list[str]) -> None:
         """Install the feature (pull repos, register, run its update)."""
         if argv:
             raise CLIError("unexpected arguments")
-        sys.exit(default_install(name, update_fn))
+        rc = default_install(name, update_fn)
+        sys.exit(also() if rc == 0 and also is not None else rc)
 
     def update(argv: list[str]) -> None:
         """Update the feature to the latest state."""
         if argv:
             raise CLIError("unexpected arguments")
         _reg_require(name)
-        sys.exit(update_fn())
+        rc = update_fn()
+        sys.exit(also() if rc == 0 and also is not None else rc)
 
     def uninstall(argv: list[str]) -> None:
         """Uninstall and unregister the feature."""

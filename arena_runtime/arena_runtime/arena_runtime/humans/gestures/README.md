@@ -87,7 +87,9 @@ so an off-envelope aim yields a flagged hold, never a fault.
   overlay weight as critically damped followers (`FOLLOW_OMEGA_RAD_S` 7 rad/s, exact step over the real dt) toward
   the current aim and toward 1 while the channel lives or 0 on release, the shown head capped at `PEAK_RAD_S`
   (200 deg/s). Look slots retarget every tick (no `RETARGET_EPS_M`, no `HOLD_MIN_S`), and the slot ends once the
-  released weight is below `SETTLED_WEIGHT`.
+  released weight is below `SETTLED_WEIGHT`. The shown `r_head`, `y_head` and `p_head` come from `level_head`: the
+  rig splits head yaw and pitch between neck and head, so they are solved (once, on a `LEVEL_STEP_RAD` grid over the
+  head limits, read bilinearly) to turn the head by the aim yaw, then the aim pitch, with the eyes level.
 
 The world target is converted into the ped frame (x forward, y left, z up, origin on the floor under the ped)
 once per clip from the bus pose. Generator reports that flag `ok=False`, `near_target_fallback`, or `relaxed`

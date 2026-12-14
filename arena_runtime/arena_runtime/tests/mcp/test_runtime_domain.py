@@ -116,7 +116,7 @@ async def _start(rig: Rig) -> None:
             self.hold = self.create_client(LifecycleHold, "/arena/sim_lifecycle/hold")
 
     arena = ArenaRuntimeNode()
-    arena.declare_parameter("physics_dt", DT)
+    arena.declare_parameter("sim.dt", DT)
     arena.declare_parameter("sim", "dummy")
     arena.declare_parameter("heartbeat_timeout_sec", 600.0)
     rig.arena = arena
@@ -187,7 +187,7 @@ def test_state_reports_live_healthy_runtime(rig: Rig) -> None:
     assert state["holders"] == []
     assert state["envs"] == {"count": 0, "ready": 0, "env_ids": []}
     assert state["params"]["sim"] == "dummy"
-    assert state["params"]["physics_dt"] == DT
+    assert state["params"]["sim.dt"] == DT
     assert state["lockstep"]["active"] is False
     assert state["own"]["caller_id"].startswith("/arena_mcp_")
 

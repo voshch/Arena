@@ -227,7 +227,10 @@ opposite leg).
   flat (the hip, knee and ankle hinges are parallel at wire zero), and the ankle limit
   lets the swing foot trail. Torso roll/yaw, the spine/chest triples, collars, ankle
   yaw, wrists, and shoulder azimuth/twist stay 0.0 (the baked profile predates the spine
-  stack and stays lumped on the waist triple).
+  stack and stays lumped on the waist triple). The pelvis stays level and faces the
+  heading, so a resolved gait's head triple is re-fit ([`steady.py`](steady.py)): the
+  head holds its cycle-mean roll and yaw over the pelvis through the trunk's motion at
+  the gait's full-speed gain and keeps its pitch, the step-rate nod.
 - **run** (`RUNNING`): the same profiles at 1.6x amplitude, `cadence` higher.
 - **idle** (`IDLE` and the behavior states `PANIC/SURPRISED/CURIOUS/THREATENING` for now):
   near-zero limbs, tiny breathing sway `waist = 0.03*sin(phi)` and a slow gaze wander

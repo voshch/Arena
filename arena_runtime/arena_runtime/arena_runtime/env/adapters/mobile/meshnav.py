@@ -18,7 +18,7 @@ from arena_viz.style import StyleSpec
 
 from arena_runtime.env.adapters import AdapterDisplayHint, AdapterMeta
 from arena_runtime.env.adapters.mobile import MobileAdapter
-from arena_runtime.env.request import ElevatorRidePhase, GoToPhase, TaskPhase
+from arena_runtime.env.request import ElevatorRidePhase, FollowPhase, GoToPhase, TaskPhase
 from arena_runtime.env.world_manager.mechanism_map import static_shut_doors
 
 if TYPE_CHECKING:
@@ -108,6 +108,9 @@ class MeshNavAdapter(MobileAdapter):
         return
 
     async def dispatch_phase(self, phase: TaskPhase, robot: RobotManager) -> None:
+        if isinstance(phase, FollowPhase):
+            self._start_follow()
+            return
         assert isinstance(phase, GoToPhase), f"MeshNavAdapter only accepts GOTO_POSE phases; got {type(phase).__name__} (kind={phase.kind!r})"
         assert phase.pose is not None
         robot._goal_pos = phase.pose  # pylint: disable=protected-access
@@ -123,6 +126,17 @@ class MeshNavAdapter(MobileAdapter):
         goal.pose_tolerance = float(phase.tolerance_radius or 0.0)
         goal.yaw_tolerance = float(phase.tolerance_angle or 0.0)
         await self.client.send_goal(goal)
+
+    async def update_follow_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> None:
+        """Replace the running goal with the standoff goal, at most every 0.5 s unless the planner idles."""
+        if not self._resend_due(robot):
+            return
+        goal = self.standoff_goal(phase, target, robot)
+        if goal is None:
+            return
+        message = GotoPose.Goal()
+        message.target = self.placed_target(goal, robot)
+        self._resend_follow(message, robot)
 
     def unreachable(self, phase: GoToPhase, robot: RobotManager) -> str | None:
         """Why the mesh cannot carry the robot to a map-frame goal, None when it can or either end lies off the mesh."""
@@ -168,3 +182,5 @@ class MeshNavAdapter(MobileAdapter):
         phase = robot.active_dispatch_phase()
         if isinstance(phase, GoToPhase):
             await self.dispatch_phase(phase, robot)
+        elif isinstance(phase, FollowPhase):
+            self._standoff.force()

@@ -1,0 +1,13 @@
+# FollowPhase benchmark: the nurse walks through the main door into the east hall at 1.2 m/s; the door may close between her and the robot.
+format: arena-scenario/2
+robots:
+- start: [4.0, 6.0, 0.0]
+  phases:
+  - {follow: nurse, distance: 1.2, lost_after: 10.0, until: "nurse within 1.0 of 23.0,9.5 and robot within 2.0 of nurse for 3"}
+humans:
+- name: nurse
+  model: Hospital/nurse_female_caucasian_young
+  pose: [6.0, 6.0, 0.0]
+  agent: {agent_type: adult, desired_velocity: 1.2}
+  waypoint_mode: once
+  waypoints: [[13.0, 6.0], [18.0, 6.0], [20.0, 9.5], [23.0, 9.5]]

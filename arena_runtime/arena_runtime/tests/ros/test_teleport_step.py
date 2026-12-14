@@ -96,7 +96,8 @@ async def _run(scenario: typing.Callable[..., typing.Awaitable[None]], *, follow
             del position
             return 0.0
 
-        async def move_robot(self, robots: typing.Sequence[types.SimpleNamespace]) -> tuple[bool, ...]:
+        async def move_robot(self, robots: typing.Sequence[types.SimpleNamespace], *, stand: bool = False) -> tuple[bool, ...]:
+            del stand
             self._body.pending = (robots[0].pose.position.x, robots[0].pose.position.y)
             return (True,)
 
@@ -112,7 +113,7 @@ async def _run(scenario: typing.Callable[..., typing.Awaitable[None]], *, follow
 
     executor = create_executor()
     arena = ArenaRuntimeNode()
-    arena.declare_parameter("physics_dt", DT)
+    arena.declare_parameter("sim.dt", DT)
     arena.declare_parameter("sim", "dummy")
     body = Body()
     bench = Bench()

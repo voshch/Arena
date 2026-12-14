@@ -7,7 +7,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 
 import rclpy.time
 import tf2_ros
-from arena_people_msgs.msg import Pedestrians
+from arena_people_msgs.msg import PedestrianFrame
 from arena_simulation_setup.shared import Ceiling, Light, Stairs
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
 from arena_simulation_setup.utils.geometry import Orientation, Position
@@ -22,6 +22,7 @@ from arena_runtime.shared import (
     Robot,
     Wall,
 )
+from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
 
 if typing.TYPE_CHECKING:
     import arena_robots.caps
@@ -87,7 +88,21 @@ class SimUnavailable(RuntimeError):
 class SimLifecycle(abc.ABC):
     """Process-singleton hooks for sim-wide pause/unpause and namespace cleanup."""
 
-    physics_dt: float
+    rates: LoopRates
+
+    @property
+    def step_dt(self) -> float:
+        """Sim seconds of one step of step_seconds and of the lockstep."""
+        return self.rates.physics
+
+    @abc.abstractmethod
+    def loop_constraints(self) -> LoopConstraints:
+        """Default loop periods of the simulator and how they nest."""
+        ...
+
+    async def apply_loop_rates(self, rates: LoopRates) -> None:
+        """Run the simulator at rates, which meet loop_constraints."""
+        self.rates = rates
 
     @abc.abstractmethod
     async def pause(self) -> bool: ...
@@ -153,7 +168,7 @@ class PedestrianITF(abc.ABC):
         raise NotImplementedError()
 
     @abc.abstractmethod
-    async def pedestrian_update(self, pedestrians: Pedestrians) -> Sequence[bool]:
+    async def pedestrian_update(self, frame: PedestrianFrame) -> Sequence[bool]:
         """Navigate pedestrians to position with velocity."""
         raise NotImplementedError()
 
@@ -172,7 +187,7 @@ class RobotITF(abc.ABC):
         raise NotImplementedError()
 
     @abc.abstractmethod
-    async def robot_move(self, robots: Sequence[Robot]) -> Sequence[bool]:
+    async def robot_move(self, robots: Sequence[Robot], *, stand: bool = False) -> Sequence[bool]:
         """Move robots."""
         raise NotImplementedError()
 

@@ -34,7 +34,7 @@ from arena_simulation_setup.shared import (
 )
 from arena_simulation_setup.shared.entities import Waypoint
 from arena_simulation_setup.shared.semantics import parse_semantics
-from arena_simulation_setup.shared.world import STOREY, clear_door_pockets, door_fallback_warning, prefix_blockers
+from arena_simulation_setup.shared.world import PASSAGE_CLEARANCE, STOREY, clear_door_pockets, door_fallback_warning, prefix_blockers
 from arena_simulation_setup.tree import Identifier
 from arena_simulation_setup.tree.assets.Material import Material, MaterialIdentifier
 from arena_simulation_setup.utils.cattrs import ArenaConverter, converter
@@ -56,7 +56,6 @@ AUTO_CEILING_LIGHTS = CeilingLights(fixture='panel', spacing=2.4, lumens=7200.0,
 _ON_LINE_M = 0.01
 _MIN_PIECE_M = 1e-4
 _ADJACENT_M = 0.3
-_PASSAGE_CLEARANCE = 2.0
 _LOW_WALL_M = 2.0
 _ELEVATOR_DOORWAY_DEPTH = 0.3
 
@@ -771,7 +770,7 @@ class Level:
                 (x_min, x_max), (y_min, y_max), *z_pair = bbox
                 if z_pair:
                     (z_min, _z_max) = z_pair[0]
-                    if entity.pose.position.z + z_min > _PASSAGE_CLEARANCE:
+                    if entity.pose.position.z + z_min > PASSAGE_CLEARANCE:
                         continue
                 poly = shapely.box(x_min, y_min, x_max, y_max)
                 poly = shapely.affinity.rotate(poly, entity.pose.orientation.to_yaw(), use_radians=True)

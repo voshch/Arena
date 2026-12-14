@@ -294,11 +294,13 @@ async def entities_pedestrians(
     full: Annotated[bool, Field(description="every message field, joint states included")] = False,
 ) -> dict[str, object]:
     """The env's pedestrians as the human simulator publishes them: name, id, map-frame pose, velocity, animation state, gestures."""
-    from arena_people_msgs.msg import Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame
+
+    from arena_runtime.humans.wire import frame_pedestrians
 
     ns = await env_ns(env_id)
-    msg = await ROS.latest(Pedestrians, f"{ns}/arena_peds", qos=RELIABLE, timeout=3.0, hint="no human simulator publishes pedestrians in this env")
-    peds = [msgs.to_dict(ped) if full else _pedestrian(ped) for ped in msg.pedestrians]
+    msg = await ROS.latest(PedestrianFrame, f"{ns}/arena_peds", qos=RELIABLE, timeout=3.0, hint="no human simulator publishes pedestrians in this env")
+    peds = [msgs.to_dict(ped) if full else _pedestrian(ped) for ped in frame_pedestrians(msg)]
     return {"env": ns, "frame": msg.header.frame_id, "stamp": msgs.seconds(msg.header.stamp), "pedestrians": peds}
 
 

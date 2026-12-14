@@ -201,6 +201,9 @@ class TaskRunner:
             if not transition.stop:
                 self._apply_policy("abort_episode", state.monitor.misfire, transition)
             return transition
+        if state.monitor.lost:
+            self._end_phase(state, True, "lost", transition)
+            return transition
         if not met:
             return transition
         status, reason = failure

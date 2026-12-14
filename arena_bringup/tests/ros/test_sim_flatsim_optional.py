@@ -43,7 +43,7 @@ def _launch(sim: str, *, with_flatsim: bool) -> subprocess.CompletedProcess[str]
     env = dict(os.environ)
     if not with_flatsim:
         env["AMENT_PREFIX_PATH"] = os.pathsep.join(p for p in os.environ["AMENT_PREFIX_PATH"].split(os.pathsep) if os.path.basename(p) not in _STRIPPED)
-    args = {"sim": sim, "use_sim_time": "true", "world": "map_empty"}
+    args = {"sim": sim, "sim.physics": sim, "use_sim_time": "true", "world": "map_empty"}
     return subprocess.run([sys.executable, "-c", _DRIVER, json.dumps(args)], env=env, capture_output=True, text=True, timeout=120, check=False)
 
 

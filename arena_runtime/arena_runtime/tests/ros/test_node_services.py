@@ -15,10 +15,10 @@ import pytest
 # ---------------------------------------------------------------------------
 
 
-def _derive_seed(run_seed: str, world: str, episode_id: int) -> int:
+def _derive_seed(run_seed: str, world: str, episode_id: int, env_id: int = 0) -> int:
     from arena_runtime.env.episode_node import _derive_seed as derive
 
-    return derive(run_seed, world, episode_id)
+    return derive(run_seed, env_id, world, episode_id)
 
 
 def test_seed_derivation_stable() -> None:
@@ -37,6 +37,14 @@ def test_seed_derivation_sensitive_to_world() -> None:
 
 def test_seed_derivation_sensitive_to_episode_id() -> None:
     assert _derive_seed("seed", "world", 1) != _derive_seed("seed", "world", 2)
+
+
+def test_seed_derivation_sensitive_to_the_env_index_in_its_runtime() -> None:
+    assert _derive_seed("seed", "world", 1, 0) != _derive_seed("seed", "world", 1, 1)
+
+
+def test_seed_derivation_ignores_the_render_slot_of_the_runtime() -> None:
+    assert _derive_seed("seed", "world", 1, 3) == _derive_seed("seed", "world", 1, 103) == _derive_seed("seed", "world", 1, 203)
 
 
 def test_seed_derivation_nonnegative() -> None:

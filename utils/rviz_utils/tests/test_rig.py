@@ -4,13 +4,11 @@ import math
 
 import numpy as np
 import pytest
-from arena_people_msgs.msg import Pedestrian
 from arena_simulation_setup.shared.body import DEFAULT_STANCE, SEMANTIC_DOFS, forward, load_template, matrix_to_quat, quat_to_matrix, semantic_to_body
-from geometry_msgs.msg import Quaternion
 from urdf_parser_py import urdf as urdf_parser
 
 from rviz_utils.hri.body_frames import _origin_matrix
-from rviz_utils.hri.rig import ped_positions, semantic_positions
+from rviz_utils.hri.rig import ped_positions, semantic_positions, wire_angles
 from rviz_utils.hri.urdf import REP155_FRAMES, ball_angles, body_positions, body_urdf
 
 _BODY = "env_0_agent_3"
@@ -119,13 +117,23 @@ def test_ball_angles_rebuild_the_rotation(seed: int) -> None:
 
 def test_ped_positions_read_the_body_pose_off_the_wire() -> None:
     pose = semantic_to_body({"l_elbow": 1.1, "r_curl_index": 0.9}, DEFAULT_STANCE)
-    ped = Pedestrian()
-    ped.body.joints = list(pose)
-    ped.body.rotations = [Quaternion(x=float(q[0]), y=float(q[1]), z=float(q[2]), w=float(q[3])) for q in pose.values()]
-    ped.body.root_offset.z = -0.2
-    got = ped_positions(ped, _BODY)
+    rotations = np.array([[float(v) for v in q] for q in pose.values()], dtype=np.float32)
+    got = ped_positions(list(pose), rotations, (0.0, 0.0, -0.2), _BODY)
     assert got == pytest.approx(body_positions(_BODY, pose, (0.0, 0.0, -0.2)))
     assert got[f"root_z_{_BODY}"] == pytest.approx(-0.2)
+
+
+def test_wire_angles_read_a_posed_joint_and_keep_the_stance_of_a_nan_row() -> None:
+    elbow = semantic_to_body({"l_elbow": 1.1}, DEFAULT_STANCE)
+    curled = semantic_to_body({"l_elbow": 1.1, "r_curl_index": 0.9}, DEFAULT_STANCE)
+    joints = list(curled)
+    rotations = np.array([[float(v) for v in curled[joint]] for joint in joints], dtype=np.float32)
+    nan_rows = [i for i, joint in enumerate(joints) if not np.allclose(curled[joint], elbow[joint])]
+    assert nan_rows
+    rotations[nan_rows] = np.nan
+    got = wire_angles(joints, rotations, "")
+    assert got["l_elbow"] == pytest.approx(1.1, abs=1e-4)
+    assert got["r_curl_index"] == pytest.approx(0.0, abs=1e-4)
 
 
 def test_semantic_positions_pose_the_body_over_the_default_stance_without_a_rig() -> None:

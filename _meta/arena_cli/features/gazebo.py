@@ -5,7 +5,7 @@ import os
 from arena_cli import common, features
 from arena_cli.common import Verb, make_verb
 from arena_cli.complete import LaunchArgs
-from arena_cli.features import lifecycle_verbs, source_verb
+from arena_cli.features import _install_virtualgl, lifecycle_verbs, source_verb
 
 NAME = "gazebo"
 
@@ -73,8 +73,12 @@ def _build_gz_sim() -> int:
 
 
 def _update() -> int:
-    """Build the gz-rendering and gz-sim overlays in the container, install ros_gz and OpenUSD on the host."""
+    """Install VirtualGL, build the gz-rendering and gz-sim overlays in the container, install ros_gz and OpenUSD on the host."""
     import subprocess
+
+    rc = _install_virtualgl()
+    if rc:
+        return rc
 
     if features.in_container():
         return _build_gz_rendering() or _build_gz_sim()

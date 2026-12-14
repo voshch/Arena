@@ -74,8 +74,41 @@ _arena_compose_file(){
     done
 }
 
+# prints "<id> <name> own|foreign" for each container labeled with this compose project, own when compose named it <project>-<service>-<n>
+arena_project_containers(){
+    local id name svc
+    arena_docker ps -a --filter "label=com.docker.compose.project=$ARENA_PROJECT_NAME" --format '{{.ID}} {{.Names}}' | while read -r id name; do
+        svc=$(arena_docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$id" 2>/dev/null)
+        case "$name" in
+            "$ARENA_PROJECT_NAME-$svc-"[0-9]*) echo "$id $name own" ;;
+            *) echo "$id $name foreign" ;;
+        esac
+    done
+}
+
 arena_docker_compose(){
-    local podman files feature
+    local podman files feature arg verb="" skip="" foreign
+    for arg in "$@"; do
+        if [ -n "$skip" ]; then
+            skip=""
+            continue
+        fi
+        case "$arg" in
+            --profile|--progress|--file|-f|--project-name|-p|--project-directory|--env-file|--ansi) skip=1 ;;
+            -*) ;;
+            *) verb=$arg ; break ;;
+        esac
+    done
+    case "$verb" in
+        up|create|start|restart|run|scale|stop|down|rm|kill|pause)
+            foreign=$(arena_project_containers | awk '$3 == "foreign" { print $2 }')
+            if [ -n "$foreign" ]; then
+                echo "arena: containers labeled with compose project $ARENA_PROJECT_NAME that it did not start (labels inherited from an arena image): $(echo $foreign)" >&2
+                echo "arena: compose would recreate or remove them, so 'compose $verb' is refused. Give them another label (docker run --label com.docker.compose.project=<name>) or remove them first." >&2
+                return 1
+            fi
+            ;;
+    esac
     arena_podman && podman=1
     _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.yaml"
     [ -d /dev/dri ] && _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.dri.yaml"
@@ -133,14 +166,19 @@ EOF
     done <<< "$lines"
 }
 arena_containers(){
-    local filter="--filter=status=running"
+    local filter="--filter=status=running" id name
     if [ "$1" = -a ]; then
         filter=""
         shift
     fi
-    arena_docker ps -a -q $filter \
+    arena_docker ps -a $filter \
         --filter "label=com.docker.compose.project=$ARENA_PROJECT_NAME" \
-        --filter "label=com.docker.compose.service=$1"
+        --filter "label=com.docker.compose.service=$1" \
+        --format '{{.ID}} {{.Names}}' | while read -r id name; do
+        case "$name" in
+            "$ARENA_PROJECT_NAME-$1-"[0-9]*) echo "$id" ;;
+        esac
+    done
 }
 
 arena_container_state(){
@@ -178,7 +216,7 @@ arena_container_wait(){
 arena_container_rm(){
     arena_containers -a "$1" | xargs -r ${arena_compose_sudo} docker rm -f
 }
-export -f _arena_compose_file arena_docker_compose arena_compose_build arena_gpu arena_ssh_agent arena_podman arena_docker arena_containers arena_container_state arena_container_health arena_container_wait arena_container_rm 2>/dev/null || true
+export -f _arena_compose_file arena_project_containers arena_docker_compose arena_compose_build arena_gpu arena_ssh_agent arena_podman arena_docker arena_containers arena_container_state arena_container_health arena_container_wait arena_container_rm 2>/dev/null || true
 
 arena_podman_env(){
     arena_podman || return 0
