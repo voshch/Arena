@@ -130,6 +130,8 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._semantic_names: dict[str, str] = {}
         self._judge_zones: dict = {}
         self._judge_walls: WallGrid | None = None
+        self._occluder_height: float | None = None
+        self._occluded_walls: tuple[tuple[str, float], WallGrid] | None = None
         self._known_subjects: set[str] = set()
         self._sample = Sample(t=0.0)
         self._tick_loop_task: asyncio.Task | None = None
@@ -755,8 +757,13 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         return Sample(t=self.sim_time.to_seconds(), robots=robots, peds=peds, field=self._semantic_value, known=frozenset(self._known_subjects), clips=clips, walls=self._judge_walls, family=self._semantic_family, holding=holding)
 
     def _wall_grid(self, compacted: Level) -> WallGrid:
-        """The loaded world's walls rasterized the way the replay judge rasterizes them."""
-        return WallGrid.of_level(compacted)
+        """The loaded world's sight blockers rasterized the way the replay judge rasterizes them."""
+        if self._occluder_height is None:
+            return WallGrid.of_level(compacted)
+        key = (self._world_manager.loaded_world, self._occluder_height)
+        if self._occluded_walls is None or self._occluded_walls[0] != key:
+            self._occluded_walls = (key, WallGrid.of_level(compacted, occluder_height=self._occluder_height))
+        return self._occluded_walls[1]
 
     async def _tick_robots(self) -> dict[str, PhaseState]:
         if self._robots_manager is None:

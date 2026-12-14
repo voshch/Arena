@@ -4,7 +4,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 
 import attrs
 from arena_rclpy_mixins.params import ParamHandle
-from arena_runtime.env.task_api import GoToPhase, LoopPhase, Realizer, TaskPhase, TaskRequest
+from arena_runtime.env.task_api import FollowPhase, GoToPhase, LoopPhase, Realizer, TaskPhase, TaskRequest
 from arena_runtime.env.task_layer import FleetEntry, ResetPlan, RobotReset, TaskContext
 from arena_runtime.shared import Pose, Position, PositionRadius
 from arena_simulation_setup.tree.World import WorldIdentifier
@@ -30,6 +30,15 @@ def localize_phase(phase: TaskPhase, goal_level: str, realizer: Realizer) -> Tas
         return attrs.evolve(phase, phases=[localize_phase(inner, goal_level, realizer) for inner in phase.phases])
     if isinstance(phase, GoToPhase) and phase.pose is not None:
         return attrs.evolve(phase, pose=to_map_frame(phase.pose, phase.pose_zone, goal_level, realizer))
+    return phase
+
+
+def observed_phase(phase: TaskPhase, noise: float, delay: float) -> TaskPhase:
+    """A scenario phase with `noise` and `delay` set on every follow phase where they are non-negative."""
+    if isinstance(phase, LoopPhase):
+        return attrs.evolve(phase, phases=[observed_phase(inner, noise, delay) for inner in phase.phases])
+    if isinstance(phase, FollowPhase):
+        return attrs.evolve(phase, noise=phase.noise if noise < 0.0 else noise, delay=phase.delay if delay < 0.0 else delay)
     return phase
 
 
@@ -84,6 +93,9 @@ class TM_Scenario(TM_Robots):
     _linger_after_completion: ParamHandle[bool]
     _idle_robots: set[str]
     _mechanism_map: ParamHandle[bool]
+    _follow_noise: ParamHandle[float]
+    _follow_delay: ParamHandle[float]
+    _occluder_height: ParamHandle[float]
 
     def robot_goals(self, entries: Sequence[RobotGoal], humans: frozenset[str]) -> list[RobotGoal]:
         """The scenario's robot entries as this mode runs them."""
@@ -126,7 +138,7 @@ class TM_Scenario(TM_Robots):
             start_pose = to_map_frame(config.start, config.start_zone, config.level, realizer)
             entry = plan.robots[robot.name] = RobotReset(start_pose=start_pose, humans=humans)
 
-            phases = [localize_phase(phase, config.goal_level, realizer) for phase in config.phases]
+            phases = [observed_phase(localize_phase(phase, config.goal_level, realizer), self._follow_noise.value, self._follow_delay.value) for phase in config.phases]
             forbidden: list[PositionRadius] = [PositionRadius(x=pose.position.x, y=pose.position.y, radius=robot.safe_distance) for pose in (start_pose, *(goto for phase in phases for goto in goto_poses(phase)))]
 
             # An empty phase list intentionally describes a stationary robot.
@@ -137,6 +149,9 @@ class TM_Scenario(TM_Robots):
             if phases:
                 entry.task = TaskRequest(phases=phases, conditions=list(config.conditions))
             plan.forbidden_zones.extend(forbidden)
+
+        height = self._occluder_height.value
+        self._ctx.episode.register_occluder_height(height if height >= 0.0 else None)
 
         agents = [name for robot in managed_robots for name in (robot.name, robot.robot.sim_path) if name]
         self._ctx.world_manager.set_mechanism_map(bool(self._mechanism_map.value), agents)
@@ -163,3 +178,6 @@ class TM_Scenario(TM_Robots):
         self._config = params.FILE
         self._linger_after_completion = params.LINGER_AFTER_COMPLETION
         self._mechanism_map = params.MECHANISM_MAP
+        self._follow_noise = params.FOLLOW_NOISE
+        self._follow_delay = params.FOLLOW_DELAY
+        self._occluder_height = params.SEES_OCCLUDER_HEIGHT

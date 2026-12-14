@@ -418,6 +418,13 @@ One instance per spawned robot. Owns:
 - The instance's effective caps (`caps`: parts, frames and the robot's cap overrides, computed once). Radius, climbs, odometry frame, adapter kwargs, the collision tracker, the DRL velocity clamp and the task server read it, never the model's static caps.
 - For a robot whose caps author `mobile.fall`, a fall tracker ([fall_tracker.py](robot_manager/fall_tracker.py)). It reads the base frame in `map` from TF every 0.1 s and fails the episode `fell` once per episode when the base sinks below `min_height` or rolls or pitches past `max_roll` or `max_pitch`. It stays disarmed from `reset_start` to `reset_end`, and `destroy()` removes it.
 
+During a follow phase, every tick the judge sees the target pedestrian hands
+its observed map-frame position to the mobile adapter's `update_follow_goal`.
+The phase's `noise` (seeded AR(1) position noise, 0.5 s correlation) and
+`delay` shape the observation, not the judge's sight check. While the target is
+unseen nothing is handed over, and the judge fails the phase as `lost` after
+`lost_after` seconds.
+
 Key public surface:
 
 | Method / property | Purpose |

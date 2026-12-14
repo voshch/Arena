@@ -35,6 +35,7 @@ from arena_runtime._node import NodeInterface
 from arena_runtime.env.environment_manager import EnvironmentManager
 from arena_runtime.env.robot_manager.controller_manager_client import ControllerManagerClient
 from arena_runtime.env.robot_manager.controller_transitions import next_transition
+from arena_runtime.env.robot_manager.follow_goal import FollowObserver
 from arena_runtime.env.robot_manager.task_runner import PhaseState, TaskRunner, Transition, standoff_pose
 from arena_runtime.lockstep import drop_channels
 from arena_runtime.node_params import NodeParams
@@ -50,7 +51,8 @@ if typing.TYPE_CHECKING:
     from arena_simulation_setup.shared.judge import Sample, Zones
 
     from arena_runtime.env.adapters import Adapter, ResetContext
-    from arena_runtime.env.request import ElevatorRidePhase, GoToPhase, TaskKind, TaskPhase, TaskRequest
+    from arena_runtime.env.adapters.mobile import MobileAdapter
+    from arena_runtime.env.request import ElevatorRidePhase, FollowPhase, GoToPhase, TaskKind, TaskPhase, TaskRequest
     from arena_runtime.env.robot_manager.fall_tracker import FallTrackerNode
 
 
@@ -139,6 +141,7 @@ class RobotManager(NodeInterface):
     _phase_failure: tuple[int, str] | None
     _adapterless_holds: set[int]
     _launch_handle: LaunchHandle | None
+    _follow_observer: FollowObserver | None = None
 
     @property
     def robot(self) -> Robot:
@@ -414,6 +417,7 @@ class RobotManager(NodeInterface):
 
     def _stop_current_task(self) -> None:
         self._runner.stop()
+        self._follow_observer = None
         self._phase_failure = None
         if self._publish_goal_task is not None:
             self._publish_goal_task.cancel()
@@ -456,6 +460,7 @@ class RobotManager(NodeInterface):
 
     def begin_episode(self) -> None:
         self._runner.begin_episode()
+        self._follow_observer = None
         self._placed = False
         self._phase_failure = None
         self._cabin_to_clear = ""
@@ -465,6 +470,19 @@ class RobotManager(NodeInterface):
     def placed(self) -> bool:
         """Whether this episode's reset has landed the robot, before that its pose is the previous one."""
         return self._placed
+
+    def map_pose_stamped(self, pose: Pose) -> geometry_msgs.msg.PoseStamped:
+        """`pose` in the map frame, stamped with the current sim time."""
+        msg = geometry_msgs.msg.PoseStamped()
+        msg.header.frame_id = "map"
+        msg.header.stamp = self.node.sim_time.to_msg()
+        msg.pose = pose.to_msg()
+        return msg
+
+    def publish_goal(self, goal: Pose) -> None:
+        """Make the map-frame `goal` the robot's goal and publish it once on `<ns>/goal_pose`."""
+        self._goal_pos = goal
+        self._goal_pub.publish(self.map_pose_stamped(goal))
 
     def publish_task_pose(self, pose: Pose) -> None:
         """Pose the judge sees this tick, in the env-local `<prefix>/map` frame, recorded so replay judges the same pose."""
@@ -494,10 +512,11 @@ class RobotManager(NodeInterface):
     async def _dispatch(self, state_index: int) -> None:
         """Dispatch one phase to its adapter, a hold or ped-target phase first taking its pose from the live state, a judge-only goto to none."""
         from arena_runtime.env.adapters.mobile import MobileAdapter
-        from arena_runtime.env.request import ElevatorRidePhase, GoToPhase, kind_of
+        from arena_runtime.env.request import ElevatorRidePhase, FollowPhase, GoToPhase, kind_of
 
         state = self._runner.phases[state_index]
         phase = state.phase
+        self._follow_observer = None
         if isinstance(phase, GoToPhase) and not phase.dispatch:
             state.dispatched = True
             return
@@ -529,8 +548,15 @@ class RobotManager(NodeInterface):
             self._publish_goal_task.cancel()
             self._publish_goal_task = None
         self._note_goal_inputs(state)
-        if isinstance(adapter, MobileAdapter):
+        if isinstance(adapter, MobileAdapter) and not isinstance(phase, FollowPhase):
             self._publish_goal_task = asyncio.create_task(adapter.publish_goal_loop())
+
+    async def _tick_follow(self, phase: FollowPhase, state: PhaseState, sample: Sample, adapter: MobileAdapter) -> None:
+        if self._follow_observer is None:
+            self._follow_observer = FollowObserver(phase.target, phase.noise, phase.delay, self.node.conf.General.RNG.stream("follow", self.name, state.index))
+        observed = self._follow_observer.observe(sample, state.monitor.seen is not False)
+        if observed is not None:
+            await adapter.update_follow_goal(phase, self._environment_manager.realize(Position(*observed)), self)
 
     def _note_goal_inputs(self, state: PhaseState) -> None:
         """Record what the mobile adapter gave its planner for `state` and republish the episode record."""
@@ -545,7 +571,8 @@ class RobotManager(NodeInterface):
 
     async def tick(self, sample: Sample, zones: Zones) -> Transition:
         """Judge the active phase on one tick, applying its outcome and dispatching the next phase."""
-        from arena_runtime.env.request import ElevatorRidePhase, GoToPhase, kind_of
+        from arena_runtime.env.adapters.mobile import MobileAdapter
+        from arena_runtime.env.request import ElevatorRidePhase, FollowPhase, GoToPhase, kind_of
 
         state = self._runner.active_state
         if not self._placed:
@@ -567,6 +594,10 @@ class RobotManager(NodeInterface):
             transition = self._runner.step(sample, zones, None, (None, None))
         elif adapter is None:
             transition = self._runner.fail_active(self._outcome_for_phase(state.phase)[1] or "")
+        elif isinstance(state.phase, FollowPhase):
+            transition = self._runner.step(sample, zones, None, (None, None))
+            if not transition.stop and transition.ended is None and isinstance(adapter, MobileAdapter):
+                await self._tick_follow(state.phase, state, sample, adapter)
         else:
             action_done = None if isinstance(state.phase, GoToPhase) else bool(adapter.client_for(kind).is_done())
             dispatched = self.active_dispatch_phase()
@@ -586,6 +617,8 @@ class RobotManager(NodeInterface):
 
     async def _settle(self, transition: Transition) -> Transition:
         ended = transition.ended
+        if ended is not None:
+            self._follow_observer = None
         if ended is not None and ended.outcome == "failed":
             self._logger.info(f"robot {self.name!r} phase {ended.index} ({ended.phase.kind}) failed ({ended.reason})")
         elif ended is not None and ended.outcome == "dropped" and ended.loop is not None:
@@ -610,11 +643,11 @@ class RobotManager(NodeInterface):
 
     async def _cancel_ended(self, ended: PhaseState) -> None:
         """Cancel the action of a phase that ended before its server finished, a goto that arrived keeps its planner goal."""
-        from arena_runtime.env.request import TaskKind, kind_of
+        from arena_runtime.env.request import FollowPhase, TaskKind, kind_of
 
         kind = kind_of(ended.phase)
         adapter = self._adapters.get(kind)
-        if adapter is not None and (kind is not TaskKind.GOTO_POSE or ended.outcome == "dropped"):
+        if adapter is not None and (kind is not TaskKind.GOTO_POSE or isinstance(ended.phase, FollowPhase) or ended.outcome == "dropped"):
             await adapter.cancel_and_wait((kind,))
 
     def _release_adapter(self, ended: PhaseState, following: PhaseState | None) -> None:
@@ -694,7 +727,7 @@ class RobotManager(NodeInterface):
 
     async def submit_task(self, request: TaskRequest, start: Pose | None = None, pedestrians: Iterable[str] = ()) -> None:
         """Resolve a typed TaskRequest and append it to this episode's phases, dropping the unfinished ones of the previous request: with `stop_task` the way to reassign the robot. Phase poses are abstract until dispatch. `start` is the abstract pose the robot begins from, its current pose when omitted, `pedestrians` names the episode's declared pedestrians that are not spawned yet."""
-        from arena_runtime.env.request import GoToPhase, LoopPhase, TaskKind, kind_of, leaf_phases
+        from arena_runtime.env.request import FollowPhase, GoToPhase, LoopPhase, TaskKind, kind_of, leaf_phases
         from arena_runtime.env.robot_manager.elevator_routing import route_phases
 
         if not request.phases:
@@ -723,6 +756,7 @@ class RobotManager(NodeInterface):
         )
 
         self.node._known_subjects.update(pedestrians)
+        known_pedestrians = set(pedestrians) | set(self.node.ped_names())
         phases = [self._with_defaults(phase) for phase in routed_phases]
         for phase in leaf_phases(phases):
             if isinstance(phase, GoToPhase) and phase.signal:
@@ -733,9 +767,12 @@ class RobotManager(NodeInterface):
                 if phase.signal not in signals:
                     raise ValueError(f"robot {self.name!r}: goto phase expects signal {phase.signal!r}, its {phase.kind} adapter can send {sorted(signals)}")
             if isinstance(phase, GoToPhase) and phase.target is not None:
-                known = set(world_manager.world_compacted().zone_ref_names()) | set(self.node.ped_names()) | set(pedestrians)
+                known = set(world_manager.world_compacted().zone_ref_names()) | known_pedestrians
                 if phase.target not in known:
                     raise ValueError(f"robot {self.name!r}: goto target {phase.target!r} is neither a zone, door, elevator nor a pedestrian")
+            if isinstance(phase, FollowPhase):
+                if phase.target not in known_pedestrians:
+                    raise ValueError(f"robot {self.name!r}: follow target {phase.target!r} is not a known pedestrian")
             if kind_of(phase) not in self._adapters and kind_of(phase) not in self._unsupported_kinds_logged and not (isinstance(phase, GoToPhase) and phase.hold):
                 self._logger.warning(f"robot {self.name!r} has no adapter for phase kind {phase.kind!r}, the phase will fail as UNSUPPORTED_CAP")
 

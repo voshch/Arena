@@ -1,0 +1,13 @@
+# FollowPhase tuning: the nurse walks a straight line at 1.2 m/s and stops.
+format: arena-scenario/2
+robots:
+- start: [4.0, 12.0, 0.0]
+  phases:
+  - {follow: nurse, distance: 1.2, lost_after: 10.0, until: "nurse within 1.0 of 26.0,12.0 and robot within 2.0 of nurse for 3"}
+humans:
+- name: nurse
+  model: Hospital/nurse_female_caucasian_young
+  pose: [6.0, 12.0, 0.0]
+  agent: {agent_type: adult, desired_velocity: 1.2}
+  waypoint_mode: once
+  waypoints: [[26.0, 12.0]]

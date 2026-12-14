@@ -15,10 +15,11 @@ from launch.actions import GroupAction
 
 from arena_runtime.env.adapters import AdapterCtx, AdapterMeta
 from arena_runtime.env.adapters.mobile import MobileAdapter
-from arena_runtime.env.request import GoToPhase, TaskPhase
+from arena_runtime.env.request import FollowPhase, GoToPhase, TaskPhase
 
 if TYPE_CHECKING:
     import asyncio
+    from collections.abc import Iterable
 
     import geometry_msgs.msg
     from arena_planners.bridge.edge_node import PlannerEdgeNode
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
 
     from arena_runtime.env.adapters import ResetContext
     from arena_runtime.env.robot_manager.robot_manager import RobotManager
-    from arena_runtime.shared import Pose
+    from arena_runtime.shared import Pose, Position
 
 
 @AdapterMeta.attach(
@@ -115,6 +116,7 @@ class DrlAdapter(MobileAdapter):
 
         self._edge_node: PlannerEdgeNode | None = None
         self._run_loop_task: asyncio.Task | None = None
+        self._current_phase: TaskPhase | None = None
         self._parked = False
 
     # ------------------------------------------------------------------
@@ -320,9 +322,13 @@ class DrlAdapter(MobileAdapter):
         phase: TaskPhase,
         robot: RobotManager,
     ) -> None:
+        if isinstance(phase, FollowPhase):
+            await self._begin_follow_phase(phase)
+            return
         assert isinstance(phase, GoToPhase), f"DrlAdapter only accepts GOTO_POSE phases; got {type(phase).__name__} (kind={phase.kind!r})"
         assert phase.pose is not None
         robot._goal_pos = phase.pose  # pylint: disable=protected-access
+        self._current_phase = phase
         self._parked = False
 
         task = self._run_loop_task
@@ -341,6 +347,41 @@ class DrlAdapter(MobileAdapter):
         goal.target = self._phase_to_pose_stamped(phase, robot)
         goal.pose_tolerance, goal.yaw_tolerance = self._resolve_tolerances(phase, robot)
         await self.client.send_goal(goal)
+
+    def _follow_initial_state(self, phase: FollowPhase) -> dict | None:
+        """Reset payload of a follow phase."""
+        return None
+
+    async def _begin_follow_phase(self, phase: FollowPhase) -> None:
+        """Reset the edge once for a follow phase, whose goals arrive on `<ns>/goal_pose`."""
+        self._start_follow()
+        self._current_phase = phase
+        self._parked = False
+        task = self._run_loop_task
+        if task is not None and task.done() and not task.cancelled():
+            raise RuntimeError(f"DRL run_loop for {self.rm.robot.name!r} is dead: {task.exception()!r}")
+        if self._edge_node is not None:
+            await self._edge_node.request_reset(episode_id=str(id(phase)), initial_state=self._follow_initial_state(phase))
+
+    async def update_follow_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> None:
+        goal = self.standoff_goal(phase, target, robot)
+        if goal is not None:
+            robot.publish_goal(goal)
+
+    def cancel_goals(self) -> None:
+        super().cancel_goals()
+        if isinstance(self._current_phase, FollowPhase):
+            self._current_phase = None
+            if self._edge_node is not None:
+                self.rm.node.event_loop.create_task(self._edge_node.request_cancel())
+
+    async def cancel_and_wait(self, kinds: Iterable[TaskKind] | None = None) -> None:
+        kinds = None if kinds is None else tuple(kinds)
+        await super().cancel_and_wait(kinds)
+        if isinstance(self._current_phase, FollowPhase) and (kinds is None or TaskKind.GOTO_POSE in kinds):
+            self._current_phase = None
+            if self._edge_node is not None:
+                await self._edge_node.request_cancel()
 
     def on_phase_tick(self, phase: TaskPhase, robot: RobotManager) -> None:
         """Zero the planner's commands while the phase holds at its goal, redispatch if the robot leaves the tolerance."""
@@ -386,6 +427,10 @@ class DrlAdapter(MobileAdapter):
         if isinstance(phase, GoToPhase):
             await self.dispatch_phase(phase, robot)
             return
+        if isinstance(phase, FollowPhase):
+            await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=self._follow_initial_state(phase))
+            self._standoff.force()
+            return
         await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=None)
 
     async def before_move(
@@ -404,6 +449,8 @@ class DrlAdapter(MobileAdapter):
         phase = robot.active_dispatch_phase()
         if isinstance(phase, GoToPhase):
             await self.dispatch_phase(phase, robot)
+        elif isinstance(phase, FollowPhase):
+            await self._begin_follow_phase(phase)
 
 
 # ------------------------------------------------------------------

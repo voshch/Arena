@@ -30,7 +30,7 @@ from arena_robots.SetupFile import Config as RobotSetupConfig
 from arena_runtime_msgs.msg import AdapterDisplay
 from arena_simulation_setup.shared.conditions import Node
 from arena_simulation_setup.shared.judge import NodeMonitor, zone_polygons
-from arena_simulation_setup.shared.task import GoToPhase, GraspPhase, LoopPhase, ReachPhase, TaskPhase, TaskRequest
+from arena_simulation_setup.shared.task import FollowPhase, GoToPhase, GraspPhase, LoopPhase, ReachPhase, TaskPhase, TaskRequest
 from arena_simulation_setup.tree import DynamicPaths
 from arena_simulation_setup.tree.assets.Camera import collect, pick_camera
 from arena_simulation_setup.tree.World import point_scenario_assets
@@ -298,6 +298,7 @@ class EpisodeNode(EnvNode):
                     force_reset=self.force_reset,
                     register_timeline=self.register_timeline,
                     register_conditions=self.register_conditions,
+                    register_occluder_height=self.register_occluder_height,
                     register_sound_levels=self.register_sound_levels,
                     task_event=self.task_event,
                 ),
@@ -462,6 +463,8 @@ class EpisodeNode(EnvNode):
             return ""
         if isinstance(state.phase, GoToPhase):
             return "holding" if state.phase.hold or state.monitor.held else "navigating"
+        if isinstance(state.phase, FollowPhase):
+            return "following"
         if isinstance(state.phase, ReachPhase):
             return "reaching"
         if isinstance(state.phase, GraspPhase):
@@ -538,6 +541,7 @@ class EpisodeNode(EnvNode):
         self._stimulus_tasks.clear()
         self._stimuli_fired.clear()
         self._episode_conditions = []
+        self._occluder_height = None
         super().reset_timeline()
 
     def register_conditions(self, conditions: "Sequence[EpisodeCondition]") -> None:
@@ -546,6 +550,10 @@ class EpisodeNode(EnvNode):
         if self._robots_manager is not None:
             for manager in self._robots_manager.managers.values():
                 manager.set_episode_conditions(self._episode_conditions)
+
+    def register_occluder_height(self, height: float | None) -> None:
+        """Lowest object top in metres that blocks `sees` this episode, None for walls only."""
+        self._occluder_height = height
 
     def _resolve_timeline_value(self, raw: str, idx: int) -> str:
         """Draw a seeded value for 'random' or a 'lo..hi' range, else return the literal verbatim."""

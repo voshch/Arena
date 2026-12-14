@@ -18,9 +18,9 @@ from PIL import Image
 from scipy import ndimage
 
 from arena_simulation_setup.shared import Obstacle
+from arena_simulation_setup.shared.world import PASSAGE_CLEARANCE
 from arena_simulation_setup.tree import Identifier
 from arena_simulation_setup.tree.World import Level, WorldIdentifier, WorldView, world_assets
-from arena_simulation_setup.tree.World.model import _PASSAGE_CLEARANCE
 
 DEFAULT_RADIUS = 0.267
 SPAWN_CLEARANCE = 0.45
@@ -218,7 +218,7 @@ def _footprints(entities: Iterable[Obstacle]) -> tuple[list[tuple[str, shapely.P
         except (TypeError, ValueError):
             unresolved += 1
             continue
-        if z_pair and entity.pose.position.z + z_pair[0][0] > _PASSAGE_CLEARANCE:
+        if z_pair and entity.pose.position.z + z_pair[0][0] > PASSAGE_CLEARANCE:
             continue
         poly = shapely.box(x_min, y_min, x_max, y_max)
         poly = shapely.affinity.rotate(poly, entity.pose.orientation.to_yaw(), origin=(0, 0), use_radians=True)

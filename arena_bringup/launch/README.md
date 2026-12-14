@@ -53,6 +53,9 @@ Old flat names (`tm_robots`, `mobile`, `env_n`, ...) still work with a warning, 
 | `task.modules` | string | task runtime's (`clear_forbidden_zones`, `rviz_ui`, plus `sounds` with acoustics) | Comma-separated task modules to load, the always-on ones added |
 | `task.scenario.file` | string | `` (empty) | Scenario for the `scenario` task modes (empty = the task layer default) |
 | `task.scenario.linger_after_completion` | bool string | `false` | Keep a completed scenario robot task alive until timeout or external cancellation. |
+| `task.scenario.sees.occluder_height` | float string | `-1.0` | Minimum object top height in metres that blocks sight for `sees`; negative means walls only. Objects above passage clearance are ignored. |
+| `task.scenario.follow.noise` | float string | `-1.0` | Observation noise in metres set on every follow phase of the scenario, negative keeps each phase's own. |
+| `task.scenario.follow.delay` | float string | `-1.0` | Observation delay in seconds set on every follow phase of the scenario, negative keeps each phase's own. |
 | `task_layer` | string | `` (empty) | Task runtime: an entry point name of the `arena_runtime.task_layer` group. Empty = `$ARENA_TASK_LAYER`, else `task_generator`. |
 | `view.fov_deg` | float string | `60.0` | Horizontal fov in degrees of the pedestrian views. |
 | `task.params` | string | `` (empty) | Env node ROS parameter YAML over the task layer's defaults, the mode schemas own those |
