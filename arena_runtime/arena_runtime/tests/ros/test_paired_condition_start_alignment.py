@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import math
 import uuid
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +17,7 @@ pytest.importorskip("arena_humansim_msgs.msg")
 import tf2_ros
 from arena_humansim.core.agent_manager import AgentManager
 from arena_humansim.params import MODE_SUBSYSTEM
+from arena_humansim_msgs.srv import RemoveAgents
 from arena_rclpy_mixins.Async import AsyncNode
 from arena_rclpy_mixins.ServiceNamespace import ServiceNamespace
 from arena_rclpy_mixins.shared import Namespace
@@ -43,6 +46,10 @@ class _HarnessNode(ServiceNamespace, AsyncNode):
         rng = EpisodeRng()
         rng.reseed(seed)
         self.conf = SimpleNamespace(General=SimpleNamespace(RNG=rng))
+        self.failures: list[tuple[str, bool]] = []
+
+    def fail_episode(self, reason: str, *, fatal: bool = False) -> None:
+        self.failures.append((reason, fatal))
 
 
 def _sample_obstacles() -> list[DynamicObstacle]:
@@ -217,5 +224,90 @@ def test_subsequent_episode_reset_rearms_clock_hold() -> None:
             await asyncio.gather(spin_task, return_exceptions=True)
             mgr.destroy_node()
             node.destroy_node()
+
+    asyncio.run(scenario())
+
+
+@contextlib.asynccontextmanager
+async def _held_episode(remove_timeout: float | None = None) -> AsyncIterator[tuple[_HarnessNode, AgentManager, ArenaHumanSimulator]]:
+    """A crowd spawned behind a held engine clock, optionally with a RemoveAgents reply that comes too late."""
+    suffix = f"h_{uuid.uuid4().hex[:8]}"
+    ns = Namespace(f"/test/{suffix}")
+    node = _HarnessNode(f"held_node_{suffix}", str(ns), _TEST_SEED)
+    mgr = AgentManager(
+        namespace=node.get_fully_qualified_name(),
+        parameter_overrides=[
+            Parameter("mode", value=MODE_SUBSYSTEM),
+            Parameter("publish_markers", value=0),
+            Parameter("use_sim_time", value=False),
+        ],
+    )
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    executor.add_node(mgr)
+
+    async def spin() -> None:
+        while True:
+            executor.spin_once(timeout_sec=0.01)
+            await asyncio.sleep(0.005)
+
+    spin_task = asyncio.create_task(spin())
+    try:
+        realizer = Realizer(Realizer._Configuration(x=0.0, y=0.0, prefix=""))
+        sim = DummySimulator(node=node, namespace=ns, realizer=realizer)
+        acoustics = NoopAcousticsSimulator(node=node, namespace=ns)
+        human = ArenaHumanSimulator(node=node, namespace=ns, simulator=sim, realizer=realizer, acoustics=acoustics, robots_visible=True)
+        await human.setup()
+        await human.pause()
+        if remove_timeout is not None:
+            human._remove_client = node.create_client_wrapper(RemoveAgents, node.service_namespace(human.SERVICE_REMOVE_AGENTS), timeout=remove_timeout)
+            await human._remove_client.ensure()
+        await human.unuse_obstacles()
+        async with asyncio.timeout(10.0):
+            while not mgr._clock_held:
+                await asyncio.sleep(0.01)
+        await human.spawn_dynamic_obstacles(_sample_obstacles())
+        yield node, mgr, human
+        await human.pause()
+    finally:
+        spin_task.cancel()
+        await asyncio.gather(spin_task, return_exceptions=True)
+        mgr.destroy_node()
+        node.destroy_node()
+
+
+def test_a_refused_clock_start_ends_the_episode_fatal() -> None:
+    async def scenario() -> None:
+        async with _held_episode() as (node, mgr, human):
+            ahead = node.sim_time.to_msg()
+            ahead.sec += 100
+            mgr._subsystem_timer_callback(Clock(clock=ahead))
+            await human.unpause()
+            assert mgr._clock_held
+            assert len(node.failures) == 1
+            reason, fatal = node.failures[0]
+            assert "pedestrian clock did not start" in reason
+            assert fatal
+
+    asyncio.run(scenario())
+
+
+def test_a_lost_remove_agents_reply_still_starts_the_clock() -> None:
+    async def scenario() -> None:
+        async with _held_episode(remove_timeout=0.001) as (node, mgr, human):
+            await human.unpause()
+            assert not mgr._clock_held
+            assert node.failures == []
+
+    asyncio.run(scenario())
+
+
+def test_a_clock_that_already_runs_does_not_fail_the_episode() -> None:
+    async def scenario() -> None:
+        async with _held_episode() as (node, mgr, human):
+            mgr.set_parameters([Parameter("start_on_request", value=False)])
+            assert not mgr._clock_held
+            await human.unpause()
+            assert node.failures == []
 
     asyncio.run(scenario())

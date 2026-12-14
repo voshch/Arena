@@ -130,6 +130,9 @@ from arena_runtime.shared import Door, DynamicObstacle, Elevator, Obstacle, Orie
 from .agent import ArenaHumanDynamicObstacle, agent_type_def, agent_type_stimuli, flow_agent_template, path_agent_type_name
 
 _DEFERRED_ID_BASE = 1 << 24
+_START_CLOCK_TRIES = 2
+_START_CLOCK_TIMEOUT_S = 10.0
+_NO_CLOCK_HELD = "no clock is held"
 
 _QUEUE_FRONT_OFFSET = 0.7
 TELEPORT_JUMP_M = 2.0
@@ -899,15 +902,17 @@ class ArenaHumanSimulator(BaseHumanSimulator):
     async def _start_clock(self) -> None:
         if not self._clock_held:
             return
-        request = StartClock.Request()
-        request.epoch = self.node.sim_time.to_msg()
-        response = await self._start_clock_client.call_timeout(request)
-        if response is None:
-            self._logger.warning("start_clock timed out")
-            return
-        self._clock_held = False
-        if not response.success:
-            self._logger.warning(f"start_clock rejected: {response.message}")
+        reason = ""
+        for _ in range(_START_CLOCK_TRIES):
+            request = StartClock.Request()
+            request.epoch = self.node.sim_time.to_msg()
+            response = await self._start_clock_client.call_timeout(request, timeout_sec=_START_CLOCK_TIMEOUT_S)
+            if response is not None and (response.success or response.message.startswith(_NO_CLOCK_HELD)):
+                self._clock_held = False
+                return
+            reason = "timed out" if response is None else response.message
+            self._logger.warning(f"start_clock failed: {reason}")
+        self.node.fail_episode(f"pedestrian clock did not start: {reason}", fatal=True)
 
     async def unpause(self):
         await self.pause()
@@ -1778,6 +1783,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
 
         try:
             await self._seed_engine()
+            self._clock_held = True
             response = await self._remove_client.call_timeout(request)
             self._removals += 1
             flow = [self._runtime_obstacle(name=f"flow_{aid}", pose=Pose(Position(0.0, 0.0))) for aid in sorted(self._flow_agent_ids)]
@@ -1808,7 +1814,6 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                 self._logger.error("RemoveAgents timed out")
                 return False
             if response.success:
-                self._clock_held = True
                 self._logger.info(response.message)
                 return True
             else:
