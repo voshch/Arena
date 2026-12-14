@@ -19,6 +19,7 @@ import rclpy.node
 import rclpy.publisher
 import rclpy.time
 import rclpy.timer
+import sensor_msgs.msg
 import shapely
 import tf2_ros
 from arena_rclpy_mixins.Async import LaunchHandle
@@ -38,6 +39,7 @@ from arena_runtime.lockstep import drop_channels
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Orientation, Pose, Position, PositionRadius, Robot, footprint_radius
 from arena_runtime.sim._interface import SimUnavailable
+from arena_runtime.sim.policy_io import exchange_dt
 
 if typing.TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Sequence
@@ -48,6 +50,7 @@ if typing.TYPE_CHECKING:
 
     from arena_runtime.env.adapters import Adapter, ResetContext
     from arena_runtime.env.request import ElevatorRidePhase, GoToPhase, TaskKind, TaskPhase, TaskRequest
+    from arena_runtime.env.robot_manager.fall_tracker import FallTrackerNode
 
 
 _NAV2_QUIET_NODES = (
@@ -68,6 +71,7 @@ _MOVEIT_QUIET_RULES = '+[**/moveit/**:error]'
 _COLLISION_MONITOR_RULES = '+[**/collision_monitor:info]'
 
 _CONTROLLER_POLL = 0.2
+_POLICY_TIMEOUT = 120.0
 _CM_CALL_TIMEOUT = 10.0
 _CM_REFUSAL_GRACE_S = 20.0
 _CM_SWITCH_TIMEOUT = 60.0
@@ -128,6 +132,9 @@ class RobotManager(NodeInterface):
     _unsupported_kinds_logged: set[TaskKind]
     _abort_episode: Callable[[str], None] | None
     _on_collision: Callable[[], None] | None
+    _on_fall: Callable[[], None] | None
+    _fall_tracker: FallTrackerNode | None
+    floor_z: float
     _phase_failure: tuple[int, str] | None
     _adapterless_holds: set[int]
     _launch_handle: LaunchHandle | None
@@ -229,7 +236,7 @@ class RobotManager(NodeInterface):
         self._goal_pos = Pose()
         self._robot_radius = footprint_radius(self._caps, robot.model.name)
         self._climbs = self._caps.mobile.climbs if 'mobile' in self._caps.available else frozenset()
-        for warning in self._caps.warnings(self.node.conf.Arena.SIM.value.value):
+        for warning in self._caps.warnings(self.node.physics.value):
             self._logger.warning(f"robot {robot.name!r}: {warning}")
 
         self._robot = robot
@@ -299,6 +306,9 @@ class RobotManager(NodeInterface):
         self._unsupported_kinds_logged = set()
         self._abort_episode = None
         self._on_collision = None
+        self._on_fall = None
+        self._fall_tracker = None
+        self.floor_z = 0.0
         self._phase_failure = None
         self._cabin_to_clear = ""
         self._adapterless_holds = set()
@@ -308,6 +318,13 @@ class RobotManager(NodeInterface):
 
     def bind_collision(self, fn: Callable[[], None]) -> None:
         self._on_collision = fn
+
+    def bind_fall(self, fn: Callable[[], None]) -> None:
+        self._on_fall = fn
+
+    def report_fall(self) -> None:
+        if self._on_fall is not None:
+            self._on_fall()
 
     def report_collision(self) -> None:
         if self._on_collision is not None:
@@ -332,7 +349,8 @@ class RobotManager(NodeInterface):
         return kwargs
 
     async def set_up_robot(self):
-        self._robot.pose.position.z += self._config.model_params.z_offset + self._environment_manager.footing(self._robot.pose.position)
+        self.floor_z = self._environment_manager.footing(self._robot.pose.position)
+        self._robot.pose.position.z += self._config.model_params.z_offset + self.floor_z
         self._robot = (await self._environment_manager.spawn_robot((self._robot,)))[0]
         await self._environment_manager.spawn_robot_lights(self.name, [attrs.evolve(light, name=f'{self.name}_{light.name}', frame=self.frame.tf(light.frame)) for light in self._config.model_params.lights])
 
@@ -751,7 +769,7 @@ class RobotManager(NodeInterface):
     async def reset(self, ctx: ResetContext) -> dict[str, BaseException | None]:
         """Place a robot no mobile adapter places, fan out adapter on_reset hooks concurrently, return per-kind outcomes."""
         if ctx.start_pose is not None and "mobile" not in self._cap_adapters:
-            await self.move(ctx.start_pose)
+            await self.move(ctx.start_pose, stand=True)
         results = await asyncio.gather(
             *(a.on_reset(self, ctx) for a in self._adapter_instances),
             return_exceptions=True,
@@ -814,8 +832,8 @@ class RobotManager(NodeInterface):
                 return None
             await asyncio.sleep(_TELEPORT_POLL)
 
-    async def _send_teleport(self) -> None:
-        results = await self._environment_manager.move_robot((self.robot,))
+    async def _send_teleport(self, *, stand: bool) -> None:
+        results = await self._environment_manager.move_robot((self.robot,), stand=stand)
         if not results or not all(results):
             raise RuntimeError(f"simulator rejected teleport of robot {self.name!r} (move_robot -> {tuple(results)})")
 
@@ -828,11 +846,11 @@ class RobotManager(NodeInterface):
         observed = "unknown" if last_error is None else f"{last_error:.2f}m"
         return RuntimeError(f"teleport of robot {self.name!r} never landed: after {_TELEPORT_ATTEMPTS} attempts the robot is {observed} from target ({target.position.x:.2f}, {target.position.y:.2f}), tolerance {_TELEPORT_TOLERANCE}m")
 
-    async def _teleport_stepped(self, target: Pose) -> bool:
+    async def _teleport_stepped(self, target: Pose, *, stand: bool) -> bool:
         """Teleport on the held sim one physics step at a time, False when arena_runtime_node refuses or misses a step."""
         last_error: float | None = None
         for attempt in range(1, _TELEPORT_ATTEMPTS + 1):
-            await self._send_teleport()
+            await self._send_teleport(stand=stand)
             for _ in range(_TELEPORT_TICK_CAP):
                 seen = self._pose_stamp()
                 if await self.node.step_tick() is None:
@@ -849,13 +867,13 @@ class RobotManager(NodeInterface):
             self._logger.warning(f"teleport of robot {self.name!r} did not land within {_TELEPORT_TICK_CAP} steps (attempt {attempt}/{_TELEPORT_ATTEMPTS}): observed {last_error:.2f}m from target ({target.position.x:.2f}, {target.position.y:.2f}), tolerance {_TELEPORT_TOLERANCE}m; retrying")
         raise self._teleport_never_landed(target, last_error)
 
-    async def _teleport_windowed(self, target: Pose) -> None:
+    async def _teleport_windowed(self, target: Pose, *, stand: bool) -> None:
         """Teleport inside an unpause window, polling TF until the robot lands."""
         async with self.node.unpause_window():
             since = self._pose_stamp()
             last_error: float | None = None
             for attempt in range(1, _TELEPORT_ATTEMPTS + 1):
-                await self._send_teleport()
+                await self._send_teleport(stand=stand)
                 await self.node.await_sim_step(_TELEPORT_SETTLE_TIMEOUT)
                 landed, last_error = await self._await_teleport_landed(target, since)
                 if landed:
@@ -867,23 +885,24 @@ class RobotManager(NodeInterface):
                 since = self._pose_stamp()
             raise self._teleport_never_landed(target, last_error)
 
-    async def _apply_pose(self, pose: Pose):
-        pose.position.z += self._config.model_params.z_offset + self._environment_manager.footing(pose.position)
+    async def _apply_pose(self, pose: Pose, *, stand: bool = False):
+        self.floor_z = self._environment_manager.footing(pose.position)
+        pose.position.z += self._config.model_params.z_offset + self.floor_z
         self.robot.pose = pose
 
         # TF reports the realized map frame, pose is env-local
         target = self._environment_manager.realize(pose)
         await asyncio.gather(*(a.before_move(pose, self) for a in self._adapter_instances))
         self._stop_pub.publish(geometry_msgs.msg.Twist())
-        if not await self._teleport_stepped(target):
-            await self._teleport_windowed(target)
+        if not await self._teleport_stepped(target, stand=stand):
+            await self._teleport_windowed(target, stand=stand)
 
         await asyncio.gather(*(a.on_move(pose, self) for a in self._adapter_instances))
 
-    async def move(self, pose: Pose) -> None:
-        """Teleport the robot to ``pose``. Positioning only, no task dispatch."""
+    async def move(self, pose: Pose, *, stand: bool = False) -> None:
+        """Teleport the robot to ``pose``, stand puts its joints at their initial positions. Positioning only, no task dispatch."""
         self._start_pos = pose
-        await self._apply_pose(pose)
+        await self._apply_pose(pose, stand=stand)
         self._notify()
 
     def watch(self, fn: Callable[[RobotManager], None]) -> None:
@@ -962,6 +981,21 @@ class RobotManager(NodeInterface):
                 'base_frame': self._robot.frame.tf(self.body.base_frame),
                 'use_sim_time': 'True',
                 'urdf_path': str(self.caps.served_urdf().path),
+                **(
+                    {
+                        'policy': self.caps.policy_spec.name,
+                        'contract_path': str(self.caps.policy_spec.contract_path),
+                        'sim_tick_s': str(
+                            exchange_dt(
+                                self.node.physics.value,
+                                declare(self.node, NodeParams.SIM_DT_PHYSICS).value,
+                                declare(self.node, NodeParams.SIM_DT_ROS).value,
+                            )
+                        ),
+                    }
+                    if self.caps.policy_spec is not None
+                    else {}
+                ),
                 **{name: str(path) for name, path in served_champ_files(self.caps).items()},
             }
             adapter_actions.append(
@@ -977,6 +1011,12 @@ class RobotManager(NodeInterface):
             except (OSError, ValueError, RuntimeError) as e:
                 self.node.get_logger().error(f"Failed to add telemetry actions for robot {self.model_name!r}: {e!r}")
 
+        fall_limits = self._caps.mobile.fall if 'mobile' in self._caps.available else None
+        if fall_limits is not None and self._fall_tracker is None:
+            from arena_runtime.env.robot_manager.fall_tracker import FallTrackerNode
+
+            self._fall_tracker = FallTrackerNode(self, fall_limits)
+
         launch_description.add_action(launch.actions.GroupAction(adapter_actions))
 
         async with self.node.unpause_window():
@@ -985,8 +1025,22 @@ class RobotManager(NodeInterface):
             ready_timeout = self.node.conf.Robot.READY_TIMEOUT.value
             await asyncio.gather(*(a.await_ready(self, node_paths, ready_timeout) for a in self._adapter_instances))
             await self.bring_up_controllers()
+            if self.caps.policy_spec is not None:
+                await self._await_policy(min(ready_timeout, _POLICY_TIMEOUT))
             for adapter in self._adapter_instances:
                 await adapter.on_controllers_active(self)
+
+    async def _await_policy(self, timeout: float) -> None:
+        """Wait for the first action of the robot's policy."""
+        acted = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        sub = self.node.create_subscription(sensor_msgs.msg.JointState, str(self.namespace("legged", "action")), lambda _msg: loop.call_soon_threadsafe(acted.set), 1)
+        try:
+            await asyncio.wait_for(acted.wait(), timeout)
+        except TimeoutError:
+            raise RuntimeError(f"robot {self.name!r}: no policy action within {timeout:.0f}s") from None
+        finally:
+            self.node.destroy_subscription(sub)
 
     async def bring_up_controllers(self) -> None:
         """Drive this robot's controllers to active inside the caller's unpause window, raising only on a refusal that outlasts the manager's startup grace."""
@@ -1037,6 +1091,9 @@ class RobotManager(NodeInterface):
             cm.close()
 
     async def destroy(self):
+        if self._fall_tracker is not None:
+            self._fall_tracker.destroy()
+            self._fall_tracker = None
         results = await asyncio.gather(
             *(a.teardown() for a in self._adapter_instances),
             return_exceptions=True,

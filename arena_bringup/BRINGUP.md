@@ -183,7 +183,7 @@ arena launch \
 | Arg | Implication |
 |---|---|
 | `env.n:=3` | Three envs under `arena/env_0/arena_env_node`, `arena/env_1/...`, `arena/env_2/...`. `arena_runtime_node` self-orchestrates the fleet via `/arena/spawn_env`. |
-| `env.tf` | Omitted -> `auto`. Each env's tf traffic goes to `/arena/env_<N>/tf` and `/arena/env_<N>/tf_static` (`env`) or to the shared `/tf` and `/tf_static` (`global`). `auto` = `global` under `sim:=isaac`, `sim:=mujoco` or `robot.train:=true`, `env` otherwise. Frame names are the same either way. The task generator reports the chosen namespace in its `tf_namespace` param, empty for `global`. |
+| `env.tf` | Omitted -> `auto`. Each env's tf traffic goes to `/arena/env_<N>/tf` and `/arena/env_<N>/tf_static` (`env`) or to the shared `/tf` and `/tf_static` (`global`). `auto` = `global` under `sim.physics:=isaac`, `env` otherwise, so `env` under `sim:=isaac` with its default MuJoCo physics. Frame names are the same either way. The task generator reports the chosen namespace in its `tf_namespace` param, empty for `global`. |
 
 Slot positions are placed by the shelf packer in `arena_runtime_node` based on each env's `WorldExtent`; spacing is governed by the `slot_buffer` ROS parameter on `arena_runtime_node` (default 5 m).
 
@@ -394,32 +394,60 @@ Default is `arena settings sim [auto|dummy|<simulator>]`, read by every launch w
 |---|---|
 | `gazebo` | gz-sim 8, dart physics, ogre renderer. `human` defaults to `arena` (arena_humansim). |
 | `isaac` | Isaac Sim via `arena feature isaac launch`. `mobile` defaults to `nav2`. |
-| `flatsim` | [flatsim](../flatsim/README.md) server, 2D Box2D with no renderer, one world for every env. Needs `arena feature flatsim install`. Odom, tf, laserscans, point clouds, IMU and contacts are computed from geometry, camera images are absent unless `render:=isaac` draws them. `human` defaults to `arena`, `mobile` to `nav2`. |
+| `flatsim` | [flatsim](../flatsim/README.md) server, 2D Box2D with no renderer, one world for every env. Needs `arena feature flatsim install`. Odom, tf, laserscans, point clouds, IMU and contacts are computed from geometry, it shows nothing, so `sim:=isaac sim.physics:=flatsim` (or another simulator to see) gives it camera images. `human` defaults to `arena`, `mobile` to `nav2`. |
 | `dummy` | No physics engine; a static `map->dummy` TF is published. For plumbing-only checks (no GPU, no controllers). The default when no simulator is installed. |
+
+`ARENA_STEP_LINK` in the environment picks how the runtime steps MuJoCo and
+flatsim, and must be the same for the runtime and the server: `auto` (default)
+the server's UNIX socket when it answers, else ROS, `socket` the socket only,
+`ros` ROS only, and the server then serves no socket. See
+[Step link](../arena_runtime/arena_runtime/arena_runtime/sim/README.md#step-link).
+
+### sim.physics:=
+
+`sim:=` is the simulator you see: the window, lights, ceilings, doors, pedestrians, cameras and other visual sensors. `sim.physics:=` is the one that runs the physics: robot dynamics, ros2_control, odometry, tf, joint states, IMU, contacts and `/clock`. Without it MuJoCo runs the physics of `sim:=isaac` when installed, else Isaac, every other simulator runs its own.
+
+| `sim.physics` \ `sim` | `isaac` | `gazebo` | `mujoco` |
+|---|---|---|---|
+| `flatsim` | yes | yes | yes |
+| `gazebo` | yes | native | yes |
+| `isaac` | native | yes | yes |
+| `mujoco` | yes | yes | native |
+
+`sim:=flatsim` and `sim:=dummy` show nothing and take no other physics. A simulator that is not installed fails at launch with the command that installs it. An option that has no effect under the chosen pair warns at launch. See [sim/README.md](../arena_runtime/arena_runtime/arena_runtime/sim/README.md#split-rendering).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sim.render.shared` | empty | `sim:=gazebo` or `sim:=isaac` with `sim.physics:=mujoco` only. ROS domain of a physics-off renderer that shows several runtimes. Gazebo: started by `arena feature gazebo launch render_only:=true` with `ARENA_RENDER_DOMAINS` set in its environment before it starts, the comma separated ROS domains of every runtime it shows (`ARENA_RENDER_DOMAINS=7,8,9 ROS_DOMAIN_ID=99`), read once when its plugins load, and it takes the gz discovery ports and `GZ_PARTITION=arena-<domain>` of its own `ROS_DOMAIN_ID`. The runtime starts no Gazebo, only its gz services bridge, and the runtime launch and the supervisor (and so every env launch) take the gz discovery ports of that domain (`GZ_DISCOVERY_MSG_PORT` 5500 + 2 x domain, `GZ_DISCOVERY_SRV_PORT` one above) and `GZ_PARTITION=arena-<domain>` instead of their own. Isaac: started by `arena feature isaac launch render_only:=true render_domains:=7,8,9`, the runtime starts no Isaac. Empty: the runtime starts its own. |
+| `sim.render.slot` | `0` | Index of this runtime on the shared renderer, distinct per runtime (0, 1, 2, ...): its env ids start at 100 x slot (`env_100`, `env_101`, ... for slot 1) and its world slots are packed from (0, 1000 x slot) m, so names and places do not collide in the shared world. |
 
 ### sim.flatsim.*
 
 | Key | Default | Meaning |
 |---|---|---|
 | `sim.flatsim.dynamics` | `rigid` | Runtime argument. `rigid`: walls and obstacles stop or push the robot, pedestrians touch it without pushing. `kinematic`: the robot passes through and only the collision tracker reports. |
-| `sim.flatsim.physics` | `auto` | Runtime argument. `box2d`: the world steps on the CPU. `warp`: physics and ray casts run on the GPU, on the CPU without one. `auto`: `warp` when GPU passthrough is on (`arena feature docker gpu on`), else `box2d`. |
+| `sim.flatsim.physics` | `auto` | Runtime argument. `box2d`: the world steps on the CPU. `warp`: physics and ray casts run on the GPU, on the CPU without one. `batch`: flatsim's batched Warp core, on the GPU, on the CPU without one. `auto`: `warp` when GPU passthrough is on (`arena feature docker gpu on`), else `box2d`, never `batch`. |
 
 ### sim.dt
 
-Loop periods of the simulator in seconds, runtime arguments resolved by
+Loop periods of the simulators in seconds, runtime arguments resolved by
 `arena_runtime_node` best effort against what the simulator can run, with a
 warning for every period it moves (see
 [Loop periods](../arena_runtime/arena_runtime/arena_runtime/sim/README.md#loop-periods)).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `sim.dt` | simulator default | Period of every loop the keys below leave unset. |
-| `sim.dt.physics` | `sim.dt` | Physics step. |
-| `sim.dt.render` | `sim.dt` | Render frame, the camera frame period. |
-| `sim.dt.ros` | `sim.dt` | ROS exchange: joint states, sensors, commands and `/clock`. |
+| `sim.dt` | simulator default | Period of every loop the keys below leave empty. `0` is an error. |
+| `sim.dt.physics` | `sim.dt`, else the simulator's: MuJoCo 2 ms, Isaac 4 ms, Gazebo and dummy 33.3 ms, flatsim the server's | Step of the physics simulator. `0` is an error. |
+| `sim.dt.render` | `sim.dt` | Frame of the simulator you see, the camera frame period. `0`: every physics step, or as close as the simulator can run. With another `sim.physics` it defaults to the period of the env's fastest camera, at most 33.3 ms outside `sim:=isaac`, and 33.3 ms when the env has no camera, and `0` means that default. |
+| `sim.dt.ros` | `sim.dt`, else `0.02` raised to the physics step (33.3 ms under Gazebo and dummy) | `/clock` and the ROS exchange: joint states, sensors and commands. `0`: every physics step, or as close as the simulator can run. `/clock` also goes out at every step end and pause. |
 
 `sim.dt.physics:=0.005 sim.dt.ros:=0.02` runs MuJoCo or Isaac at the 200 Hz
 physics and 50 Hz exchange of an Isaac Lab locomotion policy.
+
+`sim.dt.ros` sets how often joint states go out and commands come in, so it
+changes how the robot behaves as well as how many messages it sends. It is
+rounded to a whole number of physics steps.
 
 ### sim.viewport.resolution
 
@@ -439,21 +467,15 @@ The rviz viewport has its own key with the same grammar, `viz.viewport.resolutio
 
 | Key | Default | Meaning |
 |---|---|---|
-| `sim.isaac.physics` | `physx` | Physics engine, `physx` or `newton`. |
+| `sim.isaac.physics` | `physx` | Isaac physics engine, `physx` or `newton`. Acts only under `sim.physics:=isaac`, `sim:=isaac` alone runs MuJoCo physics when installed. |
+| `sim.isaac.render.sync` | `false` | `true` makes Isaac finish each frame of another simulator's physics before it takes the next pose packet instead of keeping two in flight, which halves its frame rate. |
+| `sim.isaac.render.write` | `fabric` | Where Isaac writes the pose packets, `fabric` or `usd`. |
 | `sim.isaac.viewport.preset` | `photoreal` | Base viewport render preset, `photoreal` or `boring`. The keys below and `sim.viewport.resolution` override single fields of the chosen preset and keep the preset value when empty. |
 | `sim.isaac.viewport.scale` | preset | Resolution scale factor applied on top of the render size. |
 | `sim.isaac.viewport.dlss` | preset | DLSS mode, `auto`, `quality`, `balanced` or `performance`. |
 | `sim.isaac.viewport.lighting` | preset | Lighting rig, `lights_off`, `camera_light`, `stage_lights`, `colored_lights`, `default` or `grey_studio`. |
 | `sim.isaac.viewport.overlays` | preset | Overlays drawn in the viewport, comma list of `axis`, `grid`, `bbox`, or `none`. |
 | `sim.isaac.viewport.ceilings` | `auto` | Room ceilings, `auto`, `on` or `off`. `auto` hides them so the GUI looks into the rooms from above, except while the world declares lights, where they close the rooms. `on` shows them to every camera and sensor. At runtime `ros2 service call /isaac/ShowCeilings std_srvs/srv/SetBool "{data: true}"` switches them. |
-
-### render
-
-| Key | Default | Meaning |
-|---|---|---|
-| `render` | `none` | `isaac` starts a physics-off Isaac Sim beside `sim:=flatsim` or `sim:=gazebo` that draws every color camera from the physics simulator's poses, see [sim/README.md](../arena_runtime/arena_runtime/arena_runtime/sim/README.md#split-rendering). |
-| `render.sync` | `false` | `true` makes Isaac finish each frame before it takes the next pose packet instead of keeping two in flight, which halves its frame rate. |
-| `render.write` | `fabric` | Where Isaac writes the pose packets, `fabric` or `usd`. |
 
 The viewport keys act on the GUI viewport only, so they have no effect under
 `headless:=true`. Robot camera sensors render through their own products and
@@ -653,7 +675,7 @@ Benchmark runs are driven by the `arena evaluation benchmark` CLI verb.
 arena evaluation benchmark sim:=gazebo headless:=true suite:=basic contest:=basic
 ```
 
-`--lanes N` runs one benchmark across N lanes, each in its own fork, see [Shared Runs](../arena_evaluation/arena_evaluation/arena_evaluation/benchmark/README.md#shared-runs).
+`--lanes N` runs one benchmark across N lanes, each in its own fork pinned to its own CPUs (`--lane-cpus auto|off|<cpus>/<cpus>/...`), see [Shared Runs](../arena_evaluation/arena_evaluation/arena_evaluation/benchmark/README.md#shared-runs).
 
 ```bash
 arena evaluation benchmark sim:=gazebo suite:=basic contest:=basic --lanes 4

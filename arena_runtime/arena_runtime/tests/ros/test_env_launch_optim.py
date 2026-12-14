@@ -52,3 +52,7 @@ def test_optim_tokens_reach_the_env_node_as_its_param() -> None:
 def test_optim_defaults_to_the_environment(monkeypatch) -> None:
     monkeypatch.setenv("ARENA_OPTIM", "no_lidar")
     assert _env_node_parameters()["optim"] == "no_lidar"
+
+
+def test_run_seed_reaches_the_env_node_as_its_param() -> None:
+    assert _env_node_parameters(run_seed="c0ffee")["run_seed"] == "c0ffee"

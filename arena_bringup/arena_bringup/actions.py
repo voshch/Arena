@@ -3,6 +3,7 @@ from collections.abc import Mapping
 
 import launch
 import launch.launch_description_source
+import launch_ros.actions
 
 
 class IsolatedGroupAction(launch.actions.GroupAction):
@@ -83,3 +84,19 @@ class IncludeLaunchDescriptionForward(launch.Action):
         args = dict(context.launch_configurations)
         args.update(self._overrides)
         return [launch.actions.IncludeLaunchDescription(self._source, launch_arguments=args.items())]
+
+
+def gz_services_bridge() -> launch_ros.actions.Node:
+    """The ros_gz bridge of the gz world services through which the runtime spawns, removes, places and steps entities."""
+    return launch_ros.actions.Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        name='gz_services_bridge',
+        output='screen',
+        arguments=[
+            '/world/default/create@ros_gz_interfaces/srv/SpawnEntity',
+            '/world/default/remove@ros_gz_interfaces/srv/DeleteEntity',
+            '/world/default/set_pose@ros_gz_interfaces/srv/SetEntityPose',
+            '/world/default/control@ros_gz_interfaces/srv/ControlWorld',
+        ],
+    )

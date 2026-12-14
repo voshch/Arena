@@ -125,7 +125,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
     @property
     def _simulator_type(self) -> SimSimulator:
         """Detect which simulator is being used"""
-        return self.node.conf.Arena.SIM.value
+        return self.node.physics
 
     async def setup(self):
 

@@ -24,6 +24,7 @@ import rclpy.subscription
 import rclpy.timer
 import rosgraph_msgs.msg
 from ament_index_python.packages import get_package_share_directory
+from arena_bringup.constants import SimSimulator
 from arena_rclpy_mixins import ArenaMixinNode
 from arena_rclpy_mixins.Time import Time
 from lifecycle_msgs.msg import State as LcState
@@ -36,7 +37,7 @@ from std_srvs.srv import Trigger
 from arena_runtime.env.task_layer import task_layer_entry_point
 from arena_runtime.holds import HoldRegistry
 from arena_runtime.lockstep import LockstepConfig, LockstepScheduler, _parse_channel_spec, spec_from_msg
-from arena_runtime.registry import EnvRegistry, _extent_eq, sweep_verdict
+from arena_runtime.registry import _SLOT_IDS, EnvRegistry, _extent_eq, sweep_verdict
 from arena_runtime.runtime_params import RuntimeParams
 from arena_runtime.sim import LifecycleRegistry, SimLifecycle, SimUnavailable, loop_rates
 from arena_runtime.sim.dummy_simulator import DummyHost
@@ -47,6 +48,7 @@ _LATCHED = rclpy.qos.QoSProfile(
     durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL,
 )
 _ENV_DISPOSE_GRACE_S = 15.0
+_SLOT_SPAN = 1000.0
 
 
 def _tee_subprocess_output(
@@ -127,9 +129,10 @@ _LIFECYCLE_FAILURE_LIMIT = 2
 class _LifecycleLiveness(SimLifecycle):
     """Lifecycle proxy: two consecutive failures mark the sim dead, step callers report explicitly."""
 
-    def __init__(self, node: ArenaRuntimeNode, inner: SimLifecycle) -> None:
+    def __init__(self, node: ArenaRuntimeNode, inner: SimLifecycle, render: SimLifecycle | None) -> None:
         self._node = node
         self._inner = inner
+        self._render = render
         self._failures = 0
 
     @property
@@ -152,7 +155,10 @@ class _LifecycleLiveness(SimLifecycle):
         return await self._guard("unpause", self._inner.unpause())
 
     async def cleanup_namespace(self, prefix: str) -> int:
-        return await self._inner.cleanup_namespace(prefix)
+        removed = await self._inner.cleanup_namespace(prefix)
+        if self._render is not None:
+            removed += await self._render.cleanup_namespace(prefix)
+        return removed
 
     def env_prefix(self, env_id: int) -> str:
         return self._inner.env_prefix(env_id)
@@ -209,19 +215,29 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         super().on_activate(state)
         return rclpy.lifecycle.TransitionCallbackReturn.SUCCESS
 
+    @property
+    def _render_dt(self) -> float:
+        period = self._params.DT.value if self._params.DT_RENDER.value is None else self._params.DT_RENDER.value
+        return period or 0.0
+
     async def _apply_loop_rates(self, sim_name: str) -> None:
         """Resolve the sim.dt periods against the simulator's constraints and run it at them when any was given."""
         wanted = loop_rates.requested(self._params.DT.value, self._params.DT_PHYSICS.value, self._params.DT_RENDER.value, self._params.DT_ROS.value)
+        if self._physics is not self._params.SIM.value:
+            wanted.pop('render', None)
         rates, notes = loop_rates.resolve(sim_name, wanted, self._lifecycle.loop_constraints())
         for note in notes:
             self.get_logger().warning(note)
         if wanted:
             await self._lifecycle.apply_loop_rates(rates)
+        self._params.LOOP_PHYSICS.value = rates.physics
+        self._params.LOOP_ROS.value = rates.ros
         self.get_logger().info(f"{sim_name} loop periods: physics {rates.physics:g} s, render {rates.render:g} s, ros {rates.ros:g} s")
 
     async def setup(self) -> None:
         self._params = RuntimeParams(self)
-        sim_key = self._params.SIM.value
+        self._physics = SimSimulator(self._params.PHYSICS.value or self._params.SIM.value)
+        sim_key = self._physics
         sim_name = sim_key.value
         raw_lifecycle = await LifecycleRegistry.get(sim_key, node=self, isaac_physics=self._params.ISAAC_PHYSICS.value)
         self._holds = HoldRegistry()
@@ -231,11 +247,13 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
             self._clock_publisher = self.create_publisher(rosgraph_msgs.msg.Clock, '/clock', 10)
             self._clock_task = asyncio.create_task(self._publish_clock_loop(raw_lifecycle))
 
-        self._lifecycle = _LifecycleLiveness(self, raw_lifecycle)
+        render_lifecycle = None if self._physics is self._params.SIM.value else await LifecycleRegistry.get(self._params.SIM.value, node=self, isaac_physics=self._params.ISAAC_PHYSICS.value)
+        self._lifecycle = _LifecycleLiveness(self, raw_lifecycle, render_lifecycle)
 
         period = self._params.HEARTBEAT_PERIOD.value
 
-        self._env_registry = EnvRegistry(slot_buffer=self._params.SLOT_BUFFER.value)
+        slot = self._params.RENDER_SLOT.value
+        self._env_registry = EnvRegistry(slot_buffer=self._params.SLOT_BUFFER.value, first_id=_SLOT_IDS * slot, origin=(0.0, _SLOT_SPAN * slot))
         self._pending_cleanup: list[str] = []
 
         self._pub_paused = self.create_publisher(
@@ -426,7 +444,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         try:
             while True:
                 self._clock_publisher.publish(Time.from_float(lifecycle.now()).to_rosgraph_msg())
-                await asyncio.sleep(DummyHost.CLOCK_PERIOD)
+                await lifecycle.next_tick()
         except asyncio.CancelledError:
             pass
         except Exception as e:
@@ -869,6 +887,10 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         response.env_id = env_id
         response.ns = namespace
         response.sim = self._params.SIM.value.value
+        response.physics = self._physics.value
+        response.render_dt = self._render_dt
+        response.physics_dt = self._params.LOOP_PHYSICS.value or 0.0
+        response.ros_dt = self._params.LOOP_ROS.value or 0.0
         response.error_msg = ""
         return response
 
@@ -991,6 +1013,10 @@ sys.exit(ls.run())
             "env.id": str(env_id),
             "env.ns": namespace,
             "sim": sim_name,
+            "sim.physics": self._physics.value,
+            "sim.dt.render": str(self._render_dt),
+            "sim.loop.physics": str(self._params.LOOP_PHYSICS.value or 0.0),
+            "sim.loop.ros": str(self._params.LOOP_ROS.value or 0.0),
         }
 
         merged = {**requested, **per_spawn_fixed}

@@ -10,6 +10,8 @@ export ARENA_DATA_DIR="${ARENA_DATA_DIR:-$ARENA_WS_DIR/data}"
 export HOST_ARENA_DATA_DIR="$ARENA_DATA_DIR"
 export ARENA_SCREENSHOTS_DIR="${ARENA_SCREENSHOTS_DIR:-$ARENA_DATA_DIR/screenshots}"
 export HOST_ARENA_SCREENSHOTS_DIR="$ARENA_SCREENSHOTS_DIR"
+export HOST_ARENA_CLAIMS_DIR="${ARENA_DOMAIN_CLAIMS_DIR:-$(sed -n 's/^[[:space:]]*ARENA_DOMAIN_CLAIMS_DIR=//p' "$ARENA_WS_DIR/.env" 2>/dev/null | tail -n1)}"
+export HOST_ARENA_CLAIMS_DIR="${HOST_ARENA_CLAIMS_DIR:-$(dirname "$ARENA_WS_DIR")/tmp/box-lanes}"
 export ROSNAV_AGENTS_DIR="${ROSNAV_AGENTS_DIR:-$ARENA_DATA_DIR/agents}"
 
 HOST_UID=$(id -u)
@@ -193,6 +195,7 @@ fi
 
 mkdir -p "$ARENA_DATA_DIR"
 mkdir -p "$ARENA_SCREENSHOTS_DIR"
+mkdir -p "$HOST_ARENA_CLAIMS_DIR"
 mkdir -p "$ARENA_DIR/.venv"
 mkdir -p "$ARENA_WS_DIR/build"
 mkdir -p "$ARENA_WS_DIR/install"

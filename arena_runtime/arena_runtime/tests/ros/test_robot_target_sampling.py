@@ -31,16 +31,12 @@ def _manager(blocked: tuple[float, float, float, float] | None, seed: int = 0, o
     world_manager._map = WorldMap(occupancy=WorldLayers(walls=WorldOccupancy(grid)), origin=Position(0.0, 0.0), resolution=RES, time=Time())
     if blocked is not None:
         grid[world_manager._map.tf_poly2mask(shapely.box(*blocked))] = WorldOccupancy.FULL
-    world_manager._map.level_origins = {}
-    world_manager._multi_map = None
-    world_manager._zone_masks = {}
-    world_manager._stair_masks = {}
-    world_manager._world = World(levels={"0": Level(id="0", zones=[Zone(name="room", polygon=ROOM)])})
     rng = EpisodeRng()
     rng.reseed(seed)
     robots_manager = SimpleNamespace(managers={name: SimpleNamespace(pose=Pose(position=Position(x, y), orientation=Orientation.identity()), radius=radius) for name, x, y, radius in others})
     node = SimpleNamespace(_world_manager=world_manager, _robots_manager=robots_manager, conf=SimpleNamespace(General=SimpleNamespace(RNG=rng)))
     world_manager._NodeInterface__node = node
+    world_manager.update_world(world_manager._map, World(levels={"0": Level(id="0", zones=[Zone(name="room", polygon=ROOM)])}))
     return SimpleNamespace(node=node, name="jackal_0", safe_distance=SAFE)
 
 

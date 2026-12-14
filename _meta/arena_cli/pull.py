@@ -1,7 +1,11 @@
 """Workspace updater: pull repos/submodules/features, apply patches, refresh rosdep and python deps."""
 
 import os
+import re
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from arena_cli import depcheck
@@ -12,12 +16,11 @@ GENERATED_DIRS = ("__pycache__", ".pytest_cache", ".hypothesis", ".ruff_cache", 
 INCOMPLETE = 2
 SUMMARY = "update summary"
 DPKG_CHANGED = "C /var/lib/dpkg/status"
+OVERLAY_STATE = ("arena-overlay.patch", "arena-overlay.source", "arena-overlay.ignores")
 
 
 def clear_generated_leftovers(root: str, paths: tuple[str, ...]) -> list[str]:
     """Remove each path that is no git checkout and holds only generated files, returning the ones that hold anything else."""
-    import shutil
-    from pathlib import Path
 
     def generated(file: Path, top: Path) -> bool:
         parts = file.relative_to(top).parts
@@ -37,8 +40,6 @@ def clear_generated_leftovers(root: str, paths: tuple[str, ...]) -> list[str]:
 
 def restore_branches(root: str, env: dict[str, str]) -> bool:
     """Put every pinned submodule back on its .gitmodules branch, printing each one that keeps unpushed commits instead."""
-    import subprocess
-
     listing = 'printf "%s\\t%s\\t%s\\n" "$displaypath" "$PWD" "$(git config -f "$toplevel/.gitmodules" "submodule.$name.branch")"'
     proc = subprocess.run(["git", "submodule", "foreach", "--quiet", "--recursive", listing], cwd=root, env=env, capture_output=True, text=True, check=False)
     ok = proc.returncode == 0
@@ -55,7 +56,6 @@ def restore_branches(root: str, env: dict[str, str]) -> bool:
 
 def attach_branch(repo: str, branch: str, env: dict[str, str]) -> tuple[str, bool]:
     """Move branch onto the checked-out pin, or switch to it when it holds unpushed commits the pin lacks."""
-    import subprocess
 
     def git(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["git", "-C", repo, *args], env=env, capture_output=True, text=True, check=False)
@@ -78,9 +78,6 @@ def attach_branch(repo: str, branch: str, env: dict[str, str]) -> tuple[str, boo
 
 def apply_patches(arena_dir: str, env: dict[str, str]) -> list[str]:
     """Run every _meta/patches script that has no .done marker beside it, returning the names that failed."""
-    import subprocess
-    from pathlib import Path
-
     patches_dir = os.path.join(arena_dir, "_meta", "patches")
     if not os.path.isdir(patches_dir):
         return []
@@ -107,6 +104,184 @@ def apply_patches(arena_dir: str, env: dict[str, str]) -> list[str]:
     return failed
 
 
+def overlay_patches(arena_dir: str) -> dict[str, Path]:
+    """Each overlay clone, relative to the workspace src, and the patch _meta/repos/overlays carries for it."""
+    root = Path(arena_dir, "_meta", "repos", "overlays").resolve()
+    return {str(patch.relative_to(root).with_suffix("")): patch for patch in sorted(root.rglob("*.patch"))}
+
+
+def _patched_files(patch: str) -> list[str]:
+    """The paths a git patch touches."""
+    return sorted({match.group(1) for match in re.finditer(r"^diff --git a/(\S+) b/", patch, re.MULTILINE)})
+
+
+def _packages(clone: Path) -> dict[str, str]:
+    """Every package of a clone as {package dir relative to the clone: package name}."""
+    found: dict[str, str] = {}
+    for manifest in clone.rglob("package.xml"):
+        rel = manifest.parent.relative_to(clone)
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        name = re.search(r"<name>\s*([^<\s]+)\s*</name>", manifest.read_text(errors="replace"))
+        if name:
+            found[rel.as_posix()] = name.group(1)
+    return found
+
+
+def _patched_packages(clone: Path, patch: str) -> dict[str, str]:
+    """The packages of a clone a patch touches, as {package dir: package name}."""
+    packages = _packages(clone)
+    touched: dict[str, str] = {}
+    for file in _patched_files(patch):
+        owners = [rel for rel in packages if rel == "." or file.startswith(rel + "/")]
+        if owners:
+            rel = max(owners, key=len)
+            touched[rel] = packages[rel]
+    return touched
+
+
+def _apt_release(deb: str, env: dict[str, str]) -> str | None:
+    """Upstream version of an apt package, installed or else candidate, None when apt knows neither."""
+    proc = subprocess.run(["apt-cache", "policy", deb], env={**env, "LC_ALL": "C"}, capture_output=True, text=True, check=False)
+    fields = dict(re.findall(r"^\s*(Installed|Candidate):\s*(\S+)", proc.stdout, re.MULTILINE))
+    for key in ("Installed", "Candidate"):
+        version = fields.get(key, "(none)")
+        if version != "(none)":
+            return re.sub(r"-[^-]*$", "", version.split(":", 1)[-1])
+    return None
+
+
+def overlay_releases(arena_dir: str, ws_src: str, distro: str, env: dict[str, str]) -> dict[str, str | None]:
+    """The apt release each overlay clone follows: that of the first patched package apt knows, None when it knows none."""
+    releases: dict[str, str | None] = {}
+    for rel, patch in overlay_patches(arena_dir).items():
+        clone = Path(ws_src, rel)
+        names = sorted(_patched_packages(clone, patch.read_text()).values()) if clone.is_dir() else []
+        releases[rel] = next((version for name in names if (version := _apt_release(f"ros-{distro}-{name.replace('_', '-')}", env))), None)
+    return releases
+
+
+def overlay_packages(arena_dir: str, ws_src: str) -> list[str]:
+    """Names of the packages the overlay clones build, those their patches touch."""
+    clones = {Path(ws_src, rel): patch for rel, patch in overlay_patches(arena_dir).items()}
+    return sorted({name for clone, patch in clones.items() if clone.is_dir() for name in _patched_packages(clone, patch.read_text()).values()})
+
+
+def apply_overlays(arena_dir: str, ws_dir: str, releases: dict[str, str | None], env: dict[str, str]) -> dict[str, tuple[bool, str]]:
+    """Put every overlay clone at its apt release with its patch merged on, returning per clone whether no step failed and its state."""
+    states: dict[str, tuple[bool, str]] = {}
+    for rel, patch in overlay_patches(arena_dir).items():
+        clone = Path(ws_dir, "src", rel)
+        if not clone.is_dir():
+            print(f"overlay {rel}: no clone at {clone}", file=sys.stderr)
+            states[rel] = (False, "no clone")
+            continue
+        states[rel] = _apply_overlay(clone, patch, releases.get(rel), Path(ws_dir), env)
+    return states
+
+
+def _apply_overlay(clone: Path, patch: Path, release: str | None, ws_dir: Path, env: dict[str, str]) -> tuple[bool, str]:
+    """Patch the clone at its release or leave it clean to apt, returning whether no step failed and the state."""
+
+    def git(*args: str, stdin: str | None = None, index: str | None = None) -> subprocess.CompletedProcess[str]:
+        run_env = {**env, "GIT_INDEX_FILE": index} if index else env
+        return subprocess.run(["git", "-C", str(clone), *args], env=run_env, input=stdin, capture_output=True, text=True, check=False)
+
+    located = git("rev-parse", "--show-toplevel", "--absolute-git-dir")
+    paths = located.stdout.splitlines()
+    if located.returncode or len(paths) != 2 or Path(paths[0]).resolve() != clone.resolve():
+        print(f"overlay {clone.name}: {clone} is no git checkout, move it away so arena update clones it again", file=sys.stderr)
+        return False, "no git checkout"
+    stored, source_copy, ignores = (Path(paths[1], name) for name in OVERLAY_STATE)
+    reset = f"reset it with git -C {clone} reset --hard"
+    source = patch.read_text()
+    tag = f"refs/tags/{release}^{{commit}}" if release else ""
+
+    def rev(ref: str) -> str:
+        return git("rev-parse", "-q", "--verify", ref).stdout.strip()
+
+    if release and source_copy.is_file() and source_copy.read_text() == source and stored.is_file() and rev(tag) and rev(tag) == rev("HEAD") and git("diff", "--binary", "HEAD").stdout == stored.read_text():
+        _ignore_packages(clone, ws_dir, _patched_packages(clone, source), ignores)
+        return True, f"patched onto {release}"
+
+    print(f"applying overlay {clone.name} onto {release or 'no apt release'}...", flush=True)
+    if stored.is_file():
+        reverted = git("diff", "--quiet", "HEAD")
+        if reverted.returncode:
+            reverted = git("apply", "-R", "--index", str(stored))
+        if reverted.returncode:
+            print(f"overlay {clone.name}: could not take the previous patch back off, {reset}: {reverted.stderr.strip()}", file=sys.stderr)
+            _leave_to_apt(clone, ws_dir, ignores)
+            return False, "apt, the previous patch did not come off"
+        stored.unlink()
+    source_copy.unlink(missing_ok=True)
+
+    if not release:
+        print(f"overlay {clone.name}: apt has no release of the packages its patch touches, using apt", file=sys.stderr)
+        _leave_to_apt(clone, ws_dir, ignores)
+        return True, "apt, no apt release"
+    if not rev(tag):
+        fetched = git("fetch", "--quiet", "--tags", "origin")
+        if fetched.returncode:
+            print(f"overlay {clone.name}: could not fetch the tags to find {release}, using apt: {fetched.stderr.strip()}", file=sys.stderr)
+            _leave_to_apt(clone, ws_dir, ignores)
+            return False, f"apt, the fetch of {release} failed"
+    if not rev(tag):
+        print(f"overlay {clone.name}: no tag {release} in the clone, using apt", file=sys.stderr)
+        _leave_to_apt(clone, ws_dir, ignores)
+        return True, f"apt, no tag {release}"
+    checkout = git("checkout", "--quiet", "--detach", f"refs/tags/{release}")
+    if checkout.returncode:
+        print(f"overlay {clone.name}: could not check out {release}: {checkout.stderr.strip()}", file=sys.stderr)
+        _leave_to_apt(clone, ws_dir, ignores)
+        return False, f"apt, {release} did not check out"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        index = os.path.join(tmp, "index")
+        git("read-tree", "HEAD", index=index)
+        merged = git("apply", "--cached", "--3way", str(patch), index=index)
+        if merged.returncode:
+            errors = [line for line in (merged.stderr + merged.stdout).splitlines() if line.startswith(("error", "U "))]
+            print(f"overlay {clone.name}: the patch does not apply to {release}: {', '.join(errors)}", file=sys.stderr)
+            _leave_to_apt(clone, ws_dir, ignores)
+            return True, f"apt, the patch does not apply to {release}"
+        rebased = git("diff", "--cached", "--binary", "HEAD", index=index).stdout
+    stored.write_text(rebased)
+    applied = git("apply", "--index", stdin=rebased)
+    if applied.returncode:
+        stored.unlink()
+        print(f"overlay {clone.name}: could not apply the merged patch, {reset}: {applied.stderr.strip()}", file=sys.stderr)
+        _leave_to_apt(clone, ws_dir, ignores)
+        return False, "apt, the merged patch did not apply"
+    source_copy.write_text(source)
+    _ignore_packages(clone, ws_dir, _patched_packages(clone, source), ignores)
+    return True, f"patched onto {release}"
+
+
+def _leave_to_apt(clone: Path, ws_dir: Path, ignores: Path) -> None:
+    """Ignore every package of the clone, so the workspace uses apt's."""
+    _ignore_packages(clone, ws_dir, None, ignores)
+
+
+def _ignore_packages(clone: Path, ws_dir: Path, keep: dict[str, str] | None, ignores: Path) -> None:
+    """COLCON_IGNORE every package of the clone outside keep (all when keep is None), drop their workspace builds, and lift the ignores this left before."""
+    previous = set(ignores.read_text().split()) if ignores.is_file() else set()
+    packages = _packages(clone)
+    wanted = {rel for rel in packages if keep is None or rel not in keep}
+    for rel in previous - wanted:
+        Path(clone, rel, "COLCON_IGNORE").unlink(missing_ok=True)
+    owned = previous & wanted
+    for rel in sorted(wanted - previous):
+        marker = Path(clone, rel, "COLCON_IGNORE")
+        if marker.exists():
+            continue
+        marker.touch()
+        owned.add(rel)
+        for base in ("build", "install"):
+            shutil.rmtree(ws_dir / base / packages[rel], ignore_errors=True)
+    ignores.write_text("".join(f"{rel}\n" for rel in sorted(owned)))
+
+
 def restart_command(argv: list[str], skipped: list[str]) -> tuple[list[str], dict[str, str]]:
     """Command and environment that rerun this update on the freshly pulled code, carrying the steps skipped so far."""
     return [sys.executable, "-m", "arena_cli", "update", *argv], {**os.environ, "ARENA_UPDATE_RESTARTED": ",".join(skipped)}
@@ -120,9 +295,6 @@ def restarted_skips() -> list[str] | None:
 
 def pull_main(argv: list[str]) -> int:
     """Pull Arena repos/submodules/features, apply patches and refresh rosdep and python deps, 2 when a step was skipped. Chdirs to ARENA_DIR for the duration."""
-    import shutil
-    import subprocess
-
     from arena_cli import features
     from arena_cli.common import _git_ssh_command, _reg_list, _reg_pull
 
@@ -182,6 +354,7 @@ def pull_main(argv: list[str]) -> int:
 
         rosdep_ok = do_rosdep and subprocess.run(["rosdep", "update", "--rosdistro", _env("ARENA_ROS_DISTRO")], env=env, check=False).returncode == 0
 
+        overlays = "none" if do_git else "not run (GIT=0)"
         if do_git:
             repos_file = os.path.join(arena_dir, "_meta", "repos", "arena.repos")
             ws_src = os.path.join(arena_ws_dir, "src")
@@ -193,6 +366,16 @@ def pull_main(argv: list[str]) -> int:
             if not os.path.isdir(deps_dir) or not os.listdir(deps_dir):
                 print(f"no repos imported into {deps_dir} (vcs: {shutil.which('vcs')}), the workspace cannot build", file=sys.stderr)
                 return 1
+
+            overlays_file = os.path.join(arena_dir, "_meta", "repos", "overlays.repos")
+            if os.path.isfile(overlays_file):
+                if subprocess.run(["vcs", "import", "--input", overlays_file, "--skip-existing", ws_src], env=env, check=False).returncode:
+                    print("failed to clone the overlay repos, ignoring", file=sys.stderr)
+                    skipped.append("overlays.repos")
+                releases = overlay_releases(arena_dir, ws_src, _env("ARENA_ROS_DISTRO"), env)
+                states = apply_overlays(arena_dir, arena_ws_dir, releases, env)
+                skipped.extend(f"overlay {rel}" for rel, (ok, _) in states.items() if not ok)
+                overlays = ", ".join(f"{rel} {state}" for rel, (_, state) in states.items()) or "none"
 
             for name in _reg_list():
                 if features.load(name) is None:
@@ -246,6 +429,7 @@ def pull_main(argv: list[str]) -> int:
         _row("system", f"installed {len(installed)}: {depcheck.shown(installed)}" if installed else "installed none")
         _row("rosdep", missing or "every package present")
         _row("python", python)
+        _row("overlays", overlays)
         _row("image", image)
         _row("skipped", ", ".join(skipped) or "none")
         _row("next", "arena build")
@@ -256,8 +440,6 @@ def pull_main(argv: list[str]) -> int:
 
 def install_system_deps(ws_dir: Path, env: dict[str, str]) -> str:
     """rosdep install, then a rosdep check: what is still missing, empty when every package is present."""
-    import subprocess
-
     subprocess.run(depcheck.rosdep_argv("install", "-r", "-y"), env=env, cwd=ws_dir, check=False)
     try:
         after = depcheck.rosdep_missing(ws_dir)
