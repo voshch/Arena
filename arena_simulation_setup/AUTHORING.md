@@ -543,6 +543,8 @@ is plain floor there.
 
 `floor: false` spawns no slab, for a world that already has the surface, such as
 a scan with its collider. `defaults: {floor: false}` does this for every ramp.
+A scan that leads more than 0.5 m below its level's floor needs such a ramp
+there, a robot below the floor without one fails its episode as fallen.
 
 ### Microphones
 

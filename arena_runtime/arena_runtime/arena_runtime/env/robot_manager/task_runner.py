@@ -9,7 +9,7 @@ from collections.abc import Sequence
 
 import attrs
 from arena_simulation_setup.shared.conditions import EpisodeCondition, OnFailure, render_until
-from arena_simulation_setup.shared.judge import ConditionMonitor, PhaseMonitor, Sample, UntilMonitor, Zones
+from arena_simulation_setup.shared.judge import ConditionMonitor, FallMonitor, PhaseMonitor, Sample, UntilMonitor, Zones
 from arena_simulation_setup.shared.task import LoopPhase, TaskPhase
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
@@ -96,6 +96,10 @@ class TaskRunner:
     changed: bool = False
     goal_inputs: tuple[str, ...] = ()
     _requests: int = 0
+    _fall: FallMonitor = attrs.field(init=False)
+
+    def __attrs_post_init__(self) -> None:
+        self._fall = FallMonitor(self.robot)
 
     def begin_episode(self) -> None:
         self.phases.clear()
@@ -104,6 +108,7 @@ class TaskRunner:
         self.scoped.clear()
         self.violated.clear()
         self._requests = 0
+        self._fall.reset()
         self.changed = True
 
     def set_episode_conditions(self, conditions: Sequence[EpisodeCondition]) -> None:
@@ -182,6 +187,11 @@ class TaskRunner:
         """Judge one sample. `failure` is the adapter's (status, reason) for the active phase, read when it ends, `signal` the robot's latched signal."""
         transition = Transition()
         state = self.active_state
+        fallen = self._fall.reason is not None
+        if self._fall.step(sample.clearance.get(self.robot), sample.t):
+            if self._fall.reason is not None and not fallen:
+                self._fail_fallen(state, self._fall.reason, transition)
+            return transition
         for scoped in self.scoped:
             if scoped.covers(self.active) and not scoped.monitor.decided and scoped.monitor.update(sample, zones) is False:
                 self._violate(scoped, transition)
@@ -210,6 +220,11 @@ class TaskRunner:
         failed = status is not None and status != 0
         self._end_phase(state, failed, reason or "", transition)
         return transition
+
+    def _fail_fallen(self, state: PhaseState | None, reason: str, transition: Transition) -> None:
+        if state is not None:
+            self._end_phase(state, True, reason, transition)
+        self._apply_policy("abort_episode", reason, transition)
 
     def fail_active(self, reason: str) -> Transition:
         """End the active phase as failed without waiting for the judge."""
