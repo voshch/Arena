@@ -101,7 +101,7 @@ A weld holds the obstacle at its attach pose in the frame of the robot body that
 
 | Primitive (override required for default behavior) | Signature |
 | --- | --- |
-| `spawn_box` | `(name, size, pose, material=None, *, velocity=None, comb=False) -> bool` |
+| `spawn_box` | `(name, size, pose, material=None, *, velocity=None, comb=False, in_wall=False) -> bool` |
 | `move_box` | `(name, pose) -> bool` |
 | `move_boxes` | `(Mapping[str, Pose]) -> bool` (optional, defaults to one `move_box` per entry) |
 | `delete_box` | `(name) -> bool` |
@@ -789,7 +789,7 @@ The same function writes the drive controller's frames (`base_frame_id` from the
    `before_reset_episode`/`after_reset_episode`/`step` default to no-ops,
    override only if the simulator needs episode-boundary or stepped-sim work.
 2. Implement the four `MechanismITF` primitives (`spawn_box` with its
-   `velocity` and `comb` keywords, `move_box`, `delete_box`, `set_robot_pose`)
+   `velocity`, `comb` and `in_wall` keywords, `move_box`, `delete_box`, `set_robot_pose`)
    to get door, elevator and stair animation out of the box, override
    `move_boxes` when the simulator can move many boxes in one request, and call `_register_agent_robot` on spawn / `_forget_agent_robot`
    on remove so the door gate can see the simulator's robots. Override

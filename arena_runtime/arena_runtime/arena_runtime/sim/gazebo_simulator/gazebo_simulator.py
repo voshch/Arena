@@ -861,11 +861,11 @@ class GazeboSimulator(BaseSim):
             self._logger.warning(f"set_robot_pose({sim_path!r}) failed: {e}")
             return False
 
-    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False) -> bool:
+    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False, in_wall: bool = False) -> bool:
         textures = await self._resolve_wall_textures(material)
         if velocity is not None:
             self._moving_boxes[name] = pose.orientation
-        sdf = _generate_box_sdf(name, size, textures=textures, velocity=None if velocity is None else _body_frame(pose.orientation, velocity), comb=comb)
+        sdf = _generate_box_sdf(name, size, textures=textures, velocity=None if velocity is None else _body_frame(pose.orientation, velocity), comb=comb, in_wall=in_wall)
         async with self._semaphore:
             return await self._spawn_sdf(name, sdf, self._placed(pose))
 
@@ -1272,16 +1272,16 @@ class GazeboSimulator(BaseSim):
             boxes = []
             for segment in segments:
                 boxes.append((segment, await self._resolve_wall_textures(segment.material)))
+            wall_name = self._realizer.realize(f"wall_{next(self._wall_counter)}")
             if boxes:
-                wall_name = self._realizer.realize(f"wall_{next(self._wall_counter)}")
                 wall_sdf = _generate_wall_sdf(wall_name, boxes)
                 if wall_sdf:
                     async with self._semaphore:
                         if not await self._spawn_sdf(wall_name, wall_sdf, self._offset((wall.start.x + wall.end.x) / 2.0, (wall.start.y + wall.end.y) / 2.0)):
                             raise RuntimeError(f"spawn_walls: {wall_name} (wall from {wall.start} to {wall.end}) did not spawn")
                     self._walls_entities.append(wall_name)
-            for obstacle, model in obstacles:
-                obstacle.sim_path = self._realizer.realize(f"wall_obj_{next(self._wall_counter)}")
+            for index, (obstacle, model) in enumerate(obstacles):
+                obstacle.sim_path = f"{wall_name}_obj_{index}"
                 async with self._semaphore:
                     ok = await self._spawn_model(obstacle.sim_path, model, self._placed(obstacle.pose))
                 if ok:
@@ -2054,7 +2054,7 @@ _BOX_SDF_TEMPLATE = """
         <static>{static}</static>
         <link name="link">
             <pose>{cx} {cy} {cz} 0 0 0</pose>{body}
-            <visual name="visual">
+            <visual name="{visual}">
                 <geometry><box><size>{sx} {sy} {sz}</size></box></geometry>
                 {material}
             </visual>
@@ -2094,8 +2094,9 @@ def _generate_box_sdf(
     textures: dict[str, str] | None = None,
     velocity: tuple[float, float, float] | None = None,
     comb: bool = False,
+    in_wall: bool = False,
 ) -> str:
-    """A static box, or with `velocity` (model frame) a heavy gravity-free one that VelocityControl drives, which passes through `comb` boxes."""
+    """A static box, or with `velocity` (model frame) a heavy gravity-free one that VelocityControl drives, which passes through `comb` boxes. `in_wall` names the visual for the viewport cutaway to find."""
     sx, sy, sz = size
     cx, cy, cz = center
     body = plugin = surface = ''
@@ -2107,7 +2108,7 @@ def _generate_box_sdf(
         body = _MOVING_BOX_BODY_SDF.format(mass=m, ixx=m * (sy * sy + sz * sz) / 12.0, iyy=m * (sx * sx + sz * sz) / 12.0, izz=m * (sx * sx + sy * sy) / 12.0)
         plugin = _MOVING_BOX_PLUGIN_SDF.format(vx=velocity[0], vy=velocity[1], vz=velocity[2])
     static = 'true' if velocity is None else 'false'
-    return _BOX_SDF_TEMPLATE.format(name=name, static=static, sx=sx, sy=sy, sz=sz, cx=cx, cy=cy, cz=cz, material=_wall_material_sdf(textures), body=body, plugin=plugin, surface=surface)
+    return _BOX_SDF_TEMPLATE.format(name=name, visual="in_wall" if in_wall else "visual", static=static, sx=sx, sy=sy, sz=sz, cx=cx, cy=cy, cz=cz, material=_wall_material_sdf(textures), body=body, plugin=plugin, surface=surface)
 
 
 def _body_frame(orientation: Orientation, velocity: tuple[float, float, float]) -> tuple[float, float, float]:

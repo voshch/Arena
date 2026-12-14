@@ -791,6 +791,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
         *,
         velocity: tuple[float, float, float] | None = None,
         comb: bool = False,
+        in_wall: bool = False,
     ) -> bool:
         """Spawn a box using the SpawnWalls service.
 
@@ -799,7 +800,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
         extent of the start/end points carries sz. This lets a single Wall message
         fully describe a yawed box, a tilted one takes its full orientation from EditPrims.
         """
-        del comb
+        del comb, in_wall
         pose = self._placed(pose)
         wall = _box_wall(name, size, pose)
         wall.velocity = _vector3(velocity or (0.0, 0.0, 0.0))

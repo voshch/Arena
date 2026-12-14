@@ -39,6 +39,7 @@ class View(BaseModel):
     mode: Literal["full", "yaw", "position"] = Field(default="full", description="how much of the followed robot's rotation the camera inherits")
     fov: float = Field(default=0.0, description="horizontal field of view in rad, 0 keeps the current one")
     projection: Literal["perspective", "orthographic"] | None = None
+    cutaway: int | None = Field(default=None, ge=0, description="wall layers hidden in front of the view on each line of sight, 0 shows every wall, unset keeps the current setting (Gazebo and MuJoCo)")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -112,14 +113,18 @@ async def _base_frame(env_id: int | None, robot: str) -> str:
 
 
 async def _apply(endpoint: _Endpoint, view: View, env_id: int | None) -> _Shot:
-    """Set the projection and reference frame view asks for and return its camera pose in the viewport frame."""
-    from viewport_control_msgs.srv import ViewportSetProjection, ViewportSetReferenceFrame
+    """Set the projection, wall cutaway and reference frame view asks for and return its camera pose in the viewport frame."""
+    from viewport_control_msgs.srv import ViewportSetCutaway, ViewportSetProjection, ViewportSetReferenceFrame
 
     from arena_cam import curves, surfaces
 
     ns = endpoint.ns
     if view.projection is not None:
         await _call(ViewportSetProjection, f"{ns}/viewport/set_projection", ViewportSetProjection.Request(projection=view.projection))
+    if view.cutaway is not None:
+        if not await ROS.ready(ViewportSetCutaway, f"{ns}{surfaces.CUTAWAY_SUFFIX}"):
+            raise ToolError(f"the viewport {ns}/viewport cannot hide walls", hint="Gazebo and MuJoCo can, Isaac and rviz cannot, drop cutaway")
+        await _call(ViewportSetCutaway, f"{ns}{surfaces.CUTAWAY_SUFFIX}", ViewportSetCutaway.Request(depth=view.cutaway))
     request = ViewportSetReferenceFrame.Request(mode=surfaces.REFERENCE_MODES[view.mode if view.follow else "full"])
     if view.follow:
         request.entity = await _base_frame(env_id, view.follow)
@@ -200,7 +205,7 @@ async def view_available() -> dict[str, Any]:
 
 @domain.tool(idempotent=True)
 async def view_set(view: View, env_id: int | None = None, surface: Surface = "sim") -> dict[str, Any]:
-    """Aim a viewport camera and leave it there: projection, reference frame (a followed robot or the world) and view."""
+    """Aim a viewport camera and leave it there: projection, wall cutaway, reference frame (a followed robot or the world) and view."""
     from geometry_msgs.msg import Point
     from viewport_control_msgs.srv import ViewportSetView
 

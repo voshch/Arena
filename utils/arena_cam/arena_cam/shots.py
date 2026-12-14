@@ -231,9 +231,9 @@ def _rig_camera(name: str, entry: object, args: dict, stack: tuple[str, ...], bu
         ((step_name, raw),) = step.items()
         actions.extend(resolve(step_name, substitute(raw, args), stack, bundle))
     verbs = {atom.verb for action in actions for atom in action.atoms()}
-    refused = sorted(verbs & {"projection", "latch"})
+    refused = sorted(verbs & {"projection", "cutaway", "latch"})
     if refused:
-        raise ValueError(f"camera {name!r}: {refused} cannot run in a rig, a rig shares the projection and its surfaces cannot hold a latched reference")
+        raise ValueError(f"camera {name!r}: {refused} cannot run in a rig, a rig shares the projection and the wall cutaway, and its surfaces cannot hold a latched reference")
     return RigCamera(name, actions, source)
 
 

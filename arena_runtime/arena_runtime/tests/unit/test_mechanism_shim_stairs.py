@@ -123,8 +123,8 @@ class _Mech:
             self.robots[sim_path] = pose
         return self.robot_teleport_ok
 
-    async def spawn_box(self, name, size, pose, material=None, *, velocity=None, comb=False) -> bool:
-        del material, comb
+    async def spawn_box(self, name, size, pose, material=None, *, velocity=None, comb=False, in_wall=False) -> bool:
+        del material, comb, in_wall
         self.boxes[name] = (size, pose, velocity)
         return True
 

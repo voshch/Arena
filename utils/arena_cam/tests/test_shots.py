@@ -179,12 +179,21 @@ def _rig(**cameras: object) -> dict:
         ({**_rig(a={"timeline": []}), "live": "ghost"}, "live names one of"),
         ({**_rig(a={"timeline": []}, b={"mount": {"frame": "x"}}), "live": "b"}, "live names one of"),
         (_rig(a={"timeline": [{"projection": "orthographic"}]}), "cannot run in a rig"),
+        (_rig(a={"timeline": [{"cutaway": {"depth": 1}}]}), "cannot run in a rig"),
         (_rig(a={"timeline": [{"latch": {}}]}), "cannot run in a rig"),
     ],
 )
 def test_rig_refusals(spec: dict, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         expand_rig("r", spec, {}, {"r": spec})
+
+
+def test_cutaway_takes_a_layer_count() -> None:
+    assert resolve("cutaway", {})[0].depth == 1
+    assert resolve("cutaway", {"depth": 3.0})[0].depth == 3
+    for depth in (-1, 0.5):
+        with pytest.raises(ValueError, match="number of wall layers"):
+            resolve("cutaway", {"depth": depth})
 
 
 def test_a_rig_inside_a_slice_refuses_a_latch_too() -> None:

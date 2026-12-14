@@ -23,6 +23,7 @@ if typing.TYPE_CHECKING:
 ARENA_ROOT = "/arena"
 ENVS_TOPIC = "/arena/state/envs"
 VIEW_SUFFIX = "/viewport/set_view"
+CUTAWAY_SUFFIX = "/viewport/set_cutaway"
 
 # Best-effort: a keyframe that arrives late is worse than one that never arrives.
 STREAM_QOS = QoSProfile(depth=8, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.BEST_EFFORT)
