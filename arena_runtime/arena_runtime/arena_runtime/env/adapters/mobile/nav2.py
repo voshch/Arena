@@ -94,8 +94,8 @@ class Nav2Adapter(MobileAdapter):
         await super().teardown()
 
     async def publish_goal_loop(self) -> None:
-        # nav2 uses navigate_to_pose action; no topic republish.
-        return
+        if declare(self.rm.node, NodeParams.ROBOT_TRAIN).value:
+            await super().publish_goal_loop()
 
     async def dispatch_phase(
         self,

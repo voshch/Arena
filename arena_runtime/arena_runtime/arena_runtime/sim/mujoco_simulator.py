@@ -92,19 +92,19 @@ from arena_runtime.shared import (
 )
 from arena_runtime.shared import Floor as FloorDefinition
 from arena_runtime.shared import Wall as WallDefinition
-from arena_runtime.sim import BaseSim, SimKwargs, SimLifecycle
+from arena_runtime.sim import BaseSim, SimKwargs, SimLifecycle, step_link
 from arena_runtime.sim._articulation import ArticulatedObject, command_fields, link_message
 from arena_runtime.sim._articulation import JointCommand as ArticulatedCommand
 from arena_runtime.sim._carry import Carry
 from arena_runtime.sim._control import (
     effective_control_yaml,
-    odom_relay_node,
     robot_controllers,
     state_publisher_node,
     twist_stamper_node,
 )
 from arena_runtime.sim._interface import offset_pose, resolve_obstacle_box
-from arena_runtime.sim._robot import render_robot
+from arena_runtime.sim._renderer import Renderer
+from arena_runtime.sim._robot import render_robot, rendered_sensors
 from arena_runtime.sim._urdf import transform_urdf_for_bridge
 from arena_runtime.sim._walls import realize_renderable, sloped_box
 from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
@@ -119,6 +119,24 @@ _SPAWN_ASSETS_TIMEOUT_S = 300.0
 _RESEND_AFTER_S = 10.0
 _PRIM_BATCH_WINDOW_S = 0.02
 _WELD_REACH_M = 1.0
+
+
+class RosStepLink:
+    """mujoco/Step over the RMW. The runtime learns the new time from /clock."""
+
+    feeds_clock = False
+
+    def __init__(self, node: ArenaMixinNode, service: str) -> None:
+        self._client = node.create_client_wrapper(Step, service)
+
+    async def ensure(self) -> None:
+        await self._client.ensure()
+
+    async def step(self, n: int) -> float:
+        res = await self._client.call_forever(Step.Request(n=n))
+        if not res.success:
+            raise RuntimeError(f"Step({n}) failed")
+        return res.sim_time
 
 
 class _PrimBatch:
@@ -171,10 +189,7 @@ class MujocoHost(SimLifecycle):
             DeletePrims,
             "/mujoco/DeletePrims",
         )
-        self._step_client: ClientWrapper = node.create_client_wrapper(
-            Step,
-            "/mujoco/Step",
-        )
+        self._step_link = step_link.create(node, lambda: RosStepLink(node, "/mujoco/Step"))
         self._loop_rates_client: ClientWrapper = node.create_client_wrapper(
             SetLoopRates,
             "/mujoco/SetLoopRates",
@@ -186,7 +201,7 @@ class MujocoHost(SimLifecycle):
             self._pause_client.ensure(),
             self._unpause_client.ensure(),
             self._delete_prims_client.ensure(),
-            self._step_client.ensure(),
+            self._step_link.ensure(),
             self._loop_rates_client.ensure(),
         )
 
@@ -219,13 +234,19 @@ class MujocoHost(SimLifecycle):
             return 0
         return 1 if res.ret[0] else 0
 
+    @property
+    def step_dt(self) -> float:
+        """One ROS exchange, the whole tick a mujoco/Step request never splits."""
+        return self.rates.ros
+
     async def step_seconds(self, seconds: float) -> float:
-        n = max(1, round(seconds / self.step_dt))
+        n = max(1, round(seconds / self.step_dt)) * round(self.rates.ros / self.rates.physics)
         start = self._node.sim_time
-        res = await self._step_client.call_forever(Step.Request(n=n))
-        if not res.success:
-            raise RuntimeError(f"mujoco/Step({n}) failed")
-        target = start + Time.from_float((n - 0.5) * self.step_dt)
+        sim_time = await self._step_link.step(n)
+        if self._step_link.feeds_clock:
+            self._node.note_sim_time(Time.from_nanoseconds(round(sim_time * 1e9)))
+            return (self._node.sim_time - start).to_seconds()
+        target = start + Time.from_float((n - 0.5) * self.rates.physics)
         while not await self._node.await_sim_time(target, freeze_timeout=10.0):
             self._logger.warning(f"waiting on mujoco sim clock >= {target.to_seconds():.3f}s (at {self._node.sim_time.to_seconds():.3f}s)")
         return (self._node.sim_time - start).to_seconds()
@@ -255,6 +276,20 @@ def _vector(velocity: tuple[float, float, float]) -> geometry_msgs.msg.Vector3:
 
 def _shifted(point: geometry_msgs.msg.Point, shift: tuple[float, float, float]) -> geometry_msgs.msg.Point:
     return geometry_msgs.msg.Point(x=point.x + shift[0], y=point.y + shift[1], z=point.z + shift[2])
+
+
+def sensor_messages(robot: Robot, view: arena_robots.Robot.RobotView, ns: str) -> list[arena_mujoco_msgs.msg.Sensor]:
+    """The sensors the server publishes for `robot` under its namespace."""
+    return [
+        arena_mujoco_msgs.msg.Sensor(
+            name=spec.name,
+            type=str(spec.type),
+            topic=arena_robots.Sensor.resolve_topic(spec, ns),
+            frame=spec.frame,
+            sensor=spec.sensor or '',
+        )
+        for spec in arena_robots.Sensor.simulated(view.effective_sensors(robot.resolved_request, frames=robot.frames))
+    ]
 
 
 class MujocoSimulator(BaseSim, NodeInterface):
@@ -304,13 +339,14 @@ class MujocoSimulator(BaseSim, NodeInterface):
         self._welds: dict[tuple[str, str], str] = {}
 
     def robot_controllers(self, robot: Robot) -> list[str]:
-        return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly)
+        return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly, policy=robot.policy)
 
     async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
         async def impl(robot: Robot) -> bool:
             try:
                 robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
                 served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix='')
+                rendered = rendered_sensors(served.description, self.RENDERED_SENSORS)
 
                 robot_params = robot_config.model_params
                 body = robot.body_of(robot_config)
@@ -320,7 +356,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
 
                 control_spec = robot_params.control
                 is_ros2_control = control_spec is not None and control_spec.is_ros2_control
-                relays_odom = control_spec is not None and is_ros2_control and body.odom_topic != "odom"
+                controller_odom = control_spec is not None and is_ros2_control and body.odom_topic != "odom"
 
                 bridge_urdf_path = os.path.join('/tmp', f"arena_bridge_{robot.frame.sanitize()}.urdf")
                 transform_urdf_for_bridge(
@@ -347,17 +383,9 @@ class MujocoSimulator(BaseSim, NodeInterface):
                         pose=self._placed(robot.pose).to_msg(),
                         cmd_vel_topic=self.node.service_namespace(robot.name, 'cmd_vel'),
                         joint_states_topic=self.node.service_namespace(robot.name, 'joint_states'),
-                        odom_topic='' if relays_odom else self.node.service_namespace(robot.name, 'odom'),
-                        sensors=[
-                            arena_mujoco_msgs.msg.Sensor(
-                                name=spec.name,
-                                type=str(spec.type),
-                                topic=arena_robots.Sensor.resolve_topic(spec, ns),
-                                frame=spec.frame,
-                                sensor=spec.sensor or '',
-                            )
-                            for spec in robot_config.effective_sensors(robot.resolved_request, frames=robot.frames)
-                        ],
+                        odom_topic='' if controller_odom else self.node.service_namespace(robot.name, 'odom'),
+                        tf_topic=self.node.resolve_topic_name('/tf'),
+                        sensors=[sensor for sensor in sensor_messages(robot, robot_config, ns) if sensor.sensor not in rendered],
                     )
                 )
                 if spawn_res is None or not spawn_res.path:
@@ -425,6 +453,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
                     base_frame=robot.body_of(robot_config).base_frame,
                     odom_frame=robot.odom_frame(robot_config),
                     drives=robot.drives_of(robot_config),
+                    policy=robot.policy,
                 )
                 if control_spec.config is not None
                 else None
@@ -440,6 +469,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
                 name='controller_manager',
                 output='screen',
                 parameters=cm_params,
+                remappings=[] if body.odom_topic == "odom" else [(body.odom_topic, "odom")],
             )
             ld.add_action(cm_node)
             urdf_pub_node = launch_ros.actions.Node(
@@ -463,8 +493,6 @@ class MujocoSimulator(BaseSim, NodeInterface):
                     robot.frame.tf(body.base_frame),
                 )
             )
-            if body.odom_topic != "odom":
-                ld.add_action(odom_relay_node(body.odom_topic))
 
         await self._track_robot_stack(robot.sim_path, ld)
 
@@ -583,10 +611,10 @@ class MujocoSimulator(BaseSim, NodeInterface):
             return tuple(False for _ in pedestrians)
         return tuple(r == MovePedestrians.Response.SUCCESS for r in res.results)
 
-    async def robot_move(self, robots: Sequence[Robot]) -> Sequence[bool]:
+    async def robot_move(self, robots: Sequence[Robot], *, stand: bool = False) -> Sequence[bool]:
         async def move_robot(robot: Robot) -> bool:
             try:
-                if not await self._move_entity(self._robot_prims.get(robot.sim_path, self._NS_ROBOT(robot.name)), robot.pose):
+                if not await self._move_entity(self._robot_prims.get(robot.sim_path, self._NS_ROBOT(robot.name)), robot.pose, stand=stand):
                     return False
                 self._track_level(robot.sim_path, robot.pose)
                 return True
@@ -929,10 +957,10 @@ class MujocoSimulator(BaseSim, NodeInterface):
             return (False,) * len(names)
         return tuple(res.ret)
 
-    async def _move_entity(self, name: str, pose: Pose) -> bool:
-        return (await self._move_entities([(name, pose)]))[0]
+    async def _move_entity(self, name: str, pose: Pose, *, stand: bool = False) -> bool:
+        return (await self._move_entities([(name, pose)], stand=stand))[0]
 
-    async def _move_entities(self, actions: Sequence[tuple[str, Pose]]) -> Sequence[bool]:
+    async def _move_entities(self, actions: Sequence[tuple[str, Pose]], *, stand: bool = False) -> Sequence[bool]:
         req = EditPrims.Request(
             env_id=self._env_id,
             prims=[
@@ -943,6 +971,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
                 for name, pose in actions
             ],
             pose=True,
+            stand=stand,
         )
 
         response = await self._clients.EditPrims.call_timeout(req)
@@ -971,3 +1000,37 @@ class MujocoSimulator(BaseSim, NodeInterface):
         self._logger.info("Creating MujocoSimulator instance...")
         await self.setup()
         return self
+
+
+class MujocoRenderer(Renderer, MujocoSimulator):
+    """Render-only MuJoCo server, its robots carry nothing but the rendered sensors."""
+
+    SENSORS = frozenset({'camera', 'depth', 'depth_camera', 'rgbd_camera', 'gpu_lidar', 'gpu_ray', 'lidar', 'ray'})
+
+    async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
+        async def impl(robot: Robot) -> bool:
+            robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
+            served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix='')
+            rendered = rendered_sensors(served.description, self.SENSORS)
+            response = await self._clients.SpawnUrdf.call_timeout(
+                SpawnUrdf.Request(
+                    env_id=self._env_id,
+                    name=self.robot_entity(robot),
+                    urdf_path=str(served.path),
+                    robot_model=robot.model.name,
+                    localization=False,
+                    tf_prefix=robot.frame.tf(),
+                    base_frame=robot.body_of(robot_config).base_frame,
+                    pose=self._placed(robot.pose).to_msg(),
+                    sensors=[sensor for sensor in sensor_messages(robot, robot_config, str(self.node.service_namespace(robot.name))) if sensor.sensor in rendered],
+                )
+            )
+            if response is None or not response.path:
+                return False
+            self._robot_prims[robot.sim_path] = response.path
+            return True
+
+        return await asyncio.gather(*map(impl, robots))
+
+    async def robot_delete(self, robots: Sequence[Robot]) -> Sequence[bool]:
+        return await self._delete_entities([prim for robot in robots if (prim := self._robot_prims.pop(robot.sim_path, None)) is not None])

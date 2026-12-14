@@ -4,6 +4,7 @@ import abc
 import asyncio
 import collections
 import copy
+import functools
 import itertools
 import math
 import typing
@@ -1380,6 +1381,8 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
     async def move_robot(
         self,
         robots: Sequence[Robot],
+        *,
+        stand: bool = False,
     ) -> Sequence[bool]:
         """Moves robots.
 
@@ -1391,7 +1394,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         """
         self._logger.debug(f"moving {len(robots)} robots")
         return await self._sim_then_impl(
-            self._simulator.robot_move,
+            functools.partial(self._simulator.robot_move, stand=stand),
             self._place_robots,
             robots,
         )

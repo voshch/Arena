@@ -52,6 +52,7 @@ async def _run(dynamics: str, scenario: typing.Callable[..., typing.Awaitable[No
     from arena_runtime.sim.flatsim_simulator.flatsim_simulator import FlatsimHost, FlatsimSimulator
 
     from flatsim.server import FlatsimServer
+    from arena_rclpy_mixins.step_socket import socket_path
 
     class Bench(ArenaMixinNode):
         """Plays the runtime (steps the server) and the planner (publishes cmd_vel), records what the server publishes."""
@@ -93,7 +94,7 @@ async def _run(dynamics: str, scenario: typing.Callable[..., typing.Awaitable[No
                 assert loop.time() < deadline, f"timed out waiting for {what}"
 
     executor = create_executor()
-    server = FlatsimServer(parameter_overrides=[rclpy.parameter.Parameter("physics_dt", value=DT), rclpy.parameter.Parameter("paused", value=True), rclpy.parameter.Parameter("dynamics", value=dynamics)])
+    server = FlatsimServer(parameter_overrides=[rclpy.parameter.Parameter("physics_dt", value=DT), rclpy.parameter.Parameter("paused", value=True), rclpy.parameter.Parameter("dynamics", value=dynamics)], step_socket=socket_path())
     bench = Bench()
     executor.add_node(server)
     executor.add_node(bench)

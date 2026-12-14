@@ -18,6 +18,7 @@ services:
       - "$HOST_ARENA_WS_DIR/.env:/opt/arena_ws/.env"
       - "$HOST_ARENA_DATA_DIR:/opt/arena_ws/data"
       - "$HOST_ARENA_SCREENSHOTS_DIR:/opt/arena_ws/screenshots"
+      - "${HOST_ARENA_CLAIMS_DIR:-$HOST_ARENA_WS_DIR/../tmp/box-lanes}:${HOST_ARENA_CLAIMS_DIR:-$HOST_ARENA_WS_DIR/../tmp/box-lanes}"
     hostname: $ARENA_FORK
     environment:
       - DISPLAY

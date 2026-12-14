@@ -15,21 +15,22 @@ from arena_simulation_setup.shared import Stairs
 
 from arena_runtime.shared import Door, DynamicObstacle, Elevator, Entity, Floor, Obstacle, Robot, Wall
 from arena_runtime.sim import BaseSim, SimLifecycle
-from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
+from arena_runtime.sim.loop_rates import DEFAULT_ROS, LoopConstraints, LoopRates, resolve
 
 T = typing.TypeVar('T')
 
 
 class DummyHost(SimLifecycle):
     """Sim clock = wall time minus paused time plus stepped time. arena_runtime_node publishes
-    `now()` on /clock every CLOCK_PERIOD, so a step is visible on the wire one period later."""
+    `now()` on /clock every `rates.ros` and at every pause and step."""
 
-    CLOCK_PERIOD = 0.01
+    STEP_SETTLE = 0.01
 
-    CONSTRAINTS = LoopConstraints(defaults=LoopRates(physics=0.0333, render=0.0333, ros=0.0333))
+    CONSTRAINTS = LoopConstraints(defaults=LoopRates(physics=0.0333, render=0.0333, ros=DEFAULT_ROS))
 
     def __init__(self) -> None:
-        self.rates = self.CONSTRAINTS.defaults
+        self.rates, _ = resolve('dummy', {}, self.CONSTRAINTS)
+        self._moved = asyncio.Event()
         self.paused = False
         self._start = time.monotonic()
         self._paused_total = 0.0
@@ -40,10 +41,20 @@ class DummyHost(SimLifecycle):
         frozen = time.monotonic() if self._pause_start is None else self._pause_start
         return frozen - self._start - self._paused_total + self._stepped
 
+    async def next_tick(self) -> None:
+        """Return once /clock is due again."""
+        try:
+            async with asyncio.timeout(self.rates.ros):
+                await self._moved.wait()
+        except TimeoutError:
+            pass
+        self._moved.clear()
+
     async def pause(self) -> bool:
         if not self.paused:
             self.paused = True
             self._pause_start = time.monotonic()
+            self._moved.set()
         return True
 
     async def unpause(self) -> bool:
@@ -61,7 +72,8 @@ class DummyHost(SimLifecycle):
         if n <= 0:
             return 0.0
         self._stepped += n * self.step_dt
-        await asyncio.sleep(self.CLOCK_PERIOD)
+        self._moved.set()
+        await asyncio.sleep(self.STEP_SETTLE)
         return n * self.step_dt
 
     async def cleanup_namespace(self, prefix: str) -> int:
@@ -111,7 +123,8 @@ class DummySimulator(BaseSim):
     async def pedestrian_move(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
         return self.__move_entity(pedestrians)
 
-    async def robot_move(self, robots: Sequence[Robot]) -> Sequence[bool]:
+    async def robot_move(self, robots: Sequence[Robot], *, stand: bool = False) -> Sequence[bool]:
+        del stand
         return self.__move_entity(robots)
 
     # fake delete

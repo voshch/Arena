@@ -1,3 +1,3 @@
-from .gazebo_simulator import GazeboSimulator
+from .gazebo_simulator import GazeboRenderer, GazeboSimulator
 
-__all__ = ["GazeboSimulator"]
+__all__ = ["GazeboRenderer", "GazeboSimulator"]

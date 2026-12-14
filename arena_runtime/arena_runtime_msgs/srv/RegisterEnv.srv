@@ -3,7 +3,11 @@ uint16 env_id             # 65535 = auto-allocate, else pin to this id
 string ns                 # explicit ns path, empty = auto-generate "arena/env_<id>/arena_env_node"
 ---
 bool success
-uint16 env_id             # allocated id (0..N-1), reused after eviction
+uint16 env_id             # allocated id from 100 x sim.render.slot, reused
 string ns                 # final ns path
-string sim                # arena's configured sim (dummy/gazebo/isaac), env should match
+string sim                # simulator to see, the env should match
+string physics            # simulator that runs the physics, sim unless split
+float64 render_dt         # frame period of sim showing other physics, 0 = auto
+float64 physics_dt        # physics step in seconds the simulator runs at
+float64 ros_dt            # ros exchange period in seconds the simulator runs at
 string error_msg

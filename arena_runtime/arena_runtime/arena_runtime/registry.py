@@ -6,6 +6,8 @@ import builtin_interfaces.msg
 
 from arena_runtime.env.constants import Constants
 
+_SLOT_IDS = 100
+
 
 def _extent_eq(a: arena_runtime_msgs.msg.WorldExtent, b: arena_runtime_msgs.msg.WorldExtent) -> bool:
     return a.x_min == b.x_min and a.y_min == b.y_min and a.x_max == b.x_max and a.y_max == b.y_max
@@ -50,11 +52,12 @@ class EnvRegistry:
     `unplace()` drops the record's slot on rect change or eviction, live slots never move.
     """
 
-    def __init__(self, slot_buffer: float = 5.0) -> None:
+    def __init__(self, slot_buffer: float = 5.0, first_id: int = 0, origin: tuple[float, float] = (0.0, 0.0)) -> None:
         self._records: dict[int, EnvRecord] = {}
         self._free: list[int] = []
-        self._next_id: int = 0
+        self._next_id: int = first_id
         self._slot_buffer = slot_buffer
+        self._origin = origin
         self._shelves: list[_Shelf] = []
 
     def reserve(
@@ -119,6 +122,7 @@ class EnvRegistry:
         slot_h = bbox_h + 2.0 * buffer
 
         x, y = self._pack(slot_w, slot_h)
+        x, y = x + self._origin[0], y + self._origin[1]
 
         slot_cx = x + slot_w / 2.0
         slot_cy = y + slot_h / 2.0

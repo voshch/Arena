@@ -187,7 +187,7 @@ class RobotITF(abc.ABC):
         raise NotImplementedError()
 
     @abc.abstractmethod
-    async def robot_move(self, robots: Sequence[Robot]) -> Sequence[bool]:
+    async def robot_move(self, robots: Sequence[Robot], *, stand: bool = False) -> Sequence[bool]:
         """Move robots."""
         raise NotImplementedError()
 

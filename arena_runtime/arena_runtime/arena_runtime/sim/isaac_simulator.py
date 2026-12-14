@@ -96,13 +96,13 @@ from arena_runtime.sim._articulation import ArticulatedObject, command_fields, l
 from arena_runtime.sim._articulation import JointCommand as ArticulatedCommand
 from arena_runtime.sim._control import (
     effective_control_yaml,
-    odom_relay_node,
     robot_controllers,
     state_publisher_node,
     twist_stamper_node,
 )
 from arena_runtime.sim._interface import offset_pose, resolve_obstacle_box
-from arena_runtime.sim._robot import render_robot
+from arena_runtime.sim._renderer import Renderer
+from arena_runtime.sim._robot import render_robot, without_rendered_sensors
 from arena_runtime.sim._urdf import transform_urdf_for_bridge
 from arena_runtime.sim._walls import realize_renderable, sloped_box
 from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
@@ -286,13 +286,13 @@ class IsaacSimulator(BaseSim, NodeInterface):
         self._box_centers: dict[str, tuple[float, float, float]] = {}
 
     def robot_controllers(self, robot: Robot) -> list[str]:
-        return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly)
+        return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly, policy=robot.policy)
 
     async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
         async def impl(robot: Robot) -> bool:
             try:
                 robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
-                served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix='')
+                served = without_rendered_sensors(render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix=''), self.RENDERED_SENSORS)
 
                 robot_params = robot_config.model_params
                 body = robot.body_of(robot_config)
@@ -301,7 +301,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
 
                 control_spec = robot_params.control
                 is_ros2_control = control_spec is not None and control_spec.is_ros2_control
-                relays_odom = control_spec is not None and is_ros2_control and body.odom_topic != "odom"
+                controller_odom = control_spec is not None and is_ros2_control and body.odom_topic != "odom"
 
                 spawn_res = await self._clients.SpawnUrdf.call_timeout(
                     SpawnUrdf.Request(
@@ -315,7 +315,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                         pose=self._placed(robot.pose).to_msg(),
                         cmd_vel_topic=self.node.service_namespace(robot.name, 'cmd_vel'),
                         joint_states_topic=self.node.service_namespace(robot.name, 'joint_states'),
-                        odom_topic='' if relays_odom else self.node.service_namespace(robot.name, 'odom'),
+                        odom_topic='' if controller_odom else self.node.service_namespace(robot.name, 'odom'),
                     )
                 )
                 if spawn_res is None or not spawn_res.path:
@@ -396,6 +396,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                     base_frame=robot.body_of(robot_config).base_frame,
                     odom_frame=robot.odom_frame(robot_config),
                     drives=robot.drives_of(robot_config),
+                    policy=robot.policy,
                 )
                 if control_spec.config is not None
                 else None
@@ -411,6 +412,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                 name='controller_manager',
                 output='screen',
                 parameters=cm_params,
+                remappings=[] if body.odom_topic == "odom" else [(body.odom_topic, "odom")],
             )
             ld.add_action(cm_node)
             urdf_pub_node = launch_ros.actions.Node(
@@ -434,8 +436,6 @@ class IsaacSimulator(BaseSim, NodeInterface):
                     robot.frame.tf(body.base_frame),
                 )
             )
-            if body.odom_topic != "odom":
-                ld.add_action(odom_relay_node(body.odom_topic))
 
         await self._track_robot_stack(robot.sim_path, ld)
 
@@ -542,10 +542,10 @@ class IsaacSimulator(BaseSim, NodeInterface):
             return tuple(False for _ in pedestrians)
         return tuple(r == MovePedestrians.Response.SUCCESS for r in res.results)
 
-    async def robot_move(self, robots: Sequence[Robot]) -> Sequence[bool]:
+    async def robot_move(self, robots: Sequence[Robot], *, stand: bool = False) -> Sequence[bool]:
         async def move_robot(robot: Robot) -> bool:
             try:
-                if not await self._move_entity(self._NS_ROBOT(robot.name), robot.pose):
+                if not await self._move_entity(self._NS_ROBOT(robot.name), robot.pose, stand=stand):
                     return False
                 self._track_level(robot.sim_path, robot.pose)
                 return True
@@ -937,10 +937,10 @@ class IsaacSimulator(BaseSim, NodeInterface):
 
         return res.ret[0]
 
-    async def _move_entity(self, name: str, pose: Pose) -> bool:
-        return (await self._move_entities([(name, pose)]))[0]
+    async def _move_entity(self, name: str, pose: Pose, *, stand: bool = False) -> bool:
+        return (await self._move_entities([(name, pose)], stand=stand))[0]
 
-    async def _move_entities(self, actions: Sequence[tuple[str, Pose]]) -> Sequence[bool]:
+    async def _move_entities(self, actions: Sequence[tuple[str, Pose]], *, stand: bool = False) -> Sequence[bool]:
         req = EditPrims.Request(
             prims=[
                 Prim(
@@ -950,6 +950,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                 for name, pose in actions
             ],
             pose=True,
+            stand=stand,
         )
 
         response = await self._clients.EditPrims.call_timeout(req)
@@ -983,3 +984,36 @@ class IsaacSimulator(BaseSim, NodeInterface):
         self._logger.info("Creating IsaacSimulator instance...")
         await self.setup()
         return self
+
+
+class IsaacRenderer(Renderer, IsaacSimulator):
+    """Render-only Isaac Sim, the server strips the physics of everything spawned."""
+
+    SENSORS = frozenset({'camera', 'depth_camera', 'rgbd_camera', 'gpu_lidar'})
+    RENDER_PERIOD = math.inf
+
+    async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
+        async def impl(robot: Robot) -> bool:
+            robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
+            body = robot.body_of(robot_config)
+            response = await self._clients.SpawnUrdf.call_timeout(
+                SpawnUrdf.Request(
+                    name=self.robot_entity(robot),
+                    urdf_path=str(render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix='').path),
+                    robot_model=robot.model.name,
+                    localization=False,
+                    tf_prefix=robot.frame.tf(),
+                    base_frame=body.base_frame,
+                    odom_frame=robot.odom_frame(robot_config),
+                    pose=self._placed(robot.pose).to_msg(),
+                    cmd_vel_topic=self.node.service_namespace(robot.name, 'cmd_vel'),
+                    joint_states_topic='',
+                    odom_topic='',
+                )
+            )
+            return response is not None and bool(response.path)
+
+        return await asyncio.gather(*map(impl, robots))
+
+    async def robot_delete(self, robots: Sequence[Robot]) -> Sequence[bool]:
+        return await asyncio.gather(*(self._delete_entity(self.robot_entity(robot)) for robot in robots))

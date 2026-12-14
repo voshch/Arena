@@ -226,6 +226,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         runtime_args=runtime_args,
         env_args=env_args,
         viz_args=viz_args,
+        render_shared=kv.get('sim.render.shared', ''),
     )
 
 
@@ -362,7 +363,7 @@ def main(argv: list[str] | None = None) -> int:
         argv = sys.argv[1:]
     args = parse_args(argv)
 
-    os.environ.update(gz_discovery_env(int(os.environ.get('ROS_DOMAIN_ID', '0'))))
+    os.environ.update(gz_discovery_env(int(os.environ.get('ROS_DOMAIN_ID', '0')), args.render_shared))
     rclpy.init(args=[])
     node = rclpy.create_node('arena_supervisor')
     sup = Supervisor(node)

@@ -627,7 +627,7 @@ wrapping whichever of the above resolved first. Call `view.load()` to parse
 | `backyard_b` | `backyard` variant with the house on two sides, a south gate, meat and fish grills and prep tables for salad and vegetables |
 | `hospital_1` | Multi-zone hospital with patient rooms, reception, hallways |
 | `hospital_2` | Hospital variant |
-| `map_empty` | Single open zone |
+| `map_empty` | Single open zone, with one-robot `goto` scenarios from (15, 11.5) facing +x: `goal_ahead` 3 m ahead, `goal_behind` 2 m behind, `goal_left` and `goal_right` 2.5 m to the side, `goal_diagonal` 3 m ahead and 3 m left |
 | `office_1` | Office floor plan |
 | `reception` | Reception area |
 | `stairs_demo` | Two levels joined by a stair, an up escalator on a belt and a down escalator on steps |

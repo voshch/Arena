@@ -6,7 +6,7 @@ rosidl interfaces of arena_runtime: the runtime's (`arena_runtime_node`: env reg
 
 | File | Purpose |
 |---|---|
-| `RegisterEnv.srv` | Reserve an env_id and namespace; called by an env that launches without managed mode. |
+| `RegisterEnv.srv` | Reserve an env_id and namespace; called by an env that launches without managed mode. Returns the runtime's `sim`, its `physics` simulator (`sim` unless split) and `render_dt` (frame period of `sim` showing another simulator's physics, 0 = auto), and the resolved `physics_dt` and `ros_dt`. |
 | `SpawnEnv.srv` | Reserve + launch arena_runtime's `env.launch.py` as a child process; waits for ACTIVE. |
 | `DespawnEnv.srv` | Publish a `ShutdownRequest` asking an env to self-shutdown via lifecycle. |
 | `ConfirmWorld.srv` | Run the shelf packer for an env's extent; returns `reference`, `slot_extent`, `prespawn`. |

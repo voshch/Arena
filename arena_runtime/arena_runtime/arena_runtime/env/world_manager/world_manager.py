@@ -83,13 +83,42 @@ class StairsRide:
 LevelHop = ElevatorHop | StairsHop
 
 
+def _clearance(free: np.ndarray) -> np.ndarray:
+    """Euclidean distance in cells from each cell to the nearest full or off-map cell."""
+    distances = scipy.ndimage.distance_transform_edt(np.pad(free, 1, constant_values=False))
+    assert isinstance(distances, np.ndarray)
+    return distances[1:-1, 1:-1]
+
+
 def _occupancy_to_available(occupancy: np.ndarray, safe_dist_cells: float) -> np.ndarray:
     """Return (row, col) cells whose Euclidean safe_dist_cells neighbourhood is fully not-full. Off-map counts as full."""
-    free = np.pad(WorldOccupancy.not_full(occupancy), 1, constant_values=False)
-    distances = scipy.ndimage.distance_transform_edt(free)
-    assert isinstance(distances, np.ndarray)
-    clearance = distances[1:-1, 1:-1]
-    return np.transpose(np.where(clearance > safe_dist_cells))
+    return np.transpose(np.where(_clearance(WorldOccupancy.not_full(occupancy)) > safe_dist_cells))
+
+
+class _ClearanceCache:
+    """Clearance of a base grid, patched around the cells blocked since, recomputed once a cell got freed."""
+
+    def __init__(self) -> None:
+        self._free: np.ndarray | None = None
+        self._clearance: np.ndarray | None = None
+
+    def available(self, occupancy: np.ndarray, safe_dist_cells: float) -> np.ndarray:
+        """Same cells as _occupancy_to_available."""
+        free = WorldOccupancy.not_full(occupancy)
+        if self._free is None or self._clearance is None or self._free.shape != free.shape or (free & ~self._free).any():
+            self._free, self._clearance = free, _clearance(free)
+        clearance = self._clearance
+        blocked = self._free & ~free
+        if blocked.any():
+            clearance = clearance.copy()
+            pad = math.ceil(safe_dist_cells) + 1
+            labels, _ = scipy.ndimage.label(blocked)
+            for rows, cols in scipy.ndimage.find_objects(labels):
+                window = (slice(max(rows.start - pad, 0), rows.stop + pad), slice(max(cols.start - pad, 0), cols.stop + pad))
+                local = scipy.ndimage.distance_transform_edt(~blocked[window])
+                assert isinstance(local, np.ndarray)
+                np.minimum(clearance[window], local, out=clearance[window])
+        return np.transpose(np.where(clearance > safe_dist_cells))
 
 
 def _zone_mask(world_map: WorldMap, polygons: Sequence[shapely.Polygon]) -> np.ndarray:
@@ -163,12 +192,14 @@ class WorldManager(NodeInterface):
     _multi_map: MultiLevelMap | None  # utility reference maps for level-specific get position operations; actual occupancy is managed by _map
     _zone_masks: dict[str, np.ndarray]  # per level, cells inside that level's zones on map_for_floor(level)
     _stair_masks: dict[str, np.ndarray]  # per level and '' for the whole map, cells on a stair half
+    _clearances: dict[str, _ClearanceCache]  # per level and '' for the whole map
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)
         self._multi_map = None
         self._zone_masks = {}
         self._stair_masks = {}
+        self._clearances = {}
 
     @property
     def world(self) -> World:
@@ -467,6 +498,7 @@ class WorldManager(NodeInterface):
 
         self._zone_masks = {}
         self._stair_masks = {}
+        self._clearances = {}
         whole_map_stairs: list[shapely.Polygon] = []
         for level_id, level in self.world.levels.items():
             polygons = [shapely.Polygon([(corner.x, corner.y) for corner in zone.polygon]) for zone in level.zones if len(zone.polygon) >= 3]
@@ -536,7 +568,7 @@ class WorldManager(NodeInterface):
 
         safe_dist_cells = safe_dist / self.resolution
         rng = self.node.conf.General.RNG.stream("world", "positions")
-        available = _occupancy_to_available(fork.grid, safe_dist_cells)
+        available = self._clearances.setdefault(level_id, _ClearanceCache()).available(fork.grid, safe_dist_cells)
 
         stair_mask = self._stair_masks.get(level_id)
         if len(available) and stair_mask is not None:

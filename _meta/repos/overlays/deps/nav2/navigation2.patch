@@ -1,0 +1,1177 @@
+diff --git a/nav2_behavior_tree/src/behavior_tree_engine.cpp b/nav2_behavior_tree/src/behavior_tree_engine.cpp
+index a9b43c70..a455ed75 100644
+--- a/nav2_behavior_tree/src/behavior_tree_engine.cpp
++++ b/nav2_behavior_tree/src/behavior_tree_engine.cpp
+@@ -23,6 +23,7 @@
+ #include "behaviortree_cpp/json_export.h"
+ #include "behaviortree_cpp/utils/shared_library.h"
+ #include "nav2_behavior_tree/json_utils.hpp"
++#include "nav2_util/rate.hpp"
+ 
+ namespace nav2_behavior_tree
+ {
+@@ -35,8 +36,7 @@ BehaviorTreeEngine::BehaviorTreeEngine(
+     factory_.registerFromPlugin(loader.getOSName(p));
+   }
+ 
+-  // clock for throttled debug log
+-  clock_ = node->get_clock();
++  clock_ = nav2_util::selectSteadyOrSimClock(node);
+ 
+   // FIXME: the next two line are needed for back-compatibility with BT.CPP 3.8.x
+   // Note that the can be removed, once we migrate from BT.CPP 4.5.x to 4.6+
+@@ -51,7 +51,7 @@ BehaviorTreeEngine::run(
+   std::function<bool()> cancelRequested,
+   std::chrono::milliseconds loopTimeout)
+ {
+-  rclcpp::WallRate loopRate(loopTimeout);
++  rclcpp::Rate loopRate(rclcpp::Duration(loopTimeout), clock_);
+   BT::NodeStatus result = BT::NodeStatus::RUNNING;
+ 
+   // Loop until something happens with ROS or the node completes
+diff --git a/nav2_behaviors/include/nav2_behaviors/timed_behavior.hpp b/nav2_behaviors/include/nav2_behaviors/timed_behavior.hpp
+index 2e560fb7..b082193c 100644
+--- a/nav2_behaviors/include/nav2_behaviors/timed_behavior.hpp
++++ b/nav2_behaviors/include/nav2_behaviors/timed_behavior.hpp
+@@ -32,6 +32,7 @@
+ #include "nav2_util/robot_utils.hpp"
+ #include "nav2_util/twist_publisher.hpp"
+ #include "nav2_util/simple_action_server.hpp"
++#include "nav2_util/rate.hpp"
+ #include "nav2_core/behavior.hpp"
+ #pragma GCC diagnostic push
+ #pragma GCC diagnostic ignored "-Wpedantic"
+@@ -233,7 +234,18 @@ protected:
+     }
+ 
+     auto start_time = clock_->now();
+-    rclcpp::WallRate loop_rate(cycle_frequency_);
++    auto node = node_.lock();
++    if (!node) {
++      RCLCPP_ERROR(
++        logger_,
++        "Failed to run %s because the parent node is no longer available.",
++        behavior_name_.c_str());
++      result->total_elapsed_time = clock_->now() - start_time;
++      onActionCompletion(result);
++      action_server_->terminate_current(result);
++      return;
++    }
++    nav2_util::Rate loop_rate(node, cycle_frequency_);
+ 
+     while (rclcpp::ok()) {
+       elasped_time_ = clock_->now() - start_time;
+diff --git a/nav2_controller/src/controller_server.cpp b/nav2_controller/src/controller_server.cpp
+index a39db25a..fa3ae7b1 100644
+--- a/nav2_controller/src/controller_server.cpp
++++ b/nav2_controller/src/controller_server.cpp
+@@ -24,6 +24,7 @@
+ #include "nav_2d_utils/conversions.hpp"
+ #include "nav_2d_utils/tf_help.hpp"
+ #include "nav2_util/node_utils.hpp"
++#include "nav2_util/rate.hpp"
+ #include "nav2_util/geometry_utils.hpp"
+ #include "nav2_controller/controller_server.hpp"
+ 
+@@ -500,7 +501,7 @@ void ControllerServer::computeControl()
+     }
+ 
+     last_valid_cmd_time_ = now();
+-    rclcpp::WallRate loop_rate(controller_frequency_);
++    nav2_util::Rate loop_rate(this, controller_frequency_);
+     while (rclcpp::ok()) {
+       auto start_time = this->now();
+ 
+diff --git a/nav2_costmap_2d/src/costmap_2d_ros.cpp b/nav2_costmap_2d/src/costmap_2d_ros.cpp
+index 32735d8d..e18e807a 100644
+--- a/nav2_costmap_2d/src/costmap_2d_ros.cpp
++++ b/nav2_costmap_2d/src/costmap_2d_ros.cpp
+@@ -47,6 +47,7 @@
+ #include "nav2_costmap_2d/layered_costmap.hpp"
+ #include "nav2_util/execution_timer.hpp"
+ #include "nav2_util/node_utils.hpp"
++#include "nav2_util/rate.hpp"
+ #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
+ #include "tf2_ros/create_timer_ros.h"
+ #include "nav2_util/robot_utils.hpp"
+@@ -523,7 +524,7 @@ Costmap2DROS::mapUpdateLoop(double frequency)
+ 
+   RCLCPP_DEBUG(get_logger(), "Entering loop");
+ 
+-  rclcpp::WallRate r(frequency);    // 200ms by default
++  nav2_util::Rate r(this, frequency);    // 200ms by default
+ 
+   while (rclcpp::ok() && !map_update_thread_shutdown_) {
+     nav2_util::ExecutionTimer timer;
+diff --git a/nav2_docking/opennav_docking/src/docking_server.cpp b/nav2_docking/opennav_docking/src/docking_server.cpp
+index 0e293bc4..11f909d7 100644
+--- a/nav2_docking/opennav_docking/src/docking_server.cpp
++++ b/nav2_docking/opennav_docking/src/docking_server.cpp
+@@ -13,6 +13,7 @@
+ // limitations under the License.
+ 
+ #include "angles/angles.h"
++#include "nav2_util/rate.hpp"
+ #include "opennav_docking/docking_server.hpp"
+ #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
+ #include "tf2/utils.h"
+@@ -203,7 +204,7 @@ void DockingServer::dockRobot()
+ {
+   std::lock_guard<std::mutex> lock(*mutex_);
+   action_start_time_ = this->now();
+-  rclcpp::Rate loop_rate(controller_frequency_);
++  nav2_util::Rate loop_rate(this, controller_frequency_);
+ 
+   auto goal = docking_action_server_->get_current_goal();
+   auto result = std::make_shared<DockRobot::Result>();
+@@ -390,7 +391,7 @@ Dock * DockingServer::generateGoalDock(std::shared_ptr<const DockRobot::Goal> go
+ void DockingServer::doInitialPerception(Dock * dock, geometry_msgs::msg::PoseStamped & dock_pose)
+ {
+   publishDockingFeedback(DockRobot::Feedback::INITIAL_PERCEPTION);
+-  rclcpp::Rate loop_rate(controller_frequency_);
++  nav2_util::Rate loop_rate(this, controller_frequency_);
+   auto start = this->now();
+   auto timeout = rclcpp::Duration::from_seconds(initial_perception_timeout_);
+   while (!dock->plugin->getRefinedPose(dock_pose, dock->id)) {
+@@ -410,7 +411,7 @@ void DockingServer::doInitialPerception(Dock * dock, geometry_msgs::msg::PoseSta
+ 
+ bool DockingServer::approachDock(Dock * dock, geometry_msgs::msg::PoseStamped & dock_pose)
+ {
+-  rclcpp::Rate loop_rate(controller_frequency_);
++  nav2_util::Rate loop_rate(this, controller_frequency_);
+   auto start = this->now();
+   auto timeout = rclcpp::Duration::from_seconds(dock_approach_timeout_);
+   while (rclcpp::ok()) {
+@@ -481,7 +482,7 @@ bool DockingServer::waitForCharge(Dock * dock)
+     return true;
+   }
+ 
+-  rclcpp::Rate loop_rate(controller_frequency_);
++  nav2_util::Rate loop_rate(this, controller_frequency_);
+   auto start = this->now();
+   auto timeout = rclcpp::Duration::from_seconds(wait_charge_timeout_);
+   while (rclcpp::ok()) {
+@@ -508,7 +509,7 @@ bool DockingServer::waitForCharge(Dock * dock)
+ 
+ bool DockingServer::resetApproach(const geometry_msgs::msg::PoseStamped & staging_pose)
+ {
+-  rclcpp::Rate loop_rate(controller_frequency_);
++  nav2_util::Rate loop_rate(this, controller_frequency_);
+   auto start = this->now();
+   auto timeout = rclcpp::Duration::from_seconds(dock_approach_timeout_);
+   while (rclcpp::ok()) {
+@@ -578,7 +579,7 @@ void DockingServer::undockRobot()
+ {
+   std::lock_guard<std::mutex> lock(*mutex_);
+   action_start_time_ = this->now();
+-  rclcpp::Rate loop_rate(controller_frequency_);
++  nav2_util::Rate loop_rate(this, controller_frequency_);
+ 
+   auto goal = undocking_action_server_->get_current_goal();
+   auto result = std::make_shared<UndockRobot::Result>();
+diff --git a/nav2_following/opennav_following/src/following_server.cpp b/nav2_following/opennav_following/src/following_server.cpp
+index 6ccd7ea6..7e74f903 100644
+--- a/nav2_following/opennav_following/src/following_server.cpp
++++ b/nav2_following/opennav_following/src/following_server.cpp
+@@ -14,6 +14,7 @@
+ // limitations under the License.
+ 
+ #include "angles/angles.h"
++#include "nav2_util/rate.hpp"
+ #include "opennav_docking_core/docking_exceptions.hpp"
+ #include "opennav_following/following_server.hpp"
+ #include "nav2_util/geometry_utils.hpp"
+@@ -186,7 +187,7 @@ void FollowingServer::followObject()
+ {
+   std::lock_guard<std::mutex> lock_reinit(param_handler_->getMutex());
+   action_start_time_ = this->now();
+-  rclcpp::Rate loop_rate(params_->controller_frequency);
++  nav2_util::Rate loop_rate(this, params_->controller_frequency);
+ 
+   auto goal = following_action_server_->get_current_goal();
+   auto result = std::make_shared<FollowObject::Result>();
+@@ -524,7 +525,7 @@ bool FollowingServer::getRefinedPose(geometry_msgs::msg::PoseStamped & pose)
+   if (detected.header.stamp == builtin_interfaces::msg::Time{}) {
+     auto start = this->now();
+     auto timeout = rclcpp::Duration::from_seconds(params_->detection_timeout);
+-    rclcpp::Rate wait_rate(params_->controller_frequency);
++    nav2_util::Rate wait_rate(this, params_->controller_frequency);
+     while (this->now() - start < timeout) {
+       // Check if a new detection arrived
+       if (detected_dynamic_pose_.header.stamp != builtin_interfaces::msg::Time{}) {
+diff --git a/nav2_lifecycle_manager/include/nav2_lifecycle_manager/lifecycle_manager.hpp b/nav2_lifecycle_manager/include/nav2_lifecycle_manager/lifecycle_manager.hpp
+index 0728df7d..f74d4386 100644
+--- a/nav2_lifecycle_manager/include/nav2_lifecycle_manager/lifecycle_manager.hpp
++++ b/nav2_lifecycle_manager/include/nav2_lifecycle_manager/lifecycle_manager.hpp
+@@ -197,6 +197,12 @@ protected:
+     const std::string & node_name,
+     std::uint8_t transition);
+ 
++  /**
++   * @brief Poll a node until it reaches the state, settles elsewhere or 24 timeouts pass
++   * @return Whether it reached the given state
++   */
++  bool waitForState(const std::string & node_name, std::uint8_t state);
++
+   /**
+    * @brief For each node in the map, transition to the new target state
+    */
+@@ -232,6 +238,7 @@ protected:
+   rclcpp::TimerBase::SharedPtr bond_timer_;
+   rclcpp::TimerBase::SharedPtr bond_respawn_timer_;
+   std::chrono::milliseconds bond_timeout_;
++  std::chrono::milliseconds service_timeout_;
+ 
+   // A map of all nodes to check bond connection
+   std::map<std::string, std::shared_ptr<bond::Bond>> bond_map_;
+diff --git a/nav2_lifecycle_manager/src/lifecycle_manager.cpp b/nav2_lifecycle_manager/src/lifecycle_manager.cpp
+index e37f53cf..8f22e6c7 100644
+--- a/nav2_lifecycle_manager/src/lifecycle_manager.cpp
++++ b/nav2_lifecycle_manager/src/lifecycle_manager.cpp
+@@ -42,6 +42,7 @@ LifecycleManager::LifecycleManager(const rclcpp::NodeOptions & options)
+   declare_parameter("node_names", rclcpp::PARAMETER_STRING_ARRAY);
+   declare_parameter("autostart", rclcpp::ParameterValue(false));
+   declare_parameter("bond_timeout", 4.0);
++  declare_parameter("service_timeout", 5.0);
+   declare_parameter("bond_respawn_max_duration", 10.0);
+   declare_parameter("attempt_respawn_reconnection", true);
+ 
+@@ -54,6 +55,11 @@ LifecycleManager::LifecycleManager(const rclcpp::NodeOptions & options)
+   bond_timeout_ = std::chrono::duration_cast<std::chrono::milliseconds>(
+     std::chrono::duration<double>(bond_timeout_s));
+ 
++  double service_timeout_s;
++  get_parameter("service_timeout", service_timeout_s);
++  service_timeout_ = std::chrono::duration_cast<std::chrono::milliseconds>(
++    std::chrono::duration<double>(service_timeout_s));
++
+   double respawn_timeout_s;
+   get_parameter("bond_respawn_max_duration", respawn_timeout_s);
+   bond_respawn_max_duration_ = rclcpp::Duration::from_seconds(respawn_timeout_s);
+@@ -245,9 +251,26 @@ LifecycleManager::changeStateForNode(const std::string & node_name, std::uint8_t
+ {
+   message(transition_label_map_[transition] + node_name);
+ 
+-  if (!node_map_[node_name]->change_state(transition) ||
+-    !(node_map_[node_name]->get_state() == transition_state_map_[transition]))
+-  {
++  const bool stays = transition != Transition::TRANSITION_UNCONFIGURED_SHUTDOWN;
++  try {
++    if (!node_map_[node_name]->change_state(transition, service_timeout_, service_timeout_)) {
++      RCLCPP_ERROR(get_logger(), "Failed to change state for node: %s", node_name.c_str());
++      return false;
++    }
++  } catch (const std::runtime_error & e) {
++    if (!stays || std::string(e.what()).find("not available") != std::string::npos) {
++      throw;
++    }
++    RCLCPP_WARN(
++      get_logger(), "No response while %s%s (%s), waiting for its state",
++      transition_label_map_[transition].c_str(), node_name.c_str(), e.what());
++  }
++
++  const std::uint8_t state = transition_state_map_[transition];
++  const bool reached = stays ?
++    waitForState(node_name, state) :
++    node_map_[node_name]->get_state(service_timeout_) == state;
++  if (!reached) {
+     RCLCPP_ERROR(get_logger(), "Failed to change state for node: %s", node_name.c_str());
+     return false;
+   }
+@@ -261,6 +284,32 @@ LifecycleManager::changeStateForNode(const std::string & node_name, std::uint8_t
+   return true;
+ }
+ 
++bool
++LifecycleManager::waitForState(const std::string & node_name, std::uint8_t state)
++{
++  const auto deadline = std::chrono::steady_clock::now() + 24 * service_timeout_;
++  bool started = false;
++  while (rclcpp::ok() && std::chrono::steady_clock::now() < deadline) {
++    try {
++      const std::uint8_t current = node_map_[node_name]->get_state(service_timeout_);
++      if (current == state) {
++        return true;
++      }
++      if (current > State::PRIMARY_STATE_FINALIZED) {
++        started = true;
++      } else if (started || current == State::PRIMARY_STATE_FINALIZED) {
++        return false;
++      }
++    } catch (const std::runtime_error & e) {
++      if (std::string(e.what()).find("not available") != std::string::npos) {
++        return false;
++      }
++    }
++    std::this_thread::sleep_for(100ms);
++  }
++  return false;
++}
++
+ bool
+ LifecycleManager::changeStateForAllNodes(std::uint8_t transition, bool hard_change)
+ {
+@@ -538,7 +587,7 @@ LifecycleManager::checkBondRespawnConnection()
+     }
+ 
+     try {
+-      node_map_[node_name]->get_state();  // Only won't throw if the server exists
++      node_map_[node_name]->get_state(service_timeout_);  // Only won't throw if the server exists
+       live_servers++;
+     } catch (...) {
+       break;
+diff --git a/nav2_lifecycle_manager/test/CMakeLists.txt b/nav2_lifecycle_manager/test/CMakeLists.txt
+index 96cbaa5f..ae3740c4 100644
+--- a/nav2_lifecycle_manager/test/CMakeLists.txt
++++ b/nav2_lifecycle_manager/test/CMakeLists.txt
+@@ -39,3 +39,24 @@ ament_add_test(test_bond
+   ENV
+     TEST_EXECUTABLE=$<TARGET_FILE:test_bond_gtest>
+ )
++
++ament_add_gtest_executable(test_dropped_response_gtest
++  test_dropped_response.cpp
++)
++
++target_link_libraries(test_dropped_response_gtest
++  ${library_name}
++)
++
++ament_target_dependencies(test_dropped_response_gtest
++  ${dependencies}
++)
++
++ament_add_test(test_dropped_response
++  GENERATE_RESULT_FOR_RETURN_CODE_ZERO
++  COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/launch_dropped_response_test.py"
++  WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
++  TIMEOUT 40
++  ENV
++    TEST_EXECUTABLE=$<TARGET_FILE:test_dropped_response_gtest>
++)
+diff --git a/nav2_lifecycle_manager/test/launch_dropped_response_test.py b/nav2_lifecycle_manager/test/launch_dropped_response_test.py
+new file mode 100755
+index 00000000..88866efd
+--- /dev/null
++++ b/nav2_lifecycle_manager/test/launch_dropped_response_test.py
+@@ -0,0 +1,63 @@
++#! /usr/bin/env python3
++# Copyright (c) 2026 Arena-Rosnav
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++import os
++import sys
++
++from launch import LaunchDescription
++from launch import LaunchService
++from launch.actions import ExecuteProcess
++from launch_ros.actions import Node
++from launch_testing.legacy import LaunchTestService
++
++
++def generate_launch_description():
++    return LaunchDescription(
++        [
++            Node(
++                package='nav2_lifecycle_manager',
++                executable='lifecycle_manager',
++                name='lifecycle_manager_dropped_test',
++                output='screen',
++                parameters=[
++                    {'use_sim_time': False},
++                    {'autostart': False},
++                    {'bond_timeout': 0.0},
++                    {'service_timeout': 0.5},
++                    {'node_names': ['dropped_response_node_test']},
++                ],
++            ),
++        ]
++    )
++
++
++def main(argv=sys.argv[1:]):
++    ld = generate_launch_description()
++
++    testExecutable = os.getenv('TEST_EXECUTABLE')
++
++    test1_action = ExecuteProcess(
++        cmd=[testExecutable], name='test_dropped_response_gtest', output='screen'
++    )
++
++    lts = LaunchTestService()
++    lts.add_test_action(ld, test1_action)
++    ls = LaunchService(argv=argv)
++    ls.include_launch_description(ld)
++    return lts.run(ls)
++
++
++if __name__ == '__main__':
++    sys.exit(main())
+diff --git a/nav2_lifecycle_manager/test/test_bond.cpp b/nav2_lifecycle_manager/test/test_bond.cpp
+index 38c772e6..ab48971c 100644
+--- a/nav2_lifecycle_manager/test/test_bond.cpp
++++ b/nav2_lifecycle_manager/test/test_bond.cpp
+@@ -128,7 +128,7 @@ public:
+ TEST(LifecycleBondTest, POSITIVE)
+ {
+   // let the lifecycle server come up
+-  rclcpp::Rate(1).sleep();
++  rclcpp::WallRate(1).sleep();
+ 
+   auto node = std::make_shared<rclcpp::Node>("lifecycle_manager_test_service_client");
+   nav2_lifecycle_manager::LifecycleManagerClient client("lifecycle_manager_test", node);
+@@ -140,14 +140,14 @@ TEST(LifecycleBondTest, POSITIVE)
+   EXPECT_TRUE(client.startup());
+ 
+   // check if bond is connected after being activated
+-  rclcpp::Rate(5).sleep();
++  rclcpp::WallRate(5).sleep();
+   EXPECT_TRUE(bond_tester->isBondConnected());
+   EXPECT_EQ(bond_tester->getState(), "activated");
+ 
+   bond_tester->breakBond();
+ 
+   // bond should be disconnected now and lifecycle manager should know and react to reset
+-  rclcpp::Rate(5).sleep();
++  rclcpp::WallRate(5).sleep();
+   EXPECT_EQ(
+     nav2_lifecycle_manager::SystemStatus::INACTIVE,
+     client.is_active(std::chrono::nanoseconds(1000000000)));
+diff --git a/nav2_lifecycle_manager/test/test_dropped_response.cpp b/nav2_lifecycle_manager/test/test_dropped_response.cpp
+new file mode 100644
+index 00000000..a7be5eb0
+--- /dev/null
++++ b/nav2_lifecycle_manager/test/test_dropped_response.cpp
+@@ -0,0 +1,120 @@
++// Copyright (c) 2026 Arena-Rosnav
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#include <gtest/gtest.h>
++#include <atomic>
++#include <chrono>
++#include <memory>
++#include <thread>
++
++#include "lifecycle_msgs/msg/state.hpp"
++#include "lifecycle_msgs/msg/transition.hpp"
++#include "lifecycle_msgs/srv/change_state.hpp"
++#include "lifecycle_msgs/srv/get_state.hpp"
++#include "rclcpp/rclcpp.hpp"
++#include "nav2_lifecycle_manager/lifecycle_manager_client.hpp"
++
++using namespace std::chrono_literals;
++using lifecycle_msgs::msg::State;
++using lifecycle_msgs::msg::Transition;
++using lifecycle_msgs::srv::ChangeState;
++using lifecycle_msgs::srv::GetState;
++
++class DroppedResponseNode : public rclcpp::Node
++{
++public:
++  DroppedResponseNode()
++  : rclcpp::Node("dropped_response_node_test")
++  {
++    change_state_ = create_service<ChangeState>(
++      "~/change_state",
++      [this](std::shared_ptr<rmw_request_id_t> header, ChangeState::Request::SharedPtr request) {
++        const auto transition = request->transition.id;
++        if (transition == Transition::TRANSITION_CONFIGURE) {
++          late_ = std::thread(
++            [this, transition]() {
++              std::this_thread::sleep_for(1s);
++              state_ = target(transition);
++            });
++          return;
++        }
++        state_ = target(transition);
++        if (transition != Transition::TRANSITION_ACTIVATE) {
++          ChangeState::Response response;
++          response.success = true;
++          change_state_->send_response(*header, response);
++        }
++      });
++    get_state_ = create_service<GetState>(
++      "~/get_state",
++      [this](GetState::Request::SharedPtr, GetState::Response::SharedPtr response) {
++        response->current_state.id = state_.load();
++      });
++  }
++
++  ~DroppedResponseNode()
++  {
++    if (late_.joinable()) {
++      late_.join();
++    }
++  }
++
++  std::uint8_t state() const {return state_.load();}
++
++private:
++  static std::uint8_t target(std::uint8_t transition)
++  {
++    switch (transition) {
++      case Transition::TRANSITION_CONFIGURE:
++      case Transition::TRANSITION_DEACTIVATE:
++        return State::PRIMARY_STATE_INACTIVE;
++      case Transition::TRANSITION_ACTIVATE:
++        return State::PRIMARY_STATE_ACTIVE;
++      case Transition::TRANSITION_CLEANUP:
++        return State::PRIMARY_STATE_UNCONFIGURED;
++      default:
++        return State::PRIMARY_STATE_FINALIZED;
++    }
++  }
++
++  std::atomic<std::uint8_t> state_{State::PRIMARY_STATE_UNCONFIGURED};
++  std::thread late_;
++  rclcpp::Service<ChangeState>::SharedPtr change_state_;
++  rclcpp::Service<GetState>::SharedPtr get_state_;
++};
++
++TEST(DroppedResponseTest, StartupRecoversFromLostTransitionResponses)
++{
++  auto managed = std::make_shared<DroppedResponseNode>();
++  rclcpp::executors::MultiThreadedExecutor executor;
++  executor.add_node(managed);
++  std::thread spinner([&executor]() {executor.spin();});
++
++  auto node = std::make_shared<rclcpp::Node>("dropped_response_test_client");
++  nav2_lifecycle_manager::LifecycleManagerClient client("lifecycle_manager_dropped_test", node);
++  EXPECT_TRUE(client.startup(15s));
++  EXPECT_EQ(State::PRIMARY_STATE_ACTIVE, managed->state());
++
++  executor.cancel();
++  spinner.join();
++}
++
++int main(int argc, char ** argv)
++{
++  ::testing::InitGoogleTest(&argc, argv);
++  rclcpp::init(argc, argv);
++  bool all_successful = RUN_ALL_TESTS();
++  rclcpp::shutdown();
++  return all_successful;
++}
+diff --git a/nav2_route/include/nav2_route/route_tracker.hpp b/nav2_route/include/nav2_route/route_tracker.hpp
+index d4ccb66a..bc3cd7c2 100644
+--- a/nav2_route/include/nav2_route/route_tracker.hpp
++++ b/nav2_route/include/nav2_route/route_tracker.hpp
+@@ -124,6 +124,7 @@ protected:
+   rclcpp::Logger logger_{rclcpp::get_logger("RouteTracker")};
+   double radius_threshold_, boundary_radius_threshold_, tracker_update_rate_;
+   bool aggregate_blocked_ids_;
++  nav2_util::LifecycleNode::WeakPtr node_;
+   std::shared_ptr<ActionServerTrack> action_server_;
+   std::unique_ptr<OperationsManager> operations_manager_;
+   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+diff --git a/nav2_route/src/route_tracker.cpp b/nav2_route/src/route_tracker.cpp
+index 7c083a35..6ae5e75f 100644
+--- a/nav2_route/src/route_tracker.cpp
++++ b/nav2_route/src/route_tracker.cpp
+@@ -14,6 +14,8 @@
+ 
+ #include "nav2_route/route_tracker.hpp"
+ 
++#include "nav2_util/rate.hpp"
++
+ namespace nav2_route
+ {
+ 
+@@ -25,6 +27,7 @@ void RouteTracker::configure(
+   const std::string & route_frame,
+   const std::string & base_frame)
+ {
++  node_ = node;
+   clock_ = node->get_clock();
+   logger_ = node->get_logger();
+   route_frame_ = route_frame;
+@@ -169,7 +172,12 @@ TrackerResult RouteTracker::trackRoute(
+     publishFeedback(true, route.start_node->nodeid, 0, 0, {});
+   }
+ 
+-  rclcpp::Rate r(tracker_update_rate_);
++  auto node = node_.lock();
++  if (!node) {
++    throw nav2_core::RouteException("Route tracker node expired");
++  }
++
++  nav2_util::Rate r(node, tracker_update_rate_);
+   while (rclcpp::ok()) {
+     bool status_change = false, completed = false;
+ 
+diff --git a/nav2_route/test/test_graph_loader.cpp b/nav2_route/test/test_graph_loader.cpp
+index 04c1c26a..a0b0f58a 100644
+--- a/nav2_route/test/test_graph_loader.cpp
++++ b/nav2_route/test/test_graph_loader.cpp
+@@ -105,7 +105,7 @@ TEST(GraphLoader, test_transformation_api)
+   transform.transform.rotation.w = 1.0;
+   transform.transform.translation.x = 1.0;
+   tf_broadcaster->sendTransform(transform);
+-  rclcpp::Rate(1).sleep();
++  rclcpp::WallRate(1).sleep();
+   tf_broadcaster->sendTransform(transform);
+   rclcpp::spin_all(node->get_node_base_interface(), std::chrono::milliseconds(50));
+ 
+diff --git a/nav2_route/test/test_graph_saver.cpp b/nav2_route/test/test_graph_saver.cpp
+index e02ce105..c65cf8fd 100644
+--- a/nav2_route/test/test_graph_saver.cpp
++++ b/nav2_route/test/test_graph_saver.cpp
+@@ -141,7 +141,7 @@ TEST(GraphSaver, test_transformation_api)
+   transform.transform.rotation.w = 1.0;
+   transform.transform.translation.x = 1.0;
+   tf_broadcaster->sendTransform(transform);
+-  rclcpp::Rate(1).sleep();
++  rclcpp::WallRate(1).sleep();
+   tf_broadcaster->sendTransform(transform);
+   rclcpp::spin_all(node->get_node_base_interface(), std::chrono::milliseconds(50));
+ 
+diff --git a/nav2_util/CMakeLists.txt b/nav2_util/CMakeLists.txt
+index 6a82f015..430530ba 100644
+--- a/nav2_util/CMakeLists.txt
++++ b/nav2_util/CMakeLists.txt
+@@ -19,6 +19,16 @@ find_package(tf2_geometry_msgs REQUIRED)
+ find_package(tf2_msgs REQUIRED)
+ find_package(tf2_ros REQUIRED)
+ 
++file(STRINGS ${nav2_msgs_DIR}/../package.xml _apt_nav2 REGEX "<version>")
++file(STRINGS package.xml _overlay_nav2 REGEX "<version>")
++string(REGEX MATCH "[0-9.]+" _apt_nav2 "${_apt_nav2}")
++string(REGEX MATCH "[0-9.]+" _overlay_nav2 "${_overlay_nav2}")
++if(NOT _apt_nav2 STREQUAL _overlay_nav2)
++  message(FATAL_ERROR
++    "sim-time nav2 overlay is nav2 ${_overlay_nav2} but apt nav2 is ${_apt_nav2}, "
++    "run arena update to put the overlay on the ${_apt_nav2} tag with the patch merged")
++endif()
++
+ nav2_package()
+ 
+ set(library_name ${PROJECT_NAME}_core)
+diff --git a/nav2_util/include/nav2_util/lifecycle_node.hpp b/nav2_util/include/nav2_util/lifecycle_node.hpp
+index d0c87c58..0040c122 100644
+--- a/nav2_util/include/nav2_util/lifecycle_node.hpp
++++ b/nav2_util/include/nav2_util/lifecycle_node.hpp
+@@ -18,9 +18,11 @@
+ #include <memory>
+ #include <string>
+ #include <thread>
++#include <utility>
+ 
+ #include "rcl_interfaces/msg/parameter_descriptor.hpp"
+ #include "nav2_util/node_thread.hpp"
++#include "nav2_util/rate.hpp"
+ #include "rclcpp_lifecycle/lifecycle_node.hpp"
+ #include "rclcpp/rclcpp.hpp"
+ #include "bondcpp/bond.hpp"
+@@ -168,6 +170,29 @@ public:
+     return nav2_util::CallbackReturn::SUCCESS;
+   }
+ 
++  /**
++   * @brief Create a sim-time-aware timer for Nav2 lifecycle nodes.
++   * @param period The duration between timer callbacks
++   * @param callback Callback function to execute on each timer tick
++   * @param group The callback group to use (if provided)
++   * @return A shared pointer to the created GenericTimer
++   */
++  template<typename DurationRepT, typename DurationT, typename CallbackT>
++  typename rclcpp::GenericTimer<CallbackT>::SharedPtr
++  create_timer(
++    std::chrono::duration<DurationRepT, DurationT> period,
++    CallbackT callback,
++    rclcpp::CallbackGroup::SharedPtr group = nullptr)
++  {
++    return rclcpp::create_timer(
++      nav2_util::selectSteadyOrSimClock(this),
++      period,
++      std::move(callback),
++      group,
++      this->get_node_base_interface().get(),
++      this->get_node_timers_interface().get());
++  }
++
+   /**
+    * @brief Automatically configure and active the node
+    */
+diff --git a/nav2_util/include/nav2_util/lifecycle_service_client.hpp b/nav2_util/include/nav2_util/lifecycle_service_client.hpp
+index 880504fc..201ede8b 100644
+--- a/nav2_util/include/nav2_util/lifecycle_service_client.hpp
++++ b/nav2_util/include/nav2_util/lifecycle_service_client.hpp
+@@ -53,12 +53,27 @@ public:
+   /// Trigger a state change, returning result
+   bool change_state(std::uint8_t transition);
+ 
++  /// Trigger a state change
++  /**
++   * Throws std::runtime_error on failure
++   */
++  bool change_state(
++    const uint8_t transition,  // takes a lifecycle_msgs::msg::Transition id
++    const std::chrono::milliseconds transition_timeout,
++    const std::chrono::milliseconds wait_for_service_timeout);
++
+   /// Get the current state as a lifecycle_msgs::msg::State id value
+   /**
+    * Throws std::runtime_error on failure
+    */
+   uint8_t get_state(const std::chrono::seconds timeout = std::chrono::seconds(2));
+ 
++  /// Get the current state as a lifecycle_msgs::msg::State id value
++  /**
++   * Throws std::runtime_error on failure
++   */
++  uint8_t get_state(const std::chrono::milliseconds timeout);
++
+ protected:
+   rclcpp::Node::SharedPtr node_;
+   ServiceClient<lifecycle_msgs::srv::ChangeState> change_state_;
+diff --git a/nav2_util/include/nav2_util/rate.hpp b/nav2_util/include/nav2_util/rate.hpp
+new file mode 100644
+index 00000000..45e48ab9
+--- /dev/null
++++ b/nav2_util/include/nav2_util/rate.hpp
+@@ -0,0 +1,101 @@
++// Copyright (c) 2026 Dexory
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#ifndef NAV2_UTIL__RATE_HPP_
++#define NAV2_UTIL__RATE_HPP_
++
++#include <chrono>
++#include <functional>
++#include <memory>
++#include <utility>
++
++#include "rclcpp/rate.hpp"
++#include "rclcpp/create_timer.hpp"
++
++namespace nav2_util
++{
++
++/**
++ * @brief Select the appropriate clock for rate-limiting or timers.
++ *
++ * When use_sim_time is true, returns the node's ROS clock (simulation time).
++ * When use_sim_time is false, returns a steady (monotonic) clock to avoid
++ * issues with system clock jumps (e.g. NTP corrections).
++ *
++ * @param node Any ROS node pointer or shared_ptr
++ * @return The appropriate clock
++ */
++template<typename NodeT>
++rclcpp::Clock::SharedPtr selectSteadyOrSimClock(NodeT node)
++{
++  bool use_sim_time = false;
++  auto params = node->get_node_parameters_interface();
++  if (params->has_parameter("use_sim_time")) {
++    use_sim_time = params->get_parameter("use_sim_time").as_bool();
++  }
++  if (use_sim_time) {
++    return node->get_clock();
++  }
++  return std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME);
++}
++
++/**
++ * @brief A sim-time-aware rate for Nav2 loops.
++ *
++ * When use_sim_time is true, the rate is governed by the node's ROS clock
++ * (simulation time). When use_sim_time is false, a steady (monotonic) clock
++ * is used to avoid issues with system clock jumps (e.g. NTP corrections).
++ */
++class Rate : public rclcpp::Rate
++{
++public:
++  /**
++   * @brief Construct a Rate from a node and frequency.
++   * @param node Any ROS node pointer or shared_ptr (used to check use_sim_time and obtain clock)
++   * @param rate Desired frequency in Hz
++   */
++  template<typename NodeT>
++  explicit Rate(NodeT node, double rate)
++  : rclcpp::Rate(rate, selectSteadyOrSimClock(node))
++  {}
++};
++
++/**
++ * @brief A sim-time-aware timer creator for Nav2.
++ *
++ * When use_sim_time is true, the timer uses the node's ROS clock (simulation time).
++ * When use_sim_time is false, a steady (monotonic) clock is used.
++ *
++ * Usage:
++ *   auto timer = nav2_util::create_timer(this, 50ms, callback);
++ */
++template<typename NodeT, typename DurationRepT, typename DurationT, typename CallbackT>
++rclcpp::TimerBase::SharedPtr create_timer(
++  NodeT node,
++  std::chrono::duration<DurationRepT, DurationT> period,
++  CallbackT callback,
++  rclcpp::CallbackGroup::SharedPtr group = nullptr)
++{
++  return rclcpp::create_timer(
++    selectSteadyOrSimClock(node),
++    period,
++    std::move(callback),
++    group,
++    node->get_node_base_interface().get(),
++    node->get_node_timers_interface().get());
++}
++
++}  // namespace nav2_util
++
++#endif  // NAV2_UTIL__RATE_HPP_
+diff --git a/nav2_util/src/lifecycle_node.cpp b/nav2_util/src/lifecycle_node.cpp
+index ebc15507..d0640feb 100644
+--- a/nav2_util/src/lifecycle_node.cpp
++++ b/nav2_util/src/lifecycle_node.cpp
+@@ -87,7 +87,7 @@ void LifecycleNode::createBond()
+ void LifecycleNode::autostart()
+ {
+   using lifecycle_msgs::msg::State;
+-  autostart_timer_ = this->create_wall_timer(
++  autostart_timer_ = this->create_timer(
+     0s,
+     [this]() -> void {
+       autostart_timer_->cancel();
+diff --git a/nav2_util/src/lifecycle_service_client.cpp b/nav2_util/src/lifecycle_service_client.cpp
+index 70656d9f..5e8113d7 100644
+--- a/nav2_util/src/lifecycle_service_client.cpp
++++ b/nav2_util/src/lifecycle_service_client.cpp
+@@ -22,6 +22,7 @@
+ #include "lifecycle_msgs/srv/get_state.hpp"
+ 
+ using nav2_util::generate_internal_node;
++using std::chrono::milliseconds;
+ using std::chrono::seconds;
+ using std::make_shared;
+ using std::string;
+@@ -87,6 +88,38 @@ bool LifecycleServiceClient::change_state(
+   return change_state_.invoke(request, response);
+ }
+ 
++bool LifecycleServiceClient::change_state(
++  const uint8_t transition,
++  const milliseconds transition_timeout,
++  const milliseconds wait_for_service_timeout)
++{
++  if (!change_state_.wait_for_service(wait_for_service_timeout)) {
++    throw std::runtime_error("change_state service is not available!");
++  }
++
++  auto request = std::make_shared<lifecycle_msgs::srv::ChangeState::Request>();
++  request->transition.id = transition;
++  if (transition_timeout > 0ms) {
++    auto response = change_state_.invoke(request, transition_timeout);
++    return response->success;
++  } else {
++    auto response = std::make_shared<lifecycle_msgs::srv::ChangeState::Response>();
++    return change_state_.invoke(request, response);
++  }
++}
++
++uint8_t LifecycleServiceClient::get_state(
++  const milliseconds timeout)
++{
++  if (!get_state_.wait_for_service(timeout)) {
++    throw std::runtime_error("get_state service is not available!");
++  }
++
++  auto request = std::make_shared<lifecycle_msgs::srv::GetState::Request>();
++  auto result = get_state_.invoke(request, timeout);
++  return result->current_state.id;
++}
++
+ uint8_t LifecycleServiceClient::get_state(
+   const seconds timeout)
+ {
+diff --git a/nav2_util/test/CMakeLists.txt b/nav2_util/test/CMakeLists.txt
+index 14d774c2..09dc2c11 100644
+--- a/nav2_util/test/CMakeLists.txt
++++ b/nav2_util/test/CMakeLists.txt
+@@ -51,3 +51,6 @@ target_link_libraries(test_twist_subscriber ${library_name} rclcpp::rclcpp ${geo
+ 
+ ament_add_gtest(test_validation_messages test_validation_messages.cpp)
+ target_link_libraries(test_validation_messages ${library_name} ${builtin_interfaces_TARGETS} ${std_msgs_TARGETS} ${geometry_msgs_TARGETS})
++
++ament_add_gtest(test_rate test_rate.cpp)
++target_link_libraries(test_rate ${library_name} rclcpp::rclcpp rclcpp_lifecycle::rclcpp_lifecycle)
+diff --git a/nav2_util/test/test_rate.cpp b/nav2_util/test/test_rate.cpp
+new file mode 100644
+index 00000000..da70656c
+--- /dev/null
++++ b/nav2_util/test/test_rate.cpp
+@@ -0,0 +1,127 @@
++// Copyright (c) 2026 Arena-Rosnav
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#include <atomic>
++#include <chrono>
++#include <memory>
++#include <thread>
++
++#include "gtest/gtest.h"
++#include "nav2_util/lifecycle_node.hpp"
++#include "nav2_util/rate.hpp"
++#include "rcl/time.h"
++#include "rclcpp/rclcpp.hpp"
++
++using namespace std::chrono_literals;
++
++class RclCppFixture
++{
++public:
++  RclCppFixture() {rclcpp::init(0, nullptr);}
++  ~RclCppFixture() {rclcpp::shutdown();}
++};
++RclCppFixture g_rclcppfixture;
++
++namespace
++{
++
++rclcpp::Node::SharedPtr makeNode(const std::string & name, bool use_sim_time)
++{
++  return std::make_shared<rclcpp::Node>(
++    name, rclcpp::NodeOptions().parameter_overrides(
++      {rclcpp::Parameter("use_sim_time", use_sim_time)}));
++}
++
++void setSimTime(const rclcpp::Clock::SharedPtr & clock, rcl_time_point_value_t ns)
++{
++  ASSERT_EQ(rcl_set_ros_time_override(clock->get_clock_handle(), ns), RCL_RET_OK);
++}
++
++}  // namespace
++
++TEST(SelectSteadyOrSimClock, SteadyWithoutSimTime)
++{
++  auto node = makeNode("rate_steady", false);
++  EXPECT_EQ(nav2_util::selectSteadyOrSimClock(node)->get_clock_type(), RCL_STEADY_TIME);
++}
++
++TEST(SelectSteadyOrSimClock, NodeClockWithSimTime)
++{
++  auto node = makeNode("rate_sim", true);
++  auto clock = nav2_util::selectSteadyOrSimClock(node);
++  EXPECT_EQ(clock, node->get_clock());
++  EXPECT_EQ(clock->get_clock_type(), RCL_ROS_TIME);
++}
++
++TEST(SelectSteadyOrSimClock, LifecycleNodeTimerFollowsSimTime)
++{
++  auto node = std::make_shared<nav2_util::LifecycleNode>(
++    "rate_lifecycle", "", rclcpp::NodeOptions().parameter_overrides(
++      {rclcpp::Parameter("use_sim_time", true)}));
++  auto clock = node->get_clock();
++  setSimTime(clock, 1'000'000'000);
++  std::atomic<int> fired{0};
++  auto timer = node->create_timer(100ms, [&fired]() {fired++;});
++  rclcpp::executors::SingleThreadedExecutor executor;
++  executor.add_node(node->get_node_base_interface());
++  executor.spin_some(300ms);
++  EXPECT_EQ(fired.load(), 0);
++  setSimTime(clock, 1'150'000'000);
++  executor.spin_some(300ms);
++  EXPECT_EQ(fired.load(), 1);
++}
++
++TEST(Rate, SleepWaitsForSimTime)
++{
++  auto node = makeNode("rate_sleep", true);
++  auto clock = node->get_clock();
++  setSimTime(clock, 1'000'000'000);
++  nav2_util::Rate rate(node, 10.0);
++  std::thread advance([clock]() {
++      std::this_thread::sleep_for(300ms);
++      setSimTime(clock, 1'200'000'000);
++    });
++  auto start = std::chrono::steady_clock::now();
++  EXPECT_TRUE(rate.sleep());
++  auto waited = std::chrono::steady_clock::now() - start;
++  advance.join();
++  EXPECT_GE(waited, 250ms);
++}
++
++TEST(Rate, SleepUsesSteadyTimeWithoutSimTime)
++{
++  auto node = makeNode("rate_wall", false);
++  nav2_util::Rate rate(node, 20.0);
++  auto start = std::chrono::steady_clock::now();
++  EXPECT_TRUE(rate.sleep());
++  auto waited = std::chrono::steady_clock::now() - start;
++  EXPECT_GE(waited, 40ms);
++  EXPECT_LT(waited, 500ms);
++}
++
++TEST(CreateTimer, FiresOnlyWhenSimTimeAdvances)
++{
++  auto node = makeNode("timer_sim", true);
++  auto clock = node->get_clock();
++  setSimTime(clock, 1'000'000'000);
++  std::atomic<int> fired{0};
++  auto timer = nav2_util::create_timer(node, 100ms, [&fired]() {fired++;});
++  rclcpp::executors::SingleThreadedExecutor executor;
++  executor.add_node(node);
++  executor.spin_some(300ms);
++  EXPECT_EQ(fired.load(), 0);
++  setSimTime(clock, 1'150'000'000);
++  executor.spin_some(300ms);
++  EXPECT_EQ(fired.load(), 1);
++}
+diff --git a/nav2_velocity_smoother/src/velocity_smoother.cpp b/nav2_velocity_smoother/src/velocity_smoother.cpp
+index 9ba546dc..efd59fc3 100644
+--- a/nav2_velocity_smoother/src/velocity_smoother.cpp
++++ b/nav2_velocity_smoother/src/velocity_smoother.cpp
+@@ -182,7 +182,7 @@ VelocitySmoother::on_activate(const rclcpp_lifecycle::State &)
+   RCLCPP_INFO(get_logger(), "Activating");
+   smoothed_cmd_pub_->on_activate();
+   double timer_duration_ms = 1000.0 / smoothing_frequency_;
+-  timer_ = this->create_wall_timer(
++  timer_ = this->create_timer(
+     std::chrono::milliseconds(static_cast<int>(timer_duration_ms)),
+     std::bind(&VelocitySmoother::smootherTimer, this));
+ 
+@@ -425,7 +425,7 @@ VelocitySmoother::dynamicParametersCallback(std::vector<rclcpp::Parameter> param
+         }
+ 
+         double timer_duration_ms = 1000.0 / smoothing_frequency_;
+-        timer_ = this->create_wall_timer(
++        timer_ = this->create_timer(
+           std::chrono::milliseconds(static_cast<int>(timer_duration_ms)),
+           std::bind(&VelocitySmoother::smootherTimer, this));
+       } else if (name == "velocity_timeout") {
+diff --git a/nav2_waypoint_follower/include/nav2_waypoint_follower/plugins/input_at_waypoint.hpp b/nav2_waypoint_follower/include/nav2_waypoint_follower/plugins/input_at_waypoint.hpp
+index 2a853700..9e6e26d2 100644
+--- a/nav2_waypoint_follower/include/nav2_waypoint_follower/plugins/input_at_waypoint.hpp
++++ b/nav2_waypoint_follower/include/nav2_waypoint_follower/plugins/input_at_waypoint.hpp
+@@ -76,6 +76,7 @@ protected:
+   rclcpp::Duration timeout_;
+   rclcpp::Logger logger_{rclcpp::get_logger("nav2_waypoint_follower")};
+   rclcpp::Clock::SharedPtr clock_;
++  rclcpp_lifecycle::LifecycleNode::WeakPtr node_;
+   std::mutex mutex_;
+   rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr subscription_;
+ };
+diff --git a/nav2_waypoint_follower/plugins/input_at_waypoint.cpp b/nav2_waypoint_follower/plugins/input_at_waypoint.cpp
+index b6b4f84b..46a890a5 100644
+--- a/nav2_waypoint_follower/plugins/input_at_waypoint.cpp
++++ b/nav2_waypoint_follower/plugins/input_at_waypoint.cpp
+@@ -19,6 +19,7 @@
+ #include "pluginlib/class_list_macros.hpp"
+ 
+ #include "nav2_util/node_utils.hpp"
++#include "nav2_util/rate.hpp"
+ 
+ namespace nav2_waypoint_follower
+ {
+@@ -46,6 +47,7 @@ void InputAtWaypoint::initialize(
+     throw std::runtime_error{"Failed to lock node in input at waypoint plugin!"};
+   }
+ 
++  node_ = parent;
+   logger_ = node->get_logger();
+   clock_ = node->get_clock();
+ 
+@@ -88,8 +90,14 @@ bool InputAtWaypoint::processAtWaypoint(
+ 
+   input_received_ = false;
+ 
++  auto node = node_.lock();
++  if (!node) {
++    RCLCPP_ERROR(logger_, "Failed to lock node in input at waypoint plugin.");
++    return false;
++  }
++
+   rclcpp::Time start = clock_->now();
+-  rclcpp::Rate r(50);
++  nav2_util::Rate r(node, 50);
+   bool input_received = false;
+   while (clock_->now() - start < timeout_) {
+     {
+diff --git a/nav2_waypoint_follower/src/waypoint_follower.cpp b/nav2_waypoint_follower/src/waypoint_follower.cpp
+index 0014e79a..e7084d5a 100644
+--- a/nav2_waypoint_follower/src/waypoint_follower.cpp
++++ b/nav2_waypoint_follower/src/waypoint_follower.cpp
+@@ -21,6 +21,8 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "nav2_util/rate.hpp"
++
+ namespace nav2_waypoint_follower
+ {
+ 
+@@ -241,7 +243,7 @@ void WaypointFollower::followWaypointsHandler(
+     return;
+   }
+ 
+-  rclcpp::WallRate r(loop_rate_);
++  nav2_util::Rate r(this, loop_rate_);
+ 
+   // get the goal index, by default, the first in the list of waypoints given.
+   uint32_t goal_index = goal->goal_index;
+diff --git a/nav2_waypoint_follower/test/test_task_executors.cpp b/nav2_waypoint_follower/test/test_task_executors.cpp
+index 87d1b2b0..b8368c89 100644
+--- a/nav2_waypoint_follower/test/test_task_executors.cpp
++++ b/nav2_waypoint_follower/test/test_task_executors.cpp
+@@ -73,7 +73,7 @@ TEST(WaypointFollowerTest, InputAtWaypoint)
+   auto publish_message =
+     [&]() -> void
+     {
+-      rclcpp::Rate(5).sleep();
++      rclcpp::WallRate(5).sleep();
+       auto msg = std::make_unique<std_msgs::msg::Empty>();
+       pub->publish(std::move(msg));
+       rclcpp::spin_some(node->shared_from_this()->get_node_base_interface());
+@@ -119,7 +119,7 @@ TEST(WaypointFollowerTest, PhotoAtWaypoint)
+   auto publish_message =
+     [&]() -> void
+     {
+-      rclcpp::Rate(5).sleep();
++      rclcpp::WallRate(5).sleep();
+       auto msg = std::make_unique<sensor_msgs::msg::Image>();
+       // fill image msg data.
+       msg->encoding = "rgb8";
