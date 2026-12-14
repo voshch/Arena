@@ -81,6 +81,7 @@ from arena_humansim_msgs.srv import (
     SetWaypoints,
     SetZoneAccess,
     SpawnAgents,
+    StartClock,
     TeleportAgents,
     UpdateRobot,
 )
@@ -340,6 +341,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
     SERVICE_SET_TELEPORT_ZONES = "set_teleport_zones"
     SERVICE_SET_ZONE_ACCESS = "set_zone_access"
     SERVICE_TELEPORT_AGENTS = "teleport_agents"
+    SERVICE_START_CLOCK = "start_clock"
     TAKES_STIMULI = True
 
     def __init__(self, **kwargs: typing.Unpack[HumanSimulatorOptions]) -> None:
@@ -421,6 +423,11 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             SetParametersAtomically,
             self.node.service_namespace("arena_humansim", "set_parameters_atomically"),
         )
+        self._start_clock_client: ClientWrapper = self.node.create_client_wrapper(
+            StartClock,
+            self.node.service_namespace(self.SERVICE_START_CLOCK),
+        )
+        self._clock_held = False
         self._set_viz_params_client: ClientWrapper = self.node.create_client_wrapper(
             SetParameters,
             self.node.service_namespace("arena_humansim_viz", "set_parameters"),
@@ -834,10 +841,12 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                     self._set_zone_access_client,
                     self._teleport_agents_client,
                     self._set_params_client,
+                    self._start_clock_client,
                 )
             )
         )
         self._logger.info("All arena_humansim services available")
+        await self._enable_start_on_request()
 
         # gate period = engine dt: one sample per window paces the sim to the
         # engine's true coverage, so the clock cannot outrun the ped simulation
@@ -879,8 +888,30 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def _enable_start_on_request(self) -> None:
+        """Hold engine ticks across reset and bringup until unpause() starts the clock."""
+        request = SetParametersAtomically.Request(parameters=[Parameter("start_on_request", value=True).to_parameter_msg()])
+        response = await self._set_params_client.call_timeout(request)
+        if response is None or not response.result.successful:
+            reason = response.result.reason if response is not None else "timeout"
+            self._logger.warning(f"arena_humansim rejected start_on_request=true: {reason}")
+
+    async def _start_clock(self) -> None:
+        if not self._clock_held:
+            return
+        request = StartClock.Request()
+        request.epoch = self.node.sim_time.to_msg()
+        response = await self._start_clock_client.call_timeout(request)
+        if response is None:
+            self._logger.warning("start_clock timed out")
+            return
+        self._clock_held = False
+        if not response.success:
+            self._logger.warning(f"start_clock rejected: {response.message}")
+
     async def unpause(self):
         await self.pause()
+        await self._start_clock()
         self._tick_loop_task = asyncio.create_task(self._interpolation_loop())
         self._update_loop_task = asyncio.create_task(self._pedestrian_update_loop())
         self._feedback_loop_task = asyncio.create_task(self._feedback_loop())
@@ -1777,6 +1808,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                 self._logger.error("RemoveAgents timed out")
                 return False
             if response.success:
+                self._clock_held = True
                 self._logger.info(response.message)
                 return True
             else:
