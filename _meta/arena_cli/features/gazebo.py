@@ -5,7 +5,7 @@ import os
 from arena_cli import common, features
 from arena_cli.common import Verb, make_verb
 from arena_cli.complete import LaunchArgs
-from arena_cli.features import _install_virtualgl, lifecycle_verbs, source_verb
+from arena_cli.features import _install_virtualgl, lifecycle_verbs, mujoco, source_verb
 
 NAME = "gazebo"
 
@@ -194,7 +194,7 @@ def health() -> features.Health:
 COMMANDS: dict[str, Verb] = {
     v.name: v
     for v in [
-        *lifecycle_verbs(NAME, _update),
+        *lifecycle_verbs(NAME, _update, also=mujoco.install),
         make_verb("launch", launch, passthrough=True, complete=LaunchArgs("arena_bringup", "gazebo.launch.py")),
         source_verb(_shell_source),
     ]

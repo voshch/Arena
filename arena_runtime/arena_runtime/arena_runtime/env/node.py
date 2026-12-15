@@ -780,7 +780,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         return self._occluded_walls[1]
 
     async def _tick_robots(self) -> dict[str, PhaseState]:
-        if self._robots_manager is None:
+        if self._robots_manager is None or self._reset_lock.locked():
             return {}
         managers = list(self._robots_manager.managers.values())
         for manager in managers:

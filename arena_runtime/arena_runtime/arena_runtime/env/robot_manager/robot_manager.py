@@ -146,6 +146,7 @@ class RobotManager(NodeInterface):
     _adapterless_holds: set[int]
     _launch_handle: LaunchHandle | None
     _follow_observer: FollowObserver | None = None
+    _judge_epoch: int = 0
 
     @property
     def robot(self) -> Robot:
@@ -485,6 +486,7 @@ class RobotManager(NodeInterface):
             self._phase_failure = (self._runner.active, reason)
 
     def begin_episode(self) -> None:
+        self._judge_epoch += 1
         self._runner.begin_episode()
         self._follow_observer = None
         self._ref_key = None
@@ -522,6 +524,7 @@ class RobotManager(NodeInterface):
         self._task_pose_pub.publish(msg)
 
     def set_episode_conditions(self, conditions: Sequence[EpisodeCondition]) -> None:
+        self._judge_epoch += 1
         self._runner.set_episode_conditions(conditions)
 
     def finish_episode(self) -> None:
@@ -678,7 +681,10 @@ class RobotManager(NodeInterface):
         state = self._runner.active_state
         if not self._placed:
             return Transition()
+        epoch = self._judge_epoch
         await self._clear_on_cabin_open()
+        if self._judge_epoch != epoch:
+            return Transition()
         if state is None:
             self._publish_ref(None)
             return await self._settle(self._runner.step(sample, zones, None, (None, None)))
@@ -686,7 +692,7 @@ class RobotManager(NodeInterface):
         if not state.dispatched:
             await self._dispatch(state.index)
             state = self._runner.active_state
-            if state is None or not state.dispatched:
+            if self._judge_epoch != epoch or state is None or not state.dispatched:
                 return Transition()
         kind = kind_of(state.phase)
         adapter = self._adapters.get(kind)
