@@ -7,10 +7,10 @@ import pytest
 import shapely
 from arena_simulation_setup.shared.conditions import EpisodeCondition
 from arena_simulation_setup.shared.judge import Sample, WallGrid
-from arena_simulation_setup.shared.task import FollowPhase, GoToPhase, LoopPhase, PlayGesturePhase
+from arena_simulation_setup.shared.task import FollowPhase, GoToPhase, GraspPhase, LoopPhase, PlayGesturePhase, ReachPhase
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
-from arena_runtime.env.robot_manager.task_runner import DropReason, TaskRunner, standoff_pose
+from arena_runtime.env.robot_manager.task_runner import DropReason, TaskRunner, phase_object_names, standoff_pose
 
 ZONES = {"kitchen": shapely.Polygon([(0, 0), (0, 4), (4, 4), (4, 0)]), "hallway": shapely.Polygon([(10, 0), (10, 4), (14, 4), (14, 0)])}
 OK = (0, None)
@@ -428,3 +428,21 @@ def test_robot_that_falls_after_its_last_phase_aborts_the_episode():
     runner.step(_above_floor(1.0, 1.0, -2.0), ZONES, None, OK)
     assert runner.step(_above_floor(2.0, 1.0, -2.94), ZONES, None, OK).abort == "r fell through the floor, 2.94 m below it"
     assert runner.outcomes("met") == [0]
+
+
+def test_phase_object_names_key_each_name_by_the_field_naming_it_and_the_rest_as_subjects():
+    runner = TaskRunner("r")
+    states = runner.submit(
+        [
+            GraspPhase(action="close", object="mug", until="r holds mug"),
+            ReachPhase(target=Pose(Position(0.1, 0.0, 0.0), Orientation.identity()), frame="cabinet/handle", stop={"field": "drawer.openness", "ge": 0.8}),
+            GoToPhase(target="kitchen", conditions=[EpisodeCondition.parse({"op": "never", "p": "r within 0.5 of vase"})]),
+            LoopPhase(phases=[goto(1.0, 1.0)], until="plate in kitchen"),
+        ]
+    )
+    assert [phase_object_names(state) for state in states] == [
+        [("object", "mug", ""), ("subject", "r", "")],
+        [("frame", "cabinet", "handle"), ("subject", "drawer", "")],
+        [("target", "kitchen", ""), ("subject", "r", ""), ("subject", "vase", "")],
+        [("subject", "plate", "")],
+    ]

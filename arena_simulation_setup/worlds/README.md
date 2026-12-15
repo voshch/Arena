@@ -449,7 +449,11 @@ their limits. The same key applies to level `objects`. The
 `assets_articulation` MCP tool lists an object's joints, states, detents and
 field families, the
 [`articulated` semantic kind](../AUTHORING.md#articulated-objects) changes
-them during the episode. `humans` (`DynamicObstacle`) also takes
+them during the episode. `interest: true` gives an object a TF frame
+`map -> <env>/<name>` for its whole life, as a loose (annotation `mass`) or
+articulated asset and an object named in a task phase have one (see
+[env/README.md](../../arena_runtime/arena_runtime/arena_runtime/env/README.md#object-frames)).
+`humans` (`DynamicObstacle`) also takes
 `velocity` (m/s, default `1.0`), `waypoint_mode` (`repeat`, `reverse`, `once`,
 `random`), `level`, the humansim `agent:` block and a `hunav:` block for the
 HuNav backend. A human's `track: ./<file>.csv` names a recorded track beside the

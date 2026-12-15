@@ -325,3 +325,11 @@ def test_obstacle_footprint_and_span_are_none_for_an_unresolvable_model(cabinet_
     ghost = Obstacle(name="ghost", model="Kitchen/TestMissingCabinet", pose=Pose())
     assert asyncio.run(ghost.footprint()) is None
     assert asyncio.run(ghost.span()) is None
+
+
+def test_obstacle_interest_is_off_unless_the_entry_forces_it():
+    plain = Obstacle.parse({"name": "crate", "model": "crate", "pose": [1.0, 2.0, 0.0]})
+    forced = Obstacle.parse({"name": "table", "model": "table", "pose": [1.0, 2.0, 0.0], "interest": True})
+    assert (plain.interest, forced.interest) == (False, True)
+    assert "interest" not in plain.serialize()
+    assert forced.serialize()["interest"] is True

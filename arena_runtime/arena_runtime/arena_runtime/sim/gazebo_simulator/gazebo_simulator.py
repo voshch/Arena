@@ -23,7 +23,6 @@ import gz.transport13
 import launch
 import launch_ros
 import rclpy.impl.rcutils_logger
-import rclpy.subscription
 import rclpy.time
 from arena_bringup.constants import SimSimulator
 from arena_people_msgs.msg import PedestrianFrame
@@ -47,7 +46,6 @@ from ros_gz_interfaces.msg import Entity as EntityMsg
 from ros_gz_interfaces.msg import EntityFactory, WorldControl
 from ros_gz_interfaces.srv import ControlWorld, DeleteEntity, SetEntityPose, SpawnEntity
 from std_msgs.msg import Bool, String
-from tf2_msgs.msg import TFMessage
 from viewport_control_msgs.msg import ViewportView
 from viewport_control_msgs.srv import ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
 
@@ -66,7 +64,7 @@ from arena_runtime.shared import (
     Robot,
     Wall,
 )
-from arena_runtime.sim import BaseSim, ObjectPose, SimKwargs, SimLifecycle, SimUnavailable
+from arena_runtime.sim import BaseSim, SimKwargs, SimLifecycle, SimUnavailable
 from arena_runtime.sim._articulation import ArticulatedObject, command_fields, surface
 from arena_runtime.sim._articulation import JointCommand as ArticulatedCommand
 from arena_runtime.sim._control import (
@@ -454,6 +452,7 @@ class GazeboSimulator(BaseSim):
     SIM_NAME = 'gazebo'
     STACKS_LEVELS = True
     ARTICULATED_PHYSICS = True
+    OBJECT_POSES_TOPIC = '/gazebo/object_poses'
 
     def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
         super().__init__(**kwargs)
@@ -480,8 +479,6 @@ class GazeboSimulator(BaseSim):
         self._joint_commands: dict[str, gz.transport13.Publisher] = {}
         self._sensor_periods: dict[str, float] = {}
         self._joint_states: dict[str, list[float]] = {}
-        self._physics_poses: dict[str, TransformStamped] = {}
-        self._object_poses_sub: rclpy.subscription.Subscription | None = None
 
         # gz leaves a model unactuated after a SetEntityPose issued while the
         # world is paused; re-issuing the same pose once it runs wakes it.
@@ -613,29 +610,6 @@ class GazeboSimulator(BaseSim):
         dx, dy, dz = self._robot_shift(carry.sim_path)
         position, orientation = reply.position, reply.orientation
         return Pose(position=Position(position.x - dx, position.y - dy, position.z - dz), orientation=Orientation(w=orientation.w, x=orientation.x, y=orientation.y, z=orientation.z))
-
-    def _on_object_poses(self, msg: TFMessage) -> None:
-        self._physics_poses.update({t.child_frame_id: t for t in msg.transforms})
-
-    def _track_physics(self, obstacle: Obstacle) -> None:
-        """Follow the poses physics gives a non-static obstacle."""
-        self._movable.add(obstacle.name)
-        if self._object_poses_sub is None:
-            self._object_poses_sub = self.node.create_subscription(TFMessage, _OBJECT_POSES_TOPIC, self._on_object_poses, 10)
-
-    def _measured_poses(self) -> Mapping[str, ObjectPose]:
-        carriers = {carry.obstacle.name: carry.sim_path for carry in self._carried.values()}
-        poses: dict[str, ObjectPose] = {}
-        for name in self._movable:
-            obstacle = self._carry_objects.get(name)
-            if obstacle is None or (measured := self._physics_poses.get(obstacle.sim_path)) is None:
-                continue
-            carrier = carriers.get(name)
-            dx, dy, dz = self._shift(obstacle.pose.position.x, obstacle.pose.position.y) if carrier is None else self._robot_shift(carrier)
-            position, orientation = measured.transform.translation, measured.transform.rotation
-            pose = Pose(position=Position(position.x - dx, position.y - dy, position.z - dz), orientation=Orientation(w=orientation.w, x=orientation.x, y=orientation.y, z=orientation.z))
-            poses[name] = ObjectPose(pose, Time.from_msg(measured.header.stamp))
-        return poses
 
     async def pedestrian_spawn(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
         # Ped actors are created and removed by PedSkeletonPlugin from arena_peds.
@@ -1803,7 +1777,6 @@ _SET_POSE_VECTOR_SERVICE = '/world/default/set_pose_vector'
 _POSE_BATCH_TIMEOUT_MS = 1000
 _CARRY_WELD_SERVICE = '/world/default/carry_weld'
 _CARRY_WELD_TIMEOUT_MS = 2000
-_OBJECT_POSES_TOPIC = '/gazebo/object_poses'
 _GLOW_VISUAL_PREFIX = 'glow_'
 _GZ_GLOW_RESPONSE = 0.65
 _LIGHT_LINK_TIMEOUT = 5.0

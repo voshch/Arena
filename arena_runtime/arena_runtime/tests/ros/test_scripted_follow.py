@@ -39,6 +39,14 @@ class _Publisher:
 
 
 def _manager() -> tuple[RobotManager, _Publisher, _Publisher]:
+    class _Environment(Realizer):
+        def frame_objects(self, names) -> None:
+            del names
+
+        def has_object(self, name: str) -> bool:
+            del name
+            return False
+
     manager = RobotManager.__new__(RobotManager)
     refs, goals = _Publisher(), _Publisher()
     adapter = ScriptedAdapter.__new__(ScriptedAdapter)
@@ -46,7 +54,7 @@ def _manager() -> tuple[RobotManager, _Publisher, _Publisher]:
     adapter._standoff = StandoffGoals()
     manager._adapter_instances = [adapter]
     manager._adapters = {TaskKind.GOTO_POSE: adapter}
-    manager._environment_manager = Realizer(Realizer._Configuration(x=OFFSET[0], y=OFFSET[1], prefix="env_0"))
+    manager._environment_manager = _Environment(Realizer._Configuration(x=OFFSET[0], y=OFFSET[1], prefix="env_0"))
     manager._robot = SimpleNamespace(name=FRAME, frame=FrameNamespace(FRAME))
     manager._caps = RobotIdentifier.parse("jackal").resolve_sync().caps
     manager._runner = TaskRunner(FRAME)
@@ -55,6 +63,8 @@ def _manager() -> tuple[RobotManager, _Publisher, _Publisher]:
     manager._cabin_to_clear = ""
     manager._ref_pub = refs
     manager._ref_key = None
+    manager._phase_objects_pub = SimpleNamespace(publish=lambda _: None)
+    manager._phase_objects_key = None
     manager._goal_pub = goals
     manager._NodeInterface__node = SimpleNamespace(
         tf_buffer=tf2_ros.Buffer(),

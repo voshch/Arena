@@ -241,6 +241,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
     SIM_NAME = 'isaac'
     STACKS_LEVELS = True
     ARTICULATED_PHYSICS = True
+    OBJECT_POSES_TOPIC = '/isaac/object_poses'
 
     def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
         """Initialize IsaacSimulator"""
@@ -441,6 +442,8 @@ class IsaacSimulator(BaseSim, NodeInterface):
 
     async def obstacle_spawn(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
 
+        masses = dict(zip((o.name for o in obstacles), await asyncio.gather(*map(self._loose_mass, obstacles)), strict=True))
+
         async def build_prim(obstacle: Obstacle) -> Prim | None:
             try:
                 model = await (await obstacle.model.resolve()).model.get([ModelType.USD])
@@ -451,7 +454,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                 self._logger.debug(traceback.format_exc())
                 return None
             assert model.path is not None, f"USD model {model.name} must have a valid file path"
-            prim = Prim(is_static=True)
+            prim = Prim(is_static=True, dynamic=masses[obstacle.name] is not None, mass=masses[obstacle.name] or 0.0)
             prim.usd_path = str(model.path)
             prim.name = self._NS_PRIM(obstacle.name)
             prim.pose = self._placed(obstacle.pose).to_msg()
@@ -476,7 +479,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                 size = tuple(d * f for d, f in zip(size, s, strict=True))
                 center = tuple(c * f for c, f in zip(center, s, strict=True))
             name = self._NS_PRIM(obstacle.name)
-            ok = bool(await self.spawn_box(name, size, offset_pose(obstacle.pose, center)))
+            ok = bool(await self.spawn_box(name, size, offset_pose(obstacle.pose, center), mass=masses[obstacle.name]))
             if ok:
                 self._box_centers[name] = center
             return ok
@@ -492,6 +495,9 @@ class IsaacSimulator(BaseSim, NodeInterface):
             for i, prim in zip(mesh_indices, prims, strict=True):
                 results[i] = (prim is not None) and bool(next(response_iter))
 
+        for obstacle, ok in zip(obstacles, results, strict=True):
+            if ok and masses[obstacle.name] is not None:
+                self._track_physics(obstacle)
         return tuple(results)
 
     async def _articulated_spawn(self, objects: Sequence[ArticulatedObject]) -> Sequence[bool]:
@@ -518,6 +524,13 @@ class IsaacSimulator(BaseSim, NodeInterface):
         if response is None:
             return [None] * len(commands)
         return [dict(zip(reading.joints, reading.position, strict=True)) if reading.found else None for reading in response.readings]
+
+    def _physics_name(self, obstacle: Obstacle) -> str:
+        return str(self._NS_PRIM(obstacle.name))
+
+    def _physics_pose(self, obstacle: Obstacle, pose: Pose) -> Pose:
+        center = self._box_centers.get(self._NS_PRIM(obstacle.name))
+        return pose if center is None else offset_pose(pose, (-center[0], -center[1], -center[2]))
 
     def _placement(self, obstacle: Obstacle) -> tuple[str, Pose]:
         name = self._NS_PRIM(obstacle.name)
@@ -792,8 +805,9 @@ class IsaacSimulator(BaseSim, NodeInterface):
         velocity: tuple[float, float, float] | None = None,
         comb: bool = False,
         in_wall: bool = False,
+        mass: float | None = None,
     ) -> bool:
-        """Spawn a box using the SpawnWalls service.
+        """Spawn a box using the SpawnWalls service, a rigid body of `mass` kg when given.
 
         SpawnWalls creates a cube via create_cube(scale=(length, thickness, height)).
         Encoding: the AB vector carries sx (length) and yaw; thickness carries sy; the z
@@ -805,6 +819,8 @@ class IsaacSimulator(BaseSim, NodeInterface):
         wall = _box_wall(name, size, pose)
         wall.velocity = _vector3(velocity or (0.0, 0.0, 0.0))
         wall.is_static = velocity is None
+        wall.dynamic = mass is not None
+        wall.mass = mass or 0.0
         if material is not None:
             wall.material = material_to_msg(await material.resolve())
         req = SpawnWalls.Request()

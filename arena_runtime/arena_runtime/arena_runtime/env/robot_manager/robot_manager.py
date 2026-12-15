@@ -32,6 +32,7 @@ from arena_robots.caps import BodySpec, MobileSpec, typed_fields
 from arena_robots.champ import served_champ_files
 from arena_robots.policies import POLICY_CONTROLLER
 from arena_robots.Robot import RobotView
+from arena_runtime_msgs.msg import PhaseObject, PhaseObjects
 from arena_simulation_setup.shared.conditions import render_until
 
 from arena_runtime._node import NodeInterface
@@ -39,7 +40,7 @@ from arena_runtime.env.environment_manager import EnvironmentManager
 from arena_runtime.env.robot_manager.controller_manager_client import ControllerManagerClient
 from arena_runtime.env.robot_manager.controller_transitions import next_transition
 from arena_runtime.env.robot_manager.follow_goal import GOAL_ROTATION_RAD, FollowObserver
-from arena_runtime.env.robot_manager.task_runner import PhaseState, TaskRunner, Transition, standoff_pose
+from arena_runtime.env.robot_manager.task_runner import PhaseState, TaskRunner, Transition, phase_object_names, standoff_pose
 from arena_runtime.lockstep import drop_channels
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Orientation, Pose, Position, PositionRadius, Robot, footprint_radius
@@ -269,6 +270,12 @@ class RobotManager(NodeInterface):
             rclpy.qos.QoSProfile(depth=1, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL),
         )
         self._ref_key: tuple | None = None
+        self._phase_objects_pub = self.node.create_publisher(
+            PhaseObjects,
+            str(self.namespace("phase_objects")),
+            rclpy.qos.QoSProfile(depth=1, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL),
+        )
+        self._phase_objects_key: tuple[int, int] | None = None
 
         # Deferred to break the import cycle between this module and the adapters.
         from arena_runtime.env.adapters import ADAPTERS
@@ -481,6 +488,7 @@ class RobotManager(NodeInterface):
         self._runner.begin_episode()
         self._follow_observer = None
         self._ref_key = None
+        self._phase_objects_key = None
         self._publish_ref(None)
         self._placed = False
         self._phase_failure = None
@@ -553,10 +561,27 @@ class RobotManager(NodeInterface):
             self._follow_observer.goal = self._environment_manager.ezilear(goal)
             self._publish_ref(self._runner.active_state)
 
+    def _phase_objects(self, state: PhaseState) -> list[PhaseObject]:
+        """The spawned objects the phase addresses, each with its TF frame."""
+        environment = self._environment_manager
+        return [PhaseObject(key=key, name=name, link=link, frame=environment.object_frame(name)) for key, name, link in phase_object_names(state) if environment.has_object(name)]
+
+    def _publish_phase_objects(self, state: PhaseState | None) -> None:
+        """Publish the objects the active phase addresses on `<ns>/phase_objects`, once per phase, an empty message for no phase."""
+        key = (self.node.episode_id, -1 if state is None else state.index)
+        if key == self._phase_objects_key:
+            return
+        self._phase_objects_key = key
+        message = PhaseObjects(episode=str(key[0]), phase=key[1], kind="" if state is None else state.phase.kind, objects=[] if state is None else self._phase_objects(state))
+        message.header.stamp = self.node.sim_time.to_msg()
+        message.header.frame_id = "map"
+        self._phase_objects_pub.publish(message)
+
     def _publish_ref(self, state: PhaseState | None) -> None:
         """Publish the active phase's ref on `<ns>/ref`, once per phase and goal, the idle message for no phase."""
         from arena_runtime.env.request import FollowPhase, GoToPhase
 
+        self._publish_phase_objects(state)
         episode = self.node.episode_id
         pose = None
         if state is not None and isinstance(state.phase, GoToPhase):
@@ -810,6 +835,7 @@ class RobotManager(NodeInterface):
 
         if not request.phases:
             raise ValueError(f"TaskRequest has no phases; nothing to dispatch (robot={self.name!r})")
+        self._environment_manager.frame_objects(request.entities())
 
         world_manager = self.node._world_manager
         if start is None:

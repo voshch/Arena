@@ -333,3 +333,19 @@ def test_follow_phase_inside_a_loop_and_with_failure_policy():
 def test_follow_phase_rejects_malformed_values(value):
     with pytest.raises(ValueError):
         TaskPhase.parse(dict(value))
+
+
+def test_request_entities_name_every_object_its_phases_and_conditions_refer_to():
+    request = TaskRequest.parse(
+        {
+            "phases": [
+                {"grasp": "close", "object": "mug", "until": "robot holds mug"},
+                {"reach": [0.1, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], "frame": "cabinet/handle", "stop": {"field": "cabinet.openness", "ge": 0.8}},
+                {"goto": "kitchen", "conditions": [{"op": "never", "p": "robot within 0.5 of vase"}]},
+                {"loop": [{"follow": "anna", "until": "robot sees anna"}], "until": {"some": "fridge.openness", "gt": 0.5}},
+            ],
+            "conditions": [{"op": "eventually", "p": "plate in kitchen"}],
+        }
+    )
+    assert request.entities() == {"mug", "robot", "cabinet", "kitchen", "vase", "anna", "fridge", "plate"}
+    assert request.phases[1].entities() == {"cabinet"}

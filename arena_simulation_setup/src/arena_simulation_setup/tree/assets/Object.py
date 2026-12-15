@@ -59,6 +59,21 @@ class ObjectView(PathView):
         """The links, joints and states of an articulated object, None for a rigid one."""
         return structure_articulation((self.annotation or {}).get('articulation'))
 
+    @cached_property
+    def mass(self) -> float | None:
+        """Mass in kg of a loose rigid object, None for one that stays where it is placed."""
+        mass = (self.annotation or {}).get('mass')
+        if mass is None:
+            return None
+        if isinstance(mass, bool) or not isinstance(mass, (int, float)) or not mass > 0:
+            raise ValueError(f"object {self.path} annotates mass {mass!r}, a positive number of kg")
+        return float(mass)
+
+    @cached_property
+    def of_interest(self) -> bool:
+        """Whether the object is loose or articulated, so its pose matters to whoever acts on it."""
+        return self.mass is not None or self.articulation is not None
+
     def link(self, name: str) -> ObjectView:
         """The static object bundle of one link, its geometry in the model frame."""
         path = self.path / 'links' / name

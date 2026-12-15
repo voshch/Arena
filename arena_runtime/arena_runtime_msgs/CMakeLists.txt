@@ -30,6 +30,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   msg/LockstepHeartbeat.msg
   msg/LockstepRegistration.msg
   msg/LockstepStatus.msg
+  msg/PhaseObject.msg
+  msg/PhaseObjects.msg
   msg/RecordedTopic.msg
   msg/RecordedTopics.msg
   msg/RobotCap.msg

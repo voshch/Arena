@@ -296,6 +296,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
     ARTICULATED_PHYSICS = True
     SIM_NAME = 'mujoco'
     STACKS_LEVELS = True
+    OBJECT_POSES_TOPIC = '/mujoco/object_poses'
 
     def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
         """Initialize MujocoSimulator"""
@@ -512,6 +513,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
             return (meshes, None) if meshes else ([], box)
 
         plans = await asyncio.gather(*map(plan, obstacles))
+        masses = await asyncio.gather(*map(self._loose_mass, obstacles))
 
         req = SpawnPrims.Request(env_id=self._env_id)
         indices: list[int] = []
@@ -536,6 +538,8 @@ class MujocoSimulator(BaseSim, NodeInterface):
                     mesh_path=meshes[0][1] if meshes else "",
                     visuals=[PrimVisual(name=name, mesh_path=path) for name, path in meshes[1:]],
                     is_static=True,
+                    dynamic=masses[i] is not None,
+                    mass=masses[i] or 0.0,
                 )
             )
             indices.append(i)
@@ -551,6 +555,8 @@ class MujocoSimulator(BaseSim, NodeInterface):
                     self._box_centers[name] = centers[i]
                 else:
                     self._box_centers.pop(name, None)
+                if ok and masses[i] is not None:
+                    self._track_physics(obstacles[i])
         return tuple(results)
 
     async def _articulated_spawn(self, objects: Sequence[ArticulatedObject]) -> Sequence[bool]:
@@ -587,6 +593,13 @@ class MujocoSimulator(BaseSim, NodeInterface):
         if response is None:
             return [None] * len(commands)
         return [dict(zip(reading.joints, reading.position, strict=True)) if reading.found else None for reading in response.readings]
+
+    def _physics_name(self, obstacle: Obstacle) -> str:
+        return str(self._NS_PRIM(obstacle.name))
+
+    def _physics_pose(self, obstacle: Obstacle, pose: Pose) -> Pose:
+        center = self._box_centers.get(self._NS_PRIM(obstacle.name))
+        return pose if center is None else offset_pose(pose, (-center[0], -center[1], -center[2]))
 
     def _placement(self, obstacle: Obstacle) -> tuple[str, Pose]:
         name = self._NS_PRIM(obstacle.name)

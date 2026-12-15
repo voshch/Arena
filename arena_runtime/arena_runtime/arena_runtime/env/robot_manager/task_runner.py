@@ -8,7 +8,8 @@ import typing
 from collections.abc import Sequence
 
 import attrs
-from arena_simulation_setup.shared.conditions import EpisodeCondition, OnFailure, render_until
+from arena_runtime_msgs.msg import PhaseObject
+from arena_simulation_setup.shared.conditions import EpisodeCondition, OnFailure, node_entities, render_until
 from arena_simulation_setup.shared.judge import ConditionMonitor, FallMonitor, PhaseMonitor, Sample, UntilMonitor, Zones
 from arena_simulation_setup.shared.task import LoopPhase, TaskPhase
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
@@ -58,6 +59,25 @@ class PhaseState:
     slot: int = 0
     request: int = 0
     task: str = ""
+
+
+def phase_object_names(state: PhaseState) -> list[tuple[str, str, str]]:
+    """(PhaseObject key, name, link) of every entity the phase names, by the field naming it, the others as subjects."""
+    from arena_runtime.env.request import GoToPhase, GraspPhase, ReachPhase
+
+    phase = state.phase
+    named: list[tuple[str, str, str]] = []
+    if isinstance(phase, GraspPhase) and phase.object:
+        named.append((PhaseObject.KEY_OBJECT, phase.object, ""))
+    if isinstance(phase, ReachPhase) and phase.frame:
+        name, _, link = phase.frame.partition("/")
+        named.append((PhaseObject.KEY_FRAME, name, link))
+    if isinstance(phase, GoToPhase) and phase.target:
+        named.append((PhaseObject.KEY_TARGET, phase.target, ""))
+    subjects = phase.entities()
+    if state.loop is not None and (until := state.loop.phase.until_node) is not None:
+        subjects |= node_entities(until)
+    return named + [(PhaseObject.KEY_SUBJECT, name, "") for name in sorted(subjects - {name for _, name, _ in named})]
 
 
 @attrs.define
