@@ -65,8 +65,9 @@ loop stops, before the robots and the simulator), plus `on_task_submitted` and
 `_termination_watcher` ends the episode. Episode end state lives on the node:
 `abort_episode(reason)` and `force_reset()` set the flags, `_episode_done`
 returns true on a flag, on the `Robot.TIMEOUT` sim-time limit (which aborts with
-`timeout`) or when the task is done. Every sim tick the node judges the robots
-and then, while the episode is RUNNING and the reset lock is free, awaits
+`timeout`) or when the task is done. Every sim tick the node judges the robots,
+none while a reset holds the reset lock, and then, while the episode is RUNNING
+and the reset lock is free, awaits
 `EpisodeTask.tick(ended, assigned)` with the phases that ended on it and the
 robots given a task from outside (`SubmitTask`, `RunTask`) since the last task
 tick, so a task can reassign a robot the moment its task finishes and keep its
