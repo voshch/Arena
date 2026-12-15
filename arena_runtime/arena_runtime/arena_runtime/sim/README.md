@@ -264,8 +264,9 @@ motion, on the same tick that steps the joints.
 
 A physics simulator implements `_articulated_spawn` and `_articulated_drive`.
 `make_physical` derives each link's mass, center and principal moments from
-its box (`link_inertias`: `DENSITY` 150 kg/m3 clamped to `MASS_RANGE`, a link
-without a box a 0.05 kg point at its joint) and each movable joint's
+its box (`link_inertias`: the articulation's `masses` entry for the link,
+else `DENSITY` 150 kg/m3 clamped to `MASS_RANGE`, a link without a box a point
+of its listed mass or 0.05 kg at its joint) and each movable joint's
 `JointDynamics` (`joint_dynamics`): the friction, damping, armature and
 spring the joint's `dynamics` authors, a `friction_coefficient` taken as
 that many times the weight the joint moves. What it leaves out comes from

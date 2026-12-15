@@ -73,12 +73,17 @@ def assets(tmp_path: Path):
         (door / "links" / link).mkdir(parents=True)
         (door / "links" / link / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": box}))
     (door / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": DOOR_LINKS["frame"], "articulation": DOOR}))
+    weighted = tmp_path / "Kitchen" / "Object" / f"Weighted{suffix}"
+    for link, box in CABINET_LINKS.items():
+        (weighted / "links" / link).mkdir(parents=True)
+        (weighted / "links" / link / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": box}))
+    (weighted / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": CABINET_LINKS["body"], "articulation": {**CABINET, "masses": {"drawer": 3.5, "knob": 0.2}}}))
     crate = tmp_path / "Kitchen" / "Object" / f"Crate{suffix}"
     crate.mkdir(parents=True)
     (crate / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": [[-0.2, 0.2], [-0.2, 0.2], [0.0, 0.4]]}))
     previous = DynamicPaths.ARENA.path
     DynamicPaths.ARENA.path = tmp_path
-    yield {"cabinet": f"Kitchen/Cabinet{suffix}", "console": f"Kitchen/Console{suffix}", "door": f"Kitchen/Door{suffix}", "crate": f"Kitchen/Crate{suffix}"}
+    yield {"cabinet": f"Kitchen/Cabinet{suffix}", "console": f"Kitchen/Console{suffix}", "door": f"Kitchen/Door{suffix}", "weighted": f"Kitchen/Weighted{suffix}", "crate": f"Kitchen/Crate{suffix}"}
     DynamicPaths.ARENA.path = previous
 
 
@@ -665,6 +670,19 @@ def test_a_physics_simulator_spawns_the_whole_object_with_derived_inertias_and_d
         assert runtime.dynamics["door"].effort == ANGULAR.effort
         assert runtime.dynamics["door"].stiffness == pytest.approx(ANGULAR.effort / ANGULAR.saturation)
         assert _snapshot(sim).discrete == {"state": "closed", "target": "closed"}
+
+    on_physics_sim(body)
+
+
+def test_listed_link_masses_replace_the_box_estimate_and_the_rest_keep_it(assets, on_physics_sim):
+    async def body(sim):
+        assert list(await sim.spawn_objects([_obstacle("plain", assets["cabinet"]), _obstacle("weighted", assets["weighted"])])) == [True, True]
+        plain, weighted = sim._articulated["plain"].inertias, sim._articulated["weighted"].inertias
+        assert (weighted["drawer"].mass, weighted["knob"].mass) == (3.5, 0.2)
+        assert plain["drawer"].mass != 3.5
+        assert weighted["drawer"].moments == pytest.approx(tuple(moment * 3.5 / plain["drawer"].mass for moment in plain["drawer"].moments))
+        assert weighted["drawer"].center == plain["drawer"].center
+        assert (weighted["body"], weighted["door"]) == (plain["body"], plain["door"])
 
     on_physics_sim(body)
 

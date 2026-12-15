@@ -115,6 +115,10 @@ def test_continuous_joint_wraps_and_fixed_stays():
         (lambda value: value["joints"][0].update(role="trapdoor"), "joint role must be one of"),
         (lambda value: value.update(materials={"lid": {"static_friction": 0.5}}), "materials name links lid"),
         (lambda value: value.update(materials={"door": {"restitution": 1.5}}), "restitution takes a number in \\[0, 1\\]"),
+        (lambda value: value.update(masses={"lid": 2.0}), "masses name links lid"),
+        (lambda value: value.update(masses={"door": 0.0}), "mass of link door takes a number of kg > 0"),
+        (lambda value: value.update(masses={"door": "heavy"}), "mass of link door takes a number of kg > 0"),
+        (lambda value: value.update(masses=[2.0]), "masses must map link names to kg"),
     ],
 )
 def test_parse_names_the_problem(change, message):
@@ -421,6 +425,16 @@ def test_role_dynamics_and_materials_round_trip():
     assert raw["joints"][1]["dynamics"] == {"friction_coefficient": 0.2}
     assert raw["materials"] == {"door": {"static_friction": 0.6, "dynamic_friction": 0.4, "restitution": 0.1}, "drawer": {"dynamic_friction": 0.3}}
     assert Articulation.parse(raw).unstructure() == raw
+
+
+def test_masses_round_trip_are_left_out_when_empty_and_survive_the_floor_transform():
+    articulation = Articulation.parse({**CABINET, "masses": {"door": 4, "drawer": 2.5}})
+    assert articulation.masses == {"door": 4.0, "drawer": 2.5}
+    raw = articulation.unstructure()
+    assert raw["masses"] == {"door": 4.0, "drawer": 2.5}
+    assert Articulation.parse(raw).unstructure() == raw
+    assert "masses" not in cabinet().unstructure()
+    assert articulation.transformed(np.diag([0.01, 0.01, 0.01, 1.0])).masses == {"door": 4.0, "drawer": 2.5}
 
 
 def test_a_fixed_joint_takes_no_dynamics():
