@@ -10,7 +10,7 @@ from arena_simulation_setup.shared.judge import Sample, WallGrid
 from arena_simulation_setup.shared.task import FollowPhase, GoToPhase, LoopPhase, PlayGesturePhase
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
-from arena_runtime.env.robot_manager.task_runner import TaskRunner, standoff_pose
+from arena_runtime.env.robot_manager.task_runner import DropReason, TaskRunner, standoff_pose
 
 ZONES = {"kitchen": shapely.Polygon([(0, 0), (0, 4), (4, 4), (4, 0)]), "hallway": shapely.Polygon([(10, 0), (10, 4), (14, 4), (14, 0)])}
 OK = (0, None)
@@ -396,3 +396,35 @@ def test_follow_phase_that_meets_its_until_succeeds_without_an_action_result():
     ended = runner.step(_follow_sample(1.0, x=1.0), ZONES, None, OK).ended
     assert ended is not None and ended.outcome == "met"
     assert runner.done
+
+
+def _above_floor(t, x, clearance):
+    return Sample(t=t, robots={"r": (x, 1.0, 0.0)}, clearance={"r": clearance}, walls=OPEN_FLOOR)
+
+
+def test_robot_under_its_floor_fails_the_phase_at_its_goal_and_aborts_the_episode():
+    runner = TaskRunner("r")
+    runner.submit([goto(1.0, 1.0), goto(9.0, 1.0)])
+    assert runner.step(_above_floor(0.0, 1.0, -2.94), ZONES, None, OK).ended is None
+    transition = runner.step(_above_floor(0.6, 1.0, -2.94), ZONES, None, OK)
+    assert transition.stop and transition.abort == "r fell through the floor, 2.94 m below it"
+    assert [(s.outcome, s.reason) for s in runner.phases] == [("failed", transition.abort), ("dropped", DropReason.POLICY)]
+    assert runner.step(_above_floor(0.7, 1.0, -2.94), ZONES, None, OK).abort is None
+
+
+def test_robot_back_on_its_floor_within_the_fall_time_still_meets_its_goal():
+    runner = TaskRunner("r")
+    runner.submit([goto(1.0, 1.0)])
+    runner.step(_above_floor(0.0, 1.0, -1.6), ZONES, None, OK)
+    assert runner.step(_above_floor(0.1, 1.0, 0.06), ZONES, None, OK).abort is None
+    assert runner.outcomes("met") == [0]
+
+
+def test_robot_that_falls_after_its_last_phase_aborts_the_episode():
+    runner = TaskRunner("r")
+    runner.submit([goto(1.0, 1.0)])
+    runner.step(_above_floor(0.0, 1.0, 0.06), ZONES, None, OK)
+    assert runner.done
+    runner.step(_above_floor(1.0, 1.0, -2.0), ZONES, None, OK)
+    assert runner.step(_above_floor(2.0, 1.0, -2.94), ZONES, None, OK).abort == "r fell through the floor, 2.94 m below it"
+    assert runner.outcomes("met") == [0]

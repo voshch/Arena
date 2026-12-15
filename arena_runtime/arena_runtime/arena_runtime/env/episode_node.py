@@ -750,6 +750,7 @@ class EpisodeNode(EnvNode):
                 compacted = self._world_manager.world_compacted()
                 self._judge_zones = zone_polygons(compacted)
                 self._judge_walls = self._wall_grid(compacted)
+                self._judge_stairs = compacted.stairs
                 for manager in self._robots_manager.managers.values():
                     manager.set_episode_conditions(self._episode_conditions)
                 await self.release("reset")

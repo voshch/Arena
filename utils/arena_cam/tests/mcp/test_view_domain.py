@@ -33,15 +33,15 @@ class Arena:
         from geometry_msgs.msg import PoseStamped
         from rosgraph_msgs.msg import Clock
         from arena_runtime_msgs.msg import RobotDescriptor, RobotFleet, RobotState
-        from viewport_control_msgs.srv import ViewportCapture, ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
+        from viewport_control_msgs.srv import ViewportCapture, ViewportSetCutaway, ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
 
         self.node = rclpy.create_node("arena")
         self.node.declare_parameter("sim", "mujoco")
-        self.requests: dict[str, list] = {"set_view": [], "set_reference_frame": [], "set_projection": [], "capture": []}
+        self.requests: dict[str, list] = {"set_view": [], "set_reference_frame": [], "set_projection": [], "set_cutaway": [], "capture": []}
         self.holds = 0
         self.clock_ns = 0
         self.lock = threading.Lock()
-        for name, srv_type in (("set_view", ViewportSetView), ("set_reference_frame", ViewportSetReferenceFrame), ("set_projection", ViewportSetProjection)):
+        for name, srv_type in (("set_view", ViewportSetView), ("set_reference_frame", ViewportSetReferenceFrame), ("set_projection", ViewportSetProjection), ("set_cutaway", ViewportSetCutaway)):
             self.node.create_service(srv_type, f"/arena/viewport/{name}", self._recorder(name))
         self.node.create_service(ViewportCapture, "/arena/viewport/capture", self._capture)
         self.node.create_service(LifecycleHold, "/arena/sim_lifecycle/hold", self._hold)
@@ -199,7 +199,7 @@ def test_available_names_the_simulator_and_the_serving_node(rig: Rig):
 
 def test_set_and_capture_place_env_poses_in_the_world_and_follow_robots(rig: Rig):
     async def scenario():
-        placed = await view.view_set(view.View(eye=(1.0, 0.0, 2.0), target=(0.0, 0.0, 0.0), projection="orthographic"))
+        placed = await view.view_set(view.View(eye=(1.0, 0.0, 2.0), target=(0.0, 0.0, 0.0), projection="orthographic", cutaway=2))
         captured = await view.view_capture()
         followed = await view.view_set(view.View(follow="jackal"))
         down = await view.view_capture(view.View(top_down=6.0, target=(2.0, 3.0, 0.0)))
@@ -218,6 +218,7 @@ def test_set_and_capture_place_env_poses_in_the_world_and_follow_robots(rig: Rig
     assert (first_view.eye.x, first_view.eye.y, first_view.eye.z) == (11.0, 0.0, 2.0)
     assert (first_view.target.x, first_view.target.y, first_view.target.z) == (10.0, 0.0, 0.0)
     assert requests["set_projection"][0].projection == "orthographic"
+    assert [request.depth for request in requests["set_cutaway"]] == [2]
     world, follow, top, yawed = requests["set_reference_frame"][:4]
     assert world.has_pose and world.entity == "" and world.mode == world.FULL
     assert follow.entity == "env_0/jackal/base_link" and follow.mode == follow.FULL

@@ -182,13 +182,23 @@ class RobotManager(NodeInterface):
 
         return self._adapter.controls_orientation if isinstance(self._adapter, MobileAdapter) else True
 
+    def _base_transform(self) -> geometry_msgs.msg.TransformStamped | None:
+        try:
+            return self.node.tf_buffer.lookup_transform('map', self.base_frame, rclpy.time.Time())
+        except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException):
+            return None
+
+    @property
+    def base_height(self) -> float | None:
+        """Current height of the base frame above the floor plane of the robot's level (None during reset/respawn windows)."""
+        t = self._base_transform()
+        return None if t is None else t.transform.translation.z
+
     @property
     def pose_stamped(self) -> tuple[Pose, rclpy.time.Time] | None:
         """Current map-frame pose with its TF stamp (None during reset/respawn windows)."""
-        base = self.base_frame
-        try:
-            t = self.node.tf_buffer.lookup_transform('map', base, rclpy.time.Time())
-        except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException):
+        t = self._base_transform()
+        if t is None:
             return None
         tr = t.transform.translation
         pose = Pose(
@@ -646,7 +656,7 @@ class RobotManager(NodeInterface):
         await self._clear_on_cabin_open()
         if state is None:
             self._publish_ref(None)
-            return self._runner.step(sample, zones, None, (None, None))
+            return await self._settle(self._runner.step(sample, zones, None, (None, None)))
         self._publish_ref(state)
         if not state.dispatched:
             await self._dispatch(state.index)

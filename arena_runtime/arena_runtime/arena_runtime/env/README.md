@@ -143,7 +143,9 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
 8. `Task.after_reset()` calls `module.after_reset()` for every active module.
 9. The sim time is committed as the episode's `record.start_time`, then
    `environment_manager.after_reset_episode()` unpauses the simulator (Gazebo first
-   steps the held world one robot laser period), and `reset_end` is published.
+   steps the held world one robot laser period) and starts the arena pedestrian
+   engine's clock, held since the reset, and `reset_end` is published. The episode
+   ends FATAL when that clock does not start in two tries.
 
 Each reset logs one info line, `reset took <s> (<step> <s>, ...)`, with the wall-clock
 seconds of the hold, the world swap and each step above. `setup()` logs `setup took`
@@ -343,6 +345,10 @@ zero. `GoalProgressTracker` keys `GoalProgress` by robot name and exposes
 `least_progress()`, the tracked robot with the lowest `closed_fraction`. It is
 sampled by `EpisodeNode._sample_goal_progress` and reset once per episode in
 `_build_next_record`.
+
+### Object frames
+
+[`object_frames.py`](object_frames.py) broadcasts `map -> <env>/<object>` on the env's TF topic for every object that can move (`BaseSim.object_poses`, see [sim/README.md](../sim/README.md#attach-on-grasp)), `<object>` being its authored name, the prefix `world_` of a world object dropped. The node's 30 Hz sim tick sends a moving object (0.5 mm or 5 mrad since the last send) every time, stamped with the sim time its pose was measured at, and a resting one every 0.5 s of sim time. A Gazebo model without `<static>` has its frame from its spawn on, any other object from its first grasp on. A deleted object's frame stops being renewed.
 
 ### Hung nodes
 

@@ -546,8 +546,8 @@ class FlatsimSimulator(BaseSim):
         await self._remove(names)
         return True
 
-    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False) -> bool:
-        del material, velocity, comb
+    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False, in_wall: bool = False) -> bool:
+        del material, velocity, comb, in_wall
         z_min, z_max = _box_extent(pose, size[2])
         box = Box(name=self._name(name), size_x=size[0], size_y=size[1], x=pose.position.x, y=pose.position.y, yaw=pose.orientation.to_yaw(), z_min=z_min, z_max=z_max)
         response = _answer(await self._spawn_boxes.call_timeout(SpawnBoxes.Request(boxes=[box])))

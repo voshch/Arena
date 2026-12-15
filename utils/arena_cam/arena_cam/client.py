@@ -45,6 +45,7 @@ from hri_msgs.msg import IdsList
 from viewport_control_msgs.msg import ViewportView
 from viewport_control_msgs.srv import (
     ViewportCapture,
+    ViewportSetCutaway,
     ViewportSetProjection,
     ViewportSetReferenceFrame,
     ViewportSetView,
@@ -110,6 +111,7 @@ class _Endpoint:
         self.set_view = node.create_client_wrapper(ViewportSetView, f"{ns}/viewport/set_view", timeout=10.0)
         self.set_reference = node.create_client_wrapper(ViewportSetReferenceFrame, f"{ns}/viewport/set_reference_frame", timeout=10.0)
         self.set_projection = node.create_client_wrapper(ViewportSetProjection, f"{ns}/viewport/set_projection", timeout=10.0)
+        self.set_cutaway = node.create_client_wrapper(ViewportSetCutaway, f"{ns}{surfaces.CUTAWAY_SUFFIX}", timeout=10.0)
         # Generous timeout: a capture round-trips a full rendered frame.
         self.capture = node.create_client_wrapper(ViewportCapture, f"{ns}/viewport/capture", timeout=30.0)
         self.cmd_view = node.create_publisher(ViewportView, f"{ns}/viewport/cmd_view", surfaces.STREAM_QOS)
@@ -274,6 +276,9 @@ class CameraTake:
 
     async def set_projection(self, projection: str) -> bool:
         return await self.node.set_projection(projection, self.endpoints)
+
+    async def set_cutaway(self, depth: int) -> bool:
+        return await self.node.set_cutaway(depth, self.endpoints)
 
     def stream(self, position: Vec3, quat: Quat, world_orientation: bool = False, fov: float = 0.0) -> None:
         if not rclpy.ok():
@@ -905,6 +910,16 @@ class CamNode(ArenaMixinNode):
             req = ViewportSetProjection.Request()
             req.projection = projection
             ok = await self.call(endpoint.set_projection, req) and ok
+        return ok
+
+    async def set_cutaway(self, depth: int, endpoints: Iterable[_Endpoint]) -> bool:
+        """Hide the first `depth` wall layers in front of each camera that renders walls, the others are left as they are."""
+        ok = True
+        for endpoint in endpoints:
+            if not self.count_services(f"{endpoint.ns}{surfaces.CUTAWAY_SUFFIX}"):
+                self.get_logger().warning(f"{endpoint.ns}: this viewport has no wall cutaway, its walls stay")
+                continue
+            ok = await self.call(endpoint.set_cutaway, ViewportSetCutaway.Request(depth=depth)) and ok
         return ok
 
     async def call(self, client: ClientWrapper, req: object) -> bool:

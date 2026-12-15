@@ -23,6 +23,7 @@ import gz.transport13
 import launch
 import launch_ros
 import rclpy.impl.rcutils_logger
+import rclpy.subscription
 import rclpy.time
 from arena_bringup.constants import SimSimulator
 from arena_people_msgs.msg import PedestrianFrame
@@ -46,6 +47,7 @@ from ros_gz_interfaces.msg import Entity as EntityMsg
 from ros_gz_interfaces.msg import EntityFactory, WorldControl
 from ros_gz_interfaces.srv import ControlWorld, DeleteEntity, SetEntityPose, SpawnEntity
 from std_msgs.msg import Bool, String
+from tf2_msgs.msg import TFMessage
 from viewport_control_msgs.msg import ViewportView
 from viewport_control_msgs.srv import ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
 
@@ -64,7 +66,7 @@ from arena_runtime.shared import (
     Robot,
     Wall,
 )
-from arena_runtime.sim import BaseSim, SimKwargs, SimLifecycle, SimUnavailable
+from arena_runtime.sim import BaseSim, ObjectPose, SimKwargs, SimLifecycle, SimUnavailable
 from arena_runtime.sim._articulation import ArticulatedObject, command_fields, surface
 from arena_runtime.sim._articulation import JointCommand as ArticulatedCommand
 from arena_runtime.sim._control import (
@@ -478,6 +480,8 @@ class GazeboSimulator(BaseSim):
         self._joint_commands: dict[str, gz.transport13.Publisher] = {}
         self._sensor_periods: dict[str, float] = {}
         self._joint_states: dict[str, list[float]] = {}
+        self._physics_poses: dict[str, TransformStamped] = {}
+        self._object_poses_sub: rclpy.subscription.Subscription | None = None
 
         # gz leaves a model unactuated after a SetEntityPose issued while the
         # world is paused; re-issuing the same pose once it runs wakes it.
@@ -582,6 +586,7 @@ class GazeboSimulator(BaseSim):
             async with self._semaphore:
                 if await self._spawn_sdf(obstacle.sim_path, sdf, self._placed(obstacle.pose)):
                     self._ghosts.add(obstacle.sim_path)
+                    self._physics_poses.pop(obstacle.sim_path, None)
 
     async def _carry_drop(self, obstacles: Sequence[Obstacle]) -> None:
         level = obstacles_optim_level(self.node)
@@ -608,6 +613,29 @@ class GazeboSimulator(BaseSim):
         dx, dy, dz = self._robot_shift(carry.sim_path)
         position, orientation = reply.position, reply.orientation
         return Pose(position=Position(position.x - dx, position.y - dy, position.z - dz), orientation=Orientation(w=orientation.w, x=orientation.x, y=orientation.y, z=orientation.z))
+
+    def _on_object_poses(self, msg: TFMessage) -> None:
+        self._physics_poses.update({t.child_frame_id: t for t in msg.transforms})
+
+    def _track_physics(self, obstacle: Obstacle) -> None:
+        """Follow the poses physics gives a non-static obstacle."""
+        self._movable.add(obstacle.name)
+        if self._object_poses_sub is None:
+            self._object_poses_sub = self.node.create_subscription(TFMessage, _OBJECT_POSES_TOPIC, self._on_object_poses, 10)
+
+    def _measured_poses(self) -> Mapping[str, ObjectPose]:
+        carriers = {carry.obstacle.name: carry.sim_path for carry in self._carried.values()}
+        poses: dict[str, ObjectPose] = {}
+        for name in self._movable:
+            obstacle = self._carry_objects.get(name)
+            if obstacle is None or (measured := self._physics_poses.get(obstacle.sim_path)) is None:
+                continue
+            carrier = carriers.get(name)
+            dx, dy, dz = self._shift(obstacle.pose.position.x, obstacle.pose.position.y) if carrier is None else self._robot_shift(carrier)
+            position, orientation = measured.transform.translation, measured.transform.rotation
+            pose = Pose(position=Position(position.x - dx, position.y - dy, position.z - dz), orientation=Orientation(w=orientation.w, x=orientation.x, y=orientation.y, z=orientation.z))
+            poses[name] = ObjectPose(pose, Time.from_msg(measured.header.stamp))
+        return poses
 
     async def pedestrian_spawn(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
         # Ped actors are created and removed by PedSkeletonPlugin from arena_peds.
@@ -685,6 +713,7 @@ class GazeboSimulator(BaseSim):
     async def obstacle_delete(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
         for obstacle in obstacles:
             self._ghosts.discard(obstacle.sim_path)
+            self._physics_poses.pop(obstacle.sim_path, None)
             if self._joint_commands.pop(obstacle.sim_path, None) is not None:
                 self._gz_node.unsubscribe(_joint_topic(obstacle.sim_path, "state"))
                 self._joint_states.pop(obstacle.sim_path, None)
@@ -861,11 +890,11 @@ class GazeboSimulator(BaseSim):
             self._logger.warning(f"set_robot_pose({sim_path!r}) failed: {e}")
             return False
 
-    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False) -> bool:
+    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False, in_wall: bool = False) -> bool:
         textures = await self._resolve_wall_textures(material)
         if velocity is not None:
             self._moving_boxes[name] = pose.orientation
-        sdf = _generate_box_sdf(name, size, textures=textures, velocity=None if velocity is None else _body_frame(pose.orientation, velocity), comb=comb)
+        sdf = _generate_box_sdf(name, size, textures=textures, velocity=None if velocity is None else _body_frame(pose.orientation, velocity), comb=comb, in_wall=in_wall)
         async with self._semaphore:
             return await self._spawn_sdf(name, sdf, self._placed(pose))
 
@@ -1070,6 +1099,8 @@ class GazeboSimulator(BaseSim):
                     self.entities[entity.name] = entity
                 if ok and model.path:
                     self._bind_glow(entity, _sdf_file(model.path))
+                if ok and (obstacle := self._carry_objects.get(entity.name)) is not None and obstacle is entity and not _is_static(model.description):
+                    self._track_physics(obstacle)
                 return ok
 
             except SimUnavailable:
@@ -1272,16 +1303,16 @@ class GazeboSimulator(BaseSim):
             boxes = []
             for segment in segments:
                 boxes.append((segment, await self._resolve_wall_textures(segment.material)))
+            wall_name = self._realizer.realize(f"wall_{next(self._wall_counter)}")
             if boxes:
-                wall_name = self._realizer.realize(f"wall_{next(self._wall_counter)}")
                 wall_sdf = _generate_wall_sdf(wall_name, boxes)
                 if wall_sdf:
                     async with self._semaphore:
                         if not await self._spawn_sdf(wall_name, wall_sdf, self._offset((wall.start.x + wall.end.x) / 2.0, (wall.start.y + wall.end.y) / 2.0)):
                             raise RuntimeError(f"spawn_walls: {wall_name} (wall from {wall.start} to {wall.end}) did not spawn")
                     self._walls_entities.append(wall_name)
-            for obstacle, model in obstacles:
-                obstacle.sim_path = self._realizer.realize(f"wall_obj_{next(self._wall_counter)}")
+            for index, (obstacle, model) in enumerate(obstacles):
+                obstacle.sim_path = f"{wall_name}_obj_{index}"
                 async with self._semaphore:
                     ok = await self._spawn_model(obstacle.sim_path, model, self._placed(obstacle.pose))
                 if ok:
@@ -1772,6 +1803,7 @@ _SET_POSE_VECTOR_SERVICE = '/world/default/set_pose_vector'
 _POSE_BATCH_TIMEOUT_MS = 1000
 _CARRY_WELD_SERVICE = '/world/default/carry_weld'
 _CARRY_WELD_TIMEOUT_MS = 2000
+_OBJECT_POSES_TOPIC = '/gazebo/object_poses'
 _GLOW_VISUAL_PREFIX = 'glow_'
 _GZ_GLOW_RESPONSE = 0.65
 _LIGHT_LINK_TIMEOUT = 5.0
@@ -1976,9 +2008,18 @@ def _articulated_sdf(name: str, runtime: ArticulatedObject, links: Sequence[tupl
     return f'<?xml version="1.0"?><sdf version="1.9"><model name="{name}">{"".join(body)}{plugin}</model></sdf>'
 
 
+def _is_static(sdf: str) -> bool:
+    """Whether physics leaves the model of an SDF where it is."""
+    model = xml.etree.ElementTree.fromstring(sdf).find('.//model')
+    return model is None or (model.findtext('static') or '').strip() in ('true', '1')
+
+
 def without_collisions(sdf: str, base: Path | None) -> str:
-    """The SDF with every collision removed and, given the directory it was read from, its relative URIs made absolute."""
+    """The SDF as a static model with every collision removed and, given the directory it was read from, its relative URIs made absolute."""
     root = xml.etree.ElementTree.fromstring(sdf)
+    if (model := root.find('.//model')) is not None:
+        static = model.find('static')
+        (xml.etree.ElementTree.SubElement(model, 'static') if static is None else static).text = 'true'
     for parent in list(root.iter()):
         for child in list(parent):
             if child.tag == "collision":
@@ -2054,7 +2095,7 @@ _BOX_SDF_TEMPLATE = """
         <static>{static}</static>
         <link name="link">
             <pose>{cx} {cy} {cz} 0 0 0</pose>{body}
-            <visual name="visual">
+            <visual name="{visual}">
                 <geometry><box><size>{sx} {sy} {sz}</size></box></geometry>
                 {material}
             </visual>
@@ -2094,8 +2135,9 @@ def _generate_box_sdf(
     textures: dict[str, str] | None = None,
     velocity: tuple[float, float, float] | None = None,
     comb: bool = False,
+    in_wall: bool = False,
 ) -> str:
-    """A static box, or with `velocity` (model frame) a heavy gravity-free one that VelocityControl drives, which passes through `comb` boxes."""
+    """A static box, or with `velocity` (model frame) a heavy gravity-free one that VelocityControl drives, which passes through `comb` boxes. `in_wall` names the visual for the viewport cutaway to find."""
     sx, sy, sz = size
     cx, cy, cz = center
     body = plugin = surface = ''
@@ -2107,7 +2149,7 @@ def _generate_box_sdf(
         body = _MOVING_BOX_BODY_SDF.format(mass=m, ixx=m * (sy * sy + sz * sz) / 12.0, iyy=m * (sx * sx + sz * sz) / 12.0, izz=m * (sx * sx + sy * sy) / 12.0)
         plugin = _MOVING_BOX_PLUGIN_SDF.format(vx=velocity[0], vy=velocity[1], vz=velocity[2])
     static = 'true' if velocity is None else 'false'
-    return _BOX_SDF_TEMPLATE.format(name=name, static=static, sx=sx, sy=sy, sz=sz, cx=cx, cy=cy, cz=cz, material=_wall_material_sdf(textures), body=body, plugin=plugin, surface=surface)
+    return _BOX_SDF_TEMPLATE.format(name=name, visual="in_wall" if in_wall else "visual", static=static, sx=sx, sy=sy, sz=sz, cx=cx, cy=cy, cz=cz, material=_wall_material_sdf(textures), body=body, plugin=plugin, surface=surface)
 
 
 def _body_frame(orientation: Orientation, velocity: tuple[float, float, float]) -> tuple[float, float, float]:

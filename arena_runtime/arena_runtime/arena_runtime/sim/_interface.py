@@ -8,6 +8,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 import rclpy.time
 import tf2_ros
 from arena_people_msgs.msg import PedestrianFrame
+from arena_rclpy_mixins.Time import Time
 from arena_simulation_setup.shared import Ceiling, Light, Stairs
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
 from arena_simulation_setup.utils.geometry import Orientation, Position
@@ -64,6 +65,13 @@ async def resolve_obstacle_box(obstacle: Obstacle) -> tuple[tuple[float, float, 
 def offset_pose(pose: Pose, center: tuple[float, float, float]) -> Pose:
     """Box pose with the bbox center applied in the obstacle's local frame."""
     return Pose(position=pose * Position(*center), orientation=pose.orientation)
+
+
+class ObjectPose(typing.NamedTuple):
+    """Map pose of an object at a sim time, None for now."""
+
+    pose: Pose
+    stamp: Time | None = None
 
 
 @typing.runtime_checkable
@@ -322,6 +330,7 @@ class MechanismITF:
         _carry_objects: dict[str, Obstacle]
         _carried: dict[tuple[str, str], Carry]
         _carry_resting: dict[str, Obstacle]
+        _movable: set[str]
         _realizer: Realizer
 
         @property
@@ -364,6 +373,7 @@ class MechanismITF:
         self._carry_objects = {}
         self._carried = {}
         self._carry_resting = {}
+        self._movable = set()
 
     def _register_agent_robot(self, robot: Robot, view: "arena_robots.Robot.RobotView") -> None:
         """Track a spawned robot for disc and pose reads, bringing up the TF machinery on first use."""
@@ -493,6 +503,16 @@ class MechanismITF:
 
         return offsets(self, robot)
 
+    def object_poses(self) -> Mapping[str, ObjectPose]:
+        """Map pose of every object that can move, by authored name: those physics moves and those a gripper has carried since their spawn."""
+        from ._carry import object_poses
+
+        return object_poses(self)
+
+    def _measured_poses(self) -> Mapping[str, ObjectPose]:
+        """Map poses physics gives the movable objects, by obstacle name. None by default, objects being static bodies."""
+        return {}
+
     async def _carry_lift(self, obstacles: Sequence[Obstacle]) -> None:
         """Take obstacles a gripper starts to carry without a weld out of the way of the robot. No-op by default."""
         del obstacles
@@ -582,8 +602,8 @@ class MechanismITF:
         self._mechanism_loop_task = None
 
     # primitives: simulators must implement these.
-    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False) -> bool:
-        """Spawn a box primitive, with the simulator's plain look when `material` is unset: static, or with `velocity` a gravity-free body moving at that world-frame velocity that carries what stands on it, and with `comb` a static box that moving boxes pass through, as escalator treads pass under a comb plate."""
+    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False, in_wall: bool = False) -> bool:
+        """Spawn a box primitive, with the simulator's plain look when `material` is unset: static, or with `velocity` a gravity-free body moving at that world-frame velocity that carries what stands on it, and with `comb` a static box that moving boxes pass through, as escalator treads pass under a comb plate. `in_wall` marks a door leaf or cabin panel, which a viewport cutaway hides like a wall."""
         raise NotImplementedError
 
     async def move_box(self, name: str, pose: Pose) -> bool:

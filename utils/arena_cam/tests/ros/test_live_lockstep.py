@@ -101,6 +101,20 @@ def test_a_projection_step_reaches_the_viewport(tmp_path: Path) -> None:
     assert runtime.projections == ["orthographic"]
 
 
+def test_a_cutaway_reaches_the_viewport() -> None:
+    with Runtime() as runtime:
+        done = _play("cutaway", "depth=2")
+    assert done.returncode == 0, done.stderr
+    assert runtime.cutaways == [2]
+
+
+def test_a_viewport_without_a_cutaway_plays_on_with_a_warning() -> None:
+    with Runtime(cutaway=False):
+        done = _play("cutaway", "depth=2")
+    assert done.returncode == 0, done.stderr
+    assert "no wall cutaway" in done.stderr
+
+
 def test_params_reach_a_camera_file(tmp_path: Path) -> None:
     path = tmp_path / "shot.yaml"
     path.write_text(yaml.safe_dump({"params": {"seconds": 5.0}, "timeline": [{"hold": {"duration": "${seconds}"}}]}))
