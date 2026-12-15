@@ -143,7 +143,9 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
 8. `Task.after_reset()` calls `module.after_reset()` for every active module.
 9. The sim time is committed as the episode's `record.start_time`, then
    `environment_manager.after_reset_episode()` unpauses the simulator (Gazebo first
-   steps the held world one robot laser period), and `reset_end` is published.
+   steps the held world one robot laser period) and starts the arena pedestrian
+   engine's clock, held since the reset, and `reset_end` is published. The episode
+   ends FATAL when that clock does not start in two tries.
 
 Each reset logs one info line, `reset took <s> (<step> <s>, ...)`, with the wall-clock
 seconds of the hold, the world swap and each step above. `setup()` logs `setup took`
