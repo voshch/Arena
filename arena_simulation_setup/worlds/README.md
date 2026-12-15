@@ -451,7 +451,8 @@ field families, the
 [`articulated` semantic kind](../AUTHORING.md#articulated-objects) changes
 them during the episode. `interest: true` gives an object a TF frame
 `map -> <env>/<name>` for its whole life, as a loose (annotation `mass`) or
-articulated asset and an object named in a task phase have one (see
+articulated asset and an object named in a task phase have one, an articulated
+one also `map -> <env>/<name>/<link>` per link (see
 [env/README.md](../../arena_runtime/arena_runtime/arena_runtime/env/README.md#object-frames)).
 `humans` (`DynamicObstacle`) also takes
 `velocity` (m/s, default `1.0`), `waypoint_mode` (`repeat`, `reverse`, `once`,

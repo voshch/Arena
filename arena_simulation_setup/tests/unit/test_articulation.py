@@ -437,6 +437,25 @@ def test_masses_round_trip_are_left_out_when_empty_and_survive_the_floor_transfo
     assert articulation.transformed(np.diag([0.01, 0.01, 0.01, 1.0])).masses == {"door": 4.0, "drawer": 2.5}
 
 
+def test_a_total_mass_weighs_the_root_with_what_the_listed_links_leave():
+    articulation = Articulation.parse({**CABINET, "masses": {"door": 4.0, "drawer": 2.5}}).with_total(10.0)
+    assert articulation.masses == {"door": 4.0, "drawer": 2.5, "base": 3.5}
+    assert cabinet().with_total(2.0).masses == {"base": 2.0}
+
+
+@pytest.mark.parametrize(
+    ("masses", "total", "message"),
+    [
+        ({"door": 4.0, "drawer": 2.5}, 6.5, "must be larger than its links' masses, 6.5 kg"),
+        ({"door": 4.0}, 3.0, "must be larger than its links' masses, 4 kg"),
+        ({"base": 1.0}, 5.0, "masses lists the root link base"),
+    ],
+)
+def test_a_total_mass_is_refused_at_or_below_the_listed_links_or_beside_a_listed_root(masses, total, message):
+    with pytest.raises(ValueError, match=message):
+        Articulation.parse({**CABINET, "masses": masses}).with_total(total)
+
+
 def test_a_fixed_joint_takes_no_dynamics():
     with pytest.raises(ValueError, match="fixed joint glue takes no dynamics"):
         Joint(name="glue", type="fixed", parent="a", child="b", dynamics={"damping": 1.0})

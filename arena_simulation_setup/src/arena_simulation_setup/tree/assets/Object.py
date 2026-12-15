@@ -56,12 +56,15 @@ class ObjectView(PathView):
 
     @cached_property
     def articulation(self) -> Articulation | None:
-        """The links, joints and states of an articulated object, None for a rigid one."""
-        return structure_articulation((self.annotation or {}).get('articulation'))
+        """The links, joints and states of an articulated object, its root weighing what the links leave of its `mass`, None for a rigid one."""
+        articulation = structure_articulation((self.annotation or {}).get('articulation'))
+        if articulation is None or self.mass is None:
+            return articulation
+        return articulation.with_total(self.mass)
 
     @cached_property
     def mass(self) -> float | None:
-        """Mass in kg of a loose rigid object, None for one that stays where it is placed."""
+        """Mass in kg of a loose object, the total of an articulated one, None for one that stays where it is placed."""
         mass = (self.annotation or {}).get('mass')
         if mass is None:
             return None

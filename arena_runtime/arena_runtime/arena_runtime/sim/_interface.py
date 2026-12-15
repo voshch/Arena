@@ -530,6 +530,10 @@ class MechanismITF:
 
         return object_poses(self)
 
+    def link_poses(self, roots: Mapping[str, ObjectPose]) -> Mapping[str, ObjectPose]:
+        """Map pose of each link frame of the articulated objects among roots, by `<object>/<link>`, from the object's pose in roots and its joint values."""
+        return {f'{name}/{link}': ObjectPose(pose, root.stamp) for name, root in roots.items() if (runtime := self._articulated.get(name)) is not None for link, pose in runtime.link_frames(root.pose).items()}
+
     def has_object(self, name: str) -> bool:
         """Whether an obstacle of this authored name is spawned."""
         from arena_runtime.shared import WORLD_ENTITY_PREFIX

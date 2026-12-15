@@ -78,12 +78,18 @@ def assets(tmp_path: Path):
         (weighted / "links" / link).mkdir(parents=True)
         (weighted / "links" / link / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": box}))
     (weighted / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": CABINET_LINKS["body"], "articulation": {**CABINET, "masses": {"drawer": 3.5, "knob": 0.2}}}))
+    for label, total in (("Total", 20.0), ("Underweight", 3.0)):
+        bundle = tmp_path / "Kitchen" / "Object" / f"{label}{suffix}"
+        for link, box in CABINET_LINKS.items():
+            (bundle / "links" / link).mkdir(parents=True)
+            (bundle / "links" / link / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": box}))
+        (bundle / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": CABINET_LINKS["body"], "articulation": {**CABINET, "masses": {"drawer": 3.5, "knob": 0.2}}, "mass": total}))
     crate = tmp_path / "Kitchen" / "Object" / f"Crate{suffix}"
     crate.mkdir(parents=True)
     (crate / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": [[-0.2, 0.2], [-0.2, 0.2], [0.0, 0.4]]}))
     previous = DynamicPaths.ARENA.path
     DynamicPaths.ARENA.path = tmp_path
-    yield {"cabinet": f"Kitchen/Cabinet{suffix}", "console": f"Kitchen/Console{suffix}", "door": f"Kitchen/Door{suffix}", "weighted": f"Kitchen/Weighted{suffix}", "crate": f"Kitchen/Crate{suffix}"}
+    yield {"cabinet": f"Kitchen/Cabinet{suffix}", "console": f"Kitchen/Console{suffix}", "door": f"Kitchen/Door{suffix}", "weighted": f"Kitchen/Weighted{suffix}", "total": f"Kitchen/Total{suffix}", "underweight": f"Kitchen/Underweight{suffix}", "crate": f"Kitchen/Crate{suffix}"}
     DynamicPaths.ARENA.path = previous
 
 
@@ -296,6 +302,37 @@ def test_joints_reach_a_written_target_state_at_their_speed(assets, on_dummy_sim
         snapshot = _snapshot(sim)
         assert snapshot.discrete == {"state": "open", "target": "open"}
         assert snapshot.predicates == {"closed": False, "open": True, "moving": False, "blocked": False}
+
+    on_dummy_sim(body)
+
+
+def test_link_frames_sit_at_their_joints_and_follow_the_joints_from_the_object_frame(assets, on_dummy_sim):
+    from arena_runtime.shared import Orientation, Pose, Position
+
+    from arena_runtime.sim import ObjectPose
+    from arena_runtime.sim import _mechanism_shim as shim
+
+    async def body(sim):
+        await sim.spawn_objects([_obstacle("cabinet", assets["cabinet"], x=2.0, y=1.0, yaw=math.pi / 2), _obstacle("crate", assets["crate"])])
+        roots = sim.object_poses()
+        links = sim.link_poses(roots)
+        assert sorted(links) == ["cabinet/body", "cabinet/door", "cabinet/drawer", "cabinet/knob"]
+        origin = roots["cabinet"].pose
+        assert tuple(links["cabinet/body"].pose.position) == pytest.approx(tuple(origin.position))
+        assert tuple(links["cabinet/door"].pose.position) == pytest.approx((2.3, 1.5, 0.0))
+        assert tuple(links["cabinet/knob"].pose.position) == pytest.approx((2.32, 1.0, 0.25))
+        assert sim.set_semantic_value("env_0/cabinet", "target", "open")
+        for _ in range(8):
+            await shim._tick(sim, DT)
+        links = sim.link_poses(sim.object_poses())
+        assert tuple(links["cabinet/drawer"].pose.position) == pytest.approx((2.4, 1.0, 0.0))
+        door = links["cabinet/door"].pose
+        assert tuple(door.position) == pytest.approx((2.3, 1.5, 0.0))
+        assert _yaw_gap(door.orientation.to_yaw(), math.pi / 2 + 1.5) == pytest.approx(0.0, abs=1e-9)
+        knob = door * Pose(position=Position(-0.5, -0.02, 0.25), orientation=Orientation.identity())
+        assert tuple(links["cabinet/knob"].pose.position) == pytest.approx(tuple(knob.position))
+        assert "crate" not in roots
+        assert sim.link_poses({"crate": ObjectPose(origin)}) == {}
 
     on_dummy_sim(body)
 
@@ -683,6 +720,17 @@ def test_listed_link_masses_replace_the_box_estimate_and_the_rest_keep_it(assets
         assert weighted["drawer"].moments == pytest.approx(tuple(moment * 3.5 / plain["drawer"].mass for moment in plain["drawer"].moments))
         assert weighted["drawer"].center == plain["drawer"].center
         assert (weighted["body"], weighted["door"]) == (plain["body"], plain["door"])
+
+    on_physics_sim(body)
+
+
+def test_an_object_mass_weighs_the_root_with_what_the_listed_links_leave_and_too_small_a_one_is_not_spawned(assets, on_physics_sim):
+    async def body(sim):
+        assert list(await sim.spawn_objects([_obstacle("weighted", assets["weighted"]), _obstacle("total", assets["total"]), _obstacle("underweight", assets["underweight"])])) == [True, True, False]
+        weighted, total = sim._articulated["weighted"].inertias, sim._articulated["total"].inertias
+        assert total["body"].mass == pytest.approx(16.3)
+        assert (total["drawer"].mass, total["knob"].mass, total["door"]) == (3.5, 0.2, weighted["door"])
+        assert "underweight" not in sim._articulated
 
     on_physics_sim(body)
 

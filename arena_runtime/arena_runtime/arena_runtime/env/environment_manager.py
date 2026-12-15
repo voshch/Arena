@@ -680,8 +680,12 @@ class EnvironmentManager(NodeInterface):
         """Map pose of every framed object, by authored name."""
         return self._simulator.object_poses()
 
+    def link_poses(self, roots: Mapping[str, ObjectPose]) -> Mapping[str, ObjectPose]:
+        """Map pose of each link frame of the articulated objects among roots, by `<object>/<link>`."""
+        return self._simulator.link_poses(roots)
+
     def object_frame(self, name: str) -> str:
-        """TF frame of a framed object, by authored name."""
+        """TF frame of a framed object by authored name, of a link of an articulated one by `<object>/<link>`."""
         return self._realizer.prefix(name)
 
     def has_object(self, name: str) -> bool:

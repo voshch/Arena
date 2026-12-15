@@ -246,3 +246,17 @@ def test_object_view_refuses_a_mass_that_is_no_positive_number(tmp_path: Path, m
     (tmp_path / "annotation.yaml").write_text(yaml.safe_dump({"mass": mass}))
     with pytest.raises(ValueError, match="a positive number of kg"):
         _ = ObjectView(tmp_path).mass
+
+
+def test_object_view_mass_of_an_articulated_object_is_its_total_and_weighs_the_root(tmp_path: Path) -> None:
+    bundle = _cabinet(tmp_path)
+    annotation = yaml.safe_load((bundle / "annotation.yaml").read_text())
+    annotation["articulation"]["masses"] = {"door": 4.0, "drawer": 2.5}
+    (bundle / "annotation.yaml").write_text(yaml.safe_dump({**annotation, "mass": 20.0}))
+    view = ObjectView(bundle)
+    assert view.mass == 20.0
+    assert view.articulation is not None
+    assert view.articulation.masses == {"door": 4.0, "drawer": 2.5, "body": 13.5}
+    (bundle / "annotation.yaml").write_text(yaml.safe_dump({**annotation, "mass": 6.0}))
+    with pytest.raises(ValueError, match="must be larger than its links' masses"):
+        _ = ObjectView(bundle).articulation

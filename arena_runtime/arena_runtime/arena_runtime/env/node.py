@@ -731,7 +731,8 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                 except asyncio.CancelledError:
                     raise
                 try:
-                    self._object_frames.tick(self._environment_manager.object_poses(), self.sim_time)
+                    poses = self._environment_manager.object_poses()
+                    self._object_frames.tick({**poses, **self._environment_manager.link_poses(poses)}, self.sim_time)
                     self._sample = self._build_sample()
                     await self._on_tick(await self._tick_robots())
                     if self._semantics_dirty:
