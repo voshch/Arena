@@ -349,3 +349,14 @@ def test_request_entities_name_every_object_its_phases_and_conditions_refer_to()
     )
     assert request.entities() == {"mug", "robot", "cabinet", "kitchen", "vase", "anna", "fridge", "plate"}
     assert request.phases[1].entities() == {"cabinet"}
+
+
+def test_phase_entities_reach_through_negations_compound_untils_and_the_ref():
+    phase = TaskPhase.parse(
+        {
+            "goto": "hall",
+            "until": "not caller plays beckon and robot sees lamp within 3",
+            "ref": {"mobile": {"events": [{"when": "robot within 4.0 of ped_0", "do": [{"offset": 0.5, "toward": "ped_1"}]}]}},
+        }
+    )
+    assert phase.entities() == {"caller", "robot", "lamp", "ped_0", "ped_1", "hall"}
