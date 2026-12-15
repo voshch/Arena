@@ -270,7 +270,7 @@ def _scales(scale: Scale | None) -> np.ndarray:
 
 
 def link_inertias(articulation: Articulation, links: Mapping[str, ObjectView], scale: Scale | None) -> dict[str, LinkInertia]:
-    """Each link a solid box of its scaled annotated extent at DENSITY, mass clamped into MASS_RANGE, a link without a box a small point mass at its joint."""
+    """Each link a solid box of its scaled annotated extent, of its authored mass or else at DENSITY clamped into MASS_RANGE, a link without a box a point mass at its joint, authored or small."""
     factors = _scales(scale)
     origins = {joint.child: np.array(list(joint.origin)) * factors for joint in articulation.joints}
     result: dict[str, LinkInertia] = {}
@@ -279,11 +279,11 @@ def link_inertias(articulation: Articulation, links: Mapping[str, ObjectView], s
         box = view.extent if view is not None else None
         if box is None:
             center = origins.get(link, np.zeros(3))
-            result[link] = LinkInertia(BARE_LINK_MASS, (float(center[0]), float(center[1]), float(center[2])), (MIN_INERTIA, MIN_INERTIA, MIN_INERTIA))
+            result[link] = LinkInertia(articulation.masses.get(link, BARE_LINK_MASS), (float(center[0]), float(center[1]), float(center[2])), (MIN_INERTIA, MIN_INERTIA, MIN_INERTIA))
             continue
         low, high = np.sort(np.array(box, dtype=np.float64).T * factors, axis=0)
         size = high - low
-        mass = float(np.clip(DENSITY * np.prod(size), *MASS_RANGE))
+        mass = articulation.masses.get(link) or float(np.clip(DENSITY * np.prod(size), *MASS_RANGE))
         x, y, z = (float(side) ** 2 for side in size)
         center = (low + high) / 2
         result[link] = LinkInertia(
