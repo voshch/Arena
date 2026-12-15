@@ -25,3 +25,31 @@ def test_update_installs_the_companion_after_a_good_update(tmp_path: Path, updat
     assert run.returncode == update_rc
     assert (tmp_path / "update").exists()
     assert (tmp_path / "also").exists() is also_runs
+
+
+_UNINSTALL = """
+from arena_cli.common import CLIError
+from arena_cli.features import lifecycle_verbs
+verbs = {v.name: v for v in lifecycle_verbs("demo", lambda: 0, required_by=("sim_a", "sim_b"))}
+try:
+    verbs["uninstall"].run([])
+except CLIError as e:
+    raise SystemExit(str(e))
+"""
+
+
+@pytest.mark.parametrize(
+    ("registered", "kept", "message"),
+    [
+        ("demo\nsim_b\n", True, "demo is needed by sim_b and stays installed, first run 'arena feature sim_b uninstall'"),
+        ("sim_a\ndemo\nsim_b\n", True, "'arena feature sim_a uninstall' and 'arena feature sim_b uninstall'"),
+        ("other\ndemo\n", False, ""),
+    ],
+)
+def test_uninstall_refuses_while_a_dependent_feature_is_installed(tmp_path: Path, registered: str, kept: bool, message: str) -> None:
+    registry = tmp_path / "installed"
+    registry.write_text(registered)
+    run = subprocess.run([sys.executable, "-c", _UNINSTALL], env={**os.environ, "INSTALLED": str(registry)}, capture_output=True, text=True, check=False)
+    assert (run.returncode != 0) is kept
+    assert message in run.stderr
+    assert ("demo" in registry.read_text().split()) is kept

@@ -165,8 +165,14 @@ def default_install(name: str, update: Callable[[], int]) -> int:
     return 1
 
 
-def lifecycle_verbs(name: str, update_fn: Callable[[], int], deinit: str | None = None, also: Callable[[], int] | None = None) -> list[Verb]:
-    """Shared install/update/uninstall verbs for simple features, `also` installs what the feature needs beside it on install and update."""
+def lifecycle_verbs(
+    name: str,
+    update_fn: Callable[[], int],
+    deinit: str | None = None,
+    also: Callable[[], int] | None = None,
+    required_by: tuple[str, ...] = (),
+) -> list[Verb]:
+    """Shared install/update/uninstall verbs for simple features, `also` installs what the feature needs beside it on install and update, `required_by` names the features that keep it from being uninstalled."""
 
     def install(argv: list[str]) -> None:
         """Install the feature (pull repos, register, run its update)."""
@@ -187,6 +193,9 @@ def lifecycle_verbs(name: str, update_fn: Callable[[], int], deinit: str | None 
         """Uninstall and unregister the feature."""
         if argv:
             raise CLIError("unexpected arguments")
+        needed = [n for n in required_by if _reg_has(n)]
+        if needed:
+            raise CLIError(f"{name} is needed by {' and '.join(needed)} and stays installed, first run " + " and ".join(f"'arena feature {n} uninstall'" for n in needed))
         if deinit is not None:
             subprocess.run(["git", "submodule", "deinit", "-f", deinit], cwd=_env("ARENA_DIR"), check=False)
         _reg_remove(name)
