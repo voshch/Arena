@@ -115,6 +115,28 @@ def _changed_build_type(build_dir: str, build_type: str) -> bool:
     return os.path.isfile(os.path.join(build_dir, "colcon_command_prefix_setup_py.sh"))
 
 
+def prune_dangling_links(ws: Workspace) -> dict[str, int]:
+    """Remove the install-tree symlinks whose target in a source base path is gone, and the directories that leaves empty, returning the count per package."""
+    sources = tuple(os.path.join(os.path.abspath(path), "") for path in ws.base_paths)
+    pruned: dict[str, int] = {}
+    emptied: set[str] = set()
+    for root, dirs, files in os.walk(ws.install_base, topdown=False):
+        removed = False
+        for name in files + dirs:
+            path = os.path.join(root, name)
+            if os.path.islink(path) and os.readlink(path).startswith(sources) and not os.path.exists(path):
+                os.unlink(path)
+                package = os.path.relpath(path, ws.install_base).split(os.sep)[0]
+                pruned[package] = pruned.get(package, 0) + 1
+                removed = True
+            elif path in emptied and not os.listdir(path):
+                os.rmdir(path)
+                removed = True
+        if removed and root != ws.install_base and not os.listdir(root):
+            emptied.add(root)
+    return pruned
+
+
 def _stale(listing: str, ws: Workspace) -> list[tuple[str, str]]:
     """The (package, build type) rows of a `colcon list` output whose last build failed or whose install tree is older than their source."""
     stale: list[tuple[str, str]] = []
@@ -284,12 +306,15 @@ def build_main(argv: list[str]) -> int:
                 for tree in (os.path.join(ws.build_base, package), os.path.join(ws.install_base, package)):
                     print(f"CLEANING: {package} changed its build type to {build_type}, rm -rf {tree}", flush=True)
                     shutil.rmtree(tree, ignore_errors=True)
-
-        if not build_packages:
-            print("BUILDING: nothing stale, every package is up to date")
-            return 0
         display_args += ["--packages-above", *build_packages]
         exec_args += ["--packages-above", *build_packages]
+
+    for package, count in sorted(prune_dangling_links(ws).items()):
+        print(f"CLEANING: {package} installed {count} links to deleted sources, removed them", flush=True)
+
+    if skip_old == "1" and not build_packages:
+        print("BUILDING: nothing stale, every package is up to date")
+        return 0
 
     print(f"BUILDING: colcon build {' '.join(display_args)} {' '.join(args)}")
 
