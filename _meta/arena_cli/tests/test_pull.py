@@ -20,6 +20,7 @@ ENV = {
 }
 
 PEOPLE_MSGS_PATCH = Path(__file__).parents[2] / "patches" / "2026-10-07-people-msgs-path"
+VISION_OPENCV_PATCH = PEOPLE_MSGS_PATCH.with_name("2026-12-14-vision-opencv-to-apt")
 
 
 def git(repo: Path, *args: str) -> str:
@@ -366,6 +367,25 @@ def test_people_msgs_patch_leaves_a_current_workspace_alone(tmp_path):
     assert done.stdout == ""
     assert (tmp_path / "build" / "people_msgs").is_dir()
     assert (tmp_path / "src" / "deps" / "people_msgs" / ".git").is_dir()
+
+
+@pytest.mark.parametrize("cloned", [True, False], ids=["clone kept", "clone gone"])
+def test_vision_opencv_patch_leaves_cv_bridge_to_apt(tmp_path, cloned):
+    clone = tmp_path / "src" / "deps" / "vision_opencv"
+    if cloned:
+        (clone / "cv_bridge").mkdir(parents=True)
+        (clone / "cv_bridge" / "package.xml").write_text("edited")
+    for tree in ("build", "install"):
+        for package in ("cv_bridge", "image_geometry", "opencv_tests", "vision_opencv", "other"):
+            (tmp_path / tree / package).mkdir(parents=True)
+    for _ in range(2):
+        done = subprocess.run([str(VISION_OPENCV_PATCH)], env={**ENV, "ARENA_WS_DIR": str(tmp_path)}, capture_output=True, text=True, check=False)
+        assert done.returncode == 0, done.stderr
+    assert [p.name for tree in ("build", "install") for p in (tmp_path / tree).iterdir()] == ["other", "other"]
+    assert clone.exists() == cloned
+    if cloned:
+        assert (clone / "COLCON_IGNORE").is_file()
+        assert (clone / "cv_bridge" / "package.xml").read_text() == "edited"
 
 
 def restarted_skips_in_child(env: dict[str, str]) -> list[str]:

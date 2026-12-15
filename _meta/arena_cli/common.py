@@ -172,14 +172,46 @@ def _reg_remove(name: str) -> None:
         f.writelines(n + "\n" for n in kept)
 
 
+def _follows_branch(clone: str, repo: dict[str, str], env: dict[str, str]) -> bool:
+    """Whether an existing clone is pinned to a branch, which a single-branch clone then fetches."""
+    import subprocess
+
+    def git(*args: str) -> list[str]:
+        return subprocess.run(["git", "-C", clone, *args], env=env, stdout=subprocess.PIPE, text=True, check=False).stdout.splitlines()
+
+    if not os.path.exists(os.path.join(clone, ".git")):
+        return False
+    branch = repo["version"].partition("@")[0]
+    if not git("ls-remote", repo["url"], f"refs/heads/{branch}"):
+        return False
+    for remote in git("remote"):
+        if git("config", "--get", f"remote.{remote}.url") != [repo["url"]]:
+            continue
+        sources = {spec.lstrip("+").partition(":")[0] for spec in git("config", "--get-all", f"remote.{remote}.fetch")}
+        if not sources & {"refs/heads/*", f"refs/heads/{branch}"}:
+            git("remote", "set-branches", remote, branch)
+    return True
+
+
 def _reg_pull(name: str) -> int:
     import subprocess
+
+    import yaml
 
     repos = os.path.join(_env("ARENA_DIR"), "_meta", "repos", f"{name}.repos")
     if not os.path.isfile(repos):
         return 0
+    with open(repos) as f:
+        listed = (yaml.safe_load(f) or {}).get("repositories") or {}
+    src = os.path.join(_env("ARENA_WS_DIR"), "src")
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    rc = subprocess.run(["vcs", "import", "--input", repos, "--shallow", "--recursive", "--ff", "--add-existing", os.path.join(_env("ARENA_WS_DIR"), "src")], env=env, check=False).returncode
+    branches = {path: repo for path, repo in listed.items() if _follows_branch(os.path.join(src, path), repo, env)}
+    others = {path: repo for path, repo in listed.items() if path not in branches}
+    rc = 0
+    for group, depth in ((branches, []), (others, ["--shallow"])):
+        if group:
+            command = ["vcs", "import", *depth, "--recursive", "--ff", "--add-existing", src]
+            rc = subprocess.run(command, env=env, input=yaml.safe_dump({"repositories": group}), text=True, check=False).returncode or rc
     if rc:
         print(f"failed to pull all {name} repos, ignoring", file=sys.stderr)
     return rc
