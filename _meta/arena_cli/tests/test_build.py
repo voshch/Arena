@@ -4,7 +4,7 @@ import os
 import shutil
 from pathlib import Path
 
-from arena_cli.build import Workspace, _changed_build_type, _selects_packages, _stale, stale_interfaces
+from arena_cli.build import Workspace, _changed_build_type, _selects_packages, _stale, prune_dangling_links, stale_interfaces
 from arena_cli.cli import _select_args
 
 
@@ -96,6 +96,25 @@ def test_changed_build_type_flags_python_leftovers_of_a_cmake_package(tmp_path: 
     (tmp_path / "colcon_command_prefix_setup_py.sh").write_text("")
     assert _changed_build_type(str(tmp_path), "ros.ament_cmake")
     assert not _changed_build_type(str(tmp_path), "ros.ament_python")
+
+
+def test_prune_dangling_links_removes_links_to_deleted_sources_and_the_dirs_they_leave_empty(tmp_path: Path) -> None:
+    src = tmp_path / "src" / "robots"
+    (src / "plus").mkdir(parents=True)
+    (src / "plus" / "preset.yaml").write_text("")
+    (tmp_path / "elsewhere").mkdir()
+    share = tmp_path / "install" / "robots" / "share" / "robots" / "plus"
+    (share / "caps").mkdir(parents=True)
+    (share / "preset.yaml").symlink_to(src / "plus" / "preset.yaml")
+    (share / "control.yaml").symlink_to(src / "plus" / "control.yaml")
+    (share / "caps" / "mobile.yaml").symlink_to(src / "plus" / "caps" / "mobile.yaml")
+    (share / "outside.yaml").symlink_to(tmp_path / "elsewhere" / "gone.yaml")
+    (share / "kept").mkdir()
+    ws = Workspace([str(tmp_path / "src")], [], str(tmp_path / "build"), str(tmp_path / "install"))
+
+    assert prune_dangling_links(ws) == {"robots": 2}
+    assert sorted(path.name for path in share.iterdir()) == ["kept", "outside.yaml", "preset.yaml"]
+    assert prune_dangling_links(ws) == {}
 
 
 def _manifest(src: Path, name: str, depends: list[str], interfaces: bool) -> None:
