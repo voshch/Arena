@@ -634,7 +634,7 @@ handle sits short of the release fraction, and a push does not open it until
 the handle is pressed: MuJoCo locks the joint's range at closed, Gazebo and
 Isaac hold it with its drive of bounded effort only. A semantic write that
 moves it opens it without the handle, and flatsim and dummy have no pushes
-to hold against. Link masses come from the link boxes (150 kg/m3, 0.2 to 20 kg).
+to hold against. Link masses are the articulation's `masses`, else come from the link boxes (150 kg/m3, 0.2 to 20 kg).
 A joint's friction, damping, armature and spring are the ones its asset
 authors (see [Object articulation](../arena_assets/README.md#object-articulation)),
 else its role's (a drawer rubs harder than a bare slide), else its kind's,
