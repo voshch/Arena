@@ -11,9 +11,10 @@ from arena_robots.bringup.mobile.drl import DrlBringup, load_detector
 from arena_robots.clients.goto_pose import GotoPoseClient
 from arena_robots.task_kinds import TaskKind
 from arena_robots_msgs.action import GotoPose
+from arena_viz.kinds import DisplayKind
 from launch.actions import GroupAction
 
-from arena_runtime.env.adapters import AdapterCtx, AdapterMeta
+from arena_runtime.env.adapters import AdapterCtx, AdapterDisplayHint, AdapterMeta
 from arena_runtime.env.adapters.mobile import MobileAdapter
 from arena_runtime.env.request import FollowPhase, GoToPhase, TaskPhase
 
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
 
 
 PEDS_CHOICES = ("truth", "perceived")
-PEDESTRIANS_TYPE = "arena_people_msgs/Pedestrians"
+PEDESTRIANS_TYPE = "arena_people_msgs/PedestrianFrame"
 
 
 def perceived_peds_topic(namespace: str) -> str:
@@ -61,6 +62,17 @@ def use_perceived_peds(manifest: dict, namespace: str) -> list[str]:
     cap="mobile",
 )
 class DrlAdapter(MobileAdapter):
+    cap_displays: ClassVar[tuple[AdapterDisplayHint, ...]] = (
+        *MobileAdapter.cap_displays,
+        AdapterDisplayHint(
+            name="Perceived pedestrians",
+            topic="{ns}/perceived_peds/markers",
+            topic_type="visualization_msgs/MarkerArray",
+            kind=DisplayKind.MARKER_ARRAY,
+            topic_must_exist=True,  # only with robot.mobile.peds:=perceived
+        ),
+    )
+
     kind: ClassVar[str] = "drl"
     bringup: DrlBringup
 

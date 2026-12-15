@@ -14,7 +14,7 @@ def _manifest() -> dict:
         "observations": {
             "datasources": {
                 "laser_scan": {"type": "sensor_msgs/LaserScan", "params": {"topic": f"{NS}/lidar"}},
-                "pedestrians": {"type": "arena_people_msgs/Pedestrians", "params": {"topic": "arena_peds", "max_age": 0.5}},
+                "pedestrians": {"type": "arena_people_msgs/PedestrianFrame", "params": {"topic": "arena_peds", "max_age": 0.5}},
             },
         },
     }
