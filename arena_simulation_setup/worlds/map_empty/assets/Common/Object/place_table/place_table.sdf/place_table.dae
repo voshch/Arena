@@ -1,0 +1,266 @@
+<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <asset>
+    <contributor>
+      <author>Blender User</author>
+      <authoring_tool>Blender 4.5.18 LTS commit date:2026-12-14, commit time:20:51, hash:4b433dc91dcc</authoring_tool>
+    </contributor>
+    <created>2026-12-17T11:00:57</created>
+    <modified>2026-12-17T11:00:57</modified>
+    <unit name="meter" meter="1"/>
+    <up_axis>Z_UP</up_axis>
+  </asset>
+  <library_effects>
+    <effect id="wood_paint-effect">
+      <profile_COMMON>
+        <technique sid="common">
+          <lambert>
+            <emission>
+              <color sid="emission">0 0 0 1</color>
+            </emission>
+            <diffuse>
+              <color sid="diffuse">0.6 0.45 0.3 1</color>
+            </diffuse>
+            <index_of_refraction>
+              <float sid="ior">1.5</float>
+            </index_of_refraction>
+          </lambert>
+        </technique>
+      </profile_COMMON>
+    </effect>
+  </library_effects>
+  <library_images/>
+  <library_materials>
+    <material id="wood_paint-material" name="wood_paint">
+      <instance_effect url="#wood_paint-effect"/>
+    </material>
+  </library_materials>
+  <library_geometries>
+    <geometry id="wood_4-mesh" name="wood_4">
+      <mesh>
+        <source id="wood_4-mesh-positions">
+          <float_array id="wood_4-mesh-positions-array" count="24">0.55 0.3 0 0.55 0.3 0.7 0.55 0.35 0 0.55 0.35 0.7 0.6 0.3 0 0.6 0.3 0.7 0.6 0.35 0 0.6 0.35 0.7</float_array>
+          <technique_common>
+            <accessor source="#wood_4-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="wood_4-mesh-normals">
+          <float_array id="wood_4-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#wood_4-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="wood_4-mesh-vertices">
+          <input semantic="POSITION" source="#wood_4-mesh-positions"/>
+        </vertices>
+        <triangles material="wood_paint-material" count="12">
+          <input semantic="VERTEX" source="#wood_4-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#wood_4-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="wood_3-mesh" name="wood_3">
+      <mesh>
+        <source id="wood_3-mesh-positions">
+          <float_array id="wood_3-mesh-positions-array" count="24">0.55 -0.35 0 0.55 -0.35 0.7 0.55 -0.3 0 0.55 -0.3 0.7 0.6 -0.35 0 0.6 -0.35 0.7 0.6 -0.3 0 0.6 -0.3 0.7</float_array>
+          <technique_common>
+            <accessor source="#wood_3-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="wood_3-mesh-normals">
+          <float_array id="wood_3-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#wood_3-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="wood_3-mesh-vertices">
+          <input semantic="POSITION" source="#wood_3-mesh-positions"/>
+        </vertices>
+        <triangles material="wood_paint-material" count="12">
+          <input semantic="VERTEX" source="#wood_3-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#wood_3-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="wood_2-mesh" name="wood_2">
+      <mesh>
+        <source id="wood_2-mesh-positions">
+          <float_array id="wood_2-mesh-positions-array" count="24">-0.6 0.3 0 -0.6 0.3 0.7 -0.6 0.35 0 -0.6 0.35 0.7 -0.55 0.3 0 -0.55 0.3 0.7 -0.55 0.35 0 -0.55 0.35 0.7</float_array>
+          <technique_common>
+            <accessor source="#wood_2-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="wood_2-mesh-normals">
+          <float_array id="wood_2-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#wood_2-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="wood_2-mesh-vertices">
+          <input semantic="POSITION" source="#wood_2-mesh-positions"/>
+        </vertices>
+        <triangles material="wood_paint-material" count="12">
+          <input semantic="VERTEX" source="#wood_2-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#wood_2-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="wood_1-mesh" name="wood_1">
+      <mesh>
+        <source id="wood_1-mesh-positions">
+          <float_array id="wood_1-mesh-positions-array" count="24">-0.6 -0.35 0 -0.6 -0.35 0.7 -0.6 -0.3 0 -0.6 -0.3 0.7 -0.55 -0.35 0 -0.55 -0.35 0.7 -0.55 -0.3 0 -0.55 -0.3 0.7</float_array>
+          <technique_common>
+            <accessor source="#wood_1-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="wood_1-mesh-normals">
+          <float_array id="wood_1-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#wood_1-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="wood_1-mesh-vertices">
+          <input semantic="POSITION" source="#wood_1-mesh-positions"/>
+        </vertices>
+        <triangles material="wood_paint-material" count="12">
+          <input semantic="VERTEX" source="#wood_1-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#wood_1-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="wood_0-mesh" name="wood_0">
+      <mesh>
+        <source id="wood_0-mesh-positions">
+          <float_array id="wood_0-mesh-positions-array" count="24">-0.6 -0.35 0.7 -0.6 -0.35 0.74 -0.6 0.35 0.7 -0.6 0.35 0.74 0.6 -0.35 0.7 0.6 -0.35 0.74 0.6 0.35 0.7 0.6 0.35 0.74</float_array>
+          <technique_common>
+            <accessor source="#wood_0-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="wood_0-mesh-normals">
+          <float_array id="wood_0-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#wood_0-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="wood_0-mesh-vertices">
+          <input semantic="POSITION" source="#wood_0-mesh-positions"/>
+        </vertices>
+        <triangles material="wood_paint-material" count="12">
+          <input semantic="VERTEX" source="#wood_0-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#wood_0-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_visual_scenes>
+    <visual_scene id="Scene" name="Scene">
+      <node id="Root" name="Root" type="NODE">
+        <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+        <node id="Looks" name="Looks" type="NODE">
+          <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+        </node>
+        <node id="wood" name="wood" type="NODE">
+          <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+          <node id="wood_0" name="wood_0" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#wood_0-mesh" name="wood_0">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="wood_paint-material" target="#wood_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+          <node id="wood_1" name="wood_1" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#wood_1-mesh" name="wood_1">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="wood_paint-material" target="#wood_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+          <node id="wood_2" name="wood_2" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#wood_2-mesh" name="wood_2">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="wood_paint-material" target="#wood_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+          <node id="wood_3" name="wood_3" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#wood_3-mesh" name="wood_3">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="wood_paint-material" target="#wood_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+          <node id="wood_4" name="wood_4" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#wood_4-mesh" name="wood_4">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="wood_paint-material" target="#wood_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+        </node>
+      </node>
+    </visual_scene>
+  </library_visual_scenes>
+  <scene>
+    <instance_visual_scene url="#Scene"/>
+  </scene>
+</COLLADA>

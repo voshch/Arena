@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     import geometry_msgs.msg
     import shapely
 
-    from arena_simulation_setup.utils.affordance import AffordanceSlot
+    from arena_simulation_setup.utils.affordance import AffordanceSlot, PlacedVolume
 
 
 _WAYPOINT_SOURCES = ('zone', 'elevator')
@@ -212,13 +212,51 @@ def _joints(value: object) -> Joints:
     return joints
 
 
+def _index(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f'volume is a non-negative index, got {value!r}')
+    return value
+
+
 @attrs.define
 class Obstacle(Entity):
+    pose: Pose = attrs.field(converter=Pose.converter, factory=Pose, kw_only=True)
+    on: str | None = attrs.field(default=None, kw_only=True)
+    volume: int | None = attrs.field(default=None, converter=_index, kw_only=True)
     scale: Scale | None = None
     light: ObjectLightSettings | None = None
     humansim: dict = attrs.field(factory=dict, converter=_humansim_object)
     joints: Joints = attrs.field(default=None, converter=_joints)
     interest: bool = False
+
+    def __attrs_post_init__(self) -> None:
+        if self.on is not None and (not isinstance(self.on, str) or not self.on):
+            raise ValueError(f'object {self.name!r} on names the object it stands on, got {self.on!r}')
+        if self.volume is not None and self.on is None:
+            raise ValueError(f'object {self.name!r} gives volume {self.volume} without on')
+
+    @classmethod
+    def parse(cls, value: dict) -> Self:
+        if isinstance(value, Mapping):
+            value = {'on' if key is True else key: item for key, item in value.items()}
+            name = value.get('name')
+            _index(value.get('volume'))
+            if value.get('on') is None:
+                if 'volume' in value:
+                    raise ValueError(f'object {name!r} gives volume without on')
+                if 'pose' not in value:
+                    raise ValueError(f'object {name!r} needs a pose or an on')
+            elif 'pose' in value:
+                raise ValueError(f'object {name!r} takes on or pose, not both')
+        return super().parse(value)
+
+    def serialize(self) -> dict:
+        result = super().serialize()
+        if self.on is None:
+            result['pose'] = converter.unstructure(self.pose)
+        return result
 
     async def _corners(self) -> list[Position] | None:
         try:
@@ -256,7 +294,22 @@ class Obstacle(Entity):
             return []
         return view.affordances
 
+    async def placed_volumes(self) -> list[PlacedVolume]:
+        """Built place volumes of the asset posed in the obstacle's frame, link volumes at the joint values the obstacle starts from."""
+        from arena_simulation_setup.utils.affordance import posed_volumes
 
+        try:
+            view = await self.model.resolve()
+        except FileNotFoundError:
+            return []
+        volumes = view.volumes
+        link_poses = None
+        if any(volume.link is not None for volume in volumes) and view.articulation is not None:
+            link_poses = view.articulation.link_poses(view.articulation.resolve(self.joints))
+        return posed_volumes(self.name, volumes, self.pose, self.scale, link_poses)
+
+
+converter.register_structure_hook(Obstacle, lambda value, _t: value if isinstance(value, Obstacle) else Obstacle.parse(value))
 converter.register_structure_hook_func(lambda t: t == dict | str | None, lambda v, _t: v)
 converter.register_structure_hook_func(lambda t: t == Joints, lambda v, _t: _joints(v))
 

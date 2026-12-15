@@ -1,0 +1,49 @@
+#usda 1.0
+(
+    defaultPrim = "place_drawers"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "place_drawers" (
+    prepend apiSchemas = ["PhysicsArticulationRootAPI"]
+)
+{
+    def Xform "cabinet" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+        prepend references = @./links/cabinet/cabinet.usdz@
+    )
+    {
+        float physics:mass = 1
+    }
+
+    def Xform "drawer" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+        prepend references = @./links/drawer/drawer.usdz@
+    )
+    {
+        float physics:mass = 1
+    }
+
+    def Scope "joints"
+    {
+        def PhysicsFixedJoint "world"
+        {
+            rel physics:body1 = </place_drawers/cabinet>
+        }
+
+        def PhysicsPrismaticJoint "slide"
+        {
+            uniform token physics:axis = "X"
+            rel physics:body0 = </place_drawers/cabinet>
+            rel physics:body1 = </place_drawers/drawer>
+            point3f physics:localPos0 = (0, -0.27, 0.6)
+            point3f physics:localPos1 = (0, -0.27, 0.6)
+            quatf physics:localRot0 = (0.70710677, 0, 0, -0.70710677)
+            quatf physics:localRot1 = (0.70710677, 0, 0, -0.70710677)
+            float physics:lowerLimit = 0
+            float physics:upperLimit = 0.35
+        }
+    }
+}
+

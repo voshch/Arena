@@ -373,6 +373,11 @@ class Level:
     source: str = ''
     prefix: str = ''
 
+    def __attrs_post_init__(self) -> None:
+        for obj in self.objects:
+            if obj.on is not None:
+                raise ValueError(f'level {self.id!r} object {obj.name!r} is on {obj.on!r}, only a scenario places objects on others')
+
     @property
     def all_walls(self) -> list[Wall]:
         """Every wall segment of the level: paths and zone outlines, repeats merged, cut open at the doors."""

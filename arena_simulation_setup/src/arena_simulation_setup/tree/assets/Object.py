@@ -12,7 +12,7 @@ from arena_simulation_setup.tree import (
     NetResolver,
     PathView,
 )
-from arena_simulation_setup.utils.affordance import AffordanceSlot, placed_slots
+from arena_simulation_setup.utils.affordance import AffordanceSlot, Volume, placed_slots, structure_affordances
 from arena_simulation_setup.utils.articulation import Articulation, Box, structure_articulation
 from arena_simulation_setup.utils.models import ModelWrapper
 from arena_simulation_setup.utils.models.model_loader import (
@@ -53,6 +53,11 @@ class ObjectView(PathView):
     def affordances(self) -> list[AffordanceSlot]:
         """Placed affordance slots in the obstacle-local frame, empty when unannotated."""
         return placed_slots((self.annotation or {}).get('affordances') or {})
+
+    @cached_property
+    def volumes(self) -> list[Volume]:
+        """Place volumes in the object frame or their link's, empty when unannotated."""
+        return structure_affordances((self.annotation or {}).get('affordances') or {}).place
 
     @cached_property
     def articulation(self) -> Articulation | None:
