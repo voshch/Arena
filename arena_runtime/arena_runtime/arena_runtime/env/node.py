@@ -23,7 +23,8 @@ from arena_rclpy_mixins.params import Param, declare
 from arena_rclpy_mixins.shared import Namespace
 from arena_robots.Sensor import SensorType
 from arena_runtime_msgs.msg import AdapterDisplay, AdapterEntry, AdapterVizManifest, RecordedTopics
-from arena_simulation_setup.shared.judge import Sample, WallGrid
+from arena_simulation_setup.shared import Stairs
+from arena_simulation_setup.shared.judge import Sample, WallGrid, floor_clearance
 from arena_simulation_setup.tree.World import Level
 from arena_simulation_setup.utils.articulation import family_members
 from arena_viz.kinds import DisplayKind
@@ -130,10 +131,12 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._semantic_names: dict[str, str] = {}
         self._judge_zones: dict = {}
         self._judge_walls: WallGrid | None = None
+        self._judge_stairs: Sequence[Stairs] = ()
         self._occluder_height: float | None = None
         self._occluded_walls: tuple[tuple[str, float], WallGrid] | None = None
         self._known_subjects: set[str] = set()
         self._sample = Sample(t=0.0)
+        self._base_heights: dict[str, float] = {}
         self._tick_loop_task: asyncio.Task | None = None
         self._semantics_dirty = False
         self._holding: Mapping[str, frozenset[str]] | None = None
@@ -736,6 +739,8 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
     def _build_sample(self) -> Sample:
         """World state of this tick in the flattened abstract frame the judge and the compacted world share."""
         robots: dict[str, tuple[float, float, float]] = {}
+        self._base_heights = {}
+        clearance: dict[str, float] = {}
         if self._robots_manager is not None:
             for manager in self._robots_manager.managers.values():
                 pose = manager.pose
@@ -743,6 +748,10 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                     continue
                 local = self._environment_manager.ezilear(pose)
                 robots[manager.name] = (local.position.x, local.position.y, local.orientation.to_yaw())
+                height = manager.base_height if self._environment_manager.stacks_levels else None
+                if height is not None:
+                    self._base_heights[manager.name] = height
+                    clearance[manager.name] = floor_clearance(self._judge_stairs, local.position.x, local.position.y, height)
         peds: dict[str, tuple[float, float]] = {}
         for name, (x, y), _radius in self._human_simulator.pedestrian_discs():
             local = self._environment_manager.ezilear(Pose(Position(x, y), Orientation.identity()))
@@ -754,7 +763,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         if holding != self._holding:
             self._holding = holding
             self._semantics_dirty = True
-        return Sample(t=self.sim_time.to_seconds(), robots=robots, peds=peds, field=self._semantic_value, known=frozenset(self._known_subjects), clips=clips, walls=self._judge_walls, family=self._semantic_family, holding=holding)
+        return Sample(t=self.sim_time.to_seconds(), robots=robots, peds=peds, field=self._semantic_value, known=frozenset(self._known_subjects), clips=clips, walls=self._judge_walls, family=self._semantic_family, holding=holding, clearance=clearance)
 
     def _wall_grid(self, compacted: Level) -> WallGrid:
         """The loaded world's sight blockers rasterized the way the replay judge rasterizes them."""
@@ -772,7 +781,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         for manager in managers:
             judged = self._sample.robots.get(manager.name)
             if judged is not None and manager.runner.active is not None:
-                manager.publish_task_pose(Pose(Position(judged[0], judged[1]), Orientation.from_yaw(judged[2])))
+                manager.publish_task_pose(Pose(Position(judged[0], judged[1], self._base_heights.get(manager.name, 0.0)), Orientation.from_yaw(judged[2])))
         transitions = await asyncio.gather(*(manager.tick(self._sample, self._judge_zones) for manager in managers))
         if any(manager.runner.changed for manager in managers):
             for manager in managers:

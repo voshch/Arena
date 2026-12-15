@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import subprocess
 import typing
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 import attrs
 import numpy as np
@@ -33,7 +33,7 @@ from arena_simulation_setup.shared.conditions import (
     node_children,
     parse_point,
 )
-from arena_simulation_setup.shared.world import PASSAGE_CLEARANCE
+from arena_simulation_setup.shared.world import PASSAGE_CLEARANCE, Stairs, stair_height
 
 if typing.TYPE_CHECKING:
     from arena_simulation_setup.shared.task import GoToPhase, TaskPhase
@@ -42,6 +42,8 @@ if typing.TYPE_CHECKING:
 FLOAT_TOLERANCE = 1e-6
 PARK_DRIFT_M = 0.05
 PARK_TURN_RAD = math.radians(5.0)
+FALL_DEPTH_M = 0.5
+FALL_SECONDS = 0.5
 WALL_GRID_RESOLUTION_M = 0.05
 
 Zones = Mapping[str, 'shapely.Polygon | shapely.MultiPolygon']
@@ -115,7 +117,7 @@ class WallGrid:
 
 @attrs.frozen
 class Sample:
-    """World state at one instant: robot poses (x, y, yaw), ped positions (x, y), ped gesture clips, the entities each robot's gripper holds (None when not measured) and semantic fields by name, a missing subject is nowhere if in `known`, else unresolvable."""
+    """World state at one instant: robot poses (x, y, yaw), ped positions (x, y), ped gesture clips, the entities each robot's gripper holds (None when not measured), the height of each robot's base above its floor where measured and semantic fields by name, a missing subject is nowhere if in `known`, else unresolvable."""
 
     t: float
     robots: Mapping[str, tuple[float, float, float]] = attrs.field(factory=dict)
@@ -126,6 +128,7 @@ class Sample:
     walls: WallGrid | None = None
     family: FamilyLookup = attrs.field(default=lambda entity, name: None)
     holding: Mapping[str, frozenset[str]] | None = None
+    clearance: Mapping[str, float] = attrs.field(factory=dict)
 
     def point(self, subject: str, robot: str) -> tuple[float, float] | None | typing.Literal[False]:
         """Planar position of a subject or an `x,y` literal, False when it is known but absent, None when it is unknown."""
@@ -157,6 +160,11 @@ def zone_polygons(level: Level) -> dict[str, shapely.Polygon | shapely.MultiPoly
             groups.setdefault(stair.group, []).append(half)
     polygons.update((name, shapely.MultiPolygon(halves)) for name, halves in groups.items())
     return polygons
+
+
+def floor_clearance(stairs: Iterable[Stairs], x: float, y: float, z: float) -> float:
+    """Height of a point above its level's floor, or above the stair or ramp under it where that leads below the floor."""
+    return z - min(0.0, stair_height(stairs, x, y))
 
 
 def values_equal(recorded: str, expected: str) -> bool:
@@ -448,6 +456,32 @@ class ParkTimer:
         return t - self._since
 
 
+@attrs.define
+class FallMonitor:
+    """Whether a robot's base stayed more than FALL_DEPTH_M below its floor for FALL_SECONDS, never without a measured clearance."""
+
+    robot: str = 'robot'
+    below: bool = attrs.field(default=False, init=False)
+    reason: str | None = attrs.field(default=None, init=False)
+    _since: float = attrs.field(default=0.0, init=False)
+
+    def reset(self) -> None:
+        self.below = False
+        self.reason = None
+
+    def step(self, clearance: float | None, t: float) -> bool:
+        """Feed the clearance at `t` and return whether the robot is below its floor, `reason` set once it has fallen."""
+        if clearance is None or clearance >= -FALL_DEPTH_M:
+            self.below = False
+            return False
+        if not self.below:
+            self.below = True
+            self._since = t
+        if self.reason is None and t - self._since >= FALL_SECONDS:
+            self.reason = f'{self.robot} fell through the floor, {-clearance:.2f} m below it'
+        return True
+
+
 def arrived(phase: GoToPhase, sample: Sample, zones: Zones, robot: str) -> bool | None:
     """Whether the robot has reached the goto target on this sample, None without a pose."""
     pose = sample.robots.get(robot)
@@ -594,11 +628,14 @@ class PhaseMonitor:
 
 
 __all__ = [
+    'FALL_DEPTH_M',
+    'FALL_SECONDS',
     'FLOAT_TOLERANCE',
     'PARK_DRIFT_M',
     'PARK_TURN_RAD',
     'WALL_GRID_RESOLUTION_M',
     'ConditionMonitor',
+    'FallMonitor',
     'FamilyLookup',
     'FieldLookup',
     'NodeMonitor',
@@ -611,6 +648,7 @@ __all__ = [
     'arrived',
     'atom_holds',
     'compare',
+    'floor_clearance',
     'holds',
     'node_holds',
     'operator_verdict',

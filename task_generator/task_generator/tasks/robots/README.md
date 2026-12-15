@@ -177,7 +177,12 @@ share one definition. [`request.py`](../../../../arena_runtime/arena_runtime/are
   signal (read from `Adapter.signal`) and is judged against the tolerance at
   that moment: within it the phase is met, elsewhere the phase fails and the
   episode is aborted as `signaled <signal> <d> m from goal`. `submit_task`
-  rejects a signal the robot's adapter cannot send (`Adapter.signals`). With
+  rejects a signal the robot's adapter cannot send (`Adapter.signals`). A robot
+  under its floor meets nothing: once its base has been more than 0.5 m below
+  its level's floor, or below the stair or ramp under it where that leads down,
+  for 0.5 s, the running phase fails and the episode is aborted as
+  `<robot> fell through the floor, <d> m below it` (`FallMonitor`), also after
+  its last phase. Flatsim and dummy have no heights, so nothing falls there. With
   neither pose nor target the phase holds the robot where it stands once the
   reset has placed it.
   With `dispatch: false` the phase is judged as usual but never sent to the
@@ -235,7 +240,8 @@ on the node's 30 Hz sim tick from a `Sample` of robot poses, ped positions and
 semantic fields, with the same predicate code arena_evaluation replays offline
 ([`shared/judge.py`](../../../../arena_simulation_setup/src/arena_simulation_setup/shared/judge.py)).
 The robot's progress is published as a `robot` semantic entity (`phase`, `met`,
-`failed`, `dropped`, `violated`), its judged pose on `<robot_ns>/task_pose` (stamped
+`failed`, `dropped`, `violated`), its judged pose on `<robot_ns>/task_pose` (`z` the height of
+its base above its level's floor plane, 0 on flatsim and dummy, stamped
 `<prefix>/map`, the flattened env-local frame the judge and the compacted world
 share, the env's map frame less the env offset, published once the episode's reset has landed the robot and a phase is
 active), and the resolved phases in `EpisodeRecord.phases` together with
