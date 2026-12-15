@@ -602,8 +602,8 @@ class MechanismITF:
         self._mechanism_loop_task = None
 
     # primitives: simulators must implement these.
-    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False) -> bool:
-        """Spawn a box primitive, with the simulator's plain look when `material` is unset: static, or with `velocity` a gravity-free body moving at that world-frame velocity that carries what stands on it, and with `comb` a static box that moving boxes pass through, as escalator treads pass under a comb plate."""
+    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False, in_wall: bool = False) -> bool:
+        """Spawn a box primitive, with the simulator's plain look when `material` is unset: static, or with `velocity` a gravity-free body moving at that world-frame velocity that carries what stands on it, and with `comb` a static box that moving boxes pass through, as escalator treads pass under a comb plate. `in_wall` marks a door leaf or cabin panel, which a viewport cutaway hides like a wall."""
         raise NotImplementedError
 
     async def move_box(self, name: str, pose: Pose) -> bool:

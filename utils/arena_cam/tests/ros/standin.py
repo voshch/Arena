@@ -29,7 +29,7 @@ class Capture:
 class Runtime:
     """The /arena surface of a sim. With `run_period_ns` a lockstep run is active and the clock moves one period per cam beat."""
 
-    def __init__(self, run_period_ns: int = 0) -> None:
+    def __init__(self, run_period_ns: int = 0, cutaway: bool = True) -> None:
         from arena_rclpy_mixins.qos import latched
         from arena_people_msgs.msg import PedestrianFrame
         from arena_runtime_msgs.msg import EnvRecord, EnvRegistry, LockstepStatus
@@ -38,7 +38,7 @@ class Runtime:
         from rosgraph_msgs.msg import Clock
         from arena_runtime_msgs.msg import RobotDescriptor, RobotFleet, RobotState
         from viewport_control_msgs.msg import ViewportView
-        from viewport_control_msgs.srv import ViewportCapture, ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
+        from viewport_control_msgs.srv import ViewportCapture, ViewportSetCutaway, ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
 
         self.node = rclpy.create_node("arena_cam_runtime")
         self.run_period_ns = run_period_ns
@@ -47,6 +47,7 @@ class Runtime:
         self.reference = ""
         self.references: list[str] = []
         self.projections: list[str] = []
+        self.cutaways: list[int] = []
         self.captures: list[Capture] = []
         self.keyframes: list[int] = []
         self.steps = 0
@@ -57,6 +58,8 @@ class Runtime:
         self.node.create_service(ViewportSetView, "/arena/viewport/set_view", self._set_view)
         self.node.create_service(ViewportSetReferenceFrame, "/arena/viewport/set_reference_frame", self._set_reference)
         self.node.create_service(ViewportSetProjection, "/arena/viewport/set_projection", self._set_projection)
+        if cutaway:
+            self.node.create_service(ViewportSetCutaway, "/arena/viewport/set_cutaway", self._set_cutaway)
         self.node.create_service(ViewportCapture, "/arena/viewport/capture", self._capture, callback_group=rclpy.callback_groups.MutuallyExclusiveCallbackGroup())
         self.node.create_service(LifecycleHold, "/arena/sim_lifecycle/hold", self._hold)
         self.node.create_service(LifecycleStep, "/arena/sim_lifecycle/step", self._step)
@@ -114,6 +117,12 @@ class Runtime:
     def _set_projection(self, request, response):
         with self.lock:
             self.projections.append(request.projection)
+        response.success = True
+        return response
+
+    def _set_cutaway(self, request, response):
+        with self.lock:
+            self.cutaways.append(request.depth)
         response.success = True
         return response
 

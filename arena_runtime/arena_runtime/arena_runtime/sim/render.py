@@ -387,10 +387,10 @@ class Rendered(_Physics):
         ok, _ = await asyncio.gather(super().pedestrian_update(frame), self._render.pedestrian_update(frame))
         return ok
 
-    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False) -> bool:
+    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False, in_wall: bool = False) -> bool:
         ok, _ = await asyncio.gather(
-            super().spawn_box(name, size, pose, material, velocity=velocity, comb=comb),
-            self._render.spawn_box(name, size, pose, material, comb=comb),
+            super().spawn_box(name, size, pose, material, velocity=velocity, comb=comb, in_wall=in_wall),
+            self._render.spawn_box(name, size, pose, material, comb=comb, in_wall=in_wall),
         )
         if velocity is not None:
             self._render_moving[name] = MovingBox(pose, velocity, self._sim_now())

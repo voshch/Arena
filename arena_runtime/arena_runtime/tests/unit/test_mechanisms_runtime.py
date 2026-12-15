@@ -135,6 +135,7 @@ class _Mech:
         self._semantics = SemanticsManager(self)
         self._semantics.set_sim("gazebo")
         self.boxes: dict[str, Pose] = {}
+        self.boxes_in_wall: set[str] = set()
 
     def robot_discs(self):
         return [(name, xy, 0.3) for name, xy in self._robots.items()]
@@ -151,8 +152,10 @@ class _Mech:
         self._robots[sim_path] = (pose.position.x, pose.position.y)
         return True
 
-    async def spawn_box(self, name, size, pose, material=None) -> bool:
+    async def spawn_box(self, name, size, pose, material=None, *, in_wall=False) -> bool:
         self.boxes[name] = pose
+        if in_wall:
+            self.boxes_in_wall.add(name)
         return True
 
     async def move_box(self, name, pose) -> bool:
@@ -526,6 +529,7 @@ def test_hinged_door_ticks_move_box_with_yaw():
     mech = asyncio.run(scenario())
     pose = mech.boxes["h"]
     assert mech._door_runtime["h"].progress == 1.0
+    assert mech.boxes_in_wall == {"h"}
     assert pose.position.y == pytest.approx(0.5)
     assert pose.orientation == Orientation.from_yaw(math.pi / 2.0)
 

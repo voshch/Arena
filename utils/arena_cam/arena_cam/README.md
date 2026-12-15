@@ -125,6 +125,16 @@ Pin the reference frame to a constant world pose. `pose` is
 **`projection`** -- string `"perspective"` (default) or `"orthographic"`, OR dict `{projection: ...}`
 Set the Gazebo camera projection mode via `set_projection`.
 
+**`cutaway`** -- `depth=1`
+Hide the walls between the camera and the floor in the lower half of its picture, in Gazebo and
+MuJoCo. `depth` counts the walls hidden along each line of sight, nearest first, so 1 opens the
+room in front and a large number clears everything before the point the view centers on. A wall
+goes whole, with the windows and frames built into it, door leaves and elevator cabin panels count
+as walls, and a wall the view passes over stays. The choice follows the camera until `cutaway
+depth=0` shows every wall again, also after the take. Only the viewport's picture changes: robot
+cameras, lidar, pedestrians and physics keep every wall. `arena cam cutaway depth=1 --sim` sets it
+for the live view. Isaac and rviz have no cutaway and keep their walls with a warning.
+
 #### Streamed
 
 **`hold`** -- `duration=2.0`
@@ -318,8 +328,8 @@ cameras:
 `params` and `projection` are shared. `reference`, `timeline`, `mount` and `source`
 are per camera. `source` is `sim` or `viz`, unset means every selected surface, and
 a mount films through the sim camera. A rig needs one camera with a timeline. A
-`projection` or `latch` verb in a rig camera is refused, since a surface shares one
-projection and cannot hold a latched reference between cameras, and a `pov` in a rig
+`projection`, `cutaway` or `latch` verb in a rig camera is refused, since a surface shares one
+projection and one wall cutaway and cannot hold a latched reference between cameras, and a `pov` in a rig
 ends in the world frame instead of latching. A rig is a root only, a timeline cannot
 name one.
 
@@ -430,6 +440,7 @@ prints them), so each verb runs bare.
 | `latch` | | |
 | `reference` | | `pose`, `mode` |
 | `projection` | | string value |
+| `cutaway` | | `depth` (default 1) |
 | `hold` | | `duration` |
 | `move_to` | | `eye`, `target`, `duration`, `ease`, `fov`, `world_orientation` |
 | `orbit` | | `radius`, `elevation` (rad) or `elevation_deg`, `center`, `sweep` (rad) or `sweep_deg`, `start_angle` (rad) or `start_deg`, `duration`, `ease`, `look_height`, `fov`, `world_orientation` |
@@ -817,7 +828,7 @@ current value on each, which is 0 except inside a `pov`.
 
 rviz and all simulators host the `/arena/viewport/*` contract (`set_view`,
 `set_reference_frame`, `set_projection`, `capture`, plus the `cmd_view` /
-`camera_pose` topics):
+`camera_pose` topics), Gazebo and MuJoCo also `set_cutaway`:
 
 - **Gazebo**, under `/arena`, via the `ViewportCamera` GUI system plugin. It is a
   GUI plugin, so nothing exists in headless mode (`gz sim -s`).

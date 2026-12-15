@@ -673,11 +673,10 @@ class MujocoSimulator(BaseSim, NodeInterface):
             await self.remove_world()
         self._logger.debug("Attempting to spawn walls")
 
-        async def create_segment(segment: WallSegment, shift: tuple[float, float, float]) -> Wall | Prim | None:
+        async def create_segment(wall_name: str, segment: WallSegment, shift: tuple[float, float, float]) -> Wall | Prim | None:
             end = segment.end.to_msg()
             end.z += segment.height
             try:
-                wall_name = self._NS_WALL(self._realizer.realize(f"wall_{next(self.wall_counter)}"))
                 material = material_to_msg(await segment.material.resolve())
                 if (sloped := sloped_box(segment)) is not None:
                     (sx, sy, sz), pose = sloped
@@ -696,15 +695,13 @@ class MujocoSimulator(BaseSim, NodeInterface):
                 self._logger.error(f"Failed to spawn wall: {e}\n{traceback.format_exc()}")
                 return None
 
-        async def create_obstacle(item: tuple[ObstacleDefinition, Model]) -> Prim | None:
-            obstacle, model = item
+        async def create_obstacle(prim_name: str, obstacle: ObstacleDefinition, model: Model) -> Prim | None:
             try:
-                prim_name = self._realizer.realize(f"obstacle_{next(self.wall_counter)}")
                 meshes = _mesh_files(model)
                 prim = Prim(is_static=True)
                 prim.mesh_path = meshes[0][1] if meshes else ""
                 prim.visuals = [PrimVisual(name=name, mesh_path=path) for name, path in meshes[1:]]
-                prim.name = self._NS_WALL(prim_name)
+                prim.name = prim_name
                 prim.pose = self._placed(obstacle.pose).to_msg()
                 prim.scale = Scale(x=1.0, y=1.0, z=1.0)
                 return prim
@@ -716,7 +713,11 @@ class MujocoSimulator(BaseSim, NodeInterface):
         async def create_wall(wall: WallDefinition) -> tuple[typing.Iterator[object], typing.Iterator[object]]:
             segments, obstacles = await realize_renderable(wall, _MESH_MODEL_TYPES)
             shift = self._shift((wall.start.x + wall.end.x) / 2.0, (wall.start.y + wall.end.y) / 2.0)
-            return (create_segment(segment, shift) for segment in segments), map(create_obstacle, obstacles)
+            name = self._NS_WALL(self._realizer.realize(f"wall_{next(self.wall_counter)}"))
+            return (
+                (create_segment(f"{name}_{index}", segment, shift) for index, segment in enumerate(segments)),
+                (create_obstacle(f"{name}_obj_{index}", obstacle, model) for index, (obstacle, model) in enumerate(obstacles)),
+            )
 
         wall_futures = await asyncio.gather(*map(create_wall, walls))
         segment_futures, obstacle_futures = zip(*wall_futures, strict=False) if wall_futures else ((), ())
@@ -827,7 +828,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
         if res is None or not all(res.ret):
             raise RuntimeError(f"light {light.name!r} did not take its state")
 
-    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False) -> bool:
+    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False, in_wall: bool = False) -> bool:
         """Spawn a box as a single primitive Prim (empty mesh, scale = size), in its material when one is given, moving when `velocity` is given."""
         sx, sy, sz = size
         prim = Prim(
@@ -836,6 +837,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
             scale=Scale(x=sx, y=sy, z=sz),
             mesh_path="",
             comb=comb,
+            in_wall=in_wall,
             is_static=velocity is None,
         )
         if velocity is not None:
