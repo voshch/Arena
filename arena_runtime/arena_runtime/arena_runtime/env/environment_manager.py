@@ -39,7 +39,7 @@ from arena_runtime.shared import (
     SemanticCfg,
     Wall,
 )
-from arena_runtime.sim import BaseSim
+from arena_runtime.sim import BaseSim, ObjectPose
 from arena_runtime.sim._semantics import _SEMANTIC_KINDS
 
 EntityT = typing.TypeVar('EntityT', bound=Entity)
@@ -675,6 +675,14 @@ class EnvironmentManager(NodeInterface):
     def held_objects(self) -> Mapping[str, frozenset[str]] | None:
         """Authored names of the objects each robot carries, None when the simulator does not measure holding."""
         return self._simulator.held_objects()
+
+    def object_poses(self) -> Mapping[str, ObjectPose]:
+        """Map pose of every object that can move, by authored name."""
+        return self._simulator.object_poses()
+
+    def object_frame(self, name: str) -> str:
+        """TF frame of an object that can move, by authored name."""
+        return self._realizer.prefix(name)
 
     def carry_offsets(self, robot: str) -> Mapping[str, tuple[str, Pose]]:
         """Hand frame and the pose in it of each object the robot carries, by authored name."""

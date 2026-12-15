@@ -90,9 +90,10 @@ arena_mujoco:  run_mujoco.launch.py                           (MuJoCo server)
   `configs/gazebo/gui.config` with the ViewportCamera plugin added. A
   `viewport.resolution:=WxH` swaps the docked panels for a hidden ViewportCamera and
   sizes the window so the 3D view is exactly `WxH` ([gazebo_gui.py](../../../arena_bringup/gazebo_gui.py)).
+- Injects the arena_gz_plugins `ObjectPoses` into the world, which publishes the poses of the non-static models without joints on `/gazebo/object_poses`.
 - Injects the arena_gz_plugins `ClockPublisher` into the world, which publishes `/clock` from gz itself: at the end of every step request, at every pause and reset, and every `sim.dt.ros` of sim time in between.
 - With `render_only:=true` the world loses its physics systems (`gz-sim-physics-system`,
-  contact, imu, `CarryWeld`, `ClockPublisher`) and its `<physics>`, gets an ignored
+  contact, imu, `CarryWeld`, `ClockPublisher`, `ObjectPoses`) and its `<physics>`, gets an ignored
   physics at real time factor 0 and the arena_gz_plugins `RenderPoses` plugin, so it
   steps once per pose packet of the physics simulator and publishes no `/clock`. The
   gz services bridge (create, remove, set_pose, control) starts alongside.

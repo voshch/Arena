@@ -346,6 +346,10 @@ zero. `GoalProgressTracker` keys `GoalProgress` by robot name and exposes
 sampled by `EpisodeNode._sample_goal_progress` and reset once per episode in
 `_build_next_record`.
 
+### Object frames
+
+[`object_frames.py`](object_frames.py) broadcasts `map -> <env>/<object>` on the env's TF topic for every object that can move (`BaseSim.object_poses`, see [sim/README.md](../sim/README.md#attach-on-grasp)), `<object>` being its authored name, the prefix `world_` of a world object dropped. The node's 30 Hz sim tick sends a moving object (0.5 mm or 5 mrad since the last send) every time, stamped with the sim time its pose was measured at, and a resting one every 0.5 s of sim time. A Gazebo model without `<static>` has its frame from its spawn on, any other object from its first grasp on. A deleted object's frame stops being renewed.
+
 ### Hung nodes
 
 While an episode runs, the node pings every node under its env namespace each

@@ -19,6 +19,7 @@ from arena_runtime.env.realizer import Realizer
 from arena_runtime.shared import Pose, Position
 
 from ._interface import MechanismITF, ObstacleITF, PedestrianITF, RobotITF, SimLifecycle, ViewportITF, WorldITF
+from ._interface import ObjectPose as ObjectPose
 from ._interface import SimUnavailable as SimUnavailable
 
 _STACK_SHUTDOWN_TIMEOUT_S = 15.0
