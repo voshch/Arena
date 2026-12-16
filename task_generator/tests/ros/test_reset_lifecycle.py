@@ -91,13 +91,10 @@ def _on_task(error: Exception | None, body: Callable[..., Awaitable[None]], modu
     import rclpy
     import rclpy.executors
     from std_msgs.msg import Empty
-    from arena_rclpy_mixins.Async import AsyncNode
-    from arena_rclpy_mixins.ServiceNamespace import ServiceNamespace
     from arena_rclpy_mixins.shared import Namespace
     from arena_runtime.sim.dummy_simulator import DummySimulator
 
     from arena_runtime.env.constants import Constants
-    from arena_runtime.env.constants.rng import EpisodeRng
     from arena_runtime.env.environment_manager import EnvironmentManager
     from arena_runtime.env.realizer import Realizer
     from arena_runtime.acoustics import AcousticsSimulatorRegistry
@@ -108,12 +105,7 @@ def _on_task(error: Exception | None, body: Callable[..., Awaitable[None]], modu
 
     log: list[str] = []
 
-    class _Node(ServiceNamespace, AsyncNode):
-        conf = SimpleNamespace(General=SimpleNamespace(RNG=EpisodeRng()))
-        episode_id = 0
-        _node_pinger = None
-        _reset_episode = EpisodeNode._reset_episode
-
+    class _Node(EpisodeNode):
         async def _reconcile_fleet(self, record: object) -> None:
             del record
 
@@ -144,7 +136,7 @@ def _on_task(error: Exception | None, body: Callable[..., Awaitable[None]], modu
     ns = Namespace(f"/test/{suffix}")
 
     async def main() -> None:
-        node = _Node(f"reset_lifecycle_{suffix}", namespace=str(ns))
+        node = _Node(namespace=str(ns))
         executor = rclpy.executors.SingleThreadedExecutor()
         executor.add_node(node)
         stop = threading.Event()
@@ -181,6 +173,7 @@ def _on_task(error: Exception | None, body: Callable[..., Awaitable[None]], modu
             stop.set()
             thread.join(timeout=2.0)
             executor.remove_node(node)
+            node._heartbeat_stop.set()
             node.destroy_node()
 
     asyncio.run(main())
