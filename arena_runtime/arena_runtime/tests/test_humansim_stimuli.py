@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import typing
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ pytest.importorskip("arena_humansim_msgs")
 from arena_simulation_setup.tree.World.Scenario import SCENARIO_FORMAT, Scenario, ScenarioView
 
 from arena_runtime.humans.arena_humansim.agent import agent_type_def, agent_type_stimuli
-from arena_runtime.humans.arena_humansim.arena_humansim import ArenaHumanSimulator
+from humansim_bridge_rig import BridgeRig
 
 EDGE_TYPE = {
     "name": "edge",
@@ -42,8 +43,10 @@ def _scenario(directory: Path, timeline: list[dict]) -> Scenario:
     return ScenarioView(directory).load()
 
 
-def _adapter() -> ArenaHumanSimulator:
-    return object.__new__(ArenaHumanSimulator)
+@pytest.fixture
+def rig() -> typing.Iterator[BridgeRig]:
+    with BridgeRig() as rig:
+        yield rig
 
 
 def test_agent_type_stimuli_are_its_needs_and_its_until_events(tmp_path: Path) -> None:
@@ -54,36 +57,36 @@ def test_agent_type_stimuli_are_its_needs_and_its_until_events(tmp_path: Path) -
     assert agent_type_stimuli(definition) == {"go", "form"}
 
 
-def test_check_stimuli_accepts_a_declared_need_and_an_until_event(tmp_path: Path) -> None:
+def test_check_stimuli_accepts_a_declared_need_and_an_until_event(rig: BridgeRig, tmp_path: Path) -> None:
     scenario = _scenario(tmp_path / "sc", [{"at": 1.0, "stimulus": [{"agents": ["edge_0"], "need": "go"}, {"agents": ["edge_0"], "need": "form"}]}])
-    _adapter().check_stimuli("sc", scenario.humans, scenario.timeline)
+    rig.bridge.check_stimuli("sc", scenario.humans, scenario.timeline)
 
 
-def test_check_stimuli_rejects_a_need_the_agent_type_does_not_act_on(tmp_path: Path) -> None:
+def test_check_stimuli_rejects_a_need_the_agent_type_does_not_act_on(rig: BridgeRig, tmp_path: Path) -> None:
     scenario = _scenario(tmp_path / "sc", [{"at": 1.0, "stimulus": [{"agents": ["edge_0"], "need": "run"}]}])
     with pytest.raises(ValueError, match=r"scenario 'sc': stimulus 'run' for 'edge_0' is neither a need nor a step `until` event of its agent type '.*edge.yaml', which acts on \['form', 'go'\]"):
-        _adapter().check_stimuli("sc", scenario.humans, scenario.timeline)
+        rig.bridge.check_stimuli("sc", scenario.humans, scenario.timeline)
 
 
-def test_check_stimuli_skips_an_agent_without_an_agent_type(tmp_path: Path) -> None:
+def test_check_stimuli_skips_an_agent_without_an_agent_type(rig: BridgeRig, tmp_path: Path) -> None:
     scenario = _scenario(tmp_path / "sc", [{"at": 1.0, "stimulus": [{"agents": ["bystander"], "need": "run"}]}])
-    assert _adapter().stimuli_taken(scenario.humans[1]) is None
-    _adapter().check_stimuli("sc", scenario.humans, scenario.timeline)
+    assert rig.bridge.stimuli_taken(scenario.humans[1]) is None
+    rig.bridge.check_stimuli("sc", scenario.humans, scenario.timeline)
 
 
 @pytest.mark.parametrize("backend", ["dummy", "noop"])
-def test_a_backend_without_stimuli_rejects_a_scenario_that_sends_them(tmp_path: Path, backend: str) -> None:
+def test_a_backend_without_stimuli_rejects_a_scenario_that_sends_them(rig: BridgeRig, tmp_path: Path, backend: str) -> None:
     from arena_runtime.humans.dummy import DummyHumanSimulator
     from arena_runtime.humans.noop import NoopHumanSimulator
 
-    simulator = object.__new__({"dummy": DummyHumanSimulator, "noop": NoopHumanSimulator}[backend])
+    simulator = rig.build({"dummy": DummyHumanSimulator, "noop": NoopHumanSimulator}[backend])
     scenario = _scenario(tmp_path / "edge_case_7", [{"at": 1.0, "stimulus": [{"agents": ["edge_0"], "need": "go"}]}])
     with pytest.raises(ValueError, match=r"scenario 'edge_case_7' has timeline stimulus entries, which only the arena human backend acts on, run it with human:=arena"):
         simulator.check_stimuli("edge_case_7", scenario.humans, scenario.timeline)
 
 
-def test_a_backend_without_stimuli_accepts_a_timeline_of_only_set_actions(tmp_path: Path) -> None:
+def test_a_backend_without_stimuli_accepts_a_timeline_of_only_set_actions(rig: BridgeRig, tmp_path: Path) -> None:
     from arena_runtime.humans.dummy import DummyHumanSimulator
 
     scenario = _scenario(tmp_path / "sc", [{"at": 1.0, "set": [{"entity": "fire_alarm", "field": "active", "value": "true"}]}])
-    object.__new__(DummyHumanSimulator).check_stimuli("sc", scenario.humans, scenario.timeline)
+    rig.build(DummyHumanSimulator).check_stimuli("sc", scenario.humans, scenario.timeline)

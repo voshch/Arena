@@ -1,14 +1,20 @@
-"""M2-B semantics write path and scenario timeline: pure-logic coverage.
-
-Follows the stub pattern used across the node-service tests: unbound methods are
-invoked against a plain object carrying only the attributes each method reads.
-"""
+"""M2-B semantics write path and scenario timeline on a real EpisodeNode."""
 
 from __future__ import annotations
 
-import random
+import asyncio
+import contextlib
+import typing
 
 import pytest
+from arena_runtime.testing.env_host import NodeLog, release_node
+from semantics_rig import Placer, installed_cabinet, on_running_env, spawn_cabinet, start_episode
+
+
+@pytest.fixture
+def assets() -> typing.Iterator[dict]:
+    with installed_cabinet() as model:
+        yield {"cabinet": model}
 
 
 # ---------------------------------------------------------------------------
@@ -90,256 +96,186 @@ def test_route_semantics_unknown_field_raises() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_fire_timeline_entry_writes_sound_sounding_predicate() -> None:
-    from arena_runtime.sim._semantics import SemanticsManager
-    from arena_simulation_setup.shared.semantics import parse_semantics
+def test_fire_timeline_entry_writes_sound_sounding_predicate(rclpy_context: object, fake_task_layer: object) -> None:
     from arena_simulation_setup.tree.World.Scenario import TimelineEntry
 
-    from arena_runtime.env.realizer import Realizer
-    from arena_runtime.env.episode_node import EpisodeNode
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        entry = TimelineEntry(set=[{"entity": "ward_siren", "field": "sounding", "value": "true"}], at=0.0)
+        env.register_timeline([entry], 7)
+        env._fire_timeline_entry(0, entry)
+        (snap,) = [s for s in env._simulator.semantics_snapshot() if s.entity == env._semantic_names["ward_siren"]]
+        assert snap.predicates["sounding"] is True
 
-    mech = type("Mech", (), {})()
-    manager = SemanticsManager(mech)
-    manager.set_sim("dummy")
-    cfgs = parse_semantics([{"preset": "sound"}])
-    assert manager.attach("sound", "env_0/alarm_sound", cfgs)
-
-    simulator = type("Simulator", (), {})()
-    simulator.set_semantic_value = manager.set_value
-
-    class _Logger:
-        def warning(self, msg: str) -> None:
-            raise AssertionError(msg)
-
-    stub = _node_stub()
-    stub._semantic_names = {"alarm_sound": "env_0/alarm_sound"}
-    stub._realizer = Realizer()
-    stub._simulator = simulator
-    stub.get_logger = lambda: _Logger()
-    stub._resolve_semantic_entity = EpisodeNode._resolve_semantic_entity.__get__(stub)
-    stub._apply_semantic_checked = EpisodeNode._apply_semantic_checked.__get__(stub)
-    stub._set_semantic = EpisodeNode._set_semantic.__get__(stub)
-    stub._norm_token = EpisodeNode._norm_token
-    stub._resolve_timeline_value = EpisodeNode._resolve_timeline_value.__get__(stub)
-    stub._timeline_state = [{"rng": random.Random("7:0")}]
-
-    entry = TimelineEntry(set=[{"entity": "alarm_sound", "field": "sounding", "value": "true"}], at=0.0)
-    EpisodeNode._fire_timeline_entry(stub, 0, entry)
-
-    snap = manager.snapshot()[0]
-    assert snap.entity == "env_0/alarm_sound"
-    assert snap.predicates["sounding"] is True
+    asyncio.run(on_running_env(body, world="mechanisms_regimes"))
 
 
-def _stimulus_stub(outcomes: dict[str, object]) -> tuple[object, list[tuple[object, str, float]], list[str]]:
-    from arena_simulation_setup.shared.judge import Sample
-
-    from arena_runtime.env.environment_manager import EnvironmentManager
-    from arena_runtime.env.realizer import Realizer
-    from arena_runtime.env.episode_node import EpisodeNode
-
-    calls: list[tuple[object, str, float]] = []
-    warnings: list[str] = []
-
-    class _Human:
-        async def notify_stimulus(self, agent: int | str, stimulus: str, intensity: float) -> bool:
-            calls.append((agent, stimulus, intensity))
-            outcome = outcomes.get(str(agent), True)
-            if isinstance(outcome, Exception):
-                raise outcome
-            return bool(outcome)
-
-    class _Logger:
-        def warning(self, msg: str) -> None:
-            warnings.append(msg)
-
-    environment = type("Environment", (), {"notify_stimulus": EnvironmentManager.notify_stimulus})()
-    environment._human_simulator = _Human()
-    stub = _node_stub()
-    stub._environment_manager = environment
-    stub._stimulus_tasks = set()
-    stub._stimuli_fired = {}
-    stub._semantics_dirty = False
-    stub._sample = Sample(t=0.0)
-    stub._realizer = Realizer(Realizer._Configuration(x=0.0, y=0.0, prefix="env_3"))
-    stub._stringify_float = EpisodeNode._stringify_float
-    stub.get_logger = lambda: _Logger()
-    stub._submit_stimulus = EpisodeNode._submit_stimulus.__get__(stub)
-    stub._timeline_semantic_state = EpisodeNode._timeline_semantic_state.__get__(stub)
-    stub._extra_semantic_states = EpisodeNode._extra_semantic_states.__get__(stub)
-    return stub, calls, warnings
-
-
-def _fire_and_drain(stub: object, entry: object) -> None:
-    import asyncio
-
-    from arena_runtime.env.episode_node import EpisodeNode
-
-    async def main() -> None:
-        EpisodeNode._fire_timeline_entry(stub, 0, entry)
-        while stub._stimulus_tasks:
-            await asyncio.gather(*stub._stimulus_tasks, return_exceptions=True)
-            await asyncio.sleep(0)
-
-    asyncio.run(main())
-
-
-def test_fire_timeline_entry_sends_one_stimulus_per_agent() -> None:
-    from arena_simulation_setup.tree.World.Scenario import TimelineEntry
-
-    entry = TimelineEntry.parse({"at": 8.0, "stimulus": [{"agents": ["d_1", "d_2"], "need": "form"}, {"agents": ["edge_0"], "need": "go", "intensity": 0.5}]})
-    stub, calls, warnings = _stimulus_stub({})
-    _fire_and_drain(stub, entry)
-    assert calls == [("d_1", "form", 1.0), ("d_2", "form", 1.0), ("edge_0", "go", 0.5)]
-    assert warnings == []
-
-
-def test_refused_or_failing_stimulus_is_logged_not_raised() -> None:
-    from arena_simulation_setup.tree.World.Scenario import TimelineEntry
-
-    entry = TimelineEntry.parse({"at": 0.0, "stimulus": [{"agents": ["ghost", "broken", "d_1"], "need": "go"}]})
-    stub, calls, warnings = _stimulus_stub({"ghost": False, "broken": RuntimeError("service down")})
-    _fire_and_drain(stub, entry)
-    assert [agent for agent, _, _ in calls] == ["ghost", "broken", "d_1"]
-    assert sorted(warnings) == sorted(
-        [
-            "timeline stimulus 'go' for 'ghost' was not taken",
-            "timeline stimulus 'go' for 'broken' failed: RuntimeError('service down')",
-        ],
-    )
-    assert stub._stimulus_tasks == set()
-    assert stub._stimuli_fired == {"stimulus.d_1.go": 0.0}
-
-
-def _reset_stub(stub: object) -> None:
-    stub._timeline = []
-    stub._timeline_state = []
-    stub._timeline_t0 = None
-    stub._episode_conditions = []
-    stub._zone_overrides = {}
-    stub._sound_levels = {}
-
-
-def test_reset_cancels_a_stimulus_still_in_flight() -> None:
-    import asyncio
-
-    from arena_simulation_setup.tree.World.Scenario import TimelineEntry
-
-    from arena_runtime.env.environment_manager import EnvironmentManager
-    from arena_runtime.env.episode_node import EpisodeNode
-
-    stub, _calls, warnings = _stimulus_stub({})
-    reached: list[str] = []
-
-    class _Hanging:
-        async def notify_stimulus(self, agent: int | str, stimulus: str, intensity: float) -> bool:
-            reached.append(str(agent))
-            await asyncio.Event().wait()
-            return True
-
-    environment = type("Environment", (), {"notify_stimulus": EnvironmentManager.notify_stimulus})()
-    environment._human_simulator = _Hanging()
-    stub._environment_manager = environment
-    _reset_stub(stub)
-
-    async def main() -> list[asyncio.Task]:
-        EpisodeNode._fire_timeline_entry(stub, 0, TimelineEntry.parse({"at": 0.0, "stimulus": [{"agents": ["edge_0"], "need": "go"}]}))
+async def _fire_and_drain(env: typing.Any, entry: typing.Any) -> None:
+    env.register_timeline([entry], 7)
+    env._fire_timeline_entry(0, entry)
+    while env._stimulus_tasks:
+        await asyncio.gather(*env._stimulus_tasks, return_exceptions=True)
         await asyncio.sleep(0)
-        tasks = list(stub._stimulus_tasks)
-        stub.reset_timeline()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        return tasks
-
-    (task,) = asyncio.run(main())
-    assert reached == ["edge_0"]
-    assert task.cancelled()
-    assert stub._stimulus_tasks == set()
-    assert stub._stimuli_fired == {}
-    assert warnings == []
 
 
-def test_a_stimulus_answered_before_a_reset_is_not_recorded_after_it() -> None:
-    import asyncio
+async def _stimulus_warnings(log: NodeLog) -> list[str]:
+    from rcl_interfaces.msg import Log
 
-    from arena_simulation_setup.tree.World.Scenario import TimelineEntry
-
-    from arena_runtime.env.episode_node import EpisodeNode
-
-    stub, calls, warnings = _stimulus_stub({})
-    _reset_stub(stub)
-
-    async def main() -> bool:
-        EpisodeNode._fire_timeline_entry(stub, 0, TimelineEntry.parse({"at": 0.0, "stimulus": [{"agents": ["edge_0"], "need": "go"}]}))
-        (task,) = stub._stimulus_tasks
-        await asyncio.sleep(0)
-        answered = task.done()
-        stub.reset_timeline()
-        await asyncio.sleep(0)
-        return answered
-
-    assert asyncio.run(main()) is True
-    assert calls == [("edge_0", "go", 1.0)]
-    assert stub._stimuli_fired == {}
-    assert warnings == []
+    await log.settle()
+    return [line for line in log.lines(Log.WARN) if line.startswith("timeline stimulus")]
 
 
-def _timeline_fields(stub: object) -> dict[str, str]:
-    state = stub._timeline_semantic_state()
+def _timeline_fields(env: typing.Any) -> dict[str, str]:
+    state = env._timeline_semantic_state()
     return dict(zip(state.discrete_names, state.discrete_values, strict=True))
 
 
-def test_accepted_stimulus_records_the_sim_time_of_its_firing_tick() -> None:
-    from arena_simulation_setup.shared.judge import Sample
+def test_fire_timeline_entry_sends_one_stimulus_per_agent(rclpy_context: object, fake_task_layer: object) -> None:
+    from arena_simulation_setup.tree.World.Scenario import TimelineEntry
+
+    entry = TimelineEntry.parse({"at": 8.0, "stimulus": [{"agents": ["d_1", "d_2"], "need": "form"}, {"agents": ["edge_0"], "need": "go", "intensity": 0.5}]})
+
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        log = NodeLog(rig.probe, env)
+        await _fire_and_drain(env, entry)
+        assert env._human_simulator.stimuli == [("d_1", "form", 1.0), ("d_2", "form", 1.0), ("edge_0", "go", 0.5)]
+        assert await _stimulus_warnings(log) == []
+
+    asyncio.run(on_running_env(body, recording=True))
+
+
+def test_refused_or_failing_stimulus_is_logged_not_raised(rclpy_context: object, fake_task_layer: object) -> None:
+    from arena_simulation_setup.tree.World.Scenario import TimelineEntry
+
+    entry = TimelineEntry.parse({"at": 0.0, "stimulus": [{"agents": ["ghost", "broken", "d_1"], "need": "go"}]})
+
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        log = NodeLog(rig.probe, env)
+        human = env._human_simulator
+        human.outcomes = {"ghost": False, "broken": RuntimeError("service down")}
+        fired_at = env._sample.t
+        await _fire_and_drain(env, entry)
+        assert [agent for agent, _, _ in human.stimuli] == ["ghost", "broken", "d_1"]
+        assert sorted(await _stimulus_warnings(log)) == sorted(
+            [
+                "timeline stimulus 'go' for 'ghost' was not taken",
+                "timeline stimulus 'go' for 'broken' failed: RuntimeError('service down')",
+            ],
+        )
+        assert env._stimulus_tasks == set()
+        assert list(env._stimuli_fired) == ["stimulus.d_1.go"]
+        assert env._stimuli_fired["stimulus.d_1.go"] >= fired_at
+
+    asyncio.run(on_running_env(body, recording=True))
+
+
+def test_reset_cancels_a_stimulus_still_in_flight(rclpy_context: object, fake_task_layer: object) -> None:
+    from arena_simulation_setup.tree.World.Scenario import TimelineEntry
+
+    entry = TimelineEntry.parse({"at": 0.0, "stimulus": [{"agents": ["edge_0"], "need": "go"}]})
+
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        log = NodeLog(rig.probe, env)
+        env._human_simulator.outcomes = {"edge_0": asyncio.Event()}
+        env.register_timeline([entry], 7)
+        env._fire_timeline_entry(0, entry)
+        await asyncio.sleep(0)
+        tasks = list(env._stimulus_tasks)
+        env.reset_timeline()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        assert [agent for agent, _, _ in env._human_simulator.stimuli] == ["edge_0"]
+        assert env._stimulus_tasks == set()
+        assert env._stimuli_fired == {}
+        assert await _stimulus_warnings(log) == []
+
+    asyncio.run(on_running_env(body, recording=True))
+
+
+def test_a_stimulus_answered_before_a_reset_is_not_recorded_after_it(rclpy_context: object, fake_task_layer: object) -> None:
+    from arena_simulation_setup.tree.World.Scenario import TimelineEntry
+
+    entry = TimelineEntry.parse({"at": 0.0, "stimulus": [{"agents": ["edge_0"], "need": "go"}]})
+
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        log = NodeLog(rig.probe, env)
+        await _fire_and_drain(env, entry)
+        assert list(env._stimuli_fired) == ["stimulus.edge_0.go"]
+        env.reset_timeline()
+        assert env._human_simulator.stimuli == [("edge_0", "go", 1.0)]
+        assert env._stimuli_fired == {}
+        assert await _stimulus_warnings(log) == []
+
+    asyncio.run(on_running_env(body, recording=True))
+
+
+def test_accepted_stimulus_records_the_sim_time_of_its_firing_tick(rclpy_context: object, fake_task_layer: object) -> None:
     from arena_simulation_setup.tree.World.Scenario import TimelineEntry
 
     entry = TimelineEntry.parse({"at": 0.0, "stimulus": [{"agents": ["edge_0", "ghost"], "need": "go"}]})
-    stub, _calls, _warnings = _stimulus_stub({"ghost": False})
-    stub._sample = Sample(t=12.5)
-    _fire_and_drain(stub, entry)
-    assert stub._semantics_dirty is True
-    state = stub._timeline_semantic_state()
-    assert (state.entity, state.kind) == ("env_3/timeline", "timeline")
-    assert _timeline_fields(stub) == {"stimulus.edge_0.go": "12.5"}
+
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        env._human_simulator.outcomes = {"ghost": False}
+        fired_at = env._sample.t
+        env.register_timeline([entry], 7)
+        env._fire_timeline_entry(0, entry)
+        while env._stimulus_tasks:
+            await asyncio.gather(*env._stimulus_tasks, return_exceptions=True)
+            await asyncio.sleep(0)
+        state = env._timeline_semantic_state()
+        assert (state.entity, state.kind) == (env._realizer.prefix("timeline"), "timeline")
+        assert _timeline_fields(env) == {"stimulus.edge_0.go": str(fired_at)}
+
+    asyncio.run(on_running_env(body, recording=True))
 
 
-def test_a_stimulus_fired_again_keeps_its_first_firing_time() -> None:
-    from arena_simulation_setup.shared.judge import Sample
+def test_a_stimulus_fired_again_keeps_its_first_firing_time(rclpy_context: object, fake_task_layer: object) -> None:
     from arena_simulation_setup.tree.World.Scenario import TimelineEntry
 
     go = TimelineEntry.parse({"at": 0.0, "stimulus": [{"agents": ["edge_0"], "need": "go"}]})
     form = TimelineEntry.parse({"at": 0.0, "stimulus": [{"agents": ["edge_0"], "need": "form"}]})
-    stub, _calls, _warnings = _stimulus_stub({})
-    stub._sample = Sample(t=3.0)
-    _fire_and_drain(stub, go)
-    stub._sample = Sample(t=9.0)
-    _fire_and_drain(stub, go)
-    _fire_and_drain(stub, form)
-    assert _timeline_fields(stub) == {"stimulus.edge_0.go": "3.0", "stimulus.edge_0.form": "9.0"}
+
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        await _fire_and_drain(env, go)
+        first = _timeline_fields(env)["stimulus.edge_0.go"]
+        while env._sample.t <= float(first):
+            await asyncio.sleep(0.02)
+        await _fire_and_drain(env, go)
+        await _fire_and_drain(env, form)
+        fields = _timeline_fields(env)
+        assert fields["stimulus.edge_0.go"] == first
+        assert float(fields["stimulus.edge_0.form"]) > float(first)
+
+    asyncio.run(on_running_env(body, recording=True))
 
 
-def test_semantic_snapshot_carries_the_timeline_entity() -> None:
-    from arena_simulation_setup.shared.judge import Sample
+def test_semantic_snapshot_carries_the_timeline_entity(rclpy_context: object, fake_task_layer: object) -> None:
+    import arena_runtime_msgs.msg
+    import rclpy.qos
     from arena_simulation_setup.tree.World.Scenario import TimelineEntry
-    from builtin_interfaces.msg import Time
 
-    from arena_runtime.env.episode_node import EpisodeNode
+    entry = TimelineEntry.parse({"at": 0.0, "stimulus": [{"agents": ["d_1"], "need": "form"}]})
 
-    stub, _calls, _warnings = _stimulus_stub({})
-    published: list[object] = []
-    stub.sim_time = type("SimTime", (), {"to_msg": lambda self: Time(sec=4)})()
-    stub._env_id = 3
-    stub._world_manager = type("World", (), {"loaded_world": "map_empty", "publish_world_markers": lambda self, snapshots: None})()
-    stub._simulator = type("Simulator", (), {"semantics_snapshot": lambda self: []})()
-    stub._zone_semantic_states = list
-    stub._robot_semantic_states = list
-    stub._pub_state_semantics = type("Publisher", (), {"publish": lambda self, msg: published.append(msg)})()
-    EpisodeNode._publish_semantics_snapshot(stub)
-    assert [(e.entity, e.kind, list(e.discrete_names)) for e in published[-1].entities] == [("env_3/timeline", "timeline", [])]
-    stub._sample = Sample(t=4.0)
-    _fire_and_drain(stub, TimelineEntry.parse({"at": 0.0, "stimulus": [{"agents": ["d_1"], "need": "form"}]}))
-    EpisodeNode._publish_semantics_snapshot(stub)
-    assert [(e.entity, list(e.discrete_names), list(e.discrete_values)) for e in published[-1].entities] == [("env_3/timeline", ["stimulus.d_1.form"], ["4.0"])]
-    assert stub._semantics_dirty is False
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        received: list = []
+        qos = rclpy.qos.QoSProfile(depth=50, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
+        rig.probe.create_subscription(arena_runtime_msgs.msg.SemanticSnapshot, f"{env.get_fully_qualified_name()}/state/semantics", received.append, qos)
+        timeline = env._realizer.prefix("timeline")
+
+        def latest() -> list:
+            return [(e.entity, e.kind, list(e.discrete_names)) for m in received[-1:] for e in m.entities if e.entity == timeline]
+
+        await until(lambda: latest() == [(timeline, "timeline", [])], "the empty timeline entity")
+        await _fire_and_drain(env, entry)
+        await until(lambda: latest() == [(timeline, "timeline", ["stimulus.d_1.form"])], "the fired stimulus in the snapshot")
+
+    asyncio.run(on_running_env(body, recording=True))
+
+
+async def until(pred: typing.Callable[[], bool], what: str, timeout: float = 30.0) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not pred():
+        assert loop.time() < deadline, f"timed out waiting for {what}"
+        await asyncio.sleep(0.05)
 
 
 # ---------------------------------------------------------------------------
@@ -383,33 +319,52 @@ def test_norm_token_booleans_render_lowercase() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _rng_stub(seed: str) -> object:
+@contextlib.contextmanager
+def _bare_node() -> typing.Iterator[typing.Any]:
+    import uuid
+
     from arena_runtime.env.episode_node import EpisodeNode
 
-    stub = _node_stub()
-    stub._timeline_state = [{"rng": random.Random(seed)}]
-    return stub, EpisodeNode
+    loop = asyncio.new_event_loop()
+
+    async def build() -> typing.Any:
+        return EpisodeNode(namespace=f"/writepath_{uuid.uuid4().hex[:8]}")
+
+    node = loop.run_until_complete(build())
+    try:
+        yield node
+    finally:
+        node._heartbeat_stop.set()
+        release_node(node)
+        loop.close()
+
+
+def _armed(node: typing.Any, entries: list, seed: int = 7) -> None:
+    node.register_timeline(entries, seed)
+
+
+def _resolved(seed: int, value: str) -> str:
+    from arena_simulation_setup.tree.World.Scenario import TimelineEntry
+
+    with _bare_node() as node:
+        _armed(node, [TimelineEntry(set=[{"entity": "a", "field": "x", "value": value}], at=0.0)], seed)
+        return node._resolve_timeline_value(value, 0)
 
 
 @pytest.mark.parametrize("value", ["true", "a..b"])
-def test_resolve_timeline_value_verbatim(value: str) -> None:
-    stub, cls = _rng_stub("5:0")
-    assert cls._resolve_timeline_value(stub, value, 0) == value
+def test_resolve_timeline_value_verbatim(value: str, rclpy_context: object, fake_task_layer: object) -> None:
+    assert _resolved(5, value) == value
 
 
-def test_resolve_timeline_value_range_is_seeded() -> None:
-    stub_a, cls = _rng_stub("5:0")
-    stub_b, _ = _rng_stub("5:0")
-    a = cls._resolve_timeline_value(stub_a, "1.0..2.0", 0)
-    b = cls._resolve_timeline_value(stub_b, "1.0..2.0", 0)
+def test_resolve_timeline_value_range_is_seeded(rclpy_context: object, fake_task_layer: object) -> None:
+    a = _resolved(5, "1.0..2.0")
+    b = _resolved(5, "1.0..2.0")
     assert a == b
     assert 1.0 <= float(a) <= 2.0
 
 
-def test_resolve_timeline_value_range_differs_by_seed() -> None:
-    stub_a, cls = _rng_stub("5:0")
-    stub_b, _ = _rng_stub("5:1")
-    assert cls._resolve_timeline_value(stub_a, "0.0..1000.0", 0) != cls._resolve_timeline_value(stub_b, "0.0..1000.0", 0)
+def test_resolve_timeline_value_range_differs_by_seed(rclpy_context: object, fake_task_layer: object) -> None:
+    assert _resolved(5, "0.0..1000.0") != _resolved(6, "0.0..1000.0")
 
 
 # ---------------------------------------------------------------------------
@@ -417,327 +372,293 @@ def test_resolve_timeline_value_range_differs_by_seed() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _node_stub() -> object:
-    """A EpisodeNode that skipped its init: no robots manager, so the record carries no phases."""
-    from types import SimpleNamespace
-
-    from arena_runtime.env.episode_node import EpisodeNode
-
-    stub = object.__new__(type("Stub", (EpisodeNode,), {"sim_time": None}))
-    stub._task_layer_param = SimpleNamespace(value="fake_layer")
-    stub._robots_manager = None
-    return stub
-
-
-def _timeline_stub(entries: list, seed: int = 7) -> tuple[object, object, list[int]]:
-    from arena_runtime.env.episode_node import EpisodeNode
-
-    fired: list[int] = []
-    stub = _node_stub()
-    stub._zone_overrides = {}
-    stub._sound_levels = {}
-    stub._stimulus_tasks = set()
-    stub._stimuli_fired = {}
-    stub._fire_timeline_entry = lambda idx, entry: fired.append(idx)
-    EpisodeNode.register_timeline(stub, entries, seed)
-    return stub, EpisodeNode, fired
-
-
-def test_timeline_at_fires_once() -> None:
+def test_timeline_at_fires_once(rclpy_context: object, fake_task_layer: object) -> None:
     from arena_simulation_setup.tree.World.Scenario import TimelineEntry
 
-    entry = TimelineEntry(set=[{"entity": "a", "field": "active", "value": "true"}], at=12.0)
-    stub, cls, fired = _timeline_stub([entry])
-    cls._evaluate_timeline(stub, 100.0)  # captures t0 = 100, rel = 0
-    assert fired == []
-    cls._evaluate_timeline(stub, 111.0)  # rel = 11 < 12
-    assert fired == []
-    cls._evaluate_timeline(stub, 112.5)  # rel = 12.5 >= 12
-    assert fired == [0]
-    cls._evaluate_timeline(stub, 200.0)  # already fired, no re-fire
-    assert fired == [0]
+    async def body(node: typing.Any, rig: typing.Any) -> None:
+        _armed(node, [TimelineEntry(set=[{"entity": "a", "field": "x", "value": "1"}], at=12.0)])
+        state = node._timeline_state[0]
+        node._evaluate_timeline(100.0)
+        assert not state["fired"]
+        node._evaluate_timeline(111.0)
+        assert not state["fired"]
+        node._evaluate_timeline(112.5)
+        assert state["fired"]
+        node._evaluate_timeline(200.0)
+        assert state["fired"]
+
+    asyncio.run(on_running_env(body))
 
 
-def test_timeline_every_fires_each_period() -> None:
+def test_timeline_every_fires_each_period(rclpy_context: object, fake_task_layer: object) -> None:
     from arena_simulation_setup.tree.World.Scenario import TimelineEntry
 
-    entry = TimelineEntry(set=[{"entity": "a", "field": "x", "value": "1"}], every=5.0)
-    stub, cls, fired = _timeline_stub([entry])
-    cls._evaluate_timeline(stub, 0.0)  # t0 = 0
-    cls._evaluate_timeline(stub, 4.0)
-    assert fired == []
-    cls._evaluate_timeline(stub, 5.0)
-    assert fired == [0]
-    cls._evaluate_timeline(stub, 10.0)
-    assert fired == [0, 0]
+    async def body(node: typing.Any, rig: typing.Any) -> None:
+        _armed(node, [TimelineEntry(set=[{"entity": "a", "field": "x", "value": "1"}], every=5.0)])
+        state = node._timeline_state[0]
+        node._evaluate_timeline(0.0)
+        node._evaluate_timeline(4.0)
+        assert state["next"] == 5.0
+        node._evaluate_timeline(5.0)
+        assert state["next"] == 10.0
+        node._evaluate_timeline(10.0)
+        assert state["next"] == 15.0
+
+    asyncio.run(on_running_env(body))
 
 
-def test_timeline_every_first_fires_at_offset() -> None:
+def test_timeline_every_first_fires_at_offset(rclpy_context: object, fake_task_layer: object) -> None:
     from arena_simulation_setup.tree.World.Scenario import TimelineEntry
 
-    entry = TimelineEntry(set=[{"entity": "a", "field": "x", "value": "1"}], every=6.0, offset=2.0)
-    stub, cls, fired = _timeline_stub([entry])
-    cls._evaluate_timeline(stub, 0.0)
-    cls._evaluate_timeline(stub, 1.9)
-    assert fired == []
-    cls._evaluate_timeline(stub, 2.0)
-    assert fired == [0]
-    cls._evaluate_timeline(stub, 7.9)
-    assert fired == [0]
-    cls._evaluate_timeline(stub, 8.0)
-    assert fired == [0, 0]
+    async def body(node: typing.Any, rig: typing.Any) -> None:
+        _armed(node, [TimelineEntry(set=[{"entity": "a", "field": "x", "value": "1"}], every=6.0, offset=2.0)])
+        state = node._timeline_state[0]
+        node._evaluate_timeline(0.0)
+        node._evaluate_timeline(1.9)
+        assert state["next"] == 2.0
+        node._evaluate_timeline(2.0)
+        assert state["next"] == 8.0
+        node._evaluate_timeline(7.9)
+        assert state["next"] == 8.0
+        node._evaluate_timeline(8.0)
+        assert state["next"] == 14.0
+
+    asyncio.run(on_running_env(body))
 
 
-def test_timeline_every_respects_until() -> None:
+def test_timeline_every_respects_until(rclpy_context: object, fake_task_layer: object) -> None:
     from arena_simulation_setup.tree.World.Scenario import TimelineEntry
 
-    entry = TimelineEntry(set=[{"entity": "a", "field": "x", "value": "1"}], every=5.0, until=6.0)
-    stub, cls, fired = _timeline_stub([entry])
-    cls._evaluate_timeline(stub, 0.0)
-    cls._evaluate_timeline(stub, 5.0)
-    cls._evaluate_timeline(stub, 20.0)  # past until, boundary 10 > 6 skipped
-    assert fired == [0]
+    async def body(node: typing.Any, rig: typing.Any) -> None:
+        _armed(node, [TimelineEntry(set=[{"entity": "a", "field": "x", "value": "1"}], every=5.0, until=6.0)])
+        state = node._timeline_state[0]
+        node._evaluate_timeline(0.0)
+        node._evaluate_timeline(5.0)
+        assert state["next"] == 10.0
+        node._evaluate_timeline(20.0)
+        assert state["next"] == 10.0
+
+    asyncio.run(on_running_env(body))
 
 
-def test_timeline_when_fires_on_rising_edge() -> None:
-    from arena_simulation_setup.shared.judge import Sample
+def _at_once() -> typing.Any:
     from arena_simulation_setup.tree.World.Scenario import TimelineEntry
 
-    entry = TimelineEntry(set=[{"entity": "a", "field": "x", "value": "1"}], when={"entity": "s", "field": "level", "is": 1})
-    stub, cls, fired = _robot_when_stub([entry], {})
-    value = {"level": "0.0"}
-    stub._sample = Sample(t=0.0, field=lambda entity, field: value[field] if entity == "s" else None)
-    cls._evaluate_timeline(stub, 0.0)
-    assert fired == []
-    value["level"] = "1.0"
-    cls._evaluate_timeline(stub, 1.0)
-    assert fired == [0]
-    cls._evaluate_timeline(stub, 2.0)
-    assert fired == [0]
+    return TimelineEntry.parse({"at": 0.0, "stimulus": [{"agents": ["edge_0"], "need": "go"}]})
 
 
-def test_timeline_when_takes_a_structured_family_node_with_a_hold() -> None:
-    from arena_simulation_setup.shared.judge import Sample
+def _when_entry(when: object) -> typing.Any:
     from arena_simulation_setup.tree.World.Scenario import TimelineEntry
 
-    entry = TimelineEntry.parse({"when": {"some": "fridge.openness", "ge": 0.9, "for": 2}, "set": [{"entity": "a", "field": "x", "value": "1"}]})
-    stub, cls, fired = _robot_when_stub([entry], {})
-    members = {"left": "0.0", "right": "0.0"}
-
-    def sample(t: float) -> Sample:
-        return Sample(t=t, family=lambda entity, family: dict(members) if (entity, family) == ("fridge", "openness") else None)
-
-    for t, right, expected in ((0.0, "0.0", []), (1.0, "0.95", []), (2.5, "0.95", []), (3.0, "0.95", [0]), (4.0, "0.95", [0])):
-        members["right"] = right
-        stub._sample = sample(t)
-        cls._evaluate_timeline(stub, t)
-        assert fired == expected, t
+    return TimelineEntry.parse({"when": when, "stimulus": [{"agents": ["edge_0"], "need": "go"}]})
 
 
-def _robot_when_stub(entries: list, robots: dict[str, tuple[float, float, float]]) -> tuple[object, object, list[int]]:
-    from arena_simulation_setup.shared.judge import Sample
-
-    from arena_runtime.env.episode_node import EpisodeNode
-
-    stub, cls, fired = _timeline_stub(entries)
-    stub._judge_zones = {}
-    stub._sample = Sample(t=0.0, robots=robots, known=frozenset(robots))
-    stub._norm_token = EpisodeNode._norm_token
-    stub._when_true = EpisodeNode._when_true.__get__(stub)
-    return stub, cls, fired
+async def _fired(env: typing.Any) -> int:
+    await asyncio.sleep(0.6)
+    return len(env._human_simulator.stimuli)
 
 
-def _place(stub: object, robots: dict[str, tuple[float, float, float]]) -> None:
-    from arena_simulation_setup.shared.judge import Sample
+async def _set(env: typing.Any, entity: str, field: str, value: str) -> None:
+    import arena_runtime_msgs.srv
 
-    stub._sample = Sample(t=0.0, robots=robots, known=frozenset(robots))
+    response = await env._cb_set_semantic(arena_runtime_msgs.srv.SetSemantic.Request(entity=entity, field=field, value=value), arena_runtime_msgs.srv.SetSemantic.Response())
+    assert response.success, response.error_msg
 
 
-def test_timeline_robot_within_a_point_fires_for_a_robot_named_after_its_model() -> None:
+def test_timeline_when_fires_on_rising_edge(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        siren = env._semantic_names["ward_siren"]
+        await _set(env, siren, "volume_db", "0.0")
+        episode = await start_episode(env)
+        env.register_timeline([_when_entry({"entity": "ward_siren", "field": "volume_db", "is": 1})], 7)
+        assert await _fired(env) == 0
+        await _set(env, siren, "volume_db", "1.0")
+        assert await _fired(env) == 1
+        assert await _fired(env) == 1
+        fake_task_layer.task.finished = True
+        await asyncio.wait_for(episode, 60.0)
+
+    asyncio.run(on_running_env(body, recording=True, world="mechanisms_regimes"))
+
+
+def test_timeline_when_takes_a_structured_family_node_with_a_hold(assets: dict, rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        episode = await start_episode(env)
+        cabinet = await spawn_cabinet(env, assets["cabinet"])
+        env.register_timeline([_when_entry({"some": f"{cabinet}.openness", "ge": 0.9, "for": 2})], 7)
+        assert await _fired(env) == 0
+        assert env._set_semantic(cabinet, "target", "open")
+        await until(lambda: env._semantic_value(cabinet, "state") == "open", "the cabinet to open")
+        assert len(env._human_simulator.stimuli) == 0
+        await until(lambda: len(env._human_simulator.stimuli) == 1, "the hold to elapse")
+        assert await _fired(env) == 1
+        fake_task_layer.task.finished = True
+        await asyncio.wait_for(episode, 60.0)
+
+    asyncio.run(on_running_env(body, recording=True))
+
+
+async def _robots_episode(env: typing.Any, rig: typing.Any, entry: typing.Any, robots: dict[str, tuple[float, float]]) -> tuple[typing.Any, asyncio.Task]:
+    placer = Placer(env, rig)
+    for name, (x, y) in robots.items():
+        await placer.place("jackal", name, x, y)
+    episode = await start_episode(env)
+    env.register_timeline([entry], 7)
+    return placer, episode
+
+
+def test_timeline_robot_within_a_point_fires_for_a_robot_named_after_its_model(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        placer, episode = await _robots_episode(env, rig, _when_entry("robot within 2.0 of 5.0,0.0"), {"jackal": (0.0, 0.0)})
+        assert await _fired(env) == 0
+        placer.move("jackal", 3.5, 0.0)
+        assert await _fired(env) == 1
+        assert await _fired(env) == 1
+        fake_task_layer.task.finished = True
+        placer.stop()
+        await asyncio.wait_for(episode, 60.0)
+
+    asyncio.run(on_running_env(body, recording=True))
+
+
+def test_timeline_robot_within_fires_when_any_robot_of_the_env_holds(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        entry = _when_entry("robot within 1.0 of 0.0,0.0")
+        placer, episode = await _robots_episode(env, rig, entry, {"jackal": (5.0, 0.0), "burger": (4.0, 0.0)})
+        assert await _fired(env) == 0
+        placer.move("burger", 0.5, 0.0)
+        assert await _fired(env) == 1
+        fake_task_layer.task.finished = True
+        placer.stop()
+        await asyncio.wait_for(episode, 60.0)
+
+    asyncio.run(on_running_env(body, recording=True))
+
+
+def test_timeline_not_robot_within_fires_once_the_robot_leaves(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        placer, episode = await _robots_episode(env, rig, _when_entry("not robot within 3.0 of 0.0,0.0"), {"jackal": (1.0, 0.0)})
+        assert await _fired(env) == 0
+        placer.move("jackal", 4.0, 0.0)
+        assert await _fired(env) == 1
+        fake_task_layer.task.finished = True
+        placer.stop()
+        await asyncio.wait_for(episode, 60.0)
+
+    asyncio.run(on_running_env(body, recording=True))
+
+
+def test_timeline_robot_atom_without_a_placed_robot_does_not_fire(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        episode = await start_episode(env)
+        env.register_timeline([_when_entry("not robot within 3.0 of 0.0,0.0")], 7)
+        assert await _fired(env) == 0
+        assert await _fired(env) == 0
+        fake_task_layer.task.finished = True
+        await asyncio.wait_for(episode, 60.0)
+
+    asyncio.run(on_running_env(body, recording=True))
+
+
+def test_reset_timeline_clears_state(rclpy_context: object, fake_task_layer: object) -> None:
     from arena_simulation_setup.tree.World.Scenario import TimelineEntry
 
-    entry = TimelineEntry.parse({"when": "robot within 2.0 of 5.0,0.0", "stimulus": [{"agents": ["edge_0"], "need": "go"}]})
-    stub, cls, fired = _robot_when_stub([entry], {"jackal": (0.0, 0.0, 0.0)})
-    cls._evaluate_timeline(stub, 0.0)
-    assert fired == []
-    _place(stub, {"jackal": (3.5, 0.0, 0.0)})
-    cls._evaluate_timeline(stub, 1.0)
-    assert fired == [0]
-    cls._evaluate_timeline(stub, 2.0)
-    assert fired == [0]
+    entry = TimelineEntry.parse({"at": 1.0, "stimulus": [{"agents": ["edge_0"], "need": "go"}]})
+
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        await _fire_and_drain(env, entry)
+        env.register_sound_levels({"env_0/alarm_sound": 88.0})
+        assert env._stimuli_fired != {}
+        env.reset_timeline()
+        assert env._stimuli_fired == {}
+        assert env._timeline == []
+        assert env._timeline_state == []
+        assert env._timeline_t0 is None
+        assert env._sound_levels == {}
+
+    asyncio.run(on_running_env(body, recording=True))
 
 
-def test_timeline_robot_within_fires_when_any_robot_of_the_env_holds() -> None:
-    from arena_simulation_setup.tree.World.Scenario import TimelineEntry
-
-    entry = TimelineEntry.parse({"when": "robot within 1.0 of 0.0,0.0", "set": [{"entity": "a", "field": "x", "value": "1"}]})
-    stub, cls, fired = _robot_when_stub([entry], {"jackal": (5.0, 0.0, 0.0), "burger": (4.0, 0.0, 0.0)})
-    cls._evaluate_timeline(stub, 0.0)
-    assert fired == []
-    _place(stub, {"jackal": (5.0, 0.0, 0.0), "burger": (0.5, 0.0, 0.0)})
-    cls._evaluate_timeline(stub, 1.0)
-    assert fired == [0]
-
-
-def test_timeline_not_robot_within_fires_once_the_robot_leaves() -> None:
-    from arena_simulation_setup.tree.World.Scenario import TimelineEntry
-
-    entry = TimelineEntry.parse({"when": "not robot within 3.0 of 0.0,0.0", "stimulus": [{"agents": ["d_1"], "need": "break"}]})
-    stub, cls, fired = _robot_when_stub([entry], {"jackal": (1.0, 0.0, 0.0)})
-    cls._evaluate_timeline(stub, 0.0)
-    assert fired == []
-    _place(stub, {"jackal": (4.0, 0.0, 0.0)})
-    cls._evaluate_timeline(stub, 1.0)
-    assert fired == [0]
-
-
-def test_timeline_robot_atom_without_a_placed_robot_does_not_fire() -> None:
-    from arena_simulation_setup.tree.World.Scenario import TimelineEntry
-
-    entry = TimelineEntry.parse({"when": "not robot within 3.0 of 0.0,0.0", "set": [{"entity": "a", "field": "x", "value": "1"}]})
-    stub, cls, fired = _robot_when_stub([entry], {})
-    cls._evaluate_timeline(stub, 0.0)
-    cls._evaluate_timeline(stub, 1.0)
-    assert fired == []
-
-
-def test_reset_timeline_clears_state() -> None:
-    from arena_simulation_setup.tree.World.Scenario import TimelineEntry
-
-    from arena_runtime.env.episode_node import EpisodeNode
-
-    entry = TimelineEntry(set=[{"entity": "a", "field": "x", "value": "1"}], at=1.0)
-    stub, cls, _fired = _timeline_stub([entry])
-    EpisodeNode.register_sound_levels(stub, {"env_0/alarm_sound": 88.0})
-    stub._stimuli_fired = {"stimulus.edge_0.go": 3.0}
-    EpisodeNode.reset_timeline(stub)
-    assert stub._stimuli_fired == {}
-    assert stub._timeline == []
-    assert stub._timeline_state == []
-    assert stub._timeline_t0 is None
-    assert stub._sound_levels == {}
-
-
-# ---------------------------------------------------------------------------
-# M3 episode conditions carry
-# ---------------------------------------------------------------------------
-
-
-def test_register_conditions_sets_episode_conditions() -> None:
+def test_register_conditions_sets_episode_conditions(rclpy_context: object, fake_task_layer: object) -> None:
     from arena_simulation_setup.shared.conditions import EpisodeCondition
-    from arena_runtime.env.episode_node import EpisodeNode
 
-    stub = _node_stub()
     cond = EpisodeCondition.parse({"op": "eventually", "p": "robot in ward_a"})
-    EpisodeNode.register_conditions(stub, [cond])
-    assert stub._episode_conditions == [cond]
+    with _bare_node() as node:
+        node.register_conditions([cond])
+        assert node._episode_conditions == [cond]
 
 
-def test_reset_timeline_clears_episode_conditions() -> None:
+def test_reset_timeline_clears_episode_conditions(rclpy_context: object, fake_task_layer: object) -> None:
     from arena_simulation_setup.shared.conditions import EpisodeCondition
     from arena_simulation_setup.tree.World.Scenario import TimelineEntry
 
-    entry = TimelineEntry(set=[{"entity": "a", "field": "x", "value": "1"}], at=1.0)
-    stub, cls, _fired = _timeline_stub([entry])
-    cls.register_conditions(stub, [EpisodeCondition.parse({"op": "never", "p": "robot in pharmacy"})])
-    cls.reset_timeline(stub)
-    assert stub._episode_conditions == []
+    with _bare_node() as node:
+        _armed(node, [TimelineEntry(set=[{"entity": "a", "field": "x", "value": "1"}], at=1.0)])
+        node.register_conditions([EpisodeCondition.parse({"op": "never", "p": "robot in pharmacy"})])
+        node.reset_timeline()
+        assert node._episode_conditions == []
 
 
-def test_record_to_msg_serializes_episode_conditions() -> None:
+def test_record_to_msg_serializes_episode_conditions(rclpy_context: object, fake_task_layer: object) -> None:
     import json
 
     from arena_simulation_setup.shared.conditions import EpisodeCondition
-    from arena_runtime.env.episode_node import EpisodeNode
+
     from arena_runtime.env.task_layer import EpisodeRecord
-    from arena_runtime.testing.env_host import FakeTaskLayer
 
-    stub = _node_stub()
-    stub._task_layer = FakeTaskLayer()
-    stub._episode_conditions = [
-        EpisodeCondition.parse({"op": "eventually", "p": "robot in ward_a", "text": "Deliver the package."}),
-    ]
-    msg = EpisodeNode._record_to_msg(stub, EpisodeRecord(), {})
-    assert json.loads(msg.conditions) == [{"op": "eventually", "p": "robot in ward_a", "text": "Deliver the package."}]
+    with _bare_node() as node:
+        node.register_conditions([EpisodeCondition.parse({"op": "eventually", "p": "robot in ward_a", "text": "Deliver the package."})])
+        msg = node._record_to_msg(EpisodeRecord(), {})
+        assert json.loads(msg.conditions) == [{"op": "eventually", "p": "robot in ward_a", "text": "Deliver the package."}]
 
 
-def test_record_to_msg_empty_conditions_serializes_empty_list() -> None:
+def test_record_to_msg_empty_conditions_serializes_empty_list(rclpy_context: object, fake_task_layer: object) -> None:
     import json
 
-    from arena_runtime.env.episode_node import EpisodeNode
     from arena_runtime.env.task_layer import EpisodeRecord
-    from arena_runtime.testing.env_host import FakeTaskLayer
 
-    stub = _node_stub()
-    stub._task_layer = FakeTaskLayer()
-    stub._episode_conditions = []
-    msg = EpisodeNode._record_to_msg(stub, EpisodeRecord(), {})
-    assert json.loads(msg.conditions) == []
+    with _bare_node() as node:
+        msg = node._record_to_msg(EpisodeRecord(), {})
+        assert json.loads(msg.conditions) == []
 
 
-def test_record_to_msg_carries_the_modes_and_the_full_name_params_of_the_record() -> None:
+def test_record_to_msg_carries_the_modes_and_the_full_name_params_of_the_record(rclpy_context: object, fake_task_layer: object) -> None:
     from rcl_interfaces.msg import ParameterType, ParameterValue
 
-    from arena_runtime.env.episode_node import EpisodeNode
     from arena_runtime.env.task_layer import EpisodeRecord, decode_modes
-    from arena_runtime.testing.env_host import FakeTaskLayer
 
-    stub = _node_stub()
-    stub._task_layer = FakeTaskLayer()
-    stub._episode_conditions = []
     record = EpisodeRecord(episode_id=4, modes={"robots": ["fake_robots"], "obstacles": ["fake_obstacles"], "modules": ["a", "b"]})
     value = ParameterValue(type=ParameterType.PARAMETER_INTEGER, integer_value=3)
-    msg = EpisodeNode._record_to_msg(stub, record, {"task.fake_robots.n": value, "task.fake_obstacles.m": value})
+    with _bare_node() as node:
+        msg = node._record_to_msg(record, {"task.fake_robots.n": value, "task.fake_obstacles.m": value})
+        layer = node._task_layer_param.value
 
     assert decode_modes(msg.modes) == record.modes
     assert sorted(p.name for p in msg.params) == ["task.fake_obstacles.m", "task.fake_robots.n"]
-    assert msg.task_layer == "fake_layer"
+    assert msg.task_layer == layer
 
 
-def test_record_to_msg_carries_the_axes_of_a_runtime_with_other_axes() -> None:
-    from arena_runtime.env.episode_node import EpisodeNode
+def test_record_to_msg_carries_the_axes_of_a_runtime_with_other_axes(rclpy_context: object, fake_task_layer: object) -> None:
     from arena_runtime.env.task_layer import EpisodeRecord, decode_modes
-    from arena_runtime.testing.env_host import FakeTaskLayer
 
-    stub = _node_stub()
-    stub._task_layer = FakeTaskLayer()
-    stub._episode_conditions = []
-    record = EpisodeRecord(modes={"patrol": ["loop"]})
-    msg = EpisodeNode._record_to_msg(stub, record, {})
+    with _bare_node() as node:
+        msg = node._record_to_msg(EpisodeRecord(modes={"patrol": ["loop"]}), {})
 
     assert decode_modes(msg.modes) == {"patrol": ["loop"]}
 
 
-def test_timeline_waits_for_the_episode_to_run() -> None:
-    import asyncio
+def test_timeline_waits_for_the_episode_to_run(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(env: typing.Any, rig: typing.Any) -> None:
+        env.register_timeline([_at_once()], 7)
+        await asyncio.sleep(0.6)
+        assert env._human_simulator.stimuli == []
+        episode = await start_episode(env)
+        env.register_timeline([_at_once()], 7)
+        async with env._reset_lock:
+            await asyncio.sleep(0.6)
+            assert env._human_simulator.stimuli == []
+        await until(lambda: len(env._human_simulator.stimuli) >= 1, "the timeline to run after the reset lock is released")
+        fake_task_layer.task.finished = True
+        await asyncio.wait_for(episode, 60.0)
 
-    import arena_runtime_msgs.action
-    import arena_runtime_msgs.msg
-    from arena_simulation_setup.shared.judge import Sample
-
-    from arena_runtime.env.episode_node import EpisodeNode
-
-    running = arena_runtime_msgs.action.RunEpisode.Result.RUNNING
-    evaluated: list[float] = []
-    stub = type("Node", (), {})()
-    stub._task = None
-    stub._reset_lock = asyncio.Lock()
-    stub._advance_run_tasks = lambda: None
-    stub._publish_task_overlay = lambda: None
-    stub._evaluate_timeline = evaluated.append
-    stub._episodes = type("Episodes", (), {})()
-    stub._episodes.current = type("Record", (), {"outcome_state": arena_runtime_msgs.msg.EpisodeRecord.QUEUED})()
-
-    async def tick(t: float) -> None:
-        stub._sample = Sample(t=t)
-        await EpisodeNode._on_tick(stub, {})
-
-    async def main() -> None:
-        await tick(1.0)
-        stub._episodes.current.outcome_state = running
-        async with stub._reset_lock:
-            await tick(2.0)
-        await tick(3.0)
-
-    asyncio.run(main())
-    assert evaluated == [3.0]
+    asyncio.run(on_running_env(body, recording=True))

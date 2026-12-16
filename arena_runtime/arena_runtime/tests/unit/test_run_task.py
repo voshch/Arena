@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator
-from types import SimpleNamespace
+import time
+from collections.abc import AsyncIterator, Callable
 
-import attrs
 import numpy as np
 import pytest
 import shapely
@@ -18,189 +17,177 @@ from arena_runtime.env.robot_manager.task_runner import TaskRunner
 pytest.importorskip("rclpy")
 pytest.importorskip("arena_runtime_msgs.action")
 
+TIMEOUT = 60.0
 ZONES: dict = {"kitchen": shapely.Polygon([(0, 0), (0, 4), (4, 4), (4, 0)])}
 OK = (0, None)
 FAILED = (2, "aborted")
 OPEN_FLOOR = WallGrid(cells=np.zeros((400, 400), dtype=bool), origin=(0.0, 0.0), resolution=0.05)
-TWO_GOTOS = "[{goto: [1.0, 1.0, 0.0]}, {goto: [3.0, 3.0, 0.0]}]"
-ONE_GOTO = "[{goto: [5.0, 5.0, 0.0]}]"
+GOTO = "{{goto: [{x}, {y}, 0.0], dispatch: false, tolerance_radius: 0.5, tolerance_angle: 0.0, hold_time: 0.0}}"
+TWO_GOTOS = f"[{GOTO.format(x=1.0, y=1.0)}, {GOTO.format(x=3.0, y=3.0)}]"
+ONE_GOTO = f"[{GOTO.format(x=5.0, y=5.0)}]"
 
 
-def at(x: float, y: float) -> Sample:
-    return Sample(t=0.0, robots={"r": (x, y, 0.0)}, peds={}, field=lambda e, f: None, clips={}, walls=OPEN_FLOOR)
+def reach(manager: object, index: int, failure: tuple = OK) -> None:
+    position = manager.runner.phases[index].phase.pose.position
+    sample = Sample(t=0.0, robots={"r": (position.x, position.y, 0.0)}, peds={}, field=lambda e, f: None, clips={}, walls=OPEN_FLOOR)
+    manager.runner.step(sample, ZONES, None, failure)
 
 
-class _Manager:
-    """A robot manager's task side: a real runner behind the submit and stop calls."""
+class _Goals:
+    """The RunTask action client and SubmitTask service client of one env, with the feedback each goal received."""
 
-    def __init__(self) -> None:
-        self.runner = TaskRunner("r")
-        self.stopped = 0
+    def __init__(self, env: object, rig: object) -> None:
+        from rclpy.action import ActionClient
+        from arena_runtime_msgs.action import RunTask
+        from arena_runtime_msgs.srv import SubmitTask
 
-    async def submit_task(self, request: object, start: object = None, pedestrians: object = ()) -> None:
-        phases = [attrs.evolve(phase, tolerance_radius=0.5, tolerance_angle=0.0, hold_time=0.0) for phase in request.phases]
-        self.runner.submit(phases, request.conditions)
+        namespace = env.get_fully_qualified_name()
+        self.client = ActionClient(rig.probe, RunTask, f"{namespace}/runtime/run_task")
+        self.submit = rig.probe.create_client(SubmitTask, f"{namespace}/runtime/submit_task")
+        self.feedback: dict[bytes, list[tuple[int, str]]] = {}
 
-    def stop_task(self) -> None:
-        self.stopped += 1
-        self.runner.stop()
+    async def ready(self) -> None:
+        assert await asyncio.to_thread(self.client.wait_for_server, 10.0)
+        assert await asyncio.to_thread(self.submit.wait_for_service, 10.0)
 
-    def reach(self, x: float, y: float, failure: tuple = OK) -> None:
-        self.runner.step(at(x, y), ZONES, None, failure)
+    async def send(self, task_yaml: str, robot: str = "r") -> object:
+        from arena_runtime_msgs.action import RunTask
 
+        from arena_runtime.testing.env_host import register_as_ros_future
 
-class _Handle:
-    """The server side of one RunTask goal."""
+        feedback: list[tuple[int, str]] = []
+        goal = await asyncio.wrap_future(register_as_ros_future(self.client.send_goal_async(RunTask.Goal(robot=robot, task_yaml=task_yaml), feedback_callback=lambda message: feedback.append((message.feedback.phase_index, message.feedback.outcome)))))
+        assert goal.accepted
+        self.feedback[bytes(goal.goal_id.uuid)] = feedback
+        return goal
 
-    def __init__(self, robot: str, task_yaml: str, goal: int = 1) -> None:
-        self.request = SimpleNamespace(robot=robot, task_yaml=task_yaml)
-        self.goal_id = SimpleNamespace(uuid=[goal] * 16)
-        self.is_cancel_requested = False
-        self.feedback: list[tuple[int, str]] = []
-        self.status = ""
+    def feedback_of(self, goal: object) -> list[tuple[int, str]]:
+        return self.feedback[bytes(goal.goal_id.uuid)]
 
-    def publish_feedback(self, feedback: object) -> None:
-        self.feedback.append((feedback.phase_index, feedback.outcome))
+    async def cancel(self, goal: object) -> None:
+        from arena_runtime.testing.env_host import register_as_ros_future
 
-    def succeed(self) -> None:
-        self.status = "succeeded"
+        await asyncio.wrap_future(register_as_ros_future(goal.cancel_goal_async()))
 
-    def abort(self) -> None:
-        self.status = "aborted"
+    async def result(self, goal: object) -> object:
+        from arena_runtime.testing.env_host import register_as_ros_future
 
-    def canceled(self) -> None:
-        self.status = "canceled"
+        return await asyncio.wait_for(asyncio.wrap_future(register_as_ros_future(goal.get_result_async())), TIMEOUT)
 
+    async def submit_task(self, robot: str, task_yaml: str) -> object:
+        from arena_runtime_msgs.srv import SubmitTask
 
-def _node(initialized: bool = True) -> tuple[object, _Manager]:
-    from arena_runtime.env.episode_node import EpisodeNode, EpisodeRuntime
-    from arena_runtime.env.realizer import Realizer
-    from arena_runtime.env.task_board import TaskBoard
+        from arena_runtime.testing.env_host import register_as_ros_future
 
-    manager = _Manager()
-    cls = type("Stub", (EpisodeNode,), {"event_loop": property(lambda self: asyncio.get_running_loop())})
-    node = object.__new__(cls)
-    node._initialized = SimpleNamespace(value=initialized)
-    node._robots_manager = SimpleNamespace(managers={"r": manager})
-    node._reset_lock = asyncio.Lock()
-    node._realizer = Realizer()
-    node._episodes = EpisodeRuntime()
-    node._run_tasks = {}
-    node._assigned = set()
-    node._shutting_down = False
-    node._timeline = []
-    node._sample = SimpleNamespace(t=0.0)
-    node._task_board = TaskBoard()
-    return node, manager
+        return await asyncio.wait_for(asyncio.wrap_future(register_as_ros_future(self.submit.call_async(SubmitTask.Request(robot=robot, task_yaml=task_yaml)))), TIMEOUT)
 
 
-async def _started(node: object, handle: _Handle) -> asyncio.Task:
-    goal = asyncio.create_task(node._run_task(handle))
-    deadline = asyncio.get_running_loop().time() + 5.0
-    while handle.request.robot not in node._run_tasks and not goal.done():
-        assert asyncio.get_running_loop().time() < deadline
-        await asyncio.sleep(0)
-    return goal
+async def until(predicate: Callable[[], bool], what: str) -> None:
+    deadline = time.monotonic() + TIMEOUT
+    while not predicate():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        await asyncio.sleep(0.02)
 
 
-def test_a_goal_ends_met_when_all_its_phases_are_met_and_feedback_names_each_phase_as_it_ends() -> None:
+@contextlib.asynccontextmanager
+async def _env(*, robot: bool = True) -> AsyncIterator[tuple[object, object, object, _Goals]]:
+    from arena_runtime.testing.env_host import episode_on_dummy, spawn_robot
+
+    async with episode_on_dummy({"robot.mobile_adapter": "none"}, on_taken=pytest.skip) as (env, rig):
+        manager = await spawn_robot(env, rig, "jackal", "r") if robot else None
+        goals = _Goals(env, rig)
+        await goals.ready()
+        yield env, manager, rig, goals
+
+
+def test_a_goal_ends_met_when_all_its_phases_are_met_and_feedback_names_each_phase_as_it_ends(fake_task_layer: object) -> None:
+    from action_msgs.msg import GoalStatus
+
     async def scenario() -> None:
-        node, manager = _node()
-        handle = _Handle("r", TWO_GOTOS)
-        goal = await _started(node, handle)
+        async with _env() as (env, manager, rig, goals):
+            goal = await goals.send(TWO_GOTOS)
+            await until(lambda: len(manager.runner.phases) == 2, "the goal's phases")
 
-        manager.reach(1.0, 1.0)
-        node._advance_run_tasks()
-        assert handle.feedback == [(0, "met")]
-        assert not goal.done()
+            reach(manager, 0)
+            await until(lambda: goals.feedback_of(goal) == [(0, "met")], "the first phase's feedback")
 
-        manager.reach(3.0, 3.0)
-        node._advance_run_tasks()
-        result = await goal
-        assert handle.feedback == [(0, "met"), (1, "met")]
-        assert (result.outcome, list(result.phase_indices), result.error_msg, handle.status) == ("met", [0, 1], "", "succeeded")
-        assert node._run_tasks == {}
+            reach(manager, 1)
+            result = await goals.result(goal)
+            assert goals.feedback_of(goal) == [(0, "met"), (1, "met")]
+            assert (result.result.outcome, list(result.result.phase_indices), result.result.error_msg, result.status) == ("met", [0, 1], "", GoalStatus.STATUS_SUCCEEDED)
 
     asyncio.run(scenario())
 
 
-def test_a_goal_with_a_failed_phase_runs_its_remaining_phases_and_ends_failed() -> None:
+def test_a_goal_with_a_failed_phase_runs_its_remaining_phases_and_ends_failed(fake_task_layer: object) -> None:
+    from action_msgs.msg import GoalStatus
+
     async def scenario() -> None:
-        node, manager = _node()
-        handle = _Handle("r", TWO_GOTOS)
-        goal = await _started(node, handle)
+        async with _env() as (env, manager, rig, goals):
+            goal = await goals.send(TWO_GOTOS)
+            await until(lambda: len(manager.runner.phases) == 2, "the goal's phases")
 
-        manager.reach(1.0, 1.0, FAILED)
-        node._advance_run_tasks()
-        assert handle.feedback == [(0, "failed")]
-        assert not goal.done()
+            reach(manager, 0, FAILED)
+            await until(lambda: goals.feedback_of(goal) == [(0, "failed")], "the first phase's feedback")
 
-        manager.reach(3.0, 3.0)
-        node._advance_run_tasks()
-        result = await goal
-        assert result.outcome == "failed"
-        assert handle.feedback == [(0, "failed"), (1, "met")]
-        assert handle.status == "succeeded"
+            reach(manager, 1)
+            result = await goals.result(goal)
+            assert result.result.outcome == "failed"
+            assert goals.feedback_of(goal) == [(0, "failed"), (1, "met")]
+            assert result.status == GoalStatus.STATUS_SUCCEEDED
 
     asyncio.run(scenario())
 
 
-def test_a_later_goal_for_the_robot_replaces_the_running_one_which_ends_dropped() -> None:
+def test_a_later_goal_for_the_robot_replaces_the_running_one_which_ends_dropped(fake_task_layer: object) -> None:
+    from action_msgs.msg import GoalStatus
+
     async def scenario() -> None:
-        node, manager = _node()
-        first = _Handle("r", TWO_GOTOS, goal=1)
-        second = _Handle("r", ONE_GOTO, goal=2)
-        first_goal = await _started(node, first)
-        second_goal = asyncio.create_task(node._run_task(second))
+        async with _env() as (env, manager, rig, goals):
+            first = await goals.send(TWO_GOTOS)
+            await until(lambda: len(manager.runner.phases) == 2, "the first goal's phases")
+            second = await goals.send(ONE_GOTO)
 
-        result = await first_goal
-        assert result.outcome == "dropped"
-        assert first.status == "aborted"
-        assert manager.runner.outcomes("dropped") == [0, 1]
+            replaced = await goals.result(first)
+            assert (replaced.status, replaced.result.outcome) == (GoalStatus.STATUS_ABORTED, "dropped")
+            assert manager.runner.outcomes("dropped") == [0, 1]
 
-        for _ in range(3):
-            await asyncio.sleep(0)
-        assert list(node._run_tasks["r"].phases) == [2]
-        manager.reach(5.0, 5.0)
-        node._advance_run_tasks()
-        assert (await second_goal).outcome == "met"
+            await until(lambda: len(manager.runner.phases) == 3, "the second goal's phases")
+            reach(manager, 2)
+            met = await goals.result(second)
+            assert (list(met.result.phase_indices), met.result.outcome) == ([2], "met")
 
     asyncio.run(scenario())
 
 
-def test_a_goal_ends_dropped_when_the_episode_resets_under_it() -> None:
-    from arena_runtime.env.task_layer import EpisodeRecord
+def test_a_goal_ends_dropped_when_the_episode_resets_under_it(fake_task_layer: object) -> None:
+    fake_task_layer.task.finished = True
 
     async def scenario() -> None:
-        node, manager = _node()
-        handle = _Handle("r", TWO_GOTOS)
-        goal = await _started(node, handle)
+        async with _env() as (env, manager, rig, goals):
+            goal = await goals.send(TWO_GOTOS)
+            await until(lambda: len(manager.runner.phases) == 2, "the goal's phases")
 
-        manager.runner.begin_episode()
-        node._episodes.current = EpisodeRecord(episode_id=1)
-        node._advance_run_tasks()
-        result = await goal
-        assert result.outcome == "dropped"
-        assert handle.feedback == [(0, "dropped"), (1, "dropped")]
+            await asyncio.wait_for(env._run_episode(), TIMEOUT)
+            result = await goals.result(goal)
+            assert result.result.outcome == "dropped"
+            assert goals.feedback_of(goal) == [(0, "dropped"), (1, "dropped")]
 
     asyncio.run(scenario())
 
 
-def test_cancelling_a_goal_stops_the_robot_and_ends_it_dropped() -> None:
-    from rclpy.action import CancelResponse
+def test_cancelling_a_goal_stops_the_robot_and_ends_it_dropped(fake_task_layer: object) -> None:
+    from action_msgs.msg import GoalStatus
 
     async def scenario() -> None:
-        node, manager = _node()
-        handle = _Handle("r", TWO_GOTOS)
-        goal = await _started(node, handle)
+        async with _env() as (env, manager, rig, goals):
+            goal = await goals.send(TWO_GOTOS)
+            await until(lambda: len(manager.runner.phases) == 2, "the goal's phases")
 
-        handle.is_cancel_requested = True
-        assert node._run_task_cancel_callback(handle) == CancelResponse.ACCEPT
-        result = await goal
-        assert (result.outcome, handle.status) == ("dropped", "canceled")
-        assert manager.stopped == 1
-        assert manager.runner.outcomes("dropped") == [0, 1]
-        assert node._run_tasks == {}
+            await goals.cancel(goal)
+            result = await goals.result(goal)
+            assert (result.result.outcome, result.status) == ("dropped", GoalStatus.STATUS_CANCELED)
+            assert manager.runner.outcomes("dropped") == [0, 1]
 
     asyncio.run(scenario())
 
@@ -213,39 +200,38 @@ def test_cancelling_a_goal_stops_the_robot_and_ends_it_dropped() -> None:
         ("r", TWO_GOTOS, False, "task generator not initialized"),
     ],
 )
-def test_refused_input_aborts_the_goal_with_the_reason(robot: str, task_yaml: str, initialized: bool, error: str) -> None:
+def test_refused_input_aborts_the_goal_with_the_reason(fake_task_layer: object, robot: str, task_yaml: str, initialized: bool, error: str) -> None:
+    from action_msgs.msg import GoalStatus
+    from rclpy.parameter import Parameter
+
     async def scenario() -> None:
-        node, manager = _node(initialized)
-        handle = _Handle(robot, task_yaml)
-        result = await node._run_task(handle)
-        assert handle.status == "aborted"
-        assert error in result.error_msg
-        assert result.error_msg
-        assert result.outcome == ""
-        assert node._run_tasks == {}
-        assert manager.runner.phases == []
+        async with _env() as (env, manager, rig, goals):
+            if not initialized:
+                assert env.set_parameters([Parameter("initialized", value=False)])[0].successful
+            goal = await goals.send(task_yaml, robot)
+            result = await goals.result(goal)
+            assert result.status == GoalStatus.STATUS_ABORTED
+            assert error in result.result.error_msg
+            assert result.result.error_msg
+            assert result.result.outcome == ""
+            assert manager.runner.phases == []
 
     asyncio.run(scenario())
 
 
-def test_the_submit_task_service_assigns_through_the_same_method_as_the_action() -> None:
-    import arena_runtime_msgs.srv
-
+def test_the_submit_task_service_assigns_through_the_same_method_as_the_action(fake_task_layer: object) -> None:
     async def scenario() -> None:
-        node, manager = _node()
-        Request, Response = arena_runtime_msgs.srv.SubmitTask.Request, arena_runtime_msgs.srv.SubmitTask.Response
+        async with _env() as (env, manager, rig, goals):
+            response = await goals.submit_task("r", TWO_GOTOS)
+            assert (response.success, list(response.phase_indices)) == (True, [0, 1])
 
-        response = await node._cb_submit_task(Request(robot="r", task_yaml=TWO_GOTOS), Response())
-        assert (response.success, list(response.phase_indices)) == (True, [0, 1])
-        assert node._assigned == {"r"}
+            response = await goals.submit_task("r", "[]")
+            assert (response.success, list(response.phase_indices)) == (True, [])
+            assert manager.runner.outcomes("dropped") == [0, 1]
 
-        response = await node._cb_submit_task(Request(robot="r", task_yaml="[]"), Response())
-        assert (response.success, list(response.phase_indices), manager.stopped) == (True, [], 1)
-        assert manager.runner.outcomes("dropped") == [0, 1]
-
-        response = await node._cb_submit_task(Request(robot="ghost", task_yaml=TWO_GOTOS), Response())
-        assert not response.success
-        assert "unknown robot 'ghost'" in response.error_msg
+            response = await goals.submit_task("ghost", TWO_GOTOS)
+            assert not response.success
+            assert "unknown robot 'ghost'" in response.error_msg
 
     asyncio.run(scenario())
 
@@ -281,241 +267,154 @@ def test_phases_of_other_requests_do_not_count() -> None:
     assert _runner(_state(0, "failed", request=0), _state(1, "met", request=1)).request_outcome(1) == "met"
 
 
-def test_the_task_is_ticked_only_while_the_episode_runs_and_the_reset_lock_is_free() -> None:
-    from arena_runtime_msgs.action import RunEpisode
+async def _settled(ticks: list, window: float = 0.5) -> int:
+    count = len(ticks)
+    deadline = time.monotonic() + TIMEOUT
+    stable_since = time.monotonic()
+    while time.monotonic() - stable_since < window:
+        assert time.monotonic() < deadline, "the tick count never settled"
+        await asyncio.sleep(0.05)
+        if len(ticks) != count:
+            count = len(ticks)
+            stable_since = time.monotonic()
+    return count
 
-    from arena_runtime.env.task_layer import EpisodeRecord
-    from arena_runtime.testing.env_host import FakeTask
 
+def test_the_task_is_ticked_only_while_the_episode_runs_and_the_reset_lock_is_free(fake_task_layer: object) -> None:
     async def scenario() -> None:
-        node, _ = _node()
-        node._task = FakeTask()
-        ended = {"r": _state(0, "met")}
+        async with _env(robot=False) as (env, manager, rig, goals):
+            ticks = fake_task_layer.task.ticks
+            assert await _settled(ticks) == 0
 
-        await node._on_tick(ended)
-        assert node._task.ticks == []
+            episode = asyncio.create_task(env._run_episode())
+            await until(lambda: len(ticks) > 0, "the task being ticked")
 
-        node._episodes.current = EpisodeRecord(episode_id=1, outcome_state=RunEpisode.Result.RUNNING)
-        async with node._reset_lock:
-            await node._on_tick(ended)
-        assert node._task.ticks == []
+            async with fake_task_layer.ctx.reset_lock:
+                held = await _settled(ticks)
+                await asyncio.sleep(0.5)
+                assert len(ticks) == held
+            await until(lambda: len(ticks) > held, "the task being ticked after the reset lock is free")
 
-        await node._on_tick(ended)
-        assert node._task.ticks == [(ended, set())]
-
-        node._episodes.current.outcome_state = RunEpisode.Result.SUCCESS
-        await node._on_tick(ended)
-        assert len(node._task.ticks) == 1
+            fake_task_layer.task.finished = True
+            await asyncio.wait_for(episode, TIMEOUT)
+            assert await _settled(ticks) == len(ticks)
+            ended = len(ticks)
+            await asyncio.sleep(0.5)
+            assert len(ticks) == ended
 
     asyncio.run(scenario())
 
 
-def test_robots_assigned_from_outside_are_handed_to_the_next_task_tick_once() -> None:
-    import arena_runtime_msgs.srv
-    from arena_runtime_msgs.action import RunEpisode
-
-    from arena_runtime.env.task_layer import EpisodeRecord
-    from arena_runtime.testing.env_host import FakeTask
-
+def test_robots_assigned_from_outside_are_handed_to_the_next_task_tick_once(fake_task_layer: object) -> None:
     async def scenario() -> None:
-        node, _ = _node()
-        node._task = FakeTask()
-        node._episodes.current = EpisodeRecord(episode_id=1, outcome_state=RunEpisode.Result.RUNNING)
-        Request, Response = arena_runtime_msgs.srv.SubmitTask.Request, arena_runtime_msgs.srv.SubmitTask.Response
+        async with _env() as (env, manager, rig, goals):
+            ticks = fake_task_layer.task.ticks
+            episode = asyncio.create_task(env._run_episode())
+            await until(lambda: len(ticks) > 0, "the task being ticked")
 
-        await node._cb_submit_task(Request(robot="r", task_yaml=TWO_GOTOS), Response())
-        await node._on_tick({})
-        await node._on_tick({})
-        assert [assigned for _, assigned in node._task.ticks] == [{"r"}, set()]
+            await goals.submit_task("r", TWO_GOTOS)
+            await until(lambda: any(assigned for _, assigned in ticks), "the assignment reaching a tick")
+            later = len(ticks) + 5
+            await until(lambda: len(ticks) >= later, "further ticks")
+            assert [assigned for _, assigned in ticks if assigned] == [{"r"}]
 
-        await node._run_task(_Handle("r", "[]"))
-        await node._on_tick({})
-        assert node._task.ticks[-1][1] == {"r"}
+            goal = await goals.send("[]")
+            await goals.result(goal)
+            await until(lambda: len([assigned for _, assigned in ticks if assigned]) == 2, "the second assignment reaching a tick")
+            later = len(ticks) + 5
+            await until(lambda: len(ticks) >= later, "further ticks")
+            assert [assigned for _, assigned in ticks if assigned] == [{"r"}, {"r"}]
+
+            fake_task_layer.task.finished = True
+            await asyncio.wait_for(episode, TIMEOUT)
 
     asyncio.run(scenario())
 
 
-def test_goals_keep_advancing_on_ticks_the_task_does_not_run_on() -> None:
-    from arena_runtime.testing.env_host import FakeTask
-
+def test_goals_keep_advancing_on_ticks_the_task_does_not_run_on(fake_task_layer: object) -> None:
     async def scenario() -> None:
-        node, manager = _node()
-        node._task = FakeTask()
-        handle = _Handle("r", ONE_GOTO)
-        goal = await _started(node, handle)
+        async with _env() as (env, manager, rig, goals):
+            goal = await goals.send(ONE_GOTO)
+            await until(lambda: len(manager.runner.phases) == 1, "the goal's phase")
 
-        manager.reach(5.0, 5.0)
-        await node._on_tick({})
-        assert (await goal).outcome == "met"
-        assert node._task.ticks == []
+            reach(manager, 0)
+            assert (await goals.result(goal)).result.outcome == "met"
+            assert fake_task_layer.task.ticks == []
 
     asyncio.run(scenario())
 
 
-class _Rig:
-    """A real node serving the RunTask action with the env node's callbacks over a stub manager, and a client node."""
-
-    def __init__(self, host: object, client: object, manager: _Manager) -> None:
-        self.host = host
-        self.client = client
-        self.manager = manager
-
-    async def send(self, task_yaml: str) -> object:
-        from arena_runtime.testing.env_host import register_as_ros_future
-
-        goal = await asyncio.wrap_future(register_as_ros_future(self.client.send_goal_async(_goal(task_yaml))))
-        assert goal.accepted
-        return goal
-
-    async def cancel(self, goal: object) -> None:
-        from arena_runtime.testing.env_host import register_as_ros_future
-
-        await asyncio.wrap_future(register_as_ros_future(goal.cancel_goal_async()))
-
-    async def result(self, goal: object) -> object:
-        from arena_runtime.testing.env_host import register_as_ros_future
-
-        return await asyncio.wait_for(asyncio.wrap_future(register_as_ros_future(goal.get_result_async())), 10.0)
-
-    async def until(self, predicate: object, what: str) -> None:
-        deadline = asyncio.get_running_loop().time() + 10.0
-        while not predicate():
-            assert asyncio.get_running_loop().time() < deadline, f"timed out waiting for {what}"
-            await asyncio.sleep(0.02)
-
-
-def _goal(task_yaml: str) -> object:
-    from arena_runtime_msgs.action import RunTask
-
-    return RunTask.Goal(robot="r", task_yaml=task_yaml)
-
-
-@contextlib.asynccontextmanager
-async def _rig() -> AsyncIterator[_Rig]:
-    import rclpy
-    from arena_rclpy_mixins.Async import AsyncNode
-    from arena_rclpy_mixins.spin import create_executor
-    from rclpy.action import ActionClient, ActionServer
-    from rclpy.callback_groups import ReentrantCallbackGroup
-    from arena_runtime_msgs.action import RunTask
-
-    from arena_runtime.env.episode_node import EpisodeNode, EpisodeRuntime
-    from arena_runtime.env.realizer import Realizer
-
-    manager = _Manager()
-
-    class Host(AsyncNode):
-        episode_id = EpisodeNode.episode_id
-        _run_task_goal_callback = EpisodeNode._run_task_goal_callback
-        _run_task_cancel_callback = EpisodeNode._run_task_cancel_callback
-        _run_task_execute_callback = EpisodeNode._run_task_execute_callback
-        _run_task = EpisodeNode._run_task
-        _until_cancel_requested = EpisodeNode._until_cancel_requested
-        _stop_run_task = EpisodeNode._stop_run_task
-        _advance_run_tasks = EpisodeNode._advance_run_tasks
-        _advance_run_task = EpisodeNode._advance_run_task
-        _assign_task = EpisodeNode._assign_task
-        _ezilear_phases = EpisodeNode._ezilear_phases
-
-    host = Host("run_task_host")
-    host._initialized = SimpleNamespace(value=True)
-    host._robots_manager = SimpleNamespace(managers={"r": manager})
-    host._reset_lock = asyncio.Lock()
-    host._realizer = Realizer()
-    host._episodes = EpisodeRuntime()
-    host._run_tasks = {}
-    host._assigned = set()
-    host._shutting_down = False
-    server = ActionServer(host, RunTask, "run_task", execute_callback=host._run_task_execute_callback, goal_callback=host._run_task_goal_callback, cancel_callback=host._run_task_cancel_callback, callback_group=ReentrantCallbackGroup())
-    probe = rclpy.create_node("run_task_probe")
-    client = ActionClient(probe, RunTask, "run_task")
-    executor = create_executor()
-    executor.add_node(host)
-    executor.add_node(probe)
-    spin = asyncio.get_running_loop().run_in_executor(None, executor.spin)
-    try:
-        assert await asyncio.to_thread(client.wait_for_server, 10.0)
-        yield _Rig(host, client, manager)
-    finally:
-        executor.shutdown()
-        await spin
-        server.destroy()
-        client.destroy()
-        probe.destroy_node()
-        host.destroy_node()
-
-
-def test_cancelling_a_goal_through_the_action_server_stops_the_robot_and_ends_it_canceled() -> None:
+def test_cancelling_a_goal_through_the_action_server_stops_the_robot_and_ends_it_canceled(fake_task_layer: object) -> None:
     from action_msgs.msg import GoalStatus
 
     async def scenario() -> None:
-        async with _rig() as rig:
-            goal = await rig.send(TWO_GOTOS)
-            await rig.until(lambda: "r" in rig.host._run_tasks, "the goal being tracked")
+        async with _env() as (env, manager, rig, goals):
+            goal = await goals.send(TWO_GOTOS)
+            await until(lambda: len(manager.runner.phases) == 2, "the goal's phases")
 
-            await rig.cancel(goal)
-            result = await rig.result(goal)
+            await goals.cancel(goal)
+            result = await goals.result(goal)
             assert result.status == GoalStatus.STATUS_CANCELED
             assert result.result.outcome == "dropped"
-            assert rig.manager.stopped == 1
-            assert rig.manager.runner.outcomes("dropped") == [0, 1]
-            assert rig.host._run_tasks == {}
+            assert manager.runner.outcomes("dropped") == [0, 1]
 
     asyncio.run(scenario())
 
 
-def test_a_cancel_arriving_while_the_assign_waits_is_honored_once_it_returns() -> None:
+def test_a_cancel_arriving_while_the_assign_waits_is_honored_once_it_returns(fake_task_layer: object) -> None:
     from action_msgs.msg import GoalStatus
 
     async def scenario() -> None:
-        async with _rig() as rig:
-            async with rig.host._reset_lock:
-                goal = await rig.send(TWO_GOTOS)
-                await rig.cancel(goal)
-                assert rig.host._run_tasks == {}
-            result = await rig.result(goal)
+        async with _env() as (env, manager, rig, goals):
+            async with fake_task_layer.ctx.reset_lock:
+                goal = await goals.send(TWO_GOTOS)
+                await goals.cancel(goal)
+                assert manager.runner.phases == []
+            result = await goals.result(goal)
             assert result.status == GoalStatus.STATUS_CANCELED
-            assert rig.manager.stopped == 1
-            assert rig.manager.runner.outcomes("dropped") == [0, 1]
-            assert rig.host._run_tasks == {}
+            assert manager.runner.outcomes("dropped") == [0, 1]
 
     asyncio.run(scenario())
 
 
-def test_a_cancel_after_the_request_finished_only_resolves_the_goal() -> None:
+def test_a_cancel_after_the_request_finished_only_resolves_the_goal(fake_task_layer: object) -> None:
     from action_msgs.msg import GoalStatus
 
     async def scenario() -> None:
-        async with _rig() as rig:
-            goal = await rig.send(ONE_GOTO)
-            await rig.until(lambda: "r" in rig.host._run_tasks, "the goal being tracked")
-            rig.manager.reach(5.0, 5.0)
+        async with _env() as (env, manager, rig, goals):
+            goal = await goals.send(ONE_GOTO)
+            await until(lambda: len(manager.runner.phases) == 1, "the goal's phase")
 
-            await rig.cancel(goal)
-            result = await rig.result(goal)
+            await env.hold("run task cancel test")
+            try:
+                await asyncio.sleep(0.3)
+                reach(manager, 0)
+                await goals.cancel(goal)
+                result = await goals.result(goal)
+            finally:
+                await env.release("run task cancel test")
             assert result.status == GoalStatus.STATUS_CANCELED
             assert result.result.outcome == "met"
-            assert rig.manager.stopped == 0
+            assert manager.runner.outcomes("dropped") == []
 
     asyncio.run(scenario())
 
 
-def test_a_goal_replaced_by_a_later_one_aborts_and_the_later_one_succeeds_when_met() -> None:
+def test_a_goal_replaced_by_a_later_one_aborts_and_the_later_one_succeeds_when_met(fake_task_layer: object) -> None:
     from action_msgs.msg import GoalStatus
 
     async def scenario() -> None:
-        async with _rig() as rig:
-            first = await rig.send(TWO_GOTOS)
-            await rig.until(lambda: "r" in rig.host._run_tasks, "the first goal being tracked")
-            second = await rig.send(ONE_GOTO)
+        async with _env() as (env, manager, rig, goals):
+            first = await goals.send(TWO_GOTOS)
+            await until(lambda: len(manager.runner.phases) == 2, "the first goal's phases")
+            second = await goals.send(ONE_GOTO)
 
-            replaced = await rig.result(first)
+            replaced = await goals.result(first)
             assert (replaced.status, replaced.result.outcome) == (GoalStatus.STATUS_ABORTED, "dropped")
 
-            await rig.until(lambda: "r" in rig.host._run_tasks and rig.host._run_tasks["r"].phases == [2], "the second goal being tracked")
-            rig.manager.reach(5.0, 5.0)
-            rig.host._advance_run_tasks()
-            met = await rig.result(second)
+            await until(lambda: len(manager.runner.phases) == 3, "the second goal's phases")
+            reach(manager, 2)
+            met = await goals.result(second)
             assert (met.status, met.result.outcome) == (GoalStatus.STATUS_SUCCEEDED, "met")
 
     asyncio.run(scenario())

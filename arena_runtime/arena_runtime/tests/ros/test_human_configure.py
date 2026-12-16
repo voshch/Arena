@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 
 
 def _param(name: str):
@@ -11,20 +10,32 @@ def _param(name: str):
 
 
 def _configure(namespace: str | None, accepts: set[str], names: list[str]) -> tuple[list[str], list[str]]:
-    from arena_runtime.humans import BaseHumanSimulator
+    from arena_runtime.acoustics.noop import NoopAcousticsSimulator
+    from arena_runtime.env.realizer import Realizer
+    from arena_runtime.humans.noop import NoopHumanSimulator
+    from arena_runtime.sim.dummy_simulator import DummySimulator
+    from arena_runtime.testing.env_host import env_host, release_node
 
     seen: list[str] = []
 
-    class Backend:
+    class Backend(NoopHumanSimulator):
         PARAM_NAMESPACE = namespace
-        _logger = logging.getLogger("test_human_configure")
 
         async def _configure_impl(self, params):
             seen.extend(p.name for p in params)
             return {p.name for p in params if p.name in accepts}
 
-    accepted = asyncio.run(BaseHumanSimulator.configure(Backend(), [_param(n) for n in names]))
-    return seen, [p.name for p in accepted]
+    async def main() -> list[str]:
+        node = env_host()
+        try:
+            shared = {"node": node, "namespace": node.service_namespace()}
+            realizer = Realizer()
+            backend = Backend(**shared, simulator=DummySimulator(**shared, realizer=realizer), realizer=realizer, acoustics=NoopAcousticsSimulator(**shared))
+            return [p.name for p in await backend.configure([_param(n) for n in names])]
+        finally:
+            release_node(node)
+
+    return seen, asyncio.run(main())
 
 
 def test_own_namespace_is_stripped_and_accepted_names_keep_it():

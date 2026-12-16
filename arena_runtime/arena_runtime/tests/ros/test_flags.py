@@ -1,10 +1,15 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
+import contextlib
+from collections.abc import Iterator
 
 
-def _ctx(configs: dict[str, str]) -> SimpleNamespace:
-    return SimpleNamespace(launch_configurations=dict(configs))
+def _ctx(configs: dict[str, str]) -> object:
+    import launch
+
+    context = launch.LaunchContext()
+    context.launch_configurations.update(configs)
+    return context
 
 
 def _coerce(value: str) -> object:
@@ -72,11 +77,23 @@ def test_expand_absent_is_empty():
     assert expand_flag_namespace(_ctx({}), "optim", _coerce) == {}
 
 
-def _node(params: dict[str, object]) -> SimpleNamespace:
+@contextlib.contextmanager
+def _node(params: dict[str, object]) -> Iterator[object]:
+    import rclpy
     from rclpy.parameter import Parameter
 
-    by_prefix = {k: Parameter(k, value=v) for k, v in params.items()}
-    return SimpleNamespace(get_parameters_by_prefix=lambda _ns: by_prefix)
+    node = rclpy.create_node("flags_probe", parameter_overrides=[Parameter(f"optim.{k}", value=v) for k, v in params.items()], automatically_declare_parameters_from_overrides=True)
+    try:
+        yield node
+    finally:
+        node.destroy_node()
+
+
+def _level(params: dict[str, object]) -> object:
+    from arena_runtime.flags import obstacles_optim_level
+
+    with _node(params) as node:
+        return obstacles_optim_level(node)
 
 
 def test_obstacles_optim_coerce():
@@ -104,12 +121,12 @@ def test_obstacles_optim_coerce():
 
 
 def test_obstacles_optim_level_reads_param():
-    from arena_runtime.flags import ObstaclesOptim, obstacles_optim_level
+    from arena_runtime.flags import ObstaclesOptim
 
-    assert obstacles_optim_level(_node({})) is ObstaclesOptim.FULL
-    assert obstacles_optim_level(_node({"obstacles": "bbox"})) is ObstaclesOptim.BBOX
-    assert obstacles_optim_level(_node({"obstacles": 1})) is ObstaclesOptim.BBOX
+    assert _level({}) is ObstaclesOptim.FULL
+    assert _level({"obstacles": "bbox"}) is ObstaclesOptim.BBOX
+    assert _level({"obstacles": 1}) is ObstaclesOptim.BBOX
     # legacy optim.no_obstacles still maps to NONE when obstacles is unset
-    assert obstacles_optim_level(_node({"no_obstacles": "1"})) is ObstaclesOptim.NONE
+    assert _level({"no_obstacles": "1"}) is ObstaclesOptim.NONE
     # explicit obstacles wins over the legacy flag
-    assert obstacles_optim_level(_node({"obstacles": "full", "no_obstacles": "1"})) is ObstaclesOptim.FULL
+    assert _level({"obstacles": "full", "no_obstacles": "1"}) is ObstaclesOptim.FULL

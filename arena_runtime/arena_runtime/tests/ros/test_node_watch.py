@@ -11,6 +11,8 @@ import threading
 import time
 import typing
 
+import pytest
+
 
 NS = "/node_watch_probe"
 TIMEOUT = 1.0
@@ -231,101 +233,145 @@ def test_moveit_helper_nodes_cost_a_round_no_timeout(rclpy_context: object) -> N
     _with_pinger(scenario)
 
 
-def _episode_stub(pinger: typing.Any, *, auto_reset: bool, period: float = TIMEOUT) -> typing.Any:
-    from types import SimpleNamespace
-
-    from arena_runtime.env.episode_node import EpisodeNode, EpisodeRuntime
-
-    conf = SimpleNamespace(Robot=SimpleNamespace(NODE_PING_PERIOD=SimpleNamespace(value=period), NODE_PING_MISSES=SimpleNamespace(value=3)))
-    logged: list[str] = []
-    logger = SimpleNamespace(warn=logged.append, error=logged.append)
-    stub = object.__new__(type("Stub", (EpisodeNode,), {"conf": conf, "rosparam": {bool: SimpleNamespace(get_unsafe=lambda name: auto_reset)}, "get_logger": lambda self: logger}))
-    stub.logged = logged
-    stub._shutting_down = False
-    stub._node_watch_task = None
-    stub._node_pinger = pinger
-    stub._node_ping_due = 0.0
-    stub._node_ping_episode = None
-    stub._episodes = EpisodeRuntime()
-    stub._task = SimpleNamespace()
-    stub._abort_reason = None
-    stub._force_reset = False
-    stub._robots_manager = None
-    return stub
+def _retire(child: subprocess.Popen) -> None:
+    child.send_signal(signal.SIGCONT)
+    child.send_signal(signal.SIGINT)
+    try:
+        child.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
 
 
-async def _watch_until(stub: typing.Any, done: typing.Callable[[], bool], what: str) -> None:
-    for _ in range(300):
-        stub._watch_nodes()
+def _on_running_env(scenario: typing.Callable[[typing.Any, typing.Any, dict[str, subprocess.Popen]], typing.Coroutine[typing.Any, typing.Any, None]], *, auto_reset: bool = False, period: float = 1.0, misses: int = 2, spawn: bool = True) -> None:
+    import rclpy.parameter
+
+    from arena_runtime.env.episode_node import EpisodeNode
+    from arena_runtime.testing.env_host import arena_on_dummy, release_node
+
+    async def run() -> None:
+        async with arena_on_dummy(on_taken=pytest.skip) as rig:
+            overrides = [
+                rclpy.parameter.Parameter("env_id", value=rig.env_id),
+                rclpy.parameter.Parameter("world", value="map_empty"),
+                rclpy.parameter.Parameter("sim", value="dummy"),
+                rclpy.parameter.Parameter("human", value="dummy"),
+                rclpy.parameter.Parameter("acoustics", value="none"),
+                rclpy.parameter.Parameter("task.episode.auto_reset", value=auto_reset),
+                rclpy.parameter.Parameter("task.episode.node_ping.period", value=period),
+                rclpy.parameter.Parameter("task.episode.node_ping.misses", value=misses),
+            ]
+            env = EpisodeNode(namespace=f"/{rig.namespace}", parameter_overrides=overrides)
+            rig.executor.add_node(env)
+            children: dict[str, subprocess.Popen] = {}
+            try:
+                await asyncio.wait_for(env.setup(), 60.0)
+                env.trigger_activate()
+                children = {name: subprocess.Popen([sys.executable, "-c", _CHILD, name, env.get_namespace()]) for name in (("healthy_a", "healthy_b", "healthy_c", "victim") if spawn else ())}
+                try:
+                    await scenario(env, rig, children)
+                finally:
+                    for child in children.values():
+                        _retire(child)
+                    await _until(lambda: not children.keys() & set(rig.probe.get_node_names()), "the children to leave the graph")
+                    await asyncio.wait_for(env.teardown(), 60.0)
+            finally:
+                rig.executor.remove_node(env)
+                release_node(env)
+
+    asyncio.run(run())
+
+
+async def _start_episode(env: typing.Any) -> asyncio.Task:
+    import arena_runtime_msgs.msg
+
+    episode = asyncio.ensure_future(env._run_episode())
+    for _ in range(600):
+        if env._episodes.current.outcome_state == arena_runtime_msgs.msg.EpisodeRecord.RUNNING:
+            return episode
         await asyncio.sleep(0.1)
-        if done():
+    raise AssertionError("the episode never started running")
+
+
+async def _until(pred: typing.Callable[[], bool], what: str, timeout: float = 60.0) -> None:
+    for _ in range(int(timeout / 0.1)):
+        if pred():
             return
+        await asyncio.sleep(0.1)
     raise AssertionError(f"timed out waiting for {what}")
 
 
-def test_the_watchdog_faults_a_running_episode_on_a_frozen_node(rclpy_context: object) -> None:
+async def _warm_up(env: typing.Any) -> None:
+    await _until(lambda: env._node_pinger is not None and len(env._node_pinger._tally._misses) >= 4, "every node to answer")
+
+
+def test_the_watchdog_faults_a_running_episode_on_a_frozen_node(rclpy_context: object, fake_task_layer: object) -> None:
     import arena_runtime_msgs.action
 
-    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
-        stub = _episode_stub(pinger, auto_reset=False)
-        outcome = asyncio.get_running_loop().create_future()
-        stub._episodes.pending_outcomes[stub._episodes.current.episode_id] = outcome
-        await _watch_until(stub, lambda: len(pinger._tally._misses) == 4, "every node to answer")
+    async def scenario(env: typing.Any, rig: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        episode = await _start_episode(env)
+        await _warm_up(env)
         os.kill(children["victim"].pid, signal.SIGSTOP)
-        await _watch_until(stub, outcome.done, "the episode to end")
-        reason = f"node {NS}/victim stopped answering or left its active state"
-        assert outcome.result() == (arena_runtime_msgs.action.RunEpisode.Result.FATAL, reason)
-        assert stub._abort_reason == reason
+        result = await asyncio.wait_for(episode, 60.0)
+        reason = f"node {env.get_namespace()}/victim stopped answering or left its active state"
+        assert (result.state, result.info) == (arena_runtime_msgs.action.RunEpisode.Result.FATAL, reason)
 
-    _with_pinger(scenario)
+    _on_running_env(scenario)
 
 
-def test_the_watchdog_only_logs_a_frozen_node_in_standalone_mode(rclpy_context: object) -> None:
-    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
-        stub = _episode_stub(pinger, auto_reset=True)
-        outcome = asyncio.get_running_loop().create_future()
-        stub._episodes.pending_outcomes[stub._episodes.current.episode_id] = outcome
-        await _watch_until(stub, lambda: len(pinger._tally._misses) == 4, "every node to answer")
+def test_the_watchdog_only_logs_a_frozen_node_in_standalone_mode(rclpy_context: object, fake_task_layer: object) -> None:
+    from rcl_interfaces.msg import Log
+
+    from arena_runtime.testing.env_host import NodeLog
+
+    async def scenario(env: typing.Any, rig: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        log = NodeLog(rig.probe, env)
+        episode = await _start_episode(env)
+        await _warm_up(env)
         os.kill(children["victim"].pid, signal.SIGSTOP)
-        await _watch_until(stub, lambda: bool(stub.logged), "the hung node to be logged")
-        assert stub.logged == [f"node {NS}/victim stopped answering or left its active state"]
-        assert not outcome.done()
+        reason = f"node {env.get_namespace()}/victim stopped answering or left its active state"
+        await _until(lambda: reason in log.lines(Log.ERROR), "the hung node to be logged")
+        assert not episode.done()
+        fake_task_layer.task.finished = True
+        await asyncio.wait_for(episode, 60.0)
 
-    _with_pinger(scenario)
-
-
-def test_the_watchdog_pings_nobody_between_episodes(rclpy_context: object) -> None:
-    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
-        stub = _episode_stub(pinger, auto_reset=False)
-        stub._watch_nodes()
-        assert stub._node_watch_task is None
-
-    _with_pinger(scenario)
+    _on_running_env(scenario, auto_reset=True)
 
 
-def test_the_watchdog_starts_no_round_while_one_is_in_flight(rclpy_context: object) -> None:
-    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
-        stub = _episode_stub(pinger, auto_reset=False, period=0.0)
-        stub._episodes.pending_outcomes[stub._episodes.current.episode_id] = asyncio.get_running_loop().create_future()
-        stub._watch_nodes()
-        first = stub._node_watch_task
-        stub._watch_nodes()
-        assert stub._node_watch_task is first
+def test_the_watchdog_pings_nobody_between_episodes(rclpy_context: object, fake_task_layer: object) -> None:
+    async def scenario(env: typing.Any, rig: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        await asyncio.sleep(3.5)
+        env._watch_nodes()
+        assert env._node_watch_task is None
+        assert env._node_pinger is None
+
+    _on_running_env(scenario, spawn=False)
+
+
+def test_the_watchdog_starts_no_round_while_one_is_in_flight(rclpy_context: object, fake_task_layer: object) -> None:
+    async def scenario(env: typing.Any, rig: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        episode = await _start_episode(env)
+        env._watch_nodes()
+        first = env._node_watch_task
+        assert first is not None
+        env._watch_nodes()
+        assert env._node_watch_task is first
         await first
+        fake_task_layer.task.finished = True
+        await asyncio.wait_for(episode, 60.0)
 
-    _with_pinger(scenario)
+    _on_running_env(scenario, period=0.0, spawn=False)
 
 
-def test_the_watchdog_pings_at_most_once_a_period(rclpy_context: object) -> None:
-    from arena_runtime.env.node_watch import NodePinger
-
-    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
-        stub = _episode_stub(NodePinger(pinger._node, "/node_watch_empty", 3), auto_reset=False, period=30.0)
-        stub._episodes.pending_outcomes[stub._episodes.current.episode_id] = asyncio.get_running_loop().create_future()
-        stub._watch_nodes()
-        first = stub._node_watch_task
+def test_the_watchdog_pings_at_most_once_a_period(rclpy_context: object, fake_task_layer: object) -> None:
+    async def scenario(env: typing.Any, rig: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        episode = await _start_episode(env)
+        await _until(lambda: env._node_watch_task is not None, "the first round")
+        first = env._node_watch_task
         await first
-        stub._watch_nodes()
-        assert stub._node_watch_task is first
+        env._watch_nodes()
+        assert env._node_watch_task is first
+        fake_task_layer.task.finished = True
+        await asyncio.wait_for(episode, 60.0)
 
-    _with_pinger(scenario)
+    _on_running_env(scenario, period=30.0, spawn=False)

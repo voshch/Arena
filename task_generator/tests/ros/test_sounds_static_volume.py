@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-import types
 import asyncio
+import shutil
+import types
 import uuid
 from pathlib import Path
 
@@ -14,13 +15,25 @@ def _ros_gate():
     pytest.importorskip("arena_runtime_msgs.msg")
 
 
-def _with_module(body):
+WORLD = """\
+format: arena-world/2
+levels:
+- id: '0'
+  zones:
+  - name: room
+    polygon: [[0, 0], [4, 0], [4, 4], [0, 4]]
+"""
+
+
+def _with_module(body, *, static_sounds: str = ""):
     from arena_rclpy_mixins.Async import AsyncNode
     from arena_rclpy_mixins.ServiceNamespace import ServiceNamespace
     from arena_rclpy_mixins.shared import Namespace
     from arena_runtime.sim.dummy_simulator import DummySimulator
     from arena_runtime.env.realizer import Realizer
     from arena_runtime.acoustics.noop import NoopAcousticsSimulator
+    from arena_simulation_setup.tree import local_root
+    import rclpy
     from task_generator.tasks.modules.sounds.impl import Mod_Sounds
 
     class _Node(ServiceNamespace, AsyncNode):
@@ -29,20 +42,33 @@ def _with_module(body):
     suffix = f"t_{uuid.uuid4().hex[:8]}"
     ns = Namespace(f"/test/{suffix}")
 
+    world = f"static_volume_{suffix}"
+    world_dir = local_root() / "worlds" / world
+    world_dir.mkdir(parents=True)
+    (world_dir / "world.yaml").write_text(WORLD)
+
     async def main():
-        node = _Node(f"sounds_volume_{suffix}", namespace=str(ns))
+        overrides = [rclpy.Parameter("auditory.static_sounds", value=static_sounds)] if static_sounds else []
+        node = _Node(f"sounds_volume_{suffix}", namespace=str(ns), parameter_overrides=overrides, automatically_declare_parameters_from_overrides=True)
         try:
             realizer = Realizer(Realizer._Configuration(x=0.0, y=0.0, prefix=""))
             ctx = types.SimpleNamespace(
                 realizer=realizer,
                 simulator=DummySimulator(node=node, namespace=ns, realizer=realizer),
                 acoustics_simulator=NoopAcousticsSimulator(node=node, namespace=ns),
+                world_manager=types.SimpleNamespace(loaded_world=world),
+                conf=types.SimpleNamespace(KG_DERIVE=types.SimpleNamespace(value="auto")),
+                episode=types.SimpleNamespace(register_sound_levels=lambda levels: None),
             )
-            return await body(ctx, Mod_Sounds(node=node, ctx=ctx, namespace=ns, task=None))
+            module = Mod_Sounds(node=node, ctx=ctx, namespace=ns, task=types.SimpleNamespace(tm_obstacles=None))
+            return await body(ctx, module)
         finally:
             node.destroy_node()
 
-    return asyncio.run(main())
+    try:
+        return asyncio.run(main())
+    finally:
+        shutil.rmtree(world_dir)
 
 
 def _launch_sound(entry: str):
@@ -55,17 +81,13 @@ def _launch_sound(entry: str):
 
 
 def _emitted(entry: str):
-    from geometry_msgs.msg import Point
-
     async def body(ctx, module):
-        sound = _launch_sound(entry)
-        module._sounds = {sound.name: module._build_resolved(sound, module._library.asset(sound.asset_id), sound.name, Point(x=1.0, y=2.0), 0.0, "map")}
-        ctx.simulator.attach_semantics("sound", sound.name, sound.semantics)
+        module.after_reset()
         (emission,) = await module._emissions()
         await module._publish_sources()
         return emission
 
-    return _with_module(body)
+    return _with_module(body, static_sounds=entry)
 
 
 def test_configured_static_sound_without_a_volume_emits_at_the_catalog_reference_level(rclpy_context, radio_loop) -> None:
@@ -101,3 +123,43 @@ def test_sound_with_an_unresolvable_asset_stays_silent(rclpy_context, tmp_path: 
             module._library.use_world(None)
 
     assert _with_module(body) is None
+
+
+def _radio(semantics: list):
+    from arena_simulation_setup.shared import Position, Sound
+
+    return Sound(name="radio", asset_id="radio_loop", position=Position(1.0, 2.0, 1.2), semantics=semantics)
+
+
+def test_build_resolved_takes_kind_tags_level_and_model_from_the_asset(rclpy_context) -> None:
+    from arena_simulation_setup.tree.assets.sound_catalog import SoundAsset, Variant
+    from geometry_msgs.msg import Point
+
+    asset = SoundAsset(
+        id="radio_loop",
+        kind="music",
+        tags=("loop",),
+        level_db=62.0,
+        normalize_dbfs=-12.5,
+        variants=(Variant(id="radio_loop_01", model="wav", tags=("radio", "music")),),
+    )
+
+    async def body(ctx, module):
+        return module._build_resolved(_radio([{"preset": "sound"}]), asset, "env_0/radio", Point(x=1.0, y=2.0, z=1.2), 0.5, "map")
+
+    resolved = _with_module(body)
+    assert (resolved.asset_id, resolved.kind, resolved.variant_id, resolved.model) == ("radio_loop", "music", "radio_loop_01", "wav")
+    assert resolved.tags == ("radio", "music")
+    assert resolved.level_db == 62.0
+    assert (resolved.frame_id, resolved.yaw) == ("map", 0.5)
+
+
+def test_build_resolved_known_catalog_asset(rclpy_context, radio_loop) -> None:
+    from geometry_msgs.msg import Point
+
+    async def body(ctx, module):
+        return module._build_resolved(_radio([{"preset": "sound"}]), radio_loop, "env_0/radio", Point(), 0.0, "map")
+
+    resolved = _with_module(body)
+    assert resolved.kind == "music"
+    assert resolved.tags == ("radio", "music")

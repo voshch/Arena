@@ -36,12 +36,10 @@ from arena_runtime.sim._mechanism_shim import (  # noqa: E402
     _step_elevator,
     _swept_slab_blocked,
     _tick,
-    reset_mechanisms,
 )
-from arena_runtime.sim._semantics import SemanticsManager  # noqa: E402
-from arena_simulation_setup.shared import Light  # noqa: E402
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position  # noqa: E402
 from arena_runtime.shared import Door, Elevator  # noqa: E402
+from mechanism_host_support import MechanismHost  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -1091,83 +1089,28 @@ def test_wall_z_at_top_of_cabin():
 
 
 # ---------------------------------------------------------------------------
-# tick-driven mechanism double + real SemanticsManager
-# ---------------------------------------------------------------------------
-
-
-class _StubLogger:
-    def warning(self, _msg: str) -> None: ...
-
-    def info(self, _msg: str) -> None: ...
-
-
-class _StubTime:
-    def __init__(self) -> None:
-        self.seconds = 0.0
-
-    def to_seconds(self) -> float:
-        return self.seconds
-
-
-class _StubNode:
-    def __init__(self) -> None:
-        self._logger = _StubLogger()
-        self.sim_time = _StubTime()
-
-    def get_logger(self) -> _StubLogger:
-        return self._logger
-
-
-class _Mech:
-    """Duck-typed MechanismITF exposing exactly the surface _tick and reset_mechanisms read."""
-
-    def __init__(self) -> None:
-        self.node = _StubNode()
-        self._human_simulator = None
-        self._door_runtime: dict[str, _DoorRuntime] = {}
-        self._elevator_runtime: dict[str, _ElevatorRuntime] = {}
-        self._elevator_doors: dict[str, str] = {}
-        self._stair_runtime: dict = {}
-        self._robots: dict[str, tuple[float, float]] = {}
-        self._lights: dict[str, Light] = {}
-        self._light_outputs: dict[str, tuple[float, float]] = {}
-        self._light_poses: dict[str, tuple[Position, float]] = {}
-        self._articulated: dict = {}
-        self._carried: dict = {}
-        self._semantics = SemanticsManager(self)
-
-    def robot_discs(self) -> list[tuple[str, tuple[float, float], float]]:
-        return [(name, xy, 0.3) for name, xy in self._robots.items()]
-
-    def robot_pose(self, sim_path: str) -> Pose | None:
-        xy = self._robots.get(sim_path)
-        if xy is None:
-            return None
-        return Pose(position=Position(xy[0], xy[1], 0.0), orientation=Orientation.from_yaw(0.0))
-
-    async def set_robot_pose(self, sim_path: str, pose: Pose) -> bool:
-        self._robots[sim_path] = (pose.position.x, pose.position.y)
-        return True
-
-    async def move_box(self, _name: str, _pose: Pose) -> bool:
-        return True
-
-
-# ---------------------------------------------------------------------------
-# reset_mechanisms: universal per-episode reset (annotated or bare)
+# reset: universal per-episode reset (annotated or bare)
 # ---------------------------------------------------------------------------
 
 
 def test_reset_mechanisms_resets_bare_door():
     """A door with no semantics attached still resets to CLOSED on episode reset."""
-    mech = _Mech()
-    rt = _door_runtime(_door(name="d"), kind="sliding")
-    rt.state = _DoorState.OPEN
-    rt.progress = 1.0
-    rt.last_trigger_sim_time = 5.0
-    rt.last_applied_progress = 0.7
-    mech._door_runtime["d"] = rt
-    reset_mechanisms(mech)
+
+    async def scenario() -> MechanismHost:
+        mech = MechanismHost()
+        assert await mech.spawn_doors([_door(name="d")])
+        mech.detach_semantics("d")
+        rt = mech.door_runtime("d")
+        rt.state = _DoorState.OPEN
+        rt.progress = 1.0
+        rt.last_trigger_sim_time = 5.0
+        rt.last_applied_progress = 0.7
+        mech.reset_semantics()
+        return mech
+
+    mech = asyncio.run(scenario())
+    rt = mech.door_runtime("d")
+    assert mech.semantics_snapshot() == []
     assert rt.state == _DoorState.CLOSED
     assert rt.progress == 0.0
     assert rt.last_trigger_sim_time == -math.inf
@@ -1176,20 +1119,28 @@ def test_reset_mechanisms_resets_bare_door():
 
 def test_reset_mechanisms_resets_bare_elevator_and_cabin_door():
     """A bare elevator resets its runtime fields and its paired cabin door."""
-    mech = _Mech()
-    er = _elev_runtime(_elevator(name="e", destination="other"), door_name="e/door", destination="other")
-    er.queue_arrival(_Arrival(eta=8.0, source="other", occupants=(("r", (1.0, 2.0)),)))
-    er.just_arrived = {"r": True}
-    er.car = _CarState.DEPARTING
-    er.dispatched = {"r"}
-    cabin = _door_runtime(_door(name="e/door"), kind="sliding")
-    cabin.state = _DoorState.OPEN
-    cabin.progress = 1.0
-    cabin.last_trigger_sim_time = 4.0
-    cabin.last_applied_progress = 0.5
-    mech._elevator_runtime["e"] = er
-    mech._door_runtime["e/door"] = cabin
-    reset_mechanisms(mech)
+
+    async def scenario() -> MechanismHost:
+        mech = MechanismHost()
+        assert await mech.spawn_elevators([_elevator(name="e", destination="other")])
+        mech.detach_semantics("e")
+        er = mech.elevator_runtime("e")
+        er.queue_arrival(_Arrival(eta=8.0, source="other", occupants=(("r", (1.0, 2.0)),)))
+        er.just_arrived = {"r": True}
+        er.car = _CarState.DEPARTING
+        er.dispatched = {"r"}
+        cabin = mech.door_runtime("e/door")
+        cabin.state = _DoorState.OPEN
+        cabin.progress = 1.0
+        cabin.last_trigger_sim_time = 4.0
+        cabin.last_applied_progress = 0.5
+        mech.reset_semantics()
+        return mech
+
+    mech = asyncio.run(scenario())
+    er = mech.elevator_runtime("e")
+    cabin = mech.door_runtime("e/door")
+    assert mech.semantics_snapshot() == []
     assert er.arriving_eta == -math.inf
     assert er.pending_occupants == ()
     assert er.just_arrived == {}
@@ -1206,37 +1157,40 @@ def test_reset_mechanisms_resets_bare_elevator_and_cabin_door():
 # ---------------------------------------------------------------------------
 
 
-async def _drive_door(mech: _Mech, *, near_ticks: int, total_ticks: int) -> list[tuple[_DoorState, float]]:
+async def _drive_door(mech: MechanismHost, *, near_ticks: int, total_ticks: int) -> list[tuple[_DoorState, float]]:
     """Run the real wrapped _tick, robot at the doorway for near_ticks, then away."""
-    rt = mech._door_runtime["d"]
+    rt = mech.door_runtime("d")
     traj: list[tuple[_DoorState, float]] = []
     t = 0.0
     for i in range(total_ticks):
         t += DT
         mech.node.sim_time.seconds = t
-        mech._robots = {"r": (0.5, 0.5)} if i < near_ticks else {"r": (100.0, 100.0)}
+        mech.set_robots({"r": (0.5, 0.5) if i < near_ticks else (100.0, 100.0)})
         await _tick(mech, DT)
         traj.append((rt.state, rt.progress))
     return traj
 
 
-def _make_door_mech() -> _Mech:
-    mech = _Mech()
-    mech._door_runtime["d"] = _door_runtime(_door(name="d", transition_time=1.0, hold_time=2.0), kind="sliding")
+async def _make_door_mech(*, annotated: bool) -> MechanismHost:
+    mech = MechanismHost()
+    assert await mech.spawn_doors([_door(name="d", transition_time=1.0, hold_time=2.0)])
+    if not annotated:
+        mech.detach_semantics("d")
     return mech
 
 
 def test_tick_door_parity_with_observational_semantics():
     """Driving _tick end to end: a plain DoorSemantics observes but does not change FSM evolution."""
-    bare = _make_door_mech()
-    traj_bare = asyncio.run(_drive_door(bare, near_ticks=45, total_ticks=200))
 
-    annotated = _make_door_mech()
-    annotated._semantics.set_sim("gazebo")
-    annotated._semantics.attach("door", "d")
-    assert annotated._semantics.snapshot()  # semantics really attached, so the parity is not vacuous
-    traj_annotated = asyncio.run(_drive_door(annotated, near_ticks=45, total_ticks=200))
+    async def scenario(annotated: bool) -> tuple[list[tuple[_DoorState, float]], int]:
+        mech = await _make_door_mech(annotated=annotated)
+        return await _drive_door(mech, near_ticks=45, total_ticks=200), len(mech.semantics_snapshot())
 
+    traj_bare, observed_bare = asyncio.run(scenario(False))
+    traj_annotated, observed_annotated = asyncio.run(scenario(True))
+
+    assert observed_bare == 0
+    assert observed_annotated == 1  # semantics really attached, so the parity is not vacuous
     assert traj_bare == traj_annotated
     # the drive must actually exercise a full trigger -> open -> close cycle.
     assert {s for s, _ in traj_bare} == {
@@ -1247,22 +1201,24 @@ def test_tick_door_parity_with_observational_semantics():
     }
 
 
-def _make_elevator_mech() -> _Mech:
-    runtimes, doors = _prime_pair()
-    mech = _Mech()
-    mech._elevator_runtime = runtimes
-    mech._door_runtime = doors
-    mech._elevator_doors = {"a": "a/door", "b": "b/door"}
-    mech._robots = {"r1": (-0.5, 0.0)}  # inside cabin A, clear of the doorway
+async def _make_elevator_mech(*, observed: bool = True) -> MechanismHost:
+    mech = MechanismHost()
+    a = _elevator(name="a", destination="b")
+    b = _elevator(name="b", position=(10.0, 0.0, 0.0), destination="a")
+    assert await mech.spawn_elevators([a, b])
+    if not observed:
+        mech.detach_semantics("a")
+        mech.detach_semantics("b")
+    mech.place("r1", -0.5, 0.0)  # inside cabin A, clear of the doorway
     return mech
 
 
-async def _drive_elevator(mech: _Mech, *, total_ticks: int) -> list[tuple]:
+async def _drive_elevator(mech: MechanismHost, *, total_ticks: int) -> list[tuple]:
     """Run the real wrapped _tick over a boarding -> transit -> arrival cabin cycle."""
-    a = mech._elevator_runtime["a"]
-    b = mech._elevator_runtime["b"]
-    da = mech._door_runtime["a/door"]
-    db = mech._door_runtime["b/door"]
+    a = mech.elevator_runtime("a")
+    b = mech.elevator_runtime("b")
+    da = mech.door_runtime("a/door")
+    db = mech.door_runtime("b/door")
     traj: list[tuple] = []
     t = 0.0
     for _ in range(total_ticks):
@@ -1279,7 +1235,7 @@ async def _drive_elevator(mech: _Mech, *, total_ticks: int) -> list[tuple]:
                 b.arriving_eta,
                 tuple(sorted(a.dispatched)),
                 tuple(sorted(b.just_arrived)),
-                mech._robots.get("r1"),
+                mech.position_of("r1"),
             )
         )
     return traj
@@ -1287,20 +1243,20 @@ async def _drive_elevator(mech: _Mech, *, total_ticks: int) -> list[tuple]:
 
 def test_tick_elevator_parity_with_observational_semantics():
     """Driving _tick end to end: a plain ElevatorSemantics observes but does not change FSM evolution."""
-    bare = _make_elevator_mech()
-    traj_bare = asyncio.run(_drive_elevator(bare, total_ticks=150))
 
-    annotated = _make_elevator_mech()
-    annotated._semantics.set_sim("gazebo")
-    annotated._semantics.attach("elevator", "a")
-    annotated._semantics.attach("elevator", "b")
-    assert len(annotated._semantics.snapshot()) == 2  # both elevators observed, so the parity is not vacuous
-    traj_annotated = asyncio.run(_drive_elevator(annotated, total_ticks=150))
+    async def scenario(observed: bool) -> tuple[list[tuple], int, MechanismHost]:
+        mech = await _make_elevator_mech(observed=observed)
+        return await _drive_elevator(mech, total_ticks=150), len(mech.semantics_snapshot()), mech
 
+    traj_bare, observed_bare, bare = asyncio.run(scenario(False))
+    traj_annotated, observed_annotated, _annotated = asyncio.run(scenario(True))
+
+    assert observed_bare == 0
+    assert observed_annotated == 2  # both elevators observed, so the parity is not vacuous
     assert traj_bare == traj_annotated
     # the drive must actually complete a ride: rider teleported into B, B's door opened.
-    assert bare._robots["r1"] == pytest.approx((9.5, 0.0))
-    assert bare._door_runtime["b/door"].state == _DoorState.OPEN
+    assert bare.position_of("r1") == pytest.approx((9.5, 0.0))
+    assert bare.door_runtime("b/door").state == _DoorState.OPEN
 
 
 # ---------------------------------------------------------------------------
@@ -1308,7 +1264,7 @@ def test_tick_elevator_parity_with_observational_semantics():
 # ---------------------------------------------------------------------------
 
 
-def _record_changes(mech: _Mech) -> list[tuple[float, object]]:
+def _record_changes(mech: MechanismHost) -> list[tuple[float, object]]:
     """Attach a change recorder, returning (sim_time, SemanticChange) tuples as they fire."""
     events: list[tuple[float, object]] = []
 
@@ -1316,17 +1272,17 @@ def _record_changes(mech: _Mech) -> list[tuple[float, object]]:
         assert changes  # the manager must never fire an empty batch
         events.extend((mech.node.sim_time.seconds, c) for c in changes)
 
-    mech._semantics.set_change_callback(on_changes)
+    mech.set_semantics_callback(on_changes)
     return events
 
 
-async def _drive_blocked_door(mech: _Mech, *, enter_tick: int, leave_tick: int, total_ticks: int) -> None:
+async def _drive_blocked_door(mech: MechanismHost, *, enter_tick: int, leave_tick: int, total_ticks: int) -> None:
     """Open via manual trigger with the slot clear, park the robot in the slot, then clear it."""
     t = 0.0
     for i in range(total_ticks):
         t += DT
         mech.node.sim_time.seconds = t
-        mech._robots = {"r": (0.5, 0.1)} if enter_tick <= i < leave_tick else {"r": (100.0, 100.0)}
+        mech.set_robots({"r": (0.5, 0.1) if enter_tick <= i < leave_tick else (100.0, 100.0)})
         await _tick(mech, DT)
 
 
@@ -1334,15 +1290,17 @@ def test_wire_blocked_close_publishes_no_closing_and_no_flap():
     """While a disc blocks the close, the wire shows a stable held-open door: no closing
     state, no progress churn, no triggered flap. closed is only ever published after the
     slot has cleared."""
-    mech = _Mech()
-    mech._door_runtime["d"] = _door_runtime(_door(name="d", activation=(0.0, 0.0), transition_time=1.0, hold_time=2.0), kind="sliding")
-    mech._door_runtime["d"].last_trigger_sim_time = 0.0
-    mech._semantics.set_sim("gazebo")
-    mech._semantics.attach("door", "d")
-    events = _record_changes(mech)
-
     clear_time = 245 * DT
-    asyncio.run(_drive_blocked_door(mech, enter_tick=45, leave_tick=245, total_ticks=400))
+
+    async def scenario() -> tuple[MechanismHost, list[tuple[float, object]]]:
+        mech = MechanismHost()
+        assert await mech.spawn_doors([_door(name="d", activation=(0.0, 0.0), transition_time=1.0, hold_time=2.0)])
+        mech.door_runtime("d").last_trigger_sim_time = 0.0
+        events = _record_changes(mech)
+        await _drive_blocked_door(mech, enter_tick=45, leave_tick=245, total_ticks=400)
+        return mech, events
+
+    mech, events = asyncio.run(scenario())
 
     state_events = [(t, c) for t, c in events if c.field == "state"]
     assert [c.current for _, c in state_events] == ["opening", "open", "closing", "closed"]
@@ -1351,7 +1309,7 @@ def test_wire_blocked_close_publishes_no_closing_and_no_flap():
             assert t > clear_time
     hold_window = [(t, c) for t, c in events if 1.2 < t <= clear_time and c.field != "blocked_close"]
     assert hold_window == []
-    assert mech._door_runtime["d"].state == _DoorState.CLOSED
+    assert mech.door_runtime("d").state == _DoorState.CLOSED
     blocked = [(t, c.current) for t, c in events if c.field == "blocked_close"]
     assert [v for _, v in blocked] == ["false", "true", "false"]
     assert 1.9 < blocked[1][0] <= 2.1
@@ -1361,15 +1319,16 @@ def test_wire_blocked_close_publishes_no_closing_and_no_flap():
 def test_wire_ride_events_are_deduplicated_and_bounded():
     """A full ride publishes real transitions only: every change has previous != current,
     departing toggles in order, the arrival door opens, and quantized progress cannot flood."""
-    mech = _make_elevator_mech()
-    mech._semantics.set_sim("gazebo")
-    mech._semantics.attach("elevator", "a")
-    mech._semantics.attach("elevator", "b")
-    mech._semantics.attach("door", "a/door")
-    mech._semantics.attach("door", "b/door")
-    events = _record_changes(mech)
 
-    asyncio.run(_drive_elevator(mech, total_ticks=150))
+    async def scenario() -> list[tuple[float, object]]:
+        mech = await _make_elevator_mech()
+        assert mech.attach_semantics("door", "a/door", [])
+        assert mech.attach_semantics("door", "b/door", [])
+        events = _record_changes(mech)
+        await _drive_elevator(mech, total_ticks=150)
+        return events
+
+    events = asyncio.run(scenario())
 
     for _, c in events:
         assert c.previous != c.current

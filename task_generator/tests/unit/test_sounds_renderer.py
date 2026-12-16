@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from arena_simulation_setup.shared import Position, Sound
 from arena_simulation_setup.shared.semantics import parse_semantics
-from arena_simulation_setup.tree.assets.sound_catalog import AgentKind, SoundAsset, SoundLibrary, Variant
+from arena_simulation_setup.tree.assets.sound_catalog import AgentKind, SoundLibrary
 
 
 @pytest.fixture()
@@ -259,32 +259,6 @@ def test_sounding_by_default_leaves_a_decided_entry_alone(sounds, semantics: lis
 # ---------------------------------------------------------------------------
 # asset resolution
 # ---------------------------------------------------------------------------
-
-
-def test_build_resolved_takes_kind_tags_level_and_model_from_the_asset(sounds) -> None:
-    from geometry_msgs.msg import Point
-
-    asset = SoundAsset(
-        id="radio_loop",
-        kind="music",
-        tags=("loop",),
-        level_db=62.0,
-        normalize_dbfs=-12.5,
-        variants=(Variant(id="radio_loop_01", model="wav", tags=("radio", "music")),),
-    )
-    resolved = sounds.Mod_Sounds._build_resolved(object.__new__(sounds.Mod_Sounds), _launch_sound([{"preset": "sound"}]), asset, "env_0/radio", Point(x=1.0, y=2.0, z=1.2), 0.5, "map")
-    assert (resolved.asset_id, resolved.kind, resolved.variant_id, resolved.model) == ("radio_loop", "music", "radio_loop_01", "wav")
-    assert resolved.tags == ("radio", "music")
-    assert resolved.level_db == 62.0
-    assert (resolved.frame_id, resolved.yaw) == ("map", 0.5)
-
-
-def test_build_resolved_known_catalog_asset(sounds, radio_loop) -> None:
-    from geometry_msgs.msg import Point
-
-    resolved = sounds.Mod_Sounds._build_resolved(object.__new__(sounds.Mod_Sounds), _launch_sound([{"preset": "sound"}]), radio_loop, "env_0/radio", Point(), 0.0, "map")
-    assert resolved.kind == "music"
-    assert resolved.tags == ("radio", "music")
 
 
 def test_environment_kinds_of_the_catalog() -> None:

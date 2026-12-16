@@ -324,6 +324,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
 
     SERVICE_SPAWN_AGENTS = "spawn_agents"
     SERVICE_REMOVE_AGENTS = "remove_agents"
+    REMOVE_TIMEOUT: typing.ClassVar[float] = 60.0
     SERVICE_UPDATE_ROBOT = "update_robot"
     SERVICE_SET_WAYPOINTS = "set_waypoints"
     SERVICE_SET_FLOW = "set_flow"
@@ -341,6 +342,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
     SERVICE_GET_PROFILE = "get_profile"
     SERVICE_FEEDBACK = "feedback"
     SERVICE_NOTIFY_STIMULUS = "notify_stimulus"
+    NOTIFY_TIMEOUT: typing.ClassVar[float] = 60.0
     SERVICE_SET_TELEPORT_ZONES = "set_teleport_zones"
     SERVICE_SET_ZONE_ACCESS = "set_zone_access"
     SERVICE_TELEPORT_AGENTS = "teleport_agents"
@@ -357,6 +359,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         self._remove_client: ClientWrapper = self.node.create_client_wrapper(
             RemoveAgents,
             self.node.service_namespace(self.SERVICE_REMOVE_AGENTS),
+            timeout=self.REMOVE_TIMEOUT,
         )
         self._set_flow_client: ClientWrapper = self.node.create_client_wrapper(
             SetFlow,
@@ -441,6 +444,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         self._notify_stimulus_client: ClientWrapper = self.node.create_client_wrapper(
             NotifyStimulus,
             self.node.service_namespace(self.SERVICE_NOTIFY_STIMULUS),
+            timeout=self.NOTIFY_TIMEOUT,
         )
         self._set_teleport_zones_client: ClientWrapper = self.node.create_client_wrapper(
             SetTeleportZones,

@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from pathlib import Path
-from types import SimpleNamespace
-
+import carry_support
 import pytest
 import yaml
 
@@ -27,9 +26,8 @@ def test_a_gripper_carries_the_object_it_closed_on_until_the_episode_resets(tmp_
     from arena_mujoco.services.EditPrims import edit_prims_service
     from arena_mujoco.services.Grasp import attach_prim_service, detach_prim_service
     from arena_mujoco.services.SpawnPrims import spawn_prims_service
-    import tf2_ros
+    from arena_mujoco_msgs.srv import SpawnUrdf
     from arena_rclpy_mixins import ArenaMixinNode
-    from geometry_msgs.msg import TransformStamped
     from arena_rclpy_mixins.shared import Namespace
     from arena_rclpy_mixins.spin import create_executor
     from arena_simulation_setup.tree.assets.Object import ObjectIdentifier, ObjectView
@@ -38,11 +36,15 @@ def test_a_gripper_carries_the_object_it_closed_on_until_the_episode_resets(tmp_
     from arena_runtime.shared import Obstacle, Orientation, Pose, Position
     from arena_runtime.sim.mujoco_simulator import MujocoSimulator
 
+    class Stackless(MujocoSimulator):
+        async def _launch_robot_stack(self, *args: object, **kwargs: object) -> None:
+            return None
+
     bundle = tmp_path / "crate"
     bundle.mkdir()
     (bundle / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": _CRATE_BOX}))
     crate = Obstacle(name="crate", model=ObjectIdentifier.inline(ObjectView(bundle), name="crate"), pose=Pose(position=Position(*_CRATE_AT), orientation=Orientation.identity()))
-    tiago = SimpleNamespace(name="tiago", sim_path="env_0/Robots/tiago")
+    tiago = carry_support.tiago()
 
     def build_robot(spec: mujoco.MjSpec) -> mujoco.MjsBody:
         base = spec.worldbody.add_body(name="env0_base", pos=list(_FAR_AT))
@@ -77,22 +79,6 @@ def test_a_gripper_carries_the_object_it_closed_on_until_the_episode_resets(tmp_
         assert found is not None
         return found[0][0], found[0][1]
 
-    tf_buffer = tf2_ros.Buffer()
-
-    def put_base(at: tuple[float, float, float]) -> None:
-        tip = TransformStamped()
-        tip.header.frame_id = "map"
-        tip.child_frame_id = _HAND
-        tip.transform.translation.x, tip.transform.translation.y, tip.transform.translation.z = at[0], at[1], at[2] - _TIP_BELOW
-        tip.transform.rotation.w = 1.0
-        tf_buffer.set_transform_static(tip, "test")
-        model, data = store.get_model(0), store.get_data(0)
-        assert model is not None and data is not None
-        adr = model.jnt_qposadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "env0_base_free")]
-        data.qpos[adr : adr + 3] = at
-        data.qvel[:] = 0.0
-        mujoco.mj_forward(model, data)
-
     async def main() -> None:
         executor = create_executor()
         server = rclpy.node.Node("mujoco_grasp_server")
@@ -104,36 +90,47 @@ def test_a_gripper_carries_the_object_it_closed_on_until_the_episode_resets(tmp_
         executor.add_node(node)
         spin = asyncio.get_running_loop().run_in_executor(None, executor.spin)
         try:
-            sim = MujocoSimulator(node=node, namespace=Namespace("/mujoco_grasp_client"), realizer=Realizer(), env_id=0)
-            sim._robot_prims[tiago.sim_path] = "env0_base"
-            sim._mechanism_tf_buffer = tf_buffer
+            server.create_service(SpawnUrdf, "/mujoco/SpawnUrdf", lambda request, response: SpawnUrdf.Response(path="env0_base"))
+            sim = Stackless(node=node, namespace=Namespace("/mujoco_grasp_client"), realizer=Realizer(), env_id=0)
+            frames = carry_support.Frames(sim)
+
+            async def put_base(at: tuple[float, float, float]) -> None:
+                await frames.set(_HAND, "map", at[0], at[1], at[2] - _TIP_BELOW)
+                model, data = store.get_model(0), store.get_data(0)
+                assert model is not None and data is not None
+                adr = model.jnt_qposadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "env0_base_free")]
+                data.qpos[adr : adr + 3] = at
+                data.qvel[:] = 0.0
+                mujoco.mj_forward(model, data)
+
+            assert list(await asyncio.wait_for(sim.robot_spawn([tiago]), timeout=30.0)) == [True]
             assert list(await asyncio.wait_for(sim.spawn_objects([crate]), timeout=30.0)) == [True]
             spawned_xy, spawned_z = crate_xy(), crate_z()
             assert sim.held_objects() == {}
 
-            put_base(_FAR_AT)
+            await put_base(_FAR_AT)
             assert await asyncio.wait_for(sim.grasp_attach(tiago, "finger_joint", "crate", _HAND), timeout=30.0) is False
             assert sim.held_objects() == {}
 
-            put_base(_HAND_AT)
+            await put_base(_HAND_AT)
             assert await asyncio.wait_for(sim.grasp_attach(tiago, "finger_joint", "crate", _HAND), timeout=30.0) is True
             assert sim.held_objects() == {"tiago": frozenset({"crate"})}
 
-            put_base((0.0, 5.0, 1.5))
+            await put_base((0.0, 5.0, 1.5))
             store.step(5)
             assert crate_xy() == pytest.approx((spawned_xy[0] - _HAND_AT[0], spawned_xy[1] - _HAND_AT[1] + 5.0), abs=1e-3)
             assert crate_z() == pytest.approx(spawned_z - _HAND_AT[2] + 1.5, abs=1e-3)
 
             await asyncio.wait_for(sim.grasp_detach(tiago, "finger_joint"), timeout=30.0)
             assert sim.held_objects() == {}
-            put_base(_FAR_AT)
+            await put_base(_FAR_AT)
             store.step(5)
             assert crate_xy() == pytest.approx((spawned_xy[0] - _HAND_AT[0], spawned_xy[1] - _HAND_AT[1] + 5.0), abs=1e-3)
             assert crate_z() == pytest.approx(spawned_z, abs=1e-3)
 
-            put_base((0.0, 5.0, _HAND_AT[2]))
+            await put_base((0.0, 5.0, _HAND_AT[2]))
             assert await asyncio.wait_for(sim.grasp_attach(tiago, "finger_joint", "crate", _HAND), timeout=30.0) is True
-            put_base((4.0, 4.0, 1.5))
+            await put_base((4.0, 4.0, 1.5))
             store.step(5)
             assert crate_xy() != pytest.approx(spawned_xy, abs=1e-3)
             assert await asyncio.wait_for(sim.before_reset_episode(), timeout=30.0) is True
@@ -141,12 +138,12 @@ def test_a_gripper_carries_the_object_it_closed_on_until_the_episode_resets(tmp_
             assert crate_xy() == pytest.approx(spawned_xy, abs=1e-3)
             assert crate_z() == pytest.approx(spawned_z, abs=1e-3)
 
-            put_base(_HAND_AT)
+            await put_base(_HAND_AT)
             assert await asyncio.wait_for(sim.grasp_attach(tiago, "finger_joint", "crate", _HAND), timeout=30.0) is True
-            put_base((4.0, 4.0, 1.5))
+            await put_base((4.0, 4.0, 1.5))
             store.step(5)
             await asyncio.wait_for(sim.grasp_detach(tiago, "finger_joint"), timeout=30.0)
-            put_base(_FAR_AT)
+            await put_base(_FAR_AT)
             store.step(5)
             assert crate_xy() != pytest.approx(spawned_xy, abs=1e-3)
             assert await asyncio.wait_for(sim.before_reset_episode(), timeout=30.0) is True

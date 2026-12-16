@@ -25,7 +25,7 @@ async def _on_running_env(body: Callable[[object, object], Awaitable[None]]) -> 
     import rclpy.parameter
 
     from arena_runtime.env.episode_node import EpisodeNode
-    from arena_runtime.testing.env_host import arena_on_dummy
+    from arena_runtime.testing.env_host import arena_on_dummy, release_node
 
     async with arena_on_dummy(on_taken=pytest.skip) as rig:
         overrides = [
@@ -47,7 +47,7 @@ async def _on_running_env(body: Callable[[object, object], Awaitable[None]]) -> 
                 await asyncio.wait_for(env.teardown(), TIMEOUT)
         finally:
             rig.executor.remove_node(env)
-            env.destroy_node()
+            release_node(env)
 
 
 def _watch_queue(env: object, rig: object) -> list:

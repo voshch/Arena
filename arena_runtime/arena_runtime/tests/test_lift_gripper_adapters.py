@@ -1,71 +1,46 @@
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
+import typing
 
 import control_msgs.action
 import control_msgs.msg
 import pytest
 import std_msgs.msg
-from arena_rclpy_mixins.shared import Namespace
 from arena_robots.Robot import RobotIdentifier
-from arena_robots.request import InstanceRequest
 from arena_robots.task_kinds import TaskKind
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from robot_rig import GripperServer, RobotRig, on_robot, until
 
 from arena_runtime.env.adapters import ADAPTERS
+from arena_runtime.testing.env_host import FakeTaskLayer
+
+_LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
 
-class _Publisher:
-    def __init__(self) -> None:
-        self.sent: list = []
-
-    def publish(self, msg) -> None:
-        self.sent.append(msg)
+class Adapting(typing.NamedTuple):
+    adapter: typing.Any
+    rig: RobotRig
+    namespace: str
 
 
-class _ActionClient:
-    def __init__(self) -> None:
-        self.goals: list = []
+def _on_adapter(layer: FakeTaskLayer, cap: str, kind: str, body: typing.Callable[[Adapting], typing.Awaitable[None]]) -> None:
+    async def main() -> None:
+        async with on_robot(layer) as rig:
+            await body(Adapting(ADAPTERS[cap].get(kind)(robot_manager=rig.manager), rig, str(rig.manager.namespace)))
 
-    async def send_goal_timeout(self, goal, timeout_sec=None):
-        self.goals.append(goal)
-
-
-class _Node:
-    def __init__(self) -> None:
-        self.publishers: dict[str, _Publisher] = {}
-        self.subscriptions: dict[str, object] = {}
-        self.action_clients: dict[str, _ActionClient] = {}
-
-    def create_publisher(self, msg_type, topic: str, qos) -> _Publisher:
-        self.publishers[topic] = _Publisher()
-        return self.publishers[topic]
-
-    def create_subscription(self, msg_type, topic: str, callback, qos) -> object:
-        self.subscriptions[topic] = callback
-        return callback
-
-    def create_action_client_wrapper(self, action_type, name: str) -> _ActionClient:
-        self.action_clients[name] = _ActionClient()
-        return self.action_clients[name]
+    asyncio.run(main())
 
 
-def _manager(node: _Node) -> SimpleNamespace:
-    view = RobotIdentifier("tiago").resolve_sync()
-    return SimpleNamespace(
-        name="tiago",
-        node=node,
-        namespace=Namespace("/env_0/tiago"),
-        robot_view=view,
-        caps=view.effective_caps({}),
-        robot=SimpleNamespace(resolved_request={}, frames=None, instance_request=InstanceRequest()),
-        tf_buffer=None,
-    )
+def _bound(adapting: Adapting, cap: str) -> set[str]:
+    node = adapting.rig.env
+    probe = adapting.rig.probe
+    names = {name for name, _ in probe.get_publisher_names_and_types_by_node(node.get_name(), node.get_namespace())}
+    names |= {name for name, _ in probe.get_subscriber_names_and_types_by_node(node.get_name(), node.get_namespace())}
+    import rclpy.action
 
-
-def _build(cap: str, kind: str) -> tuple[object, _Node]:
-    node = _Node()
-    return ADAPTERS[cap].get(kind)(robot_manager=_manager(node)), node
+    names |= {name for name, _ in rclpy.action.get_action_client_names_and_types_by_node(probe, node.get_name(), node.get_namespace())}
+    return {name for name in names if name.startswith(adapting.namespace) and (f"/{cap}/" in name or f"/{cap}_controller/" in name or name.endswith(("torso_controller/commands",)))}
 
 
 @pytest.mark.parametrize("cap", ["lift", "gripper"])
@@ -84,57 +59,98 @@ def test_adapter_is_selectable_for_a_robot_advertising_the_cap(cap: str, kind: s
 
 
 @pytest.mark.parametrize("cap", ["lift", "gripper"])
-def test_none_binds_nothing(cap: str):
-    adapter, node = _build(cap, "none")
-    assert (node.publishers, node.subscriptions, node.action_clients) == ({}, {}, {})
-    assert adapter.accepts == frozenset()
+def test_none_binds_nothing(fake_task_layer: FakeTaskLayer, cap: str):
+    async def body(adapting: Adapting) -> None:
+        await asyncio.sleep(1.0)
+        assert _bound(adapting, cap) == set()
+        assert adapting.adapter.accepts == frozenset()
+
+    _on_adapter(fake_task_layer, cap, "none", body)
 
 
-def test_direct_lift_forwards_a_clamped_height_to_the_controller():
-    adapter, node = _build("lift", "direct")
-    assert list(node.subscriptions) == ["/env_0/tiago/lift/torso/command"]
-    node.subscriptions["/env_0/tiago/lift/torso/command"](std_msgs.msg.Float64(data=2.0))
-    [command] = node.publishers["/env_0/tiago/torso_controller/commands"].sent
-    assert list(command.data) == [0.35]
-    [applied] = node.publishers["/env_0/tiago/lift/torso/applied"].sent
-    assert applied.data == 0.35
+def test_direct_lift_forwards_a_clamped_height_to_the_controller(fake_task_layer: FakeTaskLayer):
+    async def body(adapting: Adapting) -> None:
+        commands: list = []
+        applied: list = []
+        probe = adapting.rig.probe
+        probe.create_subscription(std_msgs.msg.Float64MultiArray, f"{adapting.namespace}/torso_controller/commands", commands.append, 10)
+        probe.create_subscription(std_msgs.msg.Float64, f"{adapting.namespace}/lift/torso/applied", applied.append, _LATCHED)
+        publisher = probe.create_publisher(std_msgs.msg.Float64, f"{adapting.namespace}/lift/torso/command", 10)
+        await until(lambda: publisher.get_subscription_count() == 1, "the adapter subscription")
+        publisher.publish(std_msgs.msg.Float64(data=2.0))
+        await until(lambda: commands and applied, "the command and the applied height")
+        assert list(commands[0].data) == [0.35]
+        assert applied[0].data == 0.35
+
+    _on_adapter(fake_task_layer, "lift", "direct", body)
 
 
-def test_direct_lift_passes_a_height_inside_the_limits():
-    _, node = _build("lift", "direct")
-    node.subscriptions["/env_0/tiago/lift/torso/command"](std_msgs.msg.Float64(data=0.1))
-    [command] = node.publishers["/env_0/tiago/torso_controller/commands"].sent
-    assert list(command.data) == [0.1]
+def test_direct_lift_passes_a_height_inside_the_limits(fake_task_layer: FakeTaskLayer):
+    async def body(adapting: Adapting) -> None:
+        commands: list = []
+        probe = adapting.rig.probe
+        probe.create_subscription(std_msgs.msg.Float64MultiArray, f"{adapting.namespace}/torso_controller/commands", commands.append, 10)
+        publisher = probe.create_publisher(std_msgs.msg.Float64, f"{adapting.namespace}/lift/torso/command", 10)
+        await until(lambda: publisher.get_subscription_count() == 1, "the adapter subscription")
+        publisher.publish(std_msgs.msg.Float64(data=0.1))
+        await until(lambda: bool(commands), "the command")
+        assert list(commands[0].data) == [0.1]
+
+    _on_adapter(fake_task_layer, "lift", "direct", body)
 
 
-def test_direct_gripper_sends_a_clamped_goal_to_the_controller_action():
-    adapter, node = _build("gripper", "direct")
-    topic = "/env_0/tiago/gripper/gripper/command"
-    assert list(node.subscriptions) == [topic]
-    asyncio.run(node.subscriptions[topic](control_msgs.msg.GripperCommand(position=0.5, max_effort=100.0)))
-    [goal] = node.action_clients["/env_0/tiago/gripper_controller/gripper_cmd"].goals
-    assert isinstance(goal, control_msgs.action.GripperCommand.Goal)
-    assert (goal.command.position, goal.command.max_effort) == (0.044, 16.0)
-    [applied] = node.publishers["/env_0/tiago/gripper/gripper/applied"].sent
-    assert (applied.position, applied.max_effort) == (0.044, 16.0)
+def _gripper(adapting: Adapting) -> tuple[GripperServer, typing.Any, list]:
+    probe = adapting.rig.probe
+    spec = adapting.rig.manager.caps.gripper["gripper"]
+    server = GripperServer(probe, f"{adapting.namespace}/{spec.controller}/gripper_cmd")
+    applied: list = []
+    probe.create_subscription(control_msgs.msg.GripperCommand, f"{adapting.namespace}/gripper/gripper/applied", applied.append, _LATCHED)
+    publisher = probe.create_publisher(control_msgs.msg.GripperCommand, f"{adapting.namespace}/gripper/gripper/command", 10)
+    return server, publisher, applied
 
 
-def test_direct_gripper_survives_a_rejected_command():
-    _, node = _build("gripper", "direct")
-    asyncio.run(node.subscriptions["/env_0/tiago/gripper/gripper/command"](control_msgs.msg.GripperCommand(position=float("nan"), max_effort=1.0)))
-    assert node.action_clients["/env_0/tiago/gripper_controller/gripper_cmd"].goals == []
+def test_direct_gripper_sends_a_clamped_goal_to_the_controller_action(fake_task_layer: FakeTaskLayer):
+    async def body(adapting: Adapting) -> None:
+        server, publisher, applied = _gripper(adapting)
+        await until(lambda: publisher.get_subscription_count() == 1, "the adapter subscription")
+        publisher.publish(control_msgs.msg.GripperCommand(position=0.5, max_effort=100.0))
+        await until(lambda: len(server.goals) == 1 and applied, "the goal and the applied command")
+        goal = server.goals[0]
+        assert isinstance(goal, control_msgs.action.GripperCommand.Goal)
+        assert (goal.command.position, goal.command.max_effort) == (0.044, 16.0)
+        assert (applied[0].position, applied[0].max_effort) == (0.044, 16.0)
+
+    _on_adapter(fake_task_layer, "gripper", "direct", body)
+
+
+def test_direct_gripper_survives_a_rejected_command(fake_task_layer: FakeTaskLayer):
+    async def body(adapting: Adapting) -> None:
+        server, publisher, _ = _gripper(adapting)
+        await until(lambda: publisher.get_subscription_count() == 1, "the adapter subscription")
+        publisher.publish(control_msgs.msg.GripperCommand(position=float("nan"), max_effort=1.0))
+        await asyncio.sleep(1.0)
+        assert server.goals == []
+        publisher.publish(control_msgs.msg.GripperCommand(position=0.0, max_effort=1.0))
+        await until(lambda: len(server.goals) == 1, "the goal of the next command")
+
+    _on_adapter(fake_task_layer, "gripper", "direct", body)
 
 
 @pytest.mark.parametrize(("cap", "mount"), [("lift", "torso"), ("gripper", "gripper")])
-def test_scripted_adapter_records_the_status_of_its_sole_instance(cap: str, mount: str):
-    adapter, _ = _build(cap, "scripted")
-    assert list(getattr(adapter.bringup.caps, cap)) == [mount]
-    rows = adapter.recorded_topics()
-    assert [(row.key, row.topic) for row in rows] == [(f"script_status_{cap}", f"{{ns}}/script/{cap}/status")]
-    assert all((row.msg_type, row.robot_scoped, row.throttled, row.qos_transient_local, row.reliable, row.recorded) == ("std_msgs/msg/String", True, False, True, True, True) for row in rows)
+def test_scripted_adapter_records_the_status_of_its_sole_instance(fake_task_layer: FakeTaskLayer, cap: str, mount: str):
+    async def body(adapting: Adapting) -> None:
+        adapter = adapting.adapter
+        assert list(getattr(adapter.bringup.caps, cap)) == [mount]
+        rows = adapter.recorded_topics()
+        assert [(row.key, row.topic) for row in rows] == [(f"script_status_{cap}", f"{{ns}}/script/{cap}/status")]
+        assert all((row.msg_type, row.robot_scoped, row.throttled, row.qos_transient_local, row.reliable, row.recorded) == ("std_msgs/msg/String", True, False, True, True, True) for row in rows)
+
+    _on_adapter(fake_task_layer, cap, "scripted", body)
 
 
 @pytest.mark.parametrize("cap", ["lift", "gripper"])
-def test_direct_adapter_records_nothing(cap: str):
-    adapter, _ = _build(cap, "direct")
-    assert adapter.recorded_topics() == ()
+def test_direct_adapter_records_nothing(fake_task_layer: FakeTaskLayer, cap: str):
+    async def body(adapting: Adapting) -> None:
+        assert adapting.adapter.recorded_topics() == ()
+
+    _on_adapter(fake_task_layer, cap, "direct", body)

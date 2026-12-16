@@ -28,7 +28,6 @@ from arena_runtime.sim._semantics import (  # noqa: E402
     PressurePlateSemantics,
     ScheduleSemantics,
     SemanticEntitySnapshot,
-    SemanticsManager,
     SignalSemantics,
     SoundSemantics,
     _diff,
@@ -36,6 +35,8 @@ from arena_runtime.sim._semantics import (  # noqa: E402
 )
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position  # noqa: E402
 from arena_runtime.shared import Door, Elevator  # noqa: E402
+from arena_simulation_setup.shared.semantics import SemanticCfg  # noqa: E402
+from mechanism_host_support import MechanismHost  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -43,65 +44,43 @@ from arena_runtime.shared import Door, Elevator  # noqa: E402
 # ---------------------------------------------------------------------------
 
 
-class _MCfg:
-    """Stand-in for SemanticCfg with M2 params/value fields."""
-
-    def __init__(self, role, name, value=None, params=None):
-        self.role = role
-        self.name = name
-        self.value = value
-        self.params = params or {}
+def _MCfg(role, name, value=None, params=None):
+    return SemanticCfg(role=role, name=name, value=value, params=params or {})
 
 
-class _Logger:
-    def __init__(self):
-        self.infos = []
-        self.warnings = []
+class _Peds:
+    """The pedestrian discs the mechanism layer reads from the human simulator."""
 
-    def info(self, msg):
-        self.infos.append(msg)
-
-    def warning(self, msg):
-        self.warnings.append(msg)
-
-    def get_child(self, _name):
-        return self
-
-
-class _Node:
-    def __init__(self):
-        self._logger = _Logger()
-
-    def get_logger(self):
-        return self._logger
-
-
-class _HumanSim:
     def __init__(self, peds):
         self._peds = list(peds)
 
     def pedestrian_discs(self):
         return [(name, xy, 0.3) for name, xy in self._peds]
 
+    async def pedestrian_teleport(self, destinations):
+        return True
 
-class _Mech:
-    def __init__(self, robots=(), peds=None):
-        self.node = _Node()
-        self._door_runtime = {}
-        self._elevator_runtime = {}
-        self._robots = list(robots)
-        self._human_simulator = _HumanSim(peds) if peds is not None else None
-        self._semantics = None
+    async def elevator_doors_changed(self, doors):
+        pass
 
-    def robot_discs(self):
-        return [(name, xy, 0.3) for name, xy in self._robots]
+    async def stairs_changed(self, running):
+        pass
+
+    def set_mechanism_walls(self, key, segments):
+        pass
+
+
+def _host(robots=(), peds=None):
+    host = MechanismHost()
+    host.set_robots(dict(robots))
+    if peds is not None:
+        host.attach_human_simulator(_Peds(peds))
+    return host
 
 
 def _manager(mech, sim="gazebo"):
-    mgr = SemanticsManager(mech)
-    mgr.set_sim(sim)
-    mech._semantics = mgr
-    return mgr
+    mech._semantics.set_sim(sim)
+    return mech._semantics
 
 
 def _door(name="d", start=(0.0, 0.0), end=(1.0, 0.0), hold_time=2.0):
@@ -205,7 +184,7 @@ def _attach_signal(mech, cfgs, entity="sig"):
 
 
 def test_signal_cycles_phases_from_sim_time():
-    inst = _attach_signal(_Mech(), _signal_cfgs([{"name": "green", "duration": 5.0}, {"name": "red", "duration": 3.0}]))
+    inst = _attach_signal(_host(), _signal_cfgs([{"name": "green", "duration": 5.0}, {"name": "red", "duration": 3.0}]))
     inst.step(0.0)
     snap = inst.snapshot()
     assert snap.kind == "signal"
@@ -220,7 +199,7 @@ def test_signal_cycles_phases_from_sim_time():
 
 
 def test_signal_t0_defers_to_first_step():
-    inst = _attach_signal(_Mech(), _signal_cfgs([{"name": "a", "duration": 4.0}, {"name": "b", "duration": 4.0}]))
+    inst = _attach_signal(_host(), _signal_cfgs([{"name": "a", "duration": 4.0}, {"name": "b", "duration": 4.0}]))
     inst.step(100.0)  # t0 homes here
     assert inst.snapshot().discrete["state"] == "a"
     inst.step(105.0)  # 5s in -> phase b
@@ -228,7 +207,7 @@ def test_signal_t0_defers_to_first_step():
 
 
 def test_signal_reset_restores_t0():
-    inst = _attach_signal(_Mech(), _signal_cfgs([{"name": "a", "duration": 4.0}, {"name": "b", "duration": 4.0}]))
+    inst = _attach_signal(_host(), _signal_cfgs([{"name": "a", "duration": 4.0}, {"name": "b", "duration": 4.0}]))
     inst.step(0.0)
     inst.step(5.0)
     assert inst.snapshot().discrete["state"] == "b"
@@ -238,7 +217,7 @@ def test_signal_reset_restores_t0():
 
 
 def test_signal_writable_state_snaps_t0():
-    inst = _attach_signal(_Mech(), _signal_cfgs([{"name": "green", "duration": 5.0}, {"name": "red", "duration": 3.0}]))
+    inst = _attach_signal(_host(), _signal_cfgs([{"name": "green", "duration": 5.0}, {"name": "red", "duration": 3.0}]))
     inst.step(0.0)
     inst.set_value("state", "red")
     snap = inst.snapshot()
@@ -247,21 +226,21 @@ def test_signal_writable_state_snaps_t0():
 
 
 def test_signal_writable_rejects_unknown_phase():
-    inst = _attach_signal(_Mech(), _signal_cfgs([{"name": "green", "duration": 5.0}]))
+    inst = _attach_signal(_host(), _signal_cfgs([{"name": "green", "duration": 5.0}]))
     inst.step(0.0)
     with pytest.raises(ValueError, match="malformed value"):
         inst.set_value("state", "purple")
 
 
 def test_signal_writable_rejects_unwritable_field():
-    inst = _attach_signal(_Mech(), _signal_cfgs([{"name": "green", "duration": 5.0}]))
+    inst = _attach_signal(_host(), _signal_cfgs([{"name": "green", "duration": 5.0}]))
     with pytest.raises(ValueError, match="field not writable"):
         inst.set_value("phase_remaining", "3.0")
 
 
 def test_signal_explicit_stop_phases_and_regime():
     inst = _attach_signal(
-        _Mech(),
+        _host(),
         _signal_cfgs([{"name": "go", "duration": 5.0}, {"name": "caution", "duration": 2.0}], stop_phases=["caution"], regime="halt"),
     )
     inst.step(0.0)
@@ -282,7 +261,7 @@ def _attach_schedule(mech, cfgs, entity="sched"):
 
 
 def test_schedule_windows_flip_state_and_active():
-    inst = _attach_schedule(_Mech(), _schedule_cfgs([{"start": 10.0, "end": 20.0, "value": "on"}], default="off"))
+    inst = _attach_schedule(_host(), _schedule_cfgs([{"start": 10.0, "end": 20.0, "value": "on"}], default="off"))
     inst.step(0.0)  # t0
     snap = inst.snapshot()
     assert snap.discrete["state"] == "off"
@@ -298,7 +277,7 @@ def test_schedule_windows_flip_state_and_active():
 
 
 def test_schedule_regime_while_active():
-    inst = _attach_schedule(_Mech(), _schedule_cfgs([{"start": 5.0, "end": 10.0, "value": "x"}], regime="alarm"))
+    inst = _attach_schedule(_host(), _schedule_cfgs([{"start": 5.0, "end": 10.0, "value": "x"}], regime="alarm"))
     inst.step(0.0)
     assert inst.asserts_regime("alarm") is False
     inst.step(7.0)
@@ -306,7 +285,7 @@ def test_schedule_regime_while_active():
 
 
 def test_schedule_override_persists_until_boundary():
-    inst = _attach_schedule(_Mech(), _schedule_cfgs([{"start": 10.0, "end": 20.0, "value": "on"}], default="off"))
+    inst = _attach_schedule(_host(), _schedule_cfgs([{"start": 10.0, "end": 20.0, "value": "on"}], default="off"))
     inst.step(0.0)
     inst.set_value("active", "true")
     assert inst.snapshot().predicates["active"] is True
@@ -320,13 +299,13 @@ def test_schedule_override_persists_until_boundary():
 
 def test_schedule_asserts_regime_live_before_first_step():
     """asserts_regime must not depend on self._active being step()-populated."""
-    inst = _attach_schedule(_Mech(), _schedule_cfgs([{"start": 0.0, "end": 100.0, "value": "v"}], regime="alarm"))
+    inst = _attach_schedule(_host(), _schedule_cfgs([{"start": 0.0, "end": 100.0, "value": "v"}], regime="alarm"))
     assert inst.asserts_regime("alarm") is True
     assert inst.asserts_regime("other") is False
 
 
 def test_schedule_reset_clears_override_and_t0():
-    inst = _attach_schedule(_Mech(), _schedule_cfgs([{"start": 10.0, "end": 20.0, "value": "on"}], default="off"))
+    inst = _attach_schedule(_host(), _schedule_cfgs([{"start": 10.0, "end": 20.0, "value": "on"}], default="off"))
     inst.step(0.0)
     inst.set_value("active", "true")
     inst.reset()
@@ -345,7 +324,7 @@ def _attach_gate(mech, cfgs, entity="d"):
 
 
 def test_gate_default_locked_blocks_unauthorized():
-    mech = _Mech(robots=[("intruder", (0.5, 0.5))])
+    mech = _host(robots=[("intruder", (0.5, 0.5))])
     mgr = _manager(mech)
     gate = _attach_gate(mech, _gate_cfgs(authorized=["jackal"]))
     mgr._instances["d"] = [gate]
@@ -358,7 +337,7 @@ def test_gate_default_locked_blocks_unauthorized():
 
 
 def test_gate_authorized_agent_allows_trigger():
-    mech = _Mech(robots=[("jackal", (0.5, 0.5))])
+    mech = _host(robots=[("jackal", (0.5, 0.5))])
     _manager(mech)
     gate = _attach_gate(mech, _gate_cfgs(authorized=["jackal"]))
     assert gate.trigger_allowed(0.0) is True
@@ -368,14 +347,14 @@ def test_gate_authorized_agent_allows_trigger():
 
 
 def test_gate_authorized_matches_bare_name_of_sim_path():
-    mech = _Mech(robots=[("env_0/jackal", (0.5, 0.5))])
+    mech = _host(robots=[("env_0/jackal", (0.5, 0.5))])
     _manager(mech)
     gate = _attach_gate(mech, _gate_cfgs(authorized=["jackal"]))
     assert gate.trigger_allowed(0.0) is True
 
 
 def test_gate_initial_locked_from_value():
-    mech = _Mech(robots=[("x", (0.5, 0.5))])
+    mech = _host(robots=[("x", (0.5, 0.5))])
     _manager(mech)
     gate = _attach_gate(mech, _gate_cfgs(authorized=[], locked=False))
     assert gate.snapshot().predicates["locked"] is False
@@ -383,7 +362,7 @@ def test_gate_initial_locked_from_value():
 
 
 def test_gate_unlock_on_regime_forces_unlocked():
-    mech = _Mech(robots=[("x", (0.5, 0.5))])
+    mech = _host(robots=[("x", (0.5, 0.5))])
     mgr = _manager(mech)
     mech._door_runtime["d"] = _door_runtime("d")
     sched = _attach_schedule(mech, _schedule_cfgs([{"start": 0.0, "end": 100.0, "value": "v"}], regime="alarm"))
@@ -397,7 +376,7 @@ def test_gate_unlock_on_regime_forces_unlocked():
 
 
 def test_gate_writable_locked():
-    mech = _Mech(robots=[("x", (5.0, 5.0))])
+    mech = _host(robots=[("x", (5.0, 5.0))])
     _manager(mech)
     gate = _attach_gate(mech, _gate_cfgs(authorized=[]))
     assert gate.snapshot().predicates["locked"] is True
@@ -408,7 +387,7 @@ def test_gate_writable_locked():
 
 
 def test_gate_reset_restores_initial_locked():
-    mech = _Mech(robots=[])
+    mech = _host(robots=[])
     _manager(mech)
     gate = _attach_gate(mech, _gate_cfgs(authorized=[], locked=True))
     gate.set_value("locked", "false")
@@ -422,7 +401,7 @@ def test_gate_reset_restores_initial_locked():
 
 
 def test_plate_pressed_within_radius():
-    mech = _Mech(robots=[("r", (1.0, 1.0))])
+    mech = _host(robots=[("r", (1.0, 1.0))])
     _manager(mech)
     plate = PressurePlateSemantics.attach(mech, "p", _plate_cfgs(position=(1.0, 1.0), radius=0.5))
     plate.step(0.0)
@@ -430,22 +409,22 @@ def test_plate_pressed_within_radius():
 
 
 def test_plate_momentary_releases_when_agent_leaves():
-    mech = _Mech(robots=[("r", (1.0, 1.0))])
+    mech = _host(robots=[("r", (1.0, 1.0))])
     _manager(mech)
     plate = PressurePlateSemantics.attach(mech, "p", _plate_cfgs(position=(1.0, 1.0), radius=0.5, latch=0.0))
     plate.step(0.0)
     assert plate.snapshot().predicates["pressed"] is True
-    mech._robots = [("r", (9.0, 9.0))]
+    mech.set_robots({"r": (9.0, 9.0)})
     plate.step(1.0)
     assert plate.snapshot().predicates["pressed"] is False
 
 
 def test_plate_latch_holds_after_contact():
-    mech = _Mech(robots=[("r", (1.0, 1.0))])
+    mech = _host(robots=[("r", (1.0, 1.0))])
     _manager(mech)
     plate = PressurePlateSemantics.attach(mech, "p", _plate_cfgs(position=(1.0, 1.0), radius=0.5, latch=3.0))
     plate.step(0.0)
-    mech._robots = [("r", (9.0, 9.0))]
+    mech.set_robots({"r": (9.0, 9.0)})
     plate.step(2.0)  # within latch of last contact (0.0)
     assert plate.snapshot().predicates["pressed"] is True
     plate.step(5.0)  # 5s past last contact, latch 3 -> released
@@ -453,7 +432,7 @@ def test_plate_latch_holds_after_contact():
 
 
 def test_plate_press_on_regime():
-    mech = _Mech(robots=[])
+    mech = _host(robots=[])
     mgr = _manager(mech)
     sched = _attach_schedule(mech, _schedule_cfgs([{"start": 0.0, "end": 100.0, "value": "v"}], regime="alarm"))
     plate = PressurePlateSemantics.attach(mech, "p", _plate_cfgs(position=(0.0, 0.0), radius=0.1, press_on="alarm"))
@@ -464,7 +443,7 @@ def test_plate_press_on_regime():
 
 
 def test_plate_drives_refreshes_door_via_apply_plate_drives():
-    mech = _Mech(robots=[("r", (1.0, 1.0))])
+    mech = _host(robots=[("r", (1.0, 1.0))])
     mgr = _manager(mech)
     mech._door_runtime["target_door"] = _door_runtime("target_door")
     plate = PressurePlateSemantics.attach(mech, "p", _plate_cfgs(position=(1.0, 1.0), radius=0.5, drives="target_door"))
@@ -476,7 +455,7 @@ def test_plate_drives_refreshes_door_via_apply_plate_drives():
 
 
 def test_plate_writable_forced_hold():
-    mech = _Mech(robots=[])
+    mech = _host(robots=[])
     _manager(mech)
     plate = PressurePlateSemantics.attach(mech, "p", _plate_cfgs(position=(0.0, 0.0), radius=0.1))
     plate.step(0.0)
@@ -486,7 +465,7 @@ def test_plate_writable_forced_hold():
 
 
 def test_plate_asserts_regime_while_pressed():
-    mech = _Mech(robots=[("r", (0.0, 0.0))])
+    mech = _host(robots=[("r", (0.0, 0.0))])
     _manager(mech)
     plate = PressurePlateSemantics.attach(mech, "p", _plate_cfgs(position=(0.0, 0.0), radius=0.5, regime="zone_hot"))
     plate.step(0.0)
@@ -495,7 +474,7 @@ def test_plate_asserts_regime_while_pressed():
 
 
 def test_plate_self_latch_raises():
-    mech = _Mech()
+    mech = _host()
     with pytest.raises(ValueError, match="self-latch"):
         PressurePlateSemantics.attach(mech, "p", _plate_cfgs(position=(0.0, 0.0), radius=0.1, press_on="alarm", regime="alarm"))
 
@@ -510,7 +489,7 @@ def _attach_sound(mech, cfgs, entity="snd"):
 
 
 def test_sound_attach_defaults_silent_and_volume_unset():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     inst = _attach_sound(mech, _sound_cfgs())
     snap = inst.snapshot()
@@ -520,7 +499,7 @@ def test_sound_attach_defaults_silent_and_volume_unset():
 
 
 def test_sound_initial_sounding_value_plays_and_survives_reset():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     cfgs = [_MCfg("predicate", "sounding", value=True), _MCfg("state", "volume_db", value=62.0)]
     inst = _attach_sound(mech, cfgs)
@@ -533,7 +512,7 @@ def test_sound_initial_sounding_value_plays_and_survives_reset():
 
 
 def test_sound_initial_sounding_with_sound_on_raises():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     cfgs = [_MCfg("predicate", "sounding", value=True, params={"sound_on": "alarm"}), _MCfg("state", "volume_db")]
     with pytest.raises(ValueError):
@@ -542,7 +521,7 @@ def test_sound_initial_sounding_with_sound_on_raises():
 
 def test_sound_regime_consult_live_before_any_step():
     """The engine consults sound_on's regime purely from snapshot(), no step() anywhere in this test."""
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     sched = _attach_schedule(mech, _schedule_cfgs([{"start": 0.0, "end": 100.0, "value": "v"}], regime="alarm"), entity="fire")
     mgr._instances["fire"] = [sched]
@@ -553,7 +532,7 @@ def test_sound_regime_consult_live_before_any_step():
 
 
 def test_sound_override_set_and_clear_on_natural_edge():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     sched = _attach_schedule(mech, _schedule_cfgs([{"start": 10.0, "end": 20.0, "value": "v"}], regime="alarm"), entity="fire")
     mgr._instances["fire"] = [sched]
@@ -572,7 +551,7 @@ def test_sound_override_set_and_clear_on_natural_edge():
 
 
 def test_sound_volume_write_and_reset():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     inst = _attach_sound(mech, _sound_cfgs(volume=65.0))
     assert inst.snapshot().continuous["volume_db"] == pytest.approx(65.0)
@@ -583,7 +562,7 @@ def test_sound_volume_write_and_reset():
 
 
 def test_sound_asserts_regime():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     inst = _attach_sound(mech, _sound_cfgs(regime="siren_on"))
     assert inst.asserts_regime("siren_on") is False
@@ -593,14 +572,14 @@ def test_sound_asserts_regime():
 
 
 def test_sound_self_latch_raises():
-    mech = _Mech()
+    mech = _host()
     with pytest.raises(ValueError, match="self-latch"):
         SoundSemantics.attach(mech, "snd", _sound_cfgs(sound_on="alarm", regime="alarm"))
 
 
 def test_regime_consult_cycle_resolves_false():
     """A cross-consult cycle between asserting instances must not recurse."""
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     a = _attach_sound(mech, _sound_cfgs(sound_on="y", regime="x"), entity="a")
     b = _attach_sound(mech, _sound_cfgs(sound_on="x", regime="y"), entity="b")
@@ -612,7 +591,7 @@ def test_regime_consult_cycle_resolves_false():
 
 def test_regime_consult_chain_still_propagates():
     """schedule asserts alarm, sound consumes alarm and asserts siren: a chain, not a cycle."""
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     sched = _attach_schedule(mech, _schedule_cfgs([{"start": 0.0, "end": 100.0, "value": "v"}], regime="alarm"), entity="fire")
     snd = _attach_sound(mech, _sound_cfgs(sound_on="alarm", regime="siren"), entity="horn")
@@ -623,7 +602,7 @@ def test_regime_consult_chain_still_propagates():
 
 def test_regime_consult_diamond_not_suppressed():
     """A asserts x, two sounds consume x and assert their own regimes, a third consumes both."""
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     sched = _attach_schedule(mech, _schedule_cfgs([{"start": 0.0, "end": 100.0, "value": "v"}], regime="x"), entity="a")
     b = _attach_sound(mech, _sound_cfgs(sound_on="x", regime="bx"), entity="b")
@@ -638,7 +617,7 @@ def test_regime_consult_diamond_not_suppressed():
 def test_step_emits_causally_linked_changes_in_one_batch():
     """The sound's sounding edge lands in the same change batch as its driving schedule's
     active edge, even with the sound attached (and stepped) first."""
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     snd = _attach_sound(mech, _sound_cfgs(sound_on="alarm"), entity="siren")
     sched = _attach_schedule(mech, _schedule_cfgs([{"start": 10.0, "end": 100.0, "value": "v"}], regime="alarm"), entity="fire")
@@ -654,7 +633,7 @@ def test_step_emits_causally_linked_changes_in_one_batch():
 
 def test_sound_override_clear_not_lagged_by_attach_order():
     """Silencing after the regime rose must hold even with the sound stepped first."""
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     snd = _attach_sound(mech, _sound_cfgs(sound_on="alarm"), entity="siren")
     sched = _attach_schedule(mech, _schedule_cfgs([{"start": 1.0, "end": 100.0, "value": "v"}], regime="alarm"), entity="fire")
@@ -670,7 +649,7 @@ def test_sound_override_clear_not_lagged_by_attach_order():
 
 def test_plate_snapshot_pressed_live_via_press_on():
     """press_on pressed state is visible in snapshot() without the plate ever stepping."""
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     sched = _attach_schedule(mech, _schedule_cfgs([{"start": 0.0, "end": 100.0, "value": "v"}], regime="alarm"), entity="fire")
     mgr._instances["fire"] = [sched]
@@ -693,7 +672,7 @@ def test_in_polygon_basic():
 
 
 def test_occupancy_counts_agents_inside_polygon():
-    mech = _Mech(robots=[("a", (1.0, 1.0)), ("b", (2.0, 2.0)), ("c", (9.0, 9.0))], peds=[("p1", (3.0, 3.0))])
+    mech = _host(robots=[("a", (1.0, 1.0)), ("b", (2.0, 2.0)), ("c", (9.0, 9.0))], peds=[("p1", (3.0, 3.0))])
     _manager(mech)
     occ = OccupancyCapSemantics.attach(mech, "lobby", _occupancy_cfgs(cap=2), polygon=_SQUARE)
     snap = occ.snapshot()
@@ -704,7 +683,7 @@ def test_occupancy_counts_agents_inside_polygon():
 
 
 def test_occupancy_not_over_cap():
-    mech = _Mech(robots=[("a", (1.0, 1.0))])
+    mech = _host(robots=[("a", (1.0, 1.0))])
     _manager(mech)
     occ = OccupancyCapSemantics.attach(mech, "lobby", _occupancy_cfgs(cap=5), polygon=_SQUARE)
     assert occ.snapshot().predicates["over_cap"] is False
@@ -713,7 +692,7 @@ def test_occupancy_not_over_cap():
 def test_occupancy_cap_preset_param_sets_the_cap():
     from arena_simulation_setup.shared.semantics import parse_semantics
 
-    mech = _Mech(robots=[("a", (1.0, 1.0)), ("b", (2.0, 2.0))])
+    mech = _host(robots=[("a", (1.0, 1.0)), ("b", (2.0, 2.0))])
     _manager(mech)
     occ = OccupancyCapSemantics.attach(mech, "lobby", parse_semantics([{"preset": "occupancy_cap", "params": {"cap": 4}}]), polygon=_SQUARE)
     snap = occ.snapshot()
@@ -727,7 +706,7 @@ def test_occupancy_cap_of_the_shipped_regimes_world_is_not_over_with_two_people(
     world = WorldView(Path(__file__).resolve().parents[4] / "arena_simulation_setup" / "worlds" / "mechanisms_regimes").load()
     zone = next(zone for level in world.levels.values() for zone in level.zones if zone.name == "waiting_room")
     cfgs = [cfg for cfg in zone.semantics if cfg.name in OccupancyCapSemantics.CONTINUOUS + OccupancyCapSemantics.PREDICATES]
-    mech = _Mech(robots=[("a", (9.0, 39.0)), ("b", (10.0, 40.0))])
+    mech = _host(robots=[("a", (9.0, 39.0)), ("b", (10.0, 40.0))])
     _manager(mech)
     occ = OccupancyCapSemantics.attach(mech, "waiting_room", cfgs, polygon=[(corner.x, corner.y) for corner in zone.polygon])
     snap = occ.snapshot()
@@ -737,7 +716,7 @@ def test_occupancy_cap_of_the_shipped_regimes_world_is_not_over_with_two_people(
 
 
 def test_occupancy_cap_writable_and_reset():
-    mech = _Mech(robots=[("a", (1.0, 1.0)), ("b", (2.0, 2.0))])
+    mech = _host(robots=[("a", (1.0, 1.0)), ("b", (2.0, 2.0))])
     _manager(mech)
     occ = OccupancyCapSemantics.attach(mech, "lobby", _occupancy_cfgs(cap=5), polygon=_SQUARE)
     assert occ.snapshot().predicates["over_cap"] is False
@@ -767,7 +746,7 @@ def _elevator_full_cfgs():
 
 
 def test_elevator_cabin_door_reads_synthesized_runtime():
-    mech = _Mech()
+    mech = _host()
     mech._elevator_runtime["e"] = _elevator_runtime("e")
     cabin = _door_runtime("e/door")
     cabin.state = _DoorState.OPENING
@@ -781,7 +760,7 @@ def test_elevator_cabin_door_reads_synthesized_runtime():
 
 
 def test_elevator_cabin_door_reset_restores():
-    mech = _Mech()
+    mech = _host()
     mech._elevator_runtime["e"] = _elevator_runtime("e")
     cabin = _door_runtime("e/door")
     cabin.state = _DoorState.OPEN
@@ -797,7 +776,7 @@ def test_elevator_cabin_door_reset_restores():
 
 def test_elevator_members_are_live_occupants():
     """Members are the agents inside the cabin now."""
-    mech = _Mech()
+    mech = _host()
     rt = _elevator_runtime("e")
     rt.dispatched = {"r1"}
     rt.just_arrived = {"r3": True}
@@ -809,7 +788,7 @@ def test_elevator_members_are_live_occupants():
 
 
 def test_door_members_empty():
-    mech = _Mech()
+    mech = _host()
     mech._door_runtime["d"] = _door_runtime("d")
     inst = DoorSemantics.attach(mech, "d", [_MCfg("predicate", "open")])
     inst.step(0.0)
@@ -855,7 +834,7 @@ def test_diff_quantum_1_0_default_for_occupancy():
 
 
 def test_kind_quantum_lookup():
-    mech = _Mech()
+    mech = _host()
     mech._door_runtime["d"] = _door_runtime("d")
     door = DoorSemantics.attach(mech, "d", [_MCfg("state", "progress")])
     assert door.quantum("progress") == pytest.approx(0.1)
@@ -863,7 +842,7 @@ def test_kind_quantum_lookup():
 
 
 def test_manager_progress_quantization_suppresses_small_moves():
-    mech = _Mech()
+    mech = _host()
     rt = _door_runtime("d")
     mech._door_runtime["d"] = rt
     mgr = _manager(mech)
@@ -888,13 +867,13 @@ def test_manager_progress_quantization_suppresses_small_moves():
 
 
 def test_manager_set_value_unknown_entity_returns_false():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     assert mgr.set_value("nope", "state", "x") is False
 
 
 def test_manager_set_value_door_is_read_only():
-    mech = _Mech()
+    mech = _host()
     mech._door_runtime["d"] = _door_runtime("d")
     mgr = _manager(mech)
     mgr.attach("door", "d", [_MCfg("state", "state")])
@@ -904,7 +883,7 @@ def test_manager_set_value_door_is_read_only():
 
 def test_manager_set_value_elevator_is_read_only():
     """Every elevator field except `target` stays read-only."""
-    mech = _Mech()
+    mech = _host()
     mech._elevator_runtime["e"] = _elevator_runtime("e")
     mech._door_runtime["e/door"] = _door_runtime("e/door")
     mgr = _manager(mech)
@@ -914,7 +893,7 @@ def test_manager_set_value_elevator_is_read_only():
 
 
 def test_manager_set_value_field_not_writable():
-    mech = _Mech(robots=[])
+    mech = _host(robots=[])
     mgr = _manager(mech)
     mgr._instances["p"] = [PressurePlateSemantics.attach(mech, "p", _plate_cfgs(position=(0.0, 0.0), radius=0.1))]
     with pytest.raises(ValueError, match="field not writable"):
@@ -922,7 +901,7 @@ def test_manager_set_value_field_not_writable():
 
 
 def test_manager_set_value_malformed():
-    mech = _Mech(robots=[])
+    mech = _host(robots=[])
     mgr = _manager(mech)
     mgr._instances["lobby"] = [OccupancyCapSemantics.attach(mech, "lobby", _occupancy_cfgs(cap=1), polygon=_SQUARE)]
     with pytest.raises(ValueError, match="malformed value"):
@@ -930,7 +909,7 @@ def test_manager_set_value_malformed():
 
 
 def test_manager_attach_rejects_duplicate_kind():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     ok1 = mgr.attach("signal", "sig", _signal_cfgs([{"name": "a", "duration": 1.0}]))
     ok2 = mgr.attach("signal", "sig", _signal_cfgs([{"name": "a", "duration": 1.0}]))
@@ -941,7 +920,7 @@ def test_manager_attach_rejects_duplicate_kind():
 
 
 def test_manager_set_value_applies_and_fires_callback():
-    mech = _Mech(robots=[])
+    mech = _host(robots=[])
     mgr = _manager(mech)
     batches = []
     mgr.set_change_callback(lambda b: batches.append(list(b)))
@@ -960,7 +939,7 @@ def test_manager_set_value_applies_and_fires_callback():
 
 
 def test_regime_bus_or_of_scripted_instances():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     s1 = _attach_schedule(mech, _schedule_cfgs([{"start": 0.0, "end": 100.0, "value": "v"}], regime="alarm"), entity="s1")
     s2 = _attach_schedule(mech, _schedule_cfgs([{"start": 50.0, "end": 60.0, "value": "v"}], regime="alarm"), entity="s2")
@@ -972,14 +951,14 @@ def test_regime_bus_or_of_scripted_instances():
 
 
 def test_trigger_allowed_true_with_no_gate():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     assert mgr.trigger_allowed("any_door", 0.0) is True
 
 
 def test_elevator_recalled_registers_and_consults_regime():
     """set_recall (the Elevator.recall_on plumbing) drives elevator_recalled."""
-    mech = _Mech()
+    mech = _host()
     mech._elevator_runtime["e"] = _elevator_runtime("e")
     mech._door_runtime["e/door"] = _door_runtime("e/door")
     mgr = _manager(mech)
@@ -998,7 +977,7 @@ def test_elevator_recalled_registers_and_consults_regime():
 
 
 def test_elevator_recall_not_registered_without_set_recall():
-    mech = _Mech()
+    mech = _host()
     mech._elevator_runtime["e"] = _elevator_runtime("e")
     mech._door_runtime["e/door"] = _door_runtime("e/door")
     mgr = _manager(mech)
@@ -1007,7 +986,7 @@ def test_elevator_recall_not_registered_without_set_recall():
 
 
 def test_set_recall_none_clears_registration():
-    mech = _Mech()
+    mech = _host()
     mech._elevator_runtime["e"] = _elevator_runtime("e")
     mech._door_runtime["e/door"] = _door_runtime("e/door")
     mgr = _manager(mech)
@@ -1022,7 +1001,7 @@ def test_set_recall_none_clears_registration():
 
 def test_fire_alarm_cascade_through_regime_bus():
     """Schedule asserts alarm -> gate unlocks and plate drives the door, all via regime consults."""
-    mech = _Mech(robots=[("robot", (0.5, 0.5))])
+    mech = _host(robots=[("robot", (0.5, 0.5))])
     mgr = _manager(mech)
     mech._door_runtime["fire_door"] = _door_runtime("fire_door")
     fire = _attach_schedule(mech, _schedule_cfgs([{"start": 12.0, "end": 999.0, "value": "on"}], regime="alarm"), entity="fire_alarm")
@@ -1069,7 +1048,7 @@ def test_support_matrix(kind, sims):
 
 
 def test_signal_schedule_attach_on_dummy():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech, sim="dummy")
     mgr.attach("signal", "sig", _signal_cfgs([{"name": "a", "duration": 1.0}]))
     mgr.attach("schedule", "sc", _schedule_cfgs([]))
@@ -1077,7 +1056,7 @@ def test_signal_schedule_attach_on_dummy():
 
 
 def test_position_kinds_skip_dummy():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech, sim="dummy")
     mgr.attach("occupancy_cap", "lobby", _occupancy_cfgs(cap=1), polygon=_SQUARE)
     assert mgr.snapshot() == []
@@ -1113,7 +1092,7 @@ def _attach_light(mech, cfgs, entity="lamp"):
 
 
 def test_regime_leading_bang_negates():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     assert mgr.regime("r") is False
     assert mgr.regime("!r") is True
@@ -1125,7 +1104,7 @@ def test_regime_leading_bang_negates():
 
 
 def test_light_attach_defaults_lit_and_undimmed():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     lamp = _attach_light(mech, _light_cfgs())
     snap = lamp.snapshot()
@@ -1137,7 +1116,7 @@ def test_light_attach_defaults_lit_and_undimmed():
 
 
 def test_light_snapshot_lists_only_requested_fields():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     lamp = _attach_light(mech, [_MCfg("predicate", "lit")])
     snap = lamp.snapshot()
@@ -1147,7 +1126,7 @@ def test_light_snapshot_lists_only_requested_fields():
 
 
 def test_light_lit_follows_light_on_regime_and_its_negation():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     sched = _attach_schedule(mech, _schedule_cfgs([{"start": 10.0, "end": 20.0, "value": "v"}], regime="r"), entity="src")
     follower = _attach_light(mech, _light_cfgs(light_on="r"), entity="follower")
@@ -1163,7 +1142,7 @@ def test_light_lit_follows_light_on_regime_and_its_negation():
 
 
 def test_light_lit_write_overrides_until_regime_flips():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     sched = _attach_schedule(mech, _schedule_cfgs([{"start": 10.0, "end": 20.0, "value": "v"}], regime="r"), entity="src")
     lamp = _attach_light(mech, _light_cfgs(light_on="r"))
@@ -1181,7 +1160,7 @@ def test_light_lit_write_overrides_until_regime_flips():
 
 
 def test_light_lit_write_overrides_negated_regime_until_it_flips():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     sched = _attach_schedule(mech, _schedule_cfgs([{"start": 10.0, "end": 20.0, "value": "v"}], regime="blackout"), entity="src")
     lamp = _attach_light(mech, _light_cfgs(light_on="!blackout"))
@@ -1198,7 +1177,7 @@ def test_light_lit_write_overrides_negated_regime_until_it_flips():
 
 
 def test_light_dim_write_in_range_reaches_output_and_snapshot():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     lamp = _attach_light(mech, _light_cfgs(dim=0.75))
     assert lamp.snapshot().continuous["dim"] == pytest.approx(0.75)
@@ -1210,7 +1189,7 @@ def test_light_dim_write_in_range_reaches_output_and_snapshot():
 
 
 def test_light_dim_write_rejects_out_of_range_and_non_numeric():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     lamp = _attach_light(mech, _light_cfgs(dim=0.75))
     for value in ("-0.1", "1.5", "nan", "inf", "bright", ""):
@@ -1221,7 +1200,7 @@ def test_light_dim_write_rejects_out_of_range_and_non_numeric():
 
 
 def test_light_output_dim_is_zero_while_unlit():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     lamp = _attach_light(mech, _light_cfgs(lit=False, dim=0.5, dead_fraction=0.25))
     assert lamp.snapshot().predicates["lit"] is False
@@ -1234,7 +1213,7 @@ def test_light_output_dim_is_zero_while_unlit():
 
 
 def test_light_lit_write_rejects_non_boolean():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     lamp = _attach_light(mech, _light_cfgs())
     with pytest.raises(ValueError, match="malformed value"):
@@ -1243,7 +1222,7 @@ def test_light_lit_write_rejects_non_boolean():
 
 
 def test_light_dead_fraction_write_rejected_when_not_declared():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     lamp = _attach_light(mech, _light_cfgs())
     with pytest.raises(ValueError, match="dead_fraction not declared on this light"):
@@ -1253,7 +1232,7 @@ def test_light_dead_fraction_write_rejected_when_not_declared():
 
 
 def test_light_dead_fraction_write_reported_when_declared():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     rig = _attach_light(mech, _light_cfgs(dead_fraction=0.25), entity="hall")
     assert rig.snapshot().continuous["dead_fraction"] == pytest.approx(0.25)
@@ -1265,7 +1244,7 @@ def test_light_dead_fraction_write_reported_when_declared():
 
 
 def test_light_dead_fraction_write_rejects_out_of_range_and_non_numeric():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     rig = _attach_light(mech, _light_cfgs(dead_fraction=0.25), entity="hall")
     for value in ("-0.01", "1.01", "nan", "half"):
@@ -1275,7 +1254,7 @@ def test_light_dead_fraction_write_rejects_out_of_range_and_non_numeric():
 
 
 def test_light_write_to_unknown_field_rejected():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     lamp = _attach_light(mech, _light_cfgs())
     with pytest.raises(ValueError, match="field not writable"):
@@ -1283,7 +1262,7 @@ def test_light_write_to_unknown_field_rejected():
 
 
 def test_light_reset_restores_lit_dim_and_dead_fraction():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     rig = _attach_light(mech, _light_cfgs(lit=False, dim=0.75, dead_fraction=0.25), entity="hall")
     rig.set_value("lit", "true")
@@ -1299,7 +1278,7 @@ def test_light_reset_restores_lit_dim_and_dead_fraction():
 
 
 def test_light_reset_clears_lit_override_under_light_on():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     sched = _attach_schedule(mech, _schedule_cfgs([{"start": 0.0, "end": 100.0, "value": "v"}], regime="r"), entity="src")
     mgr._instances["src"] = [sched]
@@ -1313,7 +1292,7 @@ def test_light_reset_clears_lit_override_under_light_on():
 
 
 def test_light_lit_value_with_light_on_raises():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     for lit in (True, False):
         with pytest.raises(ValueError, match="exclusive"):
@@ -1321,7 +1300,7 @@ def test_light_lit_value_with_light_on_raises():
 
 
 def test_light_unknown_cfg_name_raises():
-    mech = _Mech()
+    mech = _host()
     _manager(mech)
     with pytest.raises(ValueError, match="unknown field"):
         _attach_light(mech, [*_light_cfgs(), _MCfg("state", "color")])
@@ -1329,7 +1308,7 @@ def test_light_unknown_cfg_name_raises():
 
 @pytest.mark.parametrize("sim", ["dummy", "mujoco"])
 def test_light_attaches_on_sims_without_gazebo_or_isaac(sim: str):
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech, sim=sim)
     assert mgr.attach("light", "lamp", _light_cfgs()) is True
     assert [snap.kind for snap in mgr.snapshot()] == ["light"]
@@ -1337,7 +1316,7 @@ def test_light_attaches_on_sims_without_gazebo_or_isaac(sim: str):
 
 
 def test_manager_light_outputs_lists_exactly_attached_lights():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     assert mgr.light_outputs() == {}
     mgr.attach("schedule", "sc", _schedule_cfgs([]))
@@ -1350,7 +1329,7 @@ def test_manager_light_outputs_lists_exactly_attached_lights():
 
 
 def test_manager_set_value_light_emits_dim_and_lit_changes():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     batches = []
     mgr.set_change_callback(lambda b: batches.append(list(b)))
@@ -1367,8 +1346,8 @@ def test_manager_set_value_light_emits_dim_and_lit_changes():
 @pytest.mark.parametrize(
     ("make_mech", "attach", "predicate"),
     [
-        (_Mech, lambda mech: _attach_sound(mech, _sound_cfgs(sound_on="!r"), entity="hum"), "sounding"),
-        (lambda: _Mech(robots=[]), lambda mech: PressurePlateSemantics.attach(mech, "hum", _plate_cfgs(position=(0.0, 0.0), radius=0.1, press_on="!r")), "pressed"),
+        (_host, lambda mech: _attach_sound(mech, _sound_cfgs(sound_on="!r"), entity="hum"), "sounding"),
+        (lambda: _host(robots=[]), lambda mech: PressurePlateSemantics.attach(mech, "hum", _plate_cfgs(position=(0.0, 0.0), radius=0.1, press_on="!r")), "pressed"),
     ],
     ids=["sound", "plate"],
 )
@@ -1394,11 +1373,11 @@ def test_negated_regime_follows_complement(make_mech, attach, predicate):
 )
 def test_self_latch_raises_for_a_negated_trigger(attach):
     with pytest.raises(ValueError, match="self-latch"):
-        attach(_Mech())
+        attach(_host())
 
 
 def test_regime_negated_consult_cycle_resolves_false():
-    mech = _Mech()
+    mech = _host()
     mgr = _manager(mech)
     a = _attach_sound(mech, _sound_cfgs(sound_on="!y", regime="x"), entity="a")
     b = _attach_sound(mech, _sound_cfgs(sound_on="x", regime="y"), entity="b")

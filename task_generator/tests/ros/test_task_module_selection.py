@@ -21,11 +21,11 @@ class _World:
     loaded_world_path = Path("")
 
     def __init__(self) -> None:
-        self.forbid_clear_calls = 0
+        self.forbidden: list[str] = []
         self.world = SimpleNamespace(levels={"0": SimpleNamespace(zones=[SimpleNamespace(name="kitchen", polygon=[Position(0.0, 0.0, 0.0), Position(1.0, 0.0, 0.0)])])})
 
     def forbid_clear(self) -> None:
-        self.forbid_clear_calls += 1
+        self.forbidden.clear()
 
     def get_positions_on_map(self, *, n: int, safe_dist: float, forbidden_zones: object = None, forbid: bool = True, polygon: object = None) -> list[Position]:
         del safe_dist, forbidden_zones, forbid, polygon
@@ -71,19 +71,22 @@ def test_a_module_selected_after_construction_hooks_in_at_the_next_reset(rclpy_c
         asyncio.run(task.set_tm_robots(Modes.TM_Robots.RANDOM))
         asyncio.run(task.set_tm_obstacles(Modes.TM_Obstacles.RANDOM))
 
+        world.forbidden.append("zone")
         asyncio.run(task.reset_robots(EpisodeRecord(seed=1, modes={"modules": ["clear_forbidden_zones"]})))
         task.after_reset()
-        assert world.forbid_clear_calls == 1
+        assert world.forbidden == []
         assert markers.puts == []
 
+        world.forbidden.append("zone")
         asyncio.run(task.reset_robots(EpisodeRecord(seed=2, modes={"modules": ["clear_forbidden_zones", "zone_edit"]})))
         task.after_reset()
-        assert world.forbid_clear_calls == 2
+        assert world.forbidden == []
         assert len(markers.puts) == 2
 
+        world.forbidden.append("zone")
         asyncio.run(task.reset_robots(EpisodeRecord(seed=3, modes={"modules": ["clear_forbidden_zones"]})))
         task.after_reset()
-        assert world.forbid_clear_calls == 3
+        assert world.forbidden == []
         assert len(markers.puts) == 2
     finally:
         node.destroy_node()
