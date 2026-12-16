@@ -120,7 +120,7 @@ from arena_runtime_msgs.msg import EpisodeRecord
 
 from arena_runtime.env.episode_node import EpisodeNode
 from arena_runtime.env.task_layer import decode_modes, decode_namespaces
-from arena_runtime.testing.env_host import arena_on_dummy
+from arena_runtime.testing.env_host import arena_on_dummy, release_node
 
 
 def summary(msg):
@@ -173,7 +173,7 @@ async def main():
             await env.teardown()
         finally:
             rig.executor.remove_node(env)
-            env.destroy_node()
+            release_node(env)
     import generated_runtime
 
     out["log"] = generated_runtime.log

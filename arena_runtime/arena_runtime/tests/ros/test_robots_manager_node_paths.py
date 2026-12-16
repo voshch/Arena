@@ -1,43 +1,40 @@
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 
 import pytest
 
-
-@pytest.fixture()
-def ros_node():
-    rclpy = pytest.importorskip("rclpy")
-    owned = not rclpy.ok()
-    if owned:
-        rclpy.init()
-    node = rclpy.create_node("node_paths_probe")
-    yield node
-    node.destroy_node()
-    if owned:
-        rclpy.shutdown()
+pytest.importorskip("rclpy")
 
 
-def test_provide_node_paths_lets_a_cancelled_launch_propagate_and_stops_its_poller(ros_node):
+def test_provide_node_paths_lets_a_cancelled_launch_propagate_and_stops_its_poller():
+    from world_rig import environment_on_dummy
+
     from arena_runtime.env.robot_manager.robots_manager import RobotsManager
+    from arena_runtime.testing.env_host import env_host, release_node
 
     paths: set[str] = set()
     pollers: list[asyncio.Task] = []
 
-    async def launch() -> None:
-        with RobotsManager.provide_node_paths(SimpleNamespace(node=ros_node), paths) as poller:
-            pollers.append(poller)
-            await asyncio.sleep(60)
-
     async def scenario() -> bool:
-        task = asyncio.create_task(launch())
-        await asyncio.sleep(0.1)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        await asyncio.sleep(0)
-        return pollers[0].cancelled()
+        node = env_host("node_paths_probe")
+        try:
+            robots_manager = RobotsManager(node=node, environment_manager=await environment_on_dummy(node))
+
+            async def launch() -> None:
+                with robots_manager.provide_node_paths(paths) as poller:
+                    pollers.append(poller)
+                    await asyncio.sleep(60)
+
+            task = asyncio.create_task(launch())
+            await asyncio.sleep(0.1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await asyncio.sleep(0)
+            return pollers[0].cancelled()
+        finally:
+            release_node(node)
 
     assert asyncio.run(scenario())
     assert "/node_paths_probe" in paths

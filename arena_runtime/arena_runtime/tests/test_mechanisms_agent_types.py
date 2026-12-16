@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -21,10 +22,9 @@ HOLDER_EXIT = (1.0, 1.0)
 
 
 @pytest.fixture
-def manager(rclpy_context: object, request: pytest.FixtureRequest) -> Iterator[object]:
+def manager(rclpy_context: object) -> Iterator[object]:
     from arena_humansim.core.agent_manager import AgentManager
     from arena_humansim.params import MODE_SUBSYSTEM
-    from rclpy.node import Node
     from rclpy.parameter import Parameter
 
     overrides = [
@@ -35,17 +35,7 @@ def manager(rclpy_context: object, request: pytest.FixtureRequest) -> Iterator[o
         Parameter("mode", Parameter.Type.STRING, MODE_SUBSYSTEM),
         Parameter("publish_markers", Parameter.Type.INTEGER, 0),
     ]
-    orig_init = Node.__init__
-
-    def patched(self, _name: str, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
-        kwargs.setdefault("parameter_overrides", overrides)
-        orig_init(self, f"mb_types_{request.node.name}"[:50], *args, **kwargs)
-
-    Node.__init__ = patched
-    try:
-        mgr = AgentManager()
-    finally:
-        Node.__init__ = orig_init
+    mgr = AgentManager(namespace=f"/mb_types_{uuid.uuid4().hex[:8]}", parameter_overrides=overrides)
     _world(mgr)
     yield mgr
     mgr.destroy_node()

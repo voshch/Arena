@@ -1,32 +1,32 @@
 from __future__ import annotations
 
+import uuid
 from types import SimpleNamespace
 
+import pytest
 
-class _FakeLogger:
-    def get_child(self, name):
-        return self
-
-    def debug(self, *a, **kw): ...
-    def info(self, *a, **kw): ...
-    def warn(self, *a, **kw): ...
-    def error(self, *a, **kw): ...
+_nodes = []
 
 
-def _make_tm_module():
-    from task_generator.tasks.modules import TM_Module
+@pytest.fixture(autouse=True)
+def _destroy_nodes():
+    yield
+    while _nodes:
+        _nodes.pop().destroy_node()
+
+
+def _node():
+    from arena_rclpy_mixins.ROSParamServer import ROSParamServer
+
+    node = ROSParamServer(f"modules_base_{uuid.uuid4().hex[:8]}", start_parameter_services=False)
+    _nodes.append(node)
+    return node
+
+
+def _make_tm_module(task=None):
     from arena_rclpy_mixins.shared import Namespace
 
-    class _FakeConf:
-        class Robot:
-            class TIMEOUT:
-                value = 60
-
-    node = SimpleNamespace(
-        conf=_FakeConf(),
-        sim_time=SimpleNamespace(sec=0),
-        get_logger=lambda: _FakeLogger(),
-    )
+    from task_generator.tasks.modules import TM_Module
 
     ctx = SimpleNamespace(
         robots_manager=SimpleNamespace(managers={}),
@@ -34,16 +34,14 @@ def _make_tm_module():
         world_manager=SimpleNamespace(),
     )
 
-    task = SimpleNamespace()
-
     class _ConcreteModule(TM_Module):
         pass
 
     return _ConcreteModule(
-        node=node,
+        node=_node(),
         ctx=ctx,
         namespace=Namespace("test"),
-        task=task,
+        task=SimpleNamespace() if task is None else task,
     )
 
 
@@ -60,37 +58,8 @@ def test_tm_module_after_reset_callable():
 
 
 def test_tm_module_task_stored():
-    from task_generator.tasks.modules import TM_Module
-    from arena_rclpy_mixins.shared import Namespace
-
-    class _FakeConf:
-        class Robot:
-            class TIMEOUT:
-                value = 60
-
-    node = SimpleNamespace(
-        conf=_FakeConf(),
-        sim_time=SimpleNamespace(sec=0),
-        get_logger=lambda: _FakeLogger(),
-    )
-
-    ctx = SimpleNamespace(
-        robots_manager=SimpleNamespace(managers={}),
-        environment_manager=SimpleNamespace(),
-        world_manager=SimpleNamespace(),
-    )
-
     task = SimpleNamespace(name="test_task")
-
-    class _ConcreteModule(TM_Module):
-        pass
-
-    tm = _ConcreteModule(
-        node=node,
-        ctx=ctx,
-        namespace=Namespace("test"),
-        task=task,
-    )
+    tm = _make_tm_module(task)
     assert tm._task is task
 
 
@@ -100,10 +69,12 @@ def test_tm_module_ctx_stored():
 
 
 def test_clear_forbidden_zones_clears_them_before_every_reset() -> None:
+    from arena_rclpy_mixins.shared import Namespace
+
     from task_generator.tasks.modules.clear_forbidden_zones.impl import Mod_ClearForbiddenZones
 
-    cleared: list[bool] = []
-    ctx = SimpleNamespace(world_manager=SimpleNamespace(forbid_clear=lambda: cleared.append(True)))
-    module = Mod_ClearForbiddenZones(ctx=ctx, namespace=SimpleNamespace(), node=SimpleNamespace(), task=SimpleNamespace())
+    forbidden = ["kitchen"]
+    ctx = SimpleNamespace(world_manager=SimpleNamespace(forbid_clear=forbidden.clear))
+    module = Mod_ClearForbiddenZones(ctx=ctx, namespace=Namespace("test"), node=_node(), task=SimpleNamespace())
     module.before_reset()
-    assert cleared == [True]
+    assert forbidden == []

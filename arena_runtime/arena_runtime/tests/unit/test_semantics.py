@@ -28,18 +28,16 @@ from arena_runtime.sim._semantics import (  # noqa: E402
 )
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position  # noqa: E402
 from arena_runtime.shared import Door, Elevator  # noqa: E402
+from arena_simulation_setup.shared.semantics import SemanticCfg  # noqa: E402
+from mechanism_host_support import MechanismHost  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # hand-built fixtures
 # ---------------------------------------------------------------------------
 
 
-class _Cfg:
-    """Stand-in for SemanticCfg: only .role and .name are read by the kinds."""
-
-    def __init__(self, role: str, name: str) -> None:
-        self.role = role
-        self.name = name
+def _Cfg(role: str, name: str) -> SemanticCfg:
+    return SemanticCfg(role=role, name=name)
 
 
 _DOOR_PRESET = [
@@ -58,36 +56,6 @@ _ELEVATOR_PRESET = [
     _Cfg("predicate", "dispatched"),
     _Cfg("predicate", "just_arrived"),
 ]
-
-
-class _Logger:
-    def __init__(self) -> None:
-        self.infos: list[str] = []
-
-    def info(self, msg: str) -> None:
-        self.infos.append(msg)
-
-    def get_child(self, _name: str) -> "_Logger":
-        return self
-
-
-class _Node:
-    def __init__(self) -> None:
-        self._logger = _Logger()
-
-    def get_logger(self) -> _Logger:
-        return self._logger
-
-
-class _Mech:
-    def __init__(self) -> None:
-        self.node = _Node()
-        self._door_runtime: dict[str, _DoorRuntime] = {}
-        self._elevator_runtime: dict[str, _ElevatorRuntime] = {}
-        self._human_simulator = None
-
-    def robot_discs(self) -> list[tuple[str, tuple[float, float], float]]:
-        return []
 
 
 def _door(name: str = "d", hold_time: float = 2.0) -> Door:
@@ -123,13 +91,13 @@ def _elevator_runtime(name: str = "e") -> _ElevatorRuntime:
 
 
 def _attach_door(rt: _DoorRuntime, entity: str = "d") -> DoorSemantics:
-    mech = _Mech()
+    mech = MechanismHost()
     mech._door_runtime[entity] = rt
     return DoorSemantics.attach(mech, entity, _DOOR_PRESET)
 
 
 def _attach_elevator(rt: _ElevatorRuntime, entity: str = "e") -> ElevatorSemantics:
-    mech = _Mech()
+    mech = MechanismHost()
     mech._elevator_runtime[entity] = rt
     return ElevatorSemantics.attach(mech, entity, _ELEVATOR_PRESET)
 
@@ -200,7 +168,7 @@ def test_door_attach_ignores_cfgs_publishes_full_vocab():
     """Mechanism semantics are intrinsic: a restricted (or bogus) cfg list is ignored,
     attach always binds the kind's full DISCRETE/CONTINUOUS/PREDICATES vocabulary."""
     rt = _door_runtime()
-    mech = _Mech()
+    mech = MechanismHost()
     mech._door_runtime["d"] = rt
     inst = DoorSemantics.attach(mech, "d", [_Cfg("predicate", "sideways")])
     inst.step(0.0)
@@ -213,7 +181,7 @@ def test_door_attach_ignores_cfgs_publishes_full_vocab():
 def test_door_attach_with_no_cfgs_publishes_full_vocab():
     """A bare, unannotated door still attaches: state publishes because the door exists."""
     rt = _door_runtime()
-    mech = _Mech()
+    mech = MechanismHost()
     mech._door_runtime["d"] = rt
     inst = DoorSemantics.attach(mech, "d", [])
     inst.step(0.0)
@@ -339,7 +307,7 @@ def test_door_reset_defers_geometry_via_last_applied_progress():
 
 
 def _manager_with_door(rt: _DoorRuntime, entity: str = "d") -> tuple[SemanticsManager, list[list[SemanticChange]]]:
-    mech = _Mech()
+    mech = MechanismHost()
     mech._door_runtime[entity] = rt
     mgr = SemanticsManager(mech)
     mgr.set_sim("gazebo")
@@ -445,7 +413,7 @@ def test_manager_detach_removes_instance_and_cache():
 
 def test_manager_skips_unsupported_sim():
     rt = _door_runtime()
-    mech = _Mech()
+    mech = MechanismHost()
     mech._door_runtime["d"] = rt
     mgr = SemanticsManager(mech)
     mgr.set_sim("dummy")
@@ -456,7 +424,7 @@ def test_manager_skips_unsupported_sim():
 
 def test_manager_attaches_on_supported_sim():
     rt = _door_runtime()
-    mech = _Mech()
+    mech = MechanismHost()
     mech._door_runtime["d"] = rt
     mgr = SemanticsManager(mech)
     mgr.set_sim("isaac")
@@ -467,7 +435,7 @@ def test_manager_attaches_on_supported_sim():
 def test_manager_attach_with_no_cfgs_publishes_full_door_vocab():
     """A spawned door with no annotation still snapshots the full door vocabulary (intrinsic)."""
     rt = _door_runtime()
-    mech = _Mech()
+    mech = MechanismHost()
     mech._door_runtime["d"] = rt
     mgr = SemanticsManager(mech)
     mgr.set_sim("gazebo")
@@ -484,7 +452,7 @@ def test_manager_attach_with_no_cfgs_publishes_full_elevator_vocab():
     cabin door fields."""
     rt = _elevator_runtime()
     cabin = _door_runtime("e/door")
-    mech = _Mech()
+    mech = MechanismHost()
     mech._elevator_runtime["e"] = rt
     mech._door_runtime["e/door"] = cabin
     mgr = SemanticsManager(mech)
@@ -503,7 +471,7 @@ def test_manager_attach_with_no_cfgs_publishes_full_elevator_vocab():
 
 
 def test_manager_skips_unknown_kind():
-    mech = _Mech()
+    mech = MechanismHost()
     mgr = SemanticsManager(mech)
     mgr.set_sim("gazebo")
     mgr.attach("teleporter", "x", _DOOR_PRESET)

@@ -1,32 +1,28 @@
 from __future__ import annotations
 
+import uuid
 from types import SimpleNamespace
 
+import pytest
 
-class _FakeLogger:
-    def get_child(self, name):
-        return self
+_nodes = []
 
-    def debug(self, *a, **kw): ...
-    def info(self, *a, **kw): ...
-    def warn(self, *a, **kw): ...
-    def error(self, *a, **kw): ...
+
+@pytest.fixture(autouse=True)
+def _destroy_nodes():
+    yield
+    while _nodes:
+        _nodes.pop().destroy_node()
 
 
 def _make_task_mode(namespace_str="root"):
-    from task_generator.tasks.mode import TaskMode
+    from arena_rclpy_mixins.ROSParamServer import ROSParamServer
     from arena_rclpy_mixins.shared import Namespace
 
-    class _FakeConf:
-        class Robot:
-            class TIMEOUT:
-                value = 60
+    from task_generator.tasks.mode import TaskMode
 
-    node = SimpleNamespace(
-        conf=_FakeConf(),
-        sim_time=SimpleNamespace(sec=0),
-        get_logger=lambda: _FakeLogger(),
-    )
+    node = ROSParamServer(f"task_mode_{uuid.uuid4().hex[:8]}", start_parameter_services=False)
+    _nodes.append(node)
 
     ctx = SimpleNamespace(
         robots_manager=SimpleNamespace(managers={}),

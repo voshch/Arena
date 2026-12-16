@@ -3,62 +3,88 @@
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
+import contextlib
+import time
+from collections.abc import AsyncIterator, Callable
+
+import pytest
+
+pytest.importorskip("rclpy")
+pytest.importorskip("arena_planners")
+
+from planner_rig import PlannerRig, planner_robot
+
+TIMEOUT = 30.0
+GOAL = (6.0, 2.0)
+AWAY = (1.0, 2.0)
 
 
-def _adapter():
-    from arena_runtime.env.adapters.mobile.drl import DrlAdapter
-
-    class _Edge:
-        def __init__(self) -> None:
-            self.cancels = 0
-
-        async def request_cancel(self) -> None:
-            self.cancels += 1
-
-    class _Adapter(DrlAdapter):
-        def __init__(self) -> None:
-            self._edge_node = _Edge()
-            self._parked = False
-            self.dispatched: list[object] = []
-
-        async def dispatch_phase(self, phase, robot) -> None:
-            self._parked = False
-            self.dispatched.append(phase)
-
-    return _Adapter()
+async def _until(predicate: Callable[[], bool], what: str) -> None:
+    deadline = time.monotonic() + TIMEOUT
+    while not predicate():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        await asyncio.sleep(0.02)
 
 
-def test_hold_parks_once_and_leaving_the_tolerance_redispatches():
-    async def run() -> None:
-        adapter = _adapter()
-        robot = SimpleNamespace(waiting=False, node=SimpleNamespace(event_loop=asyncio.get_running_loop()))
-        phase = object()
+@contextlib.asynccontextmanager
+async def _holding_goto(tmp_path: object, *, edge: bool = True) -> AsyncIterator[PlannerRig]:
+    from arena_simulation_setup.shared.task import GoToPhase
+    from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
-        adapter.on_phase_tick(phase, robot)
-        await asyncio.sleep(0)
-        assert adapter._edge_node.cancels == 0
-        assert adapter.dispatched == []
+    from arena_runtime.env.adapters import ResetContext
 
-        robot.waiting = True
-        for _ in range(3):
-            adapter.on_phase_tick(phase, robot)
-            await asyncio.sleep(0)
-        assert adapter._edge_node.cancels == 1
-        assert adapter.dispatched == []
-
-        robot.waiting = False
-        for _ in range(3):
-            adapter.on_phase_tick(phase, robot)
-            await asyncio.sleep(0)
-        assert adapter._edge_node.cancels == 1
-        assert adapter.dispatched == [phase]
-
-    asyncio.run(run())
+    async with planner_robot(tmp_path / "planner", {"rate_hz": 10.0}, edge=edge) as rig:
+        await rig.env.hold("drl hold")
+        await asyncio.sleep(0.3)
+        try:
+            rig.manager.runner.submit([GoToPhase(pose=Pose(Position(*GOAL), Orientation.identity()), tolerance_radius=0.5, tolerance_angle=0.0, hold_time=5.0)])
+            await asyncio.wait_for(rig.manager.reset(ResetContext(rng=rig.env.conf.General.RNG.stream("robot-adapter", "jackal"), start_pose=None, episode_index=0)), TIMEOUT)
+            yield rig
+        finally:
+            await rig.env.release("drl hold")
 
 
-def test_tick_before_the_edge_node_exists_does_nothing():
-    adapter = _adapter()
-    adapter._edge_node = None
-    adapter.on_phase_tick(object(), SimpleNamespace(waiting=True))
-    assert adapter._parked is False
+async def _tick(rig: PlannerRig, at: tuple[float, float]) -> None:
+    from arena_simulation_setup.shared.judge import Sample
+
+    await asyncio.wait_for(rig.manager.tick(Sample(t=time.monotonic(), robots={"jackal": (at[0], at[1], 0.0)}, field=lambda e, f: None), {}), TIMEOUT)
+    await asyncio.sleep(0.15)
+
+
+def _count(rig: PlannerRig, name: str) -> int:
+    return len([event for event, _ in rig.events if event == name])
+
+
+def test_hold_parks_once_and_leaving_the_tolerance_redispatches(tmp_path: object, rclpy_context: object, fake_task_layer: object) -> None:
+    async def scenario() -> None:
+        async with _holding_goto(tmp_path) as rig:
+            await _tick(rig, AWAY)
+            await _until(lambda: _count(rig, "goal") == 1, "the first goal")
+            assert _count(rig, "cancel") == 0
+
+            for _ in range(4):
+                await _tick(rig, GOAL)
+            assert _count(rig, "cancel") == 1
+            assert _count(rig, "goal") == 1
+
+            for _ in range(4):
+                await _tick(rig, AWAY)
+            await _until(lambda: _count(rig, "goal") == 2, "the redispatched goal")
+            assert _count(rig, "cancel") == 1
+
+    asyncio.run(scenario())
+
+
+def test_tick_before_the_edge_node_exists_does_nothing(tmp_path: object, rclpy_context: object, fake_task_layer: object) -> None:
+    async def scenario() -> None:
+        async with _holding_goto(tmp_path, edge=False) as rig:
+            await _tick(rig, AWAY)
+            await _until(lambda: _count(rig, "goal") == 1, "the first goal")
+            for _ in range(4):
+                await _tick(rig, GOAL)
+            for _ in range(4):
+                await _tick(rig, AWAY)
+            assert _count(rig, "goal") == 1
+            assert rig.events == [("goal", pytest.approx(rig.events[0][1]))]
+
+    asyncio.run(scenario())

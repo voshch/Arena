@@ -4,30 +4,36 @@ from __future__ import annotations
 
 import asyncio
 import math
-from types import SimpleNamespace
 
 import pytest
 
 try:
     from arena_rclpy_mixins.Time import Time
-    from arena_simulation_setup.shared import Elevator, Stairs
-    from arena_simulation_setup.shared.judge import PhaseMonitor, Sample, zone_polygons
-    from arena_simulation_setup.shared.task import TaskPhase
-    from arena_simulation_setup.tree.World.Scenario import RobotGoal
-    from arena_simulation_setup.tree.World import Level, World, Zone
-    from arena_simulation_setup.utils.geometry import Orientation, Pose
-    from arena_simulation_setup.utils.geometry import Position as GeoPosition
-
-    from arena_runtime.env.robot_manager.elevator_routing import STAIRS_ALIGN_TOLERANCE, STAIRS_APPROACH_TOLERANCE, MIN_RIDE_TOLERANCE, parse_via, ride_phase, route_phases
-    from arena_runtime.env.robot_manager.task_runner import TaskRunner
+    from arena_robots_msgs.action import GotoPose
+    from arena_runtime.env.adapters import ResetContext
+    from arena_runtime.env.request import ElevatorLegPhase, ElevatorRidePhase, GoToPhase, PlayGesturePhase, StairsLegPhase, StairsRidePhase, TaskRequest
+    from arena_runtime.env.robot_manager.elevator_routing import MIN_RIDE_TOLERANCE, STAIRS_ALIGN_TOLERANCE, STAIRS_APPROACH_TOLERANCE, parse_via, ride_phase, route_phases
     from arena_runtime.env.world_manager.utils import WorldLayers, WorldMap, WorldOccupancy
     from arena_runtime.env.world_manager.world_manager import WorldManager
     from arena_runtime.shared import Position
-    from arena_runtime.env.request import ElevatorLegPhase, ElevatorRidePhase, StairsLegPhase, StairsRidePhase, GoToPhase, PlayGesturePhase, TaskRequest
+    from arena_simulation_setup.shared import Elevator, Stairs
+    from arena_simulation_setup.shared.judge import PhaseMonitor, Sample, zone_polygons
+    from arena_simulation_setup.shared.task import TaskPhase
+    from arena_simulation_setup.tree.World import Level, World, Zone
+    from arena_simulation_setup.tree.World.Scenario import RobotGoal
+    from arena_simulation_setup.utils.geometry import Orientation, Pose
+    from arena_simulation_setup.utils.geometry import Position as GeoPosition
+    from world_rig import LocalCostmap, destroy_nodes, new_world_manager, robot_in_world
 except ImportError:
     pytestmark = pytest.mark.skip(reason="ROS2 not available")
 
 import numpy as np
+
+
+@pytest.fixture(autouse=True)
+def _destroy_nodes():
+    yield
+    destroy_nodes()
 
 
 def _zone(name: str, x0: float, y0: float, x1: float, y1: float, elevators: list | None = None) -> tuple[Zone, list[Elevator]]:
@@ -39,17 +45,17 @@ def _elev(name: str, x: float, y: float, *destinations: str) -> Elevator:
     return Elevator(name=name, position=GeoPosition(x, y, 0.0), destinations=list(destinations))
 
 
-def _wm(levels: dict[str, list], origins: dict[str, tuple[float, float]] | None = None) -> WorldManager:
-    wm = WorldManager.__new__(WorldManager)
-    wm._world = World(levels={lid: Level(id=lid, zones=[zone for zone, _ in zones], elevators=[e for _, elevators in zones for e in elevators]) for lid, zones in levels.items()})
-    wm._map = WorldMap(
+def _wm(levels: dict[str, list], origins: dict[str, tuple[float, float]] | None = None, stairs: dict[str, list[Stairs]] | None = None) -> WorldManager:
+    wm = new_world_manager()
+    world = World(levels={lid: Level(id=lid, zones=[zone for zone, _ in zones], elevators=[e for _, elevators in zones for e in elevators], stairs=list((stairs or {}).get(lid, ()))) for lid, zones in levels.items()})
+    world_map = WorldMap(
         occupancy=WorldLayers(walls=WorldOccupancy(np.full((1, 1), WorldOccupancy.EMPTY, dtype=np.uint8))),
         origin=Position(x=0.0, y=0.0),
         resolution=0.05,
         time=Time(),
         level_origins=dict(origins or {}),
     )
-    wm._multi_map = None
+    wm.update_world(world_map, world)
     return wm
 
 
@@ -346,230 +352,160 @@ def test_ride_phase_survives_the_recorded_form():
 # RobotManager integration
 
 
-class _FakeAdapter:
-    signals: frozenset = frozenset()
-    signal = None
-    routes_levels = False
+def _run(world_manager: WorldManager, body, *, model: str = "jackal", adapter: str = "none", offset: tuple[float, float] = (0.0, 0.0)) -> None:
+    async def main() -> None:
+        async with robot_in_world(world_manager, model, adapter, offset) as rig:
+            await rig.manager.reset(ResetContext(rng=None))
+            await body(rig)
 
-    def __init__(self):
-        self.dispatched: list = []
-        self.cabin_opens = 0
-
-    async def dispatch_phase(self, phase, robot):
-        self.dispatched.append(phase)
-
-    async def on_cabin_open(self, robot):
-        self.cabin_opens += 1
-
-    def on_phase_tick(self, phase, robot):
-        pass
-
-    async def cancel_and_wait(self, kinds=None):
-        pass
-
-    def cancel_goals(self):
-        pass
-
-    def client_for(self, kind):
-        return SimpleNamespace(status=0, reason=None, is_done=lambda: True)
+    asyncio.run(main())
 
 
-class _MeshAdapter(_FakeAdapter):
-    routes_levels = True
-
-
-class _Logger:
-    def get_child(self, _name):
-        return self
-
-    def __getattr__(self, _name):
-        return lambda *a, **kw: None
-
-
-def _robot_manager(wm: WorldManager, env_offset: tuple[float, float] = (100.0, 0.0), climbs: tuple[str, ...] = (), adapter_cls: type[_FakeAdapter] = _FakeAdapter):
-    from arena_runtime.env.robot_manager.robot_manager import RobotManager
-    from arena_runtime.env.request import TaskKind
-
-    writes: list[tuple[str, str, str]] = []
-    robot_conf = SimpleNamespace(
-        GOAL_TOLERANCE_RADIUS=SimpleNamespace(value=1.0),
-        GOAL_TOLERANCE_ANGLE=SimpleNamespace(value=math.pi),
-        GOAL_HOLD_TIME=SimpleNamespace(value=0.0),
-        GOAL_SIGNAL=SimpleNamespace(value=""),
-    )
-    doors: dict[str, str] = {}
-    node = SimpleNamespace(
-        _world_manager=wm,
-        _set_semantic=lambda entity, field, value: writes.append((entity, field, value)) or True,
-        _semantic_value=lambda entity, field: doors.get(entity, "closed") if field == "cabin_door" else None,
-        doors=doors,
-        get_logger=lambda: _Logger(),
-        on_task_submitted=lambda manager: None,
-        ped_names=lambda: [],
-        _known_subjects=set(),
-        conf=SimpleNamespace(Robot=robot_conf),
-        episode_id=0,
-        sim_time=Time(0, 0),
-        _occluder_height=None,
-        _episodes=SimpleNamespace(current=SimpleNamespace(world="")),
-        rosparam={str: SimpleNamespace(get_unsafe=lambda name, default: default)},
-    )
-
-    class _RM(RobotManager):
-        pose = property(lambda self: self._pose)
-
-    rm = _RM.__new__(_RM)
-    rm._NodeInterface__node = node
-    rm._environment_manager = SimpleNamespace(
-        realize=lambda pose: Pose(Position(pose.position.x + env_offset[0], pose.position.y + env_offset[1]), pose.orientation),
-        ezilear=lambda pose: Pose(Position(pose.position.x - env_offset[0], pose.position.y - env_offset[1]), pose.orientation),
-        frame_objects=lambda names: None,
-        has_object=lambda name: False,
-    )
-    adapter = adapter_cls()
-    rm._adapters = {TaskKind.GOTO_POSE: adapter}
-    rm._adapter_instances = [adapter]
-    rm._adapter = None
-    rm._start_pos = _pose(2.0, 2.0)
-    rm._runner = TaskRunner("jackal")
-    rm._runner.begin_episode()
-    rm._placed = True
-    rm._unsupported_kinds_logged = set()
-    rm._abort_episode = None
-    rm._phase_failure = None
-    rm._cabin_to_clear = ""
-    rm._publish_goal_task = None
-    rm._task_phase_pub = SimpleNamespace(publish=lambda _: None)
-    rm._task_phase_key = None
-    rm._task_phase = None
-    rm._watchers = []
-    rm._robot = SimpleNamespace(name="jackal")
-    rm._robot_radius = 0.3
-    rm._climbs = frozenset(climbs)
-    rm._pose = None
-    return rm, adapter, writes
-
-
-def _set_pose(rm, x, y):
-    rm._pose = None if x is None else _pose(x, y)
-
-
-def _tick(rm, t, x, y):
+async def _tick(rig, t, x, y):
     """Judge one tick with the robot at the abstract (x, y)."""
-    zones = zone_polygons(rm.node._world_manager.world_compacted())
-    return asyncio.run(rm.tick(_at(t, x, y), zones))
+    return await rig.manager.tick(Sample(t=t, robots={rig.manager.name: (x, y, 0.0)}), zone_polygons(rig.world.world_compacted()))
+
+
+def _goal_x(rig, index: int = -1) -> float:
+    return rig.planner.goals[index].target.pose.position.x
 
 
 def test_submit_task_routes_before_realize_and_uses_the_given_start():
     wm = _two_storey()
-    rm, adapter, _ = _robot_manager(wm)
-    asyncio.run(rm.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(60.0, 10.0))]), _pose(55.0, 15.0)))
-    assert len(rm._runner.phases) == 1
-    assert rm._runner.phases[0].phase.pose.position.x == pytest.approx(60.0)
-    assert adapter.dispatched[0].pose.position.x == pytest.approx(160.0)
 
-    rm2, adapter2, _ = _robot_manager(wm)
-    asyncio.run(rm2.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(60.0, 10.0))])))
-    assert isinstance(rm2._runner.phases[0].phase, ElevatorLegPhase)
-    ride = rm2._runner.phases[1].phase
-    assert isinstance(ride, ElevatorRidePhase)
-    assert (ride.target, ride.until) == ("e0", "robot in e1")
-    assert ride.pose.position.x == pytest.approx(4.45)
-    assert adapter2.dispatched[0].pose.position.x == pytest.approx(107.2)
-    assert rm2.goal.position.x == pytest.approx(107.2)
+    async def given_start(rig):
+        await rig.manager.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(60.0, 10.0))]), _pose(55.0, 15.0))
+        assert len(rig.manager.runner.phases) == 1
+        assert rig.manager.runner.phases[0].phase.pose.position.x == pytest.approx(60.0)
+        assert _goal_x(rig, 0) == pytest.approx(160.0)
+
+    async def without_start(rig):
+        await rig.manager.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(60.0, 10.0))]))
+        assert isinstance(rig.manager.runner.phases[0].phase, ElevatorLegPhase)
+        ride = rig.manager.runner.phases[1].phase
+        assert isinstance(ride, ElevatorRidePhase)
+        assert (ride.target, ride.until) == ("e0", "robot in e1")
+        assert ride.pose.position.x == pytest.approx(4.45)
+        assert _goal_x(rig, 0) == pytest.approx(107.2)
+        assert rig.manager.goal.position.x == pytest.approx(107.2)
+
+    _run(wm, given_start, offset=(100.0, 0.0))
+    _run(wm, without_start, offset=(100.0, 0.0))
 
 
 def test_submit_task_without_start_routes_from_the_live_pose():
     wm = _two_storey()
-    rm, _, _ = _robot_manager(wm)
-    _set_pose(rm, 155.0, 15.0)
-    asyncio.run(rm.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(60.0, 10.0))])))
-    assert len(rm._runner.phases) == 1
+
+    async def body(rig):
+        rig.place(155.0, 15.0)
+        await rig.manager.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(60.0, 10.0))]))
+        assert len(rig.manager.runner.phases) == 1
+
+    _run(wm, body, offset=(100.0, 0.0))
 
 
 def test_ride_sets_elevator_target_and_waits_for_teleport():
     wm = _wm(
         {"0": [_zone("hall", 0, 0, 40, 40, [_elev("hub", 5, 5, "east", "west"), _elev("east", 35, 5, "hub"), _elev("west", 5, 35, "hub")])]},
     )
-    rm, adapter, writes = _robot_manager(wm, env_offset=(0.0, 0.0))
-    _set_pose(rm, 2.0, 2.0)
-    asyncio.run(rm.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(6.0, 30.0), via=("hub",))]), _pose(2.0, 2.0)))
-    assert writes == []
-    _tick(rm, 1.0, 7.2, 5.0)
-    assert rm._runner.active == 1
-    assert writes == [("hub", "target", "west")]
-    _tick(rm, 2.0, 6.2, 5.0)
-    assert rm._runner.active == 1 and len(writes) == 1
-    _tick(rm, 3.0, 5.1, 5.0)
-    assert rm._runner.active == 1
-    assert writes[-1] == ("hub", "target", "west")
-    assert len(writes) == 2
-    _tick(rm, 4.0, 5.1, 5.0)
-    assert len(writes) == 2
-    _tick(rm, 5.0, 5.0, 35.2)
-    assert writes[-1] == ("hub", "target", "")
-    assert rm._runner.phases[1].outcome == "met"
-    assert rm._runner.active == 2 and adapter.dispatched[-1].pose.position.x == pytest.approx(7.2)
-    _tick(rm, 6.0, 7.2, 35.0)
-    assert rm._runner.active == 3 and adapter.dispatched[-1].pose.position.y == pytest.approx(30.0)
-    _tick(rm, 7.0, 6.0, 30.0)
-    assert asyncio.run(rm.is_done) is True
+
+    async def body(rig):
+        manager = rig.manager
+        writes = rig.simulator.writes
+        hub = rig.entity("hub")
+        rig.place(2.0, 2.0)
+        await manager.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(6.0, 30.0), via=("hub",))]), _pose(2.0, 2.0))
+        assert writes == []
+        await _tick(rig, 1.0, 7.2, 5.0)
+        assert manager.runner.active == 1
+        assert writes == [(hub, "target", "west")]
+        await _tick(rig, 2.0, 6.2, 5.0)
+        assert manager.runner.active == 1 and len(writes) == 1
+        await _tick(rig, 3.0, 5.1, 5.0)
+        assert manager.runner.active == 1
+        assert writes[-1] == (hub, "target", "west")
+        assert len(writes) == 2
+        await _tick(rig, 4.0, 5.1, 5.0)
+        assert len(writes) == 2
+        await _tick(rig, 5.0, 5.0, 35.2)
+        assert writes[-1] == (hub, "target", "")
+        assert manager.runner.phases[1].outcome == "met"
+        assert manager.runner.active == 2 and _goal_x(rig) == pytest.approx(7.2)
+        await _tick(rig, 6.0, 7.2, 35.0)
+        assert manager.runner.active == 3 and rig.planner.goals[-1].target.pose.position.y == pytest.approx(30.0)
+        await _tick(rig, 7.0, 6.0, 30.0)
+        assert await manager.is_done is True
+
+    _run(wm, body)
 
 
 def test_costmap_clear_runs_once_per_ride_after_the_delivering_door_opens():
     wm = _wm(
         {"0": [_zone("hall", 0, 0, 40, 40, [_elev("hub", 5, 5, "east", "west"), _elev("east", 35, 5, "hub"), _elev("west", 5, 35, "hub")])]},
     )
-    rm, adapter, _ = _robot_manager(wm, env_offset=(0.0, 0.0))
-    doors = rm.node.doors
-    _set_pose(rm, 2.0, 2.0)
-    asyncio.run(rm.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(6.0, 12.0), via=("hub>west", "west"))]), _pose(2.0, 2.0)))
-    assert [type(state.phase) for state in rm._runner.phases] == [ElevatorLegPhase, ElevatorRidePhase, ElevatorLegPhase, ElevatorLegPhase, ElevatorRidePhase, ElevatorLegPhase, GoToPhase]
-    doors["hub"] = "open"
-    _tick(rm, 1.0, 7.2, 5.0)
-    _tick(rm, 2.0, 6.2, 5.0)
-    _tick(rm, 3.0, 5.1, 5.0)
-    doors["hub"] = "closed"
-    _tick(rm, 4.0, 5.0, 35.2)
-    assert rm._runner.active == 2 and adapter.cabin_opens == 0
-    doors["west"] = "opening"
-    _tick(rm, 5.0, 5.0, 35.2)
-    assert adapter.cabin_opens == 0
-    doors["west"] = "open"
-    _tick(rm, 6.0, 5.0, 35.2)
-    assert adapter.cabin_opens == 1
-    _tick(rm, 7.0, 7.2, 35.0)
-    _tick(rm, 8.0, 7.2, 35.0)
-    assert rm._runner.active == 4 and adapter.cabin_opens == 1
-    _tick(rm, 9.0, 6.2, 35.0)
-    _tick(rm, 10.0, 5.1, 35.0)
-    doors["west"] = "closed"
-    _tick(rm, 11.0, 5.0, 5.2)
-    assert rm._runner.active == 5 and adapter.cabin_opens == 1
-    _tick(rm, 12.0, 5.0, 5.2)
-    assert adapter.cabin_opens == 1
-    doors["hub"] = "open"
-    _tick(rm, 13.0, 5.0, 5.2)
-    _tick(rm, 14.0, 7.2, 5.0)
-    assert adapter.cabin_opens == 2
+
+    async def body(rig):
+        manager = rig.manager
+        costmap = LocalCostmap(rig.node, str(manager.namespace))
+        clears_before = costmap.clears
+        cabin_opens = lambda: costmap.clears - clears_before
+        rig.place(2.0, 2.0)
+        await manager.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(6.0, 12.0), via=("hub>west", "west"))]), _pose(2.0, 2.0))
+        assert [type(state.phase) for state in manager.runner.phases] == [ElevatorLegPhase, ElevatorRidePhase, ElevatorLegPhase, ElevatorLegPhase, ElevatorRidePhase, ElevatorLegPhase, GoToPhase]
+        rig.set_door("hub", "open")
+        await _tick(rig, 1.0, 7.2, 5.0)
+        await _tick(rig, 2.0, 6.2, 5.0)
+        await _tick(rig, 3.0, 5.1, 5.0)
+        rig.set_door("hub", "closed")
+        await _tick(rig, 4.0, 5.0, 35.2)
+        assert manager.runner.active == 2 and cabin_opens() == 0
+        rig.set_door("west", "opening")
+        await _tick(rig, 5.0, 5.0, 35.2)
+        assert cabin_opens() == 0
+        rig.set_door("west", "open")
+        await _tick(rig, 6.0, 5.0, 35.2)
+        assert cabin_opens() == 1
+        await _tick(rig, 7.0, 7.2, 35.0)
+        await _tick(rig, 8.0, 7.2, 35.0)
+        assert manager.runner.active == 4 and cabin_opens() == 1
+        await _tick(rig, 9.0, 6.2, 35.0)
+        await _tick(rig, 10.0, 5.1, 35.0)
+        rig.set_door("west", "closed")
+        await _tick(rig, 11.0, 5.0, 5.2)
+        assert manager.runner.active == 5 and cabin_opens() == 1
+        await _tick(rig, 12.0, 5.0, 5.2)
+        assert cabin_opens() == 1
+        rig.set_door("hub", "open")
+        await _tick(rig, 13.0, 5.0, 5.2)
+        await _tick(rig, 14.0, 7.2, 5.0)
+        assert cabin_opens() == 2
+
+    _run(wm, body, adapter="nav2")
 
 
 def test_ride_outcome_ignores_the_adapter_status():
     wm = _open_world()
-    rm, adapter, _ = _robot_manager(wm, env_offset=(0.0, 0.0))
-    adapter.client_for = lambda kind: SimpleNamespace(status=6, reason="aborted", is_done=lambda: True)
-    asyncio.run(rm.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(20.0, 20.0), via=("elevator_ground",))]), _pose(2.0, 2.0)))
-    _tick(rm, 1.0, 33.2, 5.0)
-    _tick(rm, 2.0, 31.0, 5.0)
-    _tick(rm, 3.0, 31.0, 18.0)
-    assert [state.outcome for state in rm._runner.phases[:2]] == ["failed", "met"]
+
+    async def body(rig):
+        rig.planner.auto_result = (GotoPose.Result.STATUS_ABORTED, "aborted")
+        await rig.manager.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(20.0, 20.0), via=("elevator_ground",))]), _pose(2.0, 2.0))
+        await asyncio.sleep(0.5)
+        await _tick(rig, 1.0, 33.2, 5.0)
+        await _tick(rig, 2.0, 31.0, 5.0)
+        await _tick(rig, 3.0, 31.0, 18.0)
+        assert [state.outcome for state in rig.manager.runner.phases[:2]] == ["failed", "met"]
+
+    _run(wm, body)
 
 
 def test_single_destination_ride_never_writes_target():
     wm = _open_world()
-    rm, _, writes = _robot_manager(wm, env_offset=(0.0, 0.0))
-    asyncio.run(rm.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(20.0, 20.0), via=("elevator_ground",))]), _pose(2.0, 2.0)))
-    assert writes == []
+
+    async def body(rig):
+        await rig.manager.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(20.0, 20.0), via=("elevator_ground",))]), _pose(2.0, 2.0))
+        assert rig.simulator.writes == []
+
+    _run(wm, body)
 
 
 # scenario schema + frame helper
@@ -588,8 +524,8 @@ def test_scenario_via_parsing():
 
 def test_hop_target_tokens_resolve_in_runtime_elevator():
     """Hop `target` tokens are accepted by the runtime elevator resolver."""
-    from arena_runtime.sim._mechanism_shim import _ElevatorRuntime
     from arena_runtime.env.realizer import Realizer
+    from arena_runtime.sim._mechanism_shim import _ElevatorRuntime
 
     wm = _wm(
         {"0": [_zone("hall", 0, 0, 40, 40, [_elev("hub", 5, 5, "east", "west"), _elev("east", 35, 5, "hub"), _elev("west", 5, 35, "hub")])]},
@@ -631,10 +567,7 @@ def _stair(name: str, x: float, y: float, mouth_side: str, to: str = "", kind: s
 
 
 def _stair_wm(levels: dict[str, list[Stairs]], elevators: dict[str, list[Elevator]] | None = None) -> WorldManager:
-    wm = _wm({lid: [_zone(f"floor_{lid}", 0, 0, 14, 10, (elevators or {}).get(lid))] for lid in levels}, origins={lid: (20.0 * i, 0.0) for i, lid in enumerate(levels)})
-    for lid, stairs in levels.items():
-        wm._world.levels[lid].stairs = list(stairs)
-    return wm
+    return _wm({lid: [_zone(f"floor_{lid}", 0, 0, 14, 10, (elevators or {}).get(lid))] for lid in levels}, origins={lid: (20.0 * i, 0.0) for i, lid in enumerate(levels)}, stairs=levels)
 
 
 def _stairs_demo(elevators: dict[str, list[Elevator]] | None = None) -> WorldManager:
@@ -728,7 +661,7 @@ def test_fewest_hops_beats_a_longer_climb():
     assert [h.board_name for h in wm.level_hops("0", "2", _STAIRS)] == ["e0"]
     assert [h.board_name for h in wm.level_hops("0", "1", _STAIRS)] == ["s01_low"]
     assert [h.board_name for h in wm.level_hops("1", "0", _STAIRS)] == ["s01_high"]
-    del wm._world.levels["0"].elevators[0]
+    del wm.world.levels["0"].elevators[0]
     assert [h.board_name for h in wm.level_hops("0", "2", _STAIRS)] == ["s01_low", "s12_low"]
     assert wm.level_hops("0", "2") == []
 
@@ -748,7 +681,7 @@ def test_via_names_a_stair_half():
 
 def test_stair_into_an_unloaded_level_is_no_route():
     wm = _stairs_demo({"0": [_elev("e0", 2.0, 8.0, "e1")], "1": [_elev("e1", 2.0, 8.0, "e0")]})
-    del wm._world.levels["1"]
+    del wm.world.levels["1"]
     assert wm.level_hops("0", "1", frozenset({"stairs", "escalator"})) == []
     with pytest.raises(ValueError):
         wm.stair_hop("stairs_low", climbs=_STAIRS)
@@ -801,22 +734,28 @@ def test_crossing_completes_once_the_robot_lands_on_the_partner_half():
 
 def test_submit_task_takes_the_stairs_for_a_climbing_robot():
     wm = _stairs_demo()
-    rm, adapter, writes = _robot_manager(wm, env_offset=(0.0, 0.0), climbs=("stairs",))
-    asyncio.run(rm.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(32.0, 8.0))]), _pose(2.0, 2.0)))
-    assert [type(state.phase) for state in rm._runner.phases] == [StairsLegPhase, StairsRidePhase, StairsLegPhase, GoToPhase]
-    _tick(rm, 1.0, 8.0, 2.0)
-    assert rm._runner.active == 1 and adapter.dispatched[-1].pose.position.x == pytest.approx(9.0 + 2.6 - 0.3 - 0.05)
-    _tick(rm, 2.0, 10.0, 2.0)
-    _tick(rm, 3.0, 22.95, 2.0)
-    assert rm._runner.phases[1].outcome == "met"
-    assert rm._runner.active == 2 and adapter.dispatched[-1].pose.position.x == pytest.approx(26.0)
-    _tick(rm, 4.0, 26.0, 2.0)
-    assert rm._runner.active == 3
-    assert writes == []
 
-    plain, _, _ = _robot_manager(wm, env_offset=(0.0, 0.0))
-    asyncio.run(plain.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(32.0, 8.0))]), _pose(2.0, 2.0)))
-    assert len(plain._runner.phases) == 1
+    async def climbing(rig):
+        manager = rig.manager
+        await manager.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(32.0, 8.0))]), _pose(2.0, 2.0))
+        assert [type(state.phase) for state in manager.runner.phases] == [StairsLegPhase, StairsRidePhase, StairsLegPhase, GoToPhase]
+        approach = manager.runner.phases[0].phase.pose.position
+        await _tick(rig, 1.0, approach.x, approach.y)
+        assert manager.runner.active == 1 and _goal_x(rig) == pytest.approx(9.0 + 2.6 - manager.radius - 0.05)
+        await _tick(rig, 2.0, 10.0, 2.0)
+        await _tick(rig, 3.0, 22.95, 2.0)
+        assert manager.runner.phases[1].outcome == "met"
+        assert manager.runner.active == 2 and _goal_x(rig) == pytest.approx(26.0)
+        await _tick(rig, 4.0, 26.0, 2.0)
+        assert manager.runner.active == 3
+        assert rig.simulator.writes == []
+
+    async def plain(rig):
+        await rig.manager.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(32.0, 8.0))]), _pose(2.0, 2.0))
+        assert len(rig.manager.runner.phases) == 1
+
+    _run(wm, climbing, model="go1")
+    _run(wm, plain)
 
 
 # planners that cross stairs themselves
@@ -856,41 +795,53 @@ def test_walked_stair_then_elevator_keeps_only_the_ride():
 
 def test_submit_task_rides_elevators_but_leaves_stairs_to_a_level_routing_planner():
     wm = _stairs_demo({"0": [_elev("e0", 2.0, 8.0, "e1")], "1": [_elev("e1", 2.0, 8.0, "e0")]})
-    climber, _, _ = _robot_manager(wm, env_offset=(0.0, 0.0), climbs=("stairs",), adapter_cls=_MeshAdapter)
-    asyncio.run(climber.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(32.0, 8.0))]), _pose(2.0, 2.0)))
-    assert [type(state.phase) for state in climber._runner.phases] == [GoToPhase]
 
-    wheeled, adapter, _ = _robot_manager(wm, env_offset=(0.0, 0.0), adapter_cls=_MeshAdapter)
-    asyncio.run(wheeled.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(32.0, 8.0))]), _pose(2.0, 2.0)))
-    assert [type(state.phase) for state in wheeled._runner.phases] == [ElevatorLegPhase, ElevatorRidePhase, ElevatorLegPhase, GoToPhase]
-    assert not any(isinstance(state.phase, (StairsLegPhase, StairsRidePhase)) for state in wheeled._runner.phases)
-    assert adapter.dispatched[0].pose.position.x == pytest.approx(wheeled._runner.phases[0].phase.pose.position.x)
+    async def climber(rig):
+        await rig.manager.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(32.0, 8.0))]), _pose(2.0, 2.0))
+        assert [type(state.phase) for state in rig.manager.runner.phases] == [GoToPhase]
+
+    async def wheeled(rig):
+        await rig.manager.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(32.0, 8.0))]), _pose(2.0, 2.0))
+        phases = rig.manager.runner.phases
+        assert [type(state.phase) for state in phases] == [ElevatorLegPhase, ElevatorRidePhase, ElevatorLegPhase, GoToPhase]
+        assert not any(isinstance(state.phase, (StairsLegPhase, StairsRidePhase)) for state in phases)
+        assert _goal_x(rig, 0) == pytest.approx(phases[0].phase.pose.position.x)
+
+    _run(wm, climber, model="go1", adapter="meshnav")
+    _run(wm, wheeled, adapter="meshnav")
 
 
 def test_an_adapter_fails_its_active_phase_on_the_next_tick():
     wm = _two_storey()
-    rm, _, _ = _robot_manager(wm, env_offset=(0.0, 0.0))
-    asyncio.run(rm.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(10.0, 10.0), on_failure="stop_task"), GoToPhase(pose=_pose(12.0, 12.0))]), _pose(2.0, 2.0)))
-    rm.fail_phase("no mesh path")
-    _tick(rm, 1.0, 2.0, 2.0)
-    first = rm._runner.phases[0]
-    assert (first.outcome, first.reason) == ("failed", "no mesh path")
-    assert rm._runner.active is None
+
+    async def body(rig):
+        await rig.manager.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(10.0, 10.0), on_failure="stop_task"), GoToPhase(pose=_pose(12.0, 12.0))]), _pose(2.0, 2.0))
+        rig.manager.fail_phase("no mesh path")
+        await _tick(rig, 1.0, 2.0, 2.0)
+        first = rig.manager.runner.phases[0]
+        assert (first.outcome, first.reason) == ("failed", "no mesh path")
+        assert rig.manager.runner.active is None
+
+    _run(wm, body)
 
 
 def test_a_phase_failure_applies_only_to_the_phase_it_was_raised_on():
     wm = _two_storey()
-    rm, adapter, _ = _robot_manager(wm, env_offset=(0.0, 0.0))
-    asyncio.run(rm.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(10.0, 10.0)), GoToPhase(pose=_pose(12.0, 12.0))]), _pose(2.0, 2.0)))
-    rm.fail_phase("no mesh path")
-    _tick(rm, 1.0, 2.0, 2.0)
-    assert rm._runner.phases[0].outcome == "failed"
-    assert rm._runner.active == 1 and adapter.dispatched[-1].pose.position.x == pytest.approx(12.0)
-    _tick(rm, 2.0, 2.0, 2.0)
-    assert rm._runner.phases[1].outcome == "pending"
-    rm.fail_phase("stale")
-    rm.begin_episode()
-    rm._placed = True
-    asyncio.run(rm.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(10.0, 10.0))]), _pose(2.0, 2.0)))
-    _tick(rm, 3.0, 2.0, 2.0)
-    assert rm._runner.phases[0].outcome == "pending"
+
+    async def body(rig):
+        manager = rig.manager
+        await manager.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(10.0, 10.0)), GoToPhase(pose=_pose(12.0, 12.0))]), _pose(2.0, 2.0))
+        manager.fail_phase("no mesh path")
+        await _tick(rig, 1.0, 2.0, 2.0)
+        assert manager.runner.phases[0].outcome == "failed"
+        assert manager.runner.active == 1 and _goal_x(rig) == pytest.approx(12.0)
+        await _tick(rig, 2.0, 2.0, 2.0)
+        assert manager.runner.phases[1].outcome == "pending"
+        manager.fail_phase("stale")
+        manager.begin_episode()
+        await manager.reset(ResetContext(rng=None))
+        await manager.submit_task(TaskRequest(phases=[GoToPhase(pose=_pose(10.0, 10.0))]), _pose(2.0, 2.0))
+        await _tick(rig, 3.0, 2.0, 2.0)
+        assert manager.runner.phases[0].outcome == "pending"
+
+    _run(wm, body)

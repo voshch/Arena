@@ -2,34 +2,9 @@
 
 from __future__ import annotations
 
-import types
+import asyncio
 
-
-class _Human:
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str, str]] = []
-
-    def notify_semantic_change(self, entity: str, field: str, value: str) -> None:
-        self.calls.append((entity, field, value))
-
-    @staticmethod
-    def authored_name(realized: str) -> str:
-        return realized.removeprefix("env_0/").removesuffix("/1")
-
-
-def _node(human: _Human) -> object:
-    from arena_runtime.env.realizer import Realizer
-    from arena_runtime.env.episode_node import EpisodeNode
-
-    stub = types.SimpleNamespace(
-        _semantics_dirty=False,
-        _semantic_names={"elev_a": "env_0/elev_a/1", "door_a": "env_0/door_a"},
-        _realizer=Realizer(Realizer._Configuration(prefix="env_0")),
-        _is_number=EpisodeNode._is_number,
-        _human_simulator=human,
-    )
-    stub._forward_semantic_changes = lambda changes: EpisodeNode._forward_semantic_changes(stub, changes)
-    return stub
+from semantics_rig import on_running_env
 
 
 def _change(entity: str, kind: str, field_kind: str, field: str, current: str) -> object:
@@ -38,66 +13,102 @@ def _change(entity: str, kind: str, field_kind: str, field: str, current: str) -
     return SemanticChange(entity, kind, field_kind, field, "", current)
 
 
-def test_discrete_and_predicate_changes_reach_the_human_sim_under_authored_names() -> None:
-    from arena_runtime.env.episode_node import EpisodeNode
-
-    human = _Human()
-    node = _node(human)
-    EpisodeNode._on_semantics_changed(
-        node,
-        [
-            _change("env_0/elev_a/1", "elevator", "state", "cabin_door", "open"),
-            _change("env_0/elev_a/1", "elevator", "state", "cabin_door_progress", "0.4"),
-            _change("env_0/elev_a/1", "elevator", "predicate", "departing", "true"),
-            _change("env_0/door_a", "door", "state", "state", "closed"),
-            _change("env_0/door_a", "door", "state", "progress", "1.0"),
-            _change("env_0/gate_x/1", "gate", "predicate", "locked", "false"),
-            _change("env_0/zone_q", "unknown_kind", "state", "level", "3.5"),
-            _change("env_0/zone_q", "unknown_kind", "state", "mode", "busy"),
-        ],
-    )
-    assert node._semantics_dirty
-    assert human.calls == [
-        ("elev_a", "cabin_door", "open"),
-        ("elev_a/1", "cabin_door", "open"),
-        ("elev_a", "departing", "true"),
-        ("elev_a/1", "departing", "true"),
-        ("door_a", "state", "closed"),
-        ("gate_x", "locked", "false"),
-        ("gate_x/1", "locked", "false"),
-        ("zone_q", "mode", "busy"),
-    ]
+def _names(env: object) -> tuple[str, str]:
+    """Realized names of the world's elevator and door."""
+    return env._semantic_names["elevator_ground"], env._semantic_names["north_door"]
 
 
-def test_realized_values_are_env_stripped() -> None:
-    from arena_runtime.env.episode_node import EpisodeNode
+def _watch_snapshots(env: object, rig: object) -> list:
+    import arena_runtime_msgs.msg
+    import rclpy.qos
 
-    human = _Human()
-    EpisodeNode._forward_semantic_changes(_node(human), [_change("env_0/elev_a/1", "elevator", "state", "target", "env_0/elev_b/2")])
-    assert human.calls == [("elev_a", "target", "elev_b/2"), ("elev_a/1", "target", "elev_b/2")]
-
-
-def test_semantics_change_marks_the_snapshot_dirty() -> None:
-    from arena_runtime.env.episode_node import EpisodeNode
-
-    human = _Human()
-    node = _node(human)
-    EpisodeNode._on_semantics_changed(node, [_change("env_0/door_a", "door", "state", "state", "open")])
-    assert node._semantics_dirty
-    assert human.calls == [("door_a", "state", "open")]
+    received: list = []
+    qos = rclpy.qos.QoSProfile(depth=50, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
+    rig.probe.create_subscription(arena_runtime_msgs.msg.SemanticSnapshot, f"{env.get_fully_qualified_name()}/state/semantics", received.append, qos)
+    return received
 
 
-def test_articulated_joint_values_stay_out_of_the_human_sim() -> None:
-    from arena_runtime.env.episode_node import EpisodeNode
+async def _published_after(received: list, change: object) -> None:
+    await asyncio.sleep(0.5)
+    before = len(received)
+    change()
+    for _ in range(600):
+        if len(received) > before:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("the semantics snapshot was not republished")
 
-    human = _Human()
-    EpisodeNode._forward_semantic_changes(
-        _node(human),
-        [
-            _change("env_0/fridge", "articulated", "state", "q.hinge", "0.4"),
-            _change("env_0/fridge", "articulated", "state", "openness.hinge", "0.2"),
-            _change("env_0/fridge", "articulated", "state", "state", "open"),
-            _change("env_0/fridge", "articulated", "predicate", "moving", "false"),
-        ],
-    )
-    assert human.calls == [("fridge", "state", "open"), ("fridge", "moving", "false")]
+
+def _expected_pairs(env: object, realized: str, field: str, value: str) -> list[tuple[str, str, str]]:
+    authored = env._human_simulator.authored_name(realized)
+    stripped = realized.removeprefix(f"{env._realizer.prefix()}/")
+    return [(authored, field, value)] + ([(stripped, field, value)] if stripped != authored else [])
+
+
+def test_discrete_and_predicate_changes_reach_the_human_sim_under_authored_names(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(env: object, rig: object) -> None:
+        elevator, door = _names(env)
+        human = env._human_simulator
+        received = _watch_snapshots(env, rig)
+
+        def deliver() -> None:
+            env._on_semantics_changed(
+                [
+                    _change(elevator, "elevator", "state", "cabin_door", "open"),
+                    _change(elevator, "elevator", "state", "cabin_door_progress", "0.4"),
+                    _change(elevator, "elevator", "predicate", "departing", "true"),
+                    _change(door, "door", "state", "state", "closed"),
+                    _change(door, "door", "state", "progress", "1.0"),
+                    _change(env._realizer.prefix("gate_x/1"), "gate", "predicate", "locked", "false"),
+                    _change(env._realizer.prefix("zone_q"), "unknown_kind", "state", "level", "3.5"),
+                    _change(env._realizer.prefix("zone_q"), "unknown_kind", "state", "mode", "busy"),
+                ]
+            )
+
+        await _published_after(received, deliver)
+        assert human.changes == [
+            *_expected_pairs(env, elevator, "cabin_door", "open"),
+            *_expected_pairs(env, elevator, "departing", "true"),
+            *_expected_pairs(env, door, "state", "closed"),
+            *_expected_pairs(env, env._realizer.prefix("gate_x/1"), "locked", "false"),
+            *_expected_pairs(env, env._realizer.prefix("zone_q"), "mode", "busy"),
+        ]
+
+    asyncio.run(on_running_env(body, recording=True))
+
+
+def test_realized_values_are_env_stripped(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(env: object, rig: object) -> None:
+        elevator, door = _names(env)
+        env._on_semantics_changed([_change(elevator, "elevator", "state", "target", door)])
+        assert env._human_simulator.changes == _expected_pairs(env, elevator, "target", door.removeprefix(f"{env._realizer.prefix()}/"))
+
+    asyncio.run(on_running_env(body, recording=True))
+
+
+def test_semantics_change_marks_the_snapshot_dirty(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(env: object, rig: object) -> None:
+        _, door = _names(env)
+        received = _watch_snapshots(env, rig)
+        await _published_after(received, lambda: env._on_semantics_changed([_change(door, "door", "state", "state", "open")]))
+        assert env._human_simulator.changes == _expected_pairs(env, door, "state", "open")
+
+    asyncio.run(on_running_env(body, recording=True))
+
+
+def test_articulated_joint_values_stay_out_of_the_human_sim(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(env: object, rig: object) -> None:
+        env._on_semantics_changed(
+            [
+                _change(env._realizer.prefix("fridge"), "articulated", "state", "q.hinge", "0.4"),
+                _change(env._realizer.prefix("fridge"), "articulated", "state", "openness.hinge", "0.2"),
+                _change(env._realizer.prefix("fridge"), "articulated", "state", "state", "open"),
+                _change(env._realizer.prefix("fridge"), "articulated", "predicate", "moving", "false"),
+            ]
+        )
+        assert env._human_simulator.changes == [
+            *_expected_pairs(env, env._realizer.prefix("fridge"), "state", "open"),
+            *_expected_pairs(env, env._realizer.prefix("fridge"), "moving", "false"),
+        ]
+
+    asyncio.run(on_running_env(body, recording=True))

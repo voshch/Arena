@@ -225,6 +225,18 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         """Env displays the episode loop adds to the viz manifest."""
         return []
 
+    async def _build_human_simulator(self, realizer: Realizer) -> BaseHumanSimulator:
+        """The human simulator `human` names, on the env's simulator."""
+        return await HumanSimulatorRegistry.get(
+            self.conf.Arena.HUMAN.value,
+            node=self,
+            namespace=self._namespace,
+            simulator=self._simulator,
+            realizer=realizer,
+            acoustics=self._acoustics_simulator,
+            robots_visible=self.conf.Human.ROBOTS_VISIBLE.value,
+        )
+
     def on_task_submitted(self, manager: RobotManager) -> None:
         """Flush the robot's semantic state after a task submission."""
         del manager
@@ -431,15 +443,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._simulator.set_incident_callback(self._compromise)
 
         self._logger.info("Setting up human simulator")
-        self._human_simulator = await HumanSimulatorRegistry.get(
-            self.conf.Arena.HUMAN.value,
-            node=self,
-            namespace=self._namespace,
-            simulator=self._simulator,
-            realizer=realizer,
-            acoustics=self._acoustics_simulator,
-            robots_visible=self.conf.Human.ROBOTS_VISIBLE.value,
-        )
+        self._human_simulator = await self._build_human_simulator(realizer)
         self._simulator.set_semantics_callback(self._on_semantics_changed)
         self._human_simulator.set_incident_callback(self._compromise)
 

@@ -3,26 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import os
 import pathlib
-import types
+import uuid
 
 import launch
-from arena_rclpy_mixins.Async import AsyncLaunchManager, LaunchHandle
+from arena_rclpy_mixins import ArenaMixinNode
+from arena_rclpy_mixins.shared import Namespace
+from arena_runtime.env.realizer import Realizer
+from arena_runtime.sim.dummy_simulator import DummySimulator
 from launch.actions import ExecuteProcess
 
-from arena_runtime.sim import BaseSim
 
-
-class _Host:
-    _track_robot_stack = BaseSim._track_robot_stack
-    _stop_robot_stacks = BaseSim._stop_robot_stacks
-
-    def __init__(self) -> None:
-        self.node = types.SimpleNamespace(do_launch_tracked=AsyncLaunchManager().launch_description)
-        self._robot_stacks: dict[str, LaunchHandle] = {}
-        self._logger = logging.getLogger("test_robot_stack_lifecycle")
+def _host() -> tuple[ArenaMixinNode, DummySimulator]:
+    node = ArenaMixinNode(f"robot_stacks_{uuid.uuid4().hex[:8]}")
+    return node, DummySimulator(node=node, namespace=Namespace(node.get_namespace()), realizer=Realizer())
 
 
 def _stack(pid_file: pathlib.Path) -> launch.LaunchDescription:
@@ -56,13 +51,14 @@ async def _gone(pid: int) -> bool:
 
 def test_spawning_a_robot_again_stops_the_nodes_of_its_previous_spawn(tmp_path: pathlib.Path) -> None:
     async def main() -> tuple[bool, bool]:
-        host = _Host()
+        node, host = _host()
         await host._track_robot_stack("/robots/fr3_0", _stack(tmp_path / "first"))
         first = await _pid(tmp_path / "first")
         await host._track_robot_stack("/robots/fr3_0", _stack(tmp_path / "second"))
         second = await _pid(tmp_path / "second")
         result = (await _gone(first), _alive(second))
         await host._stop_robot_stacks(["/robots/fr3_0"])
+        node.destroy_node()
         return result
 
     assert asyncio.run(main()) == (True, True)
@@ -70,7 +66,7 @@ def test_spawning_a_robot_again_stops_the_nodes_of_its_previous_spawn(tmp_path: 
 
 def test_deleting_robots_stops_only_their_nodes(tmp_path: pathlib.Path) -> None:
     async def main() -> tuple[bool, bool, bool]:
-        host = _Host()
+        node, host = _host()
         await host._track_robot_stack("/robots/fr3_0", _stack(tmp_path / "fr3_0"))
         await host._track_robot_stack("/robots/fr3_1", _stack(tmp_path / "fr3_1"))
         await host._track_robot_stack("/robots/tiago", _stack(tmp_path / "tiago"))
@@ -78,6 +74,7 @@ def test_deleting_robots_stops_only_their_nodes(tmp_path: pathlib.Path) -> None:
         await host._stop_robot_stacks(["/robots/fr3_0", "/robots/fr3_1", "/robots/never_spawned"])
         result = (await _gone(pids["fr3_0"]), await _gone(pids["fr3_1"]), _alive(pids["tiago"]))
         await host._stop_robot_stacks(["/robots/tiago"])
+        node.destroy_node()
         return result
 
     assert asyncio.run(main()) == (True, True, True)

@@ -3,10 +3,16 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import time
 import typing
+import uuid
 from collections.abc import AsyncIterator, Callable, Collection, Mapping
+from pathlib import Path
 
 import attrs
+import rclpy.action
+import rclpy.lifecycle
+import rclpy.node
 from arena_rclpy_mixins.params import Param, declare
 
 from arena_runtime.env.node import EnvNode
@@ -15,21 +21,69 @@ from arena_runtime.env.task_layer import EpisodeRecord, ResetPlan, TaskContext, 
 MULTI_AXES = ("modules",)
 
 if typing.TYPE_CHECKING:
+    import rclpy.executors
     import rclpy.task
     from arena_rclpy_mixins.ROSParamServer import ROSParamServer
 
+    from arena_runtime.arena_runtime_node import ArenaRuntimeNode
+    from arena_runtime.env.episode_node import EpisodeNode
+    from arena_runtime.env.realizer import Realizer
+    from arena_runtime.env.robot_manager.robot_manager import RobotManager
     from arena_runtime.env.robot_manager.task_runner import PhaseState
+    from arena_runtime.env.world_manager.world_manager_ros import WorldManagerROS as WorldManager
+    from arena_runtime.humans import BaseHumanSimulator
+    from arena_runtime.sim import BaseSim
 
 
-class EnvHost(EnvNode):
+def release_node(node: rclpy.node.Node) -> None:
+    """Destroy a node with the action endpoints and the lifecycle state machine that would keep it in the ROS graph."""
+    for waitable in list(node.waitables):
+        if isinstance(waitable, (rclpy.action.ActionClient, rclpy.action.ActionServer)):
+            waitable.destroy()
+    node.destroy_node()
+    if isinstance(node, rclpy.lifecycle.LifecycleNode):
+        node._state_machine.destroy_when_not_in_use()
+
+
+async def stop_executor(executor: rclpy.executors.Executor, spin: asyncio.Future[None]) -> None:
+    """Stop a spinning executor and release every node still on it."""
+    nodes = [node for node in executor.get_nodes() if isinstance(node, rclpy.node.Node)]
+    executor.shutdown()
+    await spin
+    for node in nodes:
+        release_node(node)
+
+
+class ManagerHost(EnvNode):
+    """An env node that takes the managers a test built in place of the ones `setup` builds."""
+
+    def host(self, *, realizer: Realizer | None = None, simulator: BaseSim | None = None, human_simulator: BaseHumanSimulator | None = None, world_manager: WorldManager | None = None) -> None:
+        if realizer is not None:
+            self._realizer = realizer
+        if simulator is not None:
+            self._simulator = simulator
+        if human_simulator is not None:
+            self._human_simulator = human_simulator
+        if world_manager is not None:
+            self._world_manager = world_manager
+
+
+class EnvHost(ManagerHost):
     """An env node without a task layer, for tests that need a live node to host managers."""
+
+    def __init__(self, *args: typing.Any, **kwargs: typing.Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.failures: list[tuple[str, bool]] = []
 
     async def _set_up_task(self) -> None:
         pass
 
+    def fail_episode(self, reason: str, *, fatal: bool = False) -> None:
+        self.failures.append((reason, fatal))
 
-def env_host() -> EnvHost:
-    return EnvHost("env_host", automatically_declare_parameters_from_overrides=True)
+
+def env_host(name: str = "env_host", namespace: str | None = None) -> EnvHost:
+    return EnvHost(name, namespace=namespace, automatically_declare_parameters_from_overrides=True)
 
 
 def register_as_ros_future(ros_future: rclpy.task.Future) -> concurrent.futures.Future:
@@ -38,11 +92,40 @@ def register_as_ros_future(ros_future: rclpy.task.Future) -> concurrent.futures.
     return out
 
 
+class NodeLog:
+    """The lines `node` logs from now on as `probe` receives them on /rosout, complete up to the last `settle`."""
+
+    def __init__(self, probe: rclpy.node.Node, node: rclpy.node.Node) -> None:
+        import rclpy.qos
+        from rcl_interfaces.msg import Log
+
+        self._node = node
+        self._since = time.time()
+        self._received: list[Log] = []
+        self._markers: set[str] = set()
+        qos = rclpy.qos.QoSProfile(depth=1000, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
+        probe.create_subscription(Log, "/rosout", self._received.append, qos)
+
+    def lines(self, level: int = 0) -> list[str]:
+        name = self._node.get_logger().name
+        return [log.msg for log in list(self._received) if log.name == name and log.level >= level and log.stamp.sec + log.stamp.nanosec * 1e-9 >= self._since and log.msg not in self._markers]
+
+    async def settle(self, timeout: float = 30.0) -> None:
+        """Return once every line the node logged before the call has arrived."""
+        marker = uuid.uuid4().hex
+        self._markers.add(marker)
+        self._node.get_logger().info(marker)
+        async with asyncio.timeout(timeout):
+            while not any(log.msg == marker for log in list(self._received)):
+                await asyncio.sleep(0.02)
+
+
 class FakeTask:
     """A bound task without modes, done once `finished` is set."""
 
     def __init__(self) -> None:
         self.finished = False
+        self.scenario_assets: Path | None = None
         self.ticks: list[tuple[dict[str, PhaseState], set[str]]] = []
 
     @property
@@ -51,6 +134,10 @@ class FakeTask:
 
     async def reset_robots(self, record: EpisodeRecord) -> ResetPlan:
         del record
+        if self.scenario_assets is not None:
+            from arena_simulation_setup.tree.World import point_scenario_assets
+
+            point_scenario_assets(self.scenario_assets)
         return ResetPlan()
 
     async def reset_obstacles(self, plan: ResetPlan, record: EpisodeRecord) -> None:
@@ -141,9 +228,9 @@ class FakeTaskLayer:
 
 
 class ArenaRig(typing.NamedTuple):
-    executor: object
-    arena: object
-    probe: object
+    executor: rclpy.executors.Executor
+    arena: ArenaRuntimeNode
+    probe: rclpy.node.Node
     env_id: int
     namespace: str
 
@@ -151,7 +238,6 @@ class ArenaRig(typing.NamedTuple):
 @contextlib.asynccontextmanager
 async def arena_on_dummy(on_taken: Callable[[str], object] | None = None) -> AsyncIterator[ArenaRig]:
     """A real ArenaRuntimeNode on the dummy sim with one registered env slot, spun on one executor, on_taken told when another runtime holds the domain."""
-    import rclpy
     from arena_rclpy_mixins.spin import create_executor
     from arena_runtime_msgs.srv import RegisterEnv
 
@@ -185,7 +271,41 @@ async def arena_on_dummy(on_taken: Callable[[str], object] | None = None) -> Asy
         if arena._clock_task is not None:
             arena._clock_task.cancel()
             await asyncio.gather(arena._clock_task, return_exceptions=True)
-        executor.shutdown()
-        await spin
-        probe.destroy_node()
-        arena.destroy_node()
+        await stop_executor(executor, spin)
+
+
+@contextlib.asynccontextmanager
+async def episode_on_dummy(overrides: Mapping[str, object] | None = None, *, on_taken: Callable[[str], object] | None = None, timeout: float = 60.0) -> AsyncIterator[tuple[EpisodeNode, ArenaRig]]:
+    """A set up and activated EpisodeNode on arena_on_dummy, `overrides` replacing or adding its parameters."""
+    import rclpy.parameter
+
+    from arena_runtime.env.episode_node import EpisodeNode
+
+    params: dict[str, object] = {"world": "map_empty", "sim": "dummy", "human": "dummy", "acoustics": "none", "task.episode.auto_reset": False, **(overrides or {})}
+    async with arena_on_dummy(on_taken=on_taken) as rig:
+        parameters = [rclpy.parameter.Parameter("env_id", value=rig.env_id), *(rclpy.parameter.Parameter(name, value=value) for name, value in params.items())]
+        env = EpisodeNode(namespace=f"/{rig.namespace}", parameter_overrides=parameters)
+        rig.executor.add_node(env)
+        try:
+            await asyncio.wait_for(env.setup(), timeout)
+            env.trigger_activate()
+            try:
+                yield env, rig
+            finally:
+                await asyncio.wait_for(env.teardown(), timeout)
+        finally:
+            rig.executor.remove_node(env)
+            release_node(env)
+
+
+async def spawn_robot(env: EpisodeNode, rig: ArenaRig, model: str, name: str, args: Mapping[str, str] | None = None) -> RobotManager:
+    """Queue a robot, set its manager up and return it, its navstack not launched."""
+    from arena_runtime_msgs.srv import SpawnRobot
+    from diagnostic_msgs.msg import KeyValue
+
+    client = rig.probe.create_client(SpawnRobot, f"{env.get_fully_qualified_name()}/runtime/spawn_robot")
+    assert await asyncio.to_thread(client.wait_for_service, 10.0)
+    response = await asyncio.wrap_future(register_as_ros_future(client.call_async(SpawnRobot.Request(model=model, name=name, args=[KeyValue(key=key, value=value) for key, value in (args or {}).items()]))))
+    assert response.success, response.error_msg
+    await env.robots_manager.set_up()
+    return env.robots_manager.managers[name]

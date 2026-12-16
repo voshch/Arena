@@ -6,9 +6,12 @@ These tests are pure-Python and do not require a live ROS graph.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
+import typing
 
 import pytest
+from semantics_rig import on_running_env
 
 # ---------------------------------------------------------------------------
 # Seed derivation
@@ -77,23 +80,21 @@ def test_ros_param_impl_destroy_callable() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _queue_stub() -> object:
-    import asyncio
+def _on_node(body: typing.Callable[[typing.Any], typing.Awaitable[None]]) -> None:
+    import uuid
 
-    from arena_runtime.env.episode_node import EpisodeNode, EpisodeRuntime
-    from arena_runtime.testing.env_host import FakeTaskLayer
+    from arena_runtime.env.episode_node import EpisodeNode
+    from arena_runtime.testing.env_host import release_node
 
-    layer = FakeTaskLayer()
-    stub = type("Stub", (), {"_episode_running": EpisodeNode._episode_running})()
-    stub._task_layer = layer
-    stub.task_params = layer.params
-    stub._episodes = EpisodeRuntime()
-    stub._staged_params = {}
-    stub._staged_human_params = {}
-    stub._pending_lock = asyncio.Lock()
-    stub._mode_namespaces = EpisodeNode._mode_namespaces.__get__(stub)
-    stub._publish_queue_state = lambda: None
-    return stub
+    async def main() -> None:
+        node = EpisodeNode(namespace=f"/queue_{uuid.uuid4().hex[:8]}")
+        try:
+            await body(node)
+        finally:
+            node._heartbeat_stop.set()
+            release_node(node)
+
+    asyncio.run(main())
 
 
 def _request(**fields: object) -> object:
@@ -111,20 +112,10 @@ def _modes(**axes: str) -> list:
     return [KeyValue(key=axis, value=value) for axis, value in axes.items()]
 
 
-def _queue(stub: object, request: object) -> object:
-    import asyncio
-
+async def _queue(node: object, request: object) -> object:
     import arena_runtime_msgs.srv
-    from arena_runtime.env.episode_node import EpisodeNode
 
-    response = arena_runtime_msgs.srv.QueueEpisode.Response()
-    asyncio.run(EpisodeNode._cb_queue_episode(stub, request, response))
-    return response
-
-
-def _invoke_queue_episode(request: object) -> tuple[object, object]:
-    stub = _queue_stub()
-    return stub, _queue(stub, request)
+    return await node._cb_queue_episode(request, arena_runtime_msgs.srv.QueueEpisode.Response())
 
 
 def _param(name: str, value: int) -> object:
@@ -133,8 +124,8 @@ def _param(name: str, value: int) -> object:
     return Parameter(name=name, value=ParameterValue(type=ParameterType.PARAMETER_INTEGER, integer_value=value))
 
 
-def _staged(stub: object) -> dict[str, int]:
-    return {name: value.integer_value for name, value in stub._staged_params.items()}
+def _staged(node: object) -> dict[str, int]:
+    return {name: value.integer_value for name, value in node._staged_params.items()}
 
 
 def _human_params_request(name: str) -> object:
@@ -143,21 +134,27 @@ def _human_params_request(name: str) -> object:
     return _request(human_params=[Parameter(name=name, value=ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=0.1))])
 
 
-def test_queue_episode_stages_namespaced_human_param() -> None:
-    stub, response = _invoke_queue_episode(_human_params_request("humansim.global_planner.resolution"))
-    assert response.success
-    assert stub._staged_human_params["humansim.global_planner.resolution"].double_value == 0.1
+def test_queue_episode_stages_namespaced_human_param(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(node: object) -> None:
+        response = await _queue(node, _human_params_request("humansim.global_planner.resolution"))
+        assert response.success
+        assert node._staged_human_params["humansim.global_planner.resolution"].double_value == 0.1
+
+    _on_node(body)
 
 
 @pytest.mark.parametrize("name", ["human.speed", "humansm.global_planner.resolution", "resolution", "humansim"])
-def test_queue_episode_rejects_human_param_outside_known_namespaces(name: str) -> None:
+def test_queue_episode_rejects_human_param_outside_known_namespaces(name: str, rclpy_context: object, fake_task_layer: object) -> None:
     from arena_runtime.env.task_layer import TaskModeOverrides
 
-    stub, response = _invoke_queue_episode(_human_params_request(name))
-    assert not response.success
-    assert name in response.error_msg
-    assert stub._staged_human_params == {}
-    assert stub._episodes.pending == TaskModeOverrides()
+    async def body(node: object) -> None:
+        response = await _queue(node, _human_params_request(name))
+        assert not response.success
+        assert name in response.error_msg
+        assert node._staged_human_params == {}
+        assert node._episodes.pending == TaskModeOverrides()
+
+    _on_node(body)
 
 
 @pytest.mark.parametrize(
@@ -171,49 +168,65 @@ def test_queue_episode_rejects_human_param_outside_known_namespaces(name: str) -
         ({"robots": "fake_robots,fake_other"}, "task axis 'robots' takes exactly one mode, got ['fake_robots', 'fake_other'], allowed: fake_robots, fake_other"),
     ],
 )
-def test_queue_episode_refuses_what_the_layer_validator_refuses_with_its_message(axes: dict, error: str) -> None:
+def test_queue_episode_refuses_what_the_layer_validator_refuses_with_its_message(axes: dict, error: str, rclpy_context: object, fake_task_layer: object) -> None:
     from arena_runtime.env.task_layer import TaskModeOverrides, decode_modes
 
     request = _request(modes=_modes(**axes))
-    stub = _queue_stub()
     with pytest.raises(ValueError) as raised:
-        stub._task_layer.validate_modes(decode_modes(request.modes))
-    response = _queue(stub, request)
-    assert not response.success
-    assert response.error_msg == error == str(raised.value)
-    assert stub._episodes.pending == TaskModeOverrides()
+        fake_task_layer.validate_modes(decode_modes(request.modes))
+
+    async def body(node: object) -> None:
+        response = await _queue(node, request)
+        assert not response.success
+        assert response.error_msg == error == str(raised.value)
+        assert node._episodes.pending == TaskModeOverrides()
+
+    _on_node(body)
 
 
-def test_queue_episode_combined_call_populates_both_modes() -> None:
-    stub, response = _invoke_queue_episode(_request(modes=_modes(robots="fake_other", obstacles="fake_obstacles")))
-    assert response.success
-    assert stub._episodes.pending.modes == {"robots": ["fake_other"], "obstacles": ["fake_obstacles"]}
+def test_queue_episode_combined_call_populates_both_modes(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(node: object) -> None:
+        response = await _queue(node, _request(modes=_modes(robots="fake_other", obstacles="fake_obstacles")))
+        assert response.success
+        assert node._episodes.pending.modes == {"robots": ["fake_other"], "obstacles": ["fake_obstacles"]}
+
+    _on_node(body)
 
 
-def test_queue_episode_modes_replace_an_axis_and_an_empty_value_clears_a_multi_mode_axis() -> None:
-    stub, response = _invoke_queue_episode(_request(modes=_modes(robots="fake_other", modules="")))
-    assert response.success
-    assert stub._episodes.pending.modes == {"robots": ["fake_other"], "modules": []}
+def test_queue_episode_modes_replace_an_axis_and_an_empty_value_clears_a_multi_mode_axis(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(node: object) -> None:
+        response = await _queue(node, _request(modes=_modes(robots="fake_other", modules="")))
+        assert response.success
+        assert node._episodes.pending.modes == {"robots": ["fake_other"], "modules": []}
+
+    _on_node(body)
 
 
-def test_queue_episode_without_modes_stages_no_mode() -> None:
-    stub, response = _invoke_queue_episode(_request())
-    assert response.success
-    assert stub._episodes.pending.modes == {}
+def test_queue_episode_without_modes_stages_no_mode(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(node: object) -> None:
+        response = await _queue(node, _request())
+        assert response.success
+        assert node._episodes.pending.modes == {}
+
+    _on_node(body)
 
 
-def test_queue_episode_empty_field_preserves_prior_stage() -> None:
-    stub = _queue_stub()
-    _queue(stub, _request(modes=_modes(obstacles="fake_obstacles")))
-    _queue(stub, _request(modes=_modes(robots="fake_other")))
-    assert stub._episodes.pending.modes == {"robots": ["fake_other"], "obstacles": ["fake_obstacles"]}
+def test_queue_episode_empty_field_preserves_prior_stage(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(node: object) -> None:
+        await _queue(node, _request(modes=_modes(obstacles="fake_obstacles")))
+        await _queue(node, _request(modes=_modes(robots="fake_other")))
+        assert node._episodes.pending.modes == {"robots": ["fake_other"], "obstacles": ["fake_obstacles"]}
+
+    _on_node(body)
 
 
-def test_queue_episode_non_empty_field_overwrites() -> None:
-    stub = _queue_stub()
-    _queue(stub, _request(modes=_modes(robots="fake_robots")))
-    _queue(stub, _request(modes=_modes(robots="fake_other")))
-    assert stub._episodes.pending.modes == {"robots": ["fake_other"]}
+def test_queue_episode_non_empty_field_overwrites(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(node: object) -> None:
+        await _queue(node, _request(modes=_modes(robots="fake_robots")))
+        await _queue(node, _request(modes=_modes(robots="fake_other")))
+        assert node._episodes.pending.modes == {"robots": ["fake_other"]}
+
+    _on_node(body)
 
 
 # ---------------------------------------------------------------------------
@@ -221,18 +234,22 @@ def test_queue_episode_non_empty_field_overwrites() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_queue_episode_world_empty_keeps_prior() -> None:
-    stub = _queue_stub()
-    _queue(stub, _request(world="map_a"))
-    _queue(stub, _request(world=""))
-    assert stub._episodes.pending.world == "map_a"
+def test_queue_episode_world_empty_keeps_prior(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(node: object) -> None:
+        await _queue(node, _request(world="map_a"))
+        await _queue(node, _request(world=""))
+        assert node._episodes.pending.world == "map_a"
+
+    _on_node(body)
 
 
-def test_queue_episode_world_non_empty_overwrites() -> None:
-    stub = _queue_stub()
-    _queue(stub, _request(world="map_a"))
-    _queue(stub, _request(world="map_b"))
-    assert stub._episodes.pending.world == "map_b"
+def test_queue_episode_world_non_empty_overwrites(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(node: object) -> None:
+        await _queue(node, _request(world="map_a"))
+        await _queue(node, _request(world="map_b"))
+        assert node._episodes.pending.world == "map_b"
+
+    _on_node(body)
 
 
 # ---------------------------------------------------------------------------
@@ -240,40 +257,51 @@ def test_queue_episode_world_non_empty_overwrites() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_queue_episode_full_name_params_upsert() -> None:
-    stub = _queue_stub()
-    _queue(stub, _request(params=[_param("task.fake_robots.level", 1), _param("task.fake_module.level", 2)]))
-    _queue(stub, _request(params=[_param("task.fake_robots.level", 5)]))
-    assert _staged(stub) == {"task.fake_robots.level": 5, "task.fake_module.level": 2}
+def test_queue_episode_full_name_params_upsert(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(node: object) -> None:
+        await _queue(node, _request(params=[_param("task.fake_robots.level", 1), _param("task.fake_module.level", 2)]))
+        await _queue(node, _request(params=[_param("task.fake_robots.level", 5)]))
+        assert _staged(node) == {"task.fake_robots.level": 5, "task.fake_module.level": 2}
+
+    _on_node(body)
 
 
-def test_queue_episode_a_mode_switch_drops_the_staged_names_of_the_old_mode() -> None:
-    stub = _queue_stub()
-    _queue(stub, _request(params=[_param("task.fake_robots.level", 3), _param("task.fake_module.level", 2)]))
-    _queue(stub, _request(modes=_modes(robots="fake_other")))
-    assert _staged(stub) == {"task.fake_module.level": 2}
+def test_queue_episode_a_mode_switch_drops_the_staged_names_of_the_old_mode(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(node: object) -> None:
+        await _queue(node, _request(params=[_param("task.fake_robots.level", 3), _param("task.fake_module.level", 2)]))
+        await _queue(node, _request(modes=_modes(robots="fake_other")))
+        assert _staged(node) == {"task.fake_module.level": 2}
+
+    _on_node(body)
 
 
-def test_queue_episode_a_mode_switch_keeps_the_params_the_same_request_stages_for_the_new_mode() -> None:
-    stub = _queue_stub()
-    _queue(stub, _request(params=[_param("task.fake_robots.level", 3)]))
-    _queue(stub, _request(modes=_modes(robots="fake_other"), params=[_param("task.fake_other.level", 7)]))
-    assert _staged(stub) == {"task.fake_other.level": 7}
+def test_queue_episode_a_mode_switch_keeps_the_params_the_same_request_stages_for_the_new_mode(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(node: object) -> None:
+        await _queue(node, _request(params=[_param("task.fake_robots.level", 3)]))
+        await _queue(node, _request(modes=_modes(robots="fake_other"), params=[_param("task.fake_other.level", 7)]))
+        assert _staged(node) == {"task.fake_other.level": 7}
+
+    _on_node(body)
 
 
-def test_queue_episode_a_mode_switch_keeps_names_a_mode_of_another_axis_still_uses() -> None:
-    stub = _queue_stub()
-    stub._task_layer.NAMESPACES = {**stub._task_layer.NAMESPACES, "obstacles": {"fake_obstacles": "task.fake_robots"}}
-    _queue(stub, _request(params=[_param("task.fake_robots.level", 3)]))
-    _queue(stub, _request(modes=_modes(robots="fake_other")))
-    assert _staged(stub) == {"task.fake_robots.level": 3}
+def test_queue_episode_a_mode_switch_keeps_names_a_mode_of_another_axis_still_uses(rclpy_context: object, fake_task_layer: object) -> None:
+    fake_task_layer.NAMESPACES = {**fake_task_layer.NAMESPACES, "obstacles": {"fake_obstacles": "task.fake_robots"}}
+
+    async def body(node: object) -> None:
+        await _queue(node, _request(params=[_param("task.fake_robots.level", 3)]))
+        await _queue(node, _request(modes=_modes(robots="fake_other")))
+        assert _staged(node) == {"task.fake_robots.level": 3}
+
+    _on_node(body)
 
 
-def test_queue_episode_resending_the_same_mode_keeps_the_staged_names() -> None:
-    stub = _queue_stub()
-    _queue(stub, _request(modes=_modes(robots="fake_robots"), params=[_param("task.fake_robots.level", 3)]))
-    _queue(stub, _request(modes=_modes(robots="fake_robots")))
-    assert _staged(stub) == {"task.fake_robots.level": 3}
+def test_queue_episode_resending_the_same_mode_keeps_the_staged_names(rclpy_context: object, fake_task_layer: object) -> None:
+    async def body(node: object) -> None:
+        await _queue(node, _request(modes=_modes(robots="fake_robots"), params=[_param("task.fake_robots.level", 3)]))
+        await _queue(node, _request(modes=_modes(robots="fake_robots")))
+        assert _staged(node) == {"task.fake_robots.level": 3}
+
+    _on_node(body)
 
 
 # ---------------------------------------------------------------------------
@@ -281,15 +309,16 @@ def test_queue_episode_resending_the_same_mode_keeps_the_staged_names() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_queue_episode_unknown_action_rejected() -> None:
+def test_queue_episode_unknown_action_rejected(rclpy_context: object, fake_task_layer: object) -> None:
     from arena_runtime.env.task_layer import TaskModeOverrides
 
-    stub = _queue_stub()
-    response = _queue(stub, _request(action=99))
+    async def body(node: object) -> None:
+        response = await _queue(node, _request(action=99))
+        assert not response.success
+        assert response.error_msg != ""
+        assert node._episodes.pending == TaskModeOverrides()
 
-    assert not response.success
-    assert response.error_msg != ""
-    assert stub._episodes.pending == TaskModeOverrides()
+    _on_node(body)
 
 
 # ---------------------------------------------------------------------------
@@ -318,37 +347,48 @@ def test_declare_forces_string_array_for_empty_list() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _curriculum_stub():
+def _curriculum(node: object) -> object:
     pytest.importorskip("rosnav_rl.utils.curriculum.curriculum_base")
     from rosnav_rl.utils.curriculum.curriculum_base import CurriculumBase
 
-    stub = type("Stub", (), {})()
-    stub.verbose = 0
-    stub._param_to_rcl_param = CurriculumBase._param_to_rcl_param.__get__(stub)
-    return CurriculumBase, stub
+    class Curriculum(CurriculumBase):
+        def get_current_performance(self) -> float | None:
+            return None
+
+        def reset_performance_tracking(self) -> None:
+            pass
+
+    return Curriculum(node=node, train_stages=[{}], threshold_type="success", upper_threshold=1.0, lower_threshold=0.0, env_nodes=["/curriculum_env"])
 
 
-def test_curriculum_split_prefixes_task_keys_with_the_env_namespace_of_the_mode() -> None:
-    curriculum, stub = _curriculum_stub()
+def test_curriculum_split_prefixes_task_keys_with_the_env_namespace_of_the_mode(rclpy_context: object) -> None:
+    import rclpy
 
-    task, plain = curriculum._split_task_params(
-        stub,
-        {
-            "task.random.static.n": [1, 5],
-            "task.scenario.file": "default.yaml",
-            "lr": 1e-4,
-        },
-        {"random": "task.random", "scenario": "task.scn"},
-    )
+    node = rclpy.create_node("curriculum_probe")
+    try:
+        task, plain = _curriculum(node)._split_task_params(
+            {
+                "task.random.static.n": [1, 5],
+                "task.scenario.file": "default.yaml",
+                "lr": 1e-4,
+            },
+            {"random": "task.random", "scenario": "task.scn"},
+        )
+    finally:
+        node.destroy_node()
 
     assert {p.name for p in task} == {"task.random.static.n", "task.scn.file"}
     assert plain == {"lr": 1e-4}
 
 
-def test_curriculum_split_skips_empty_lists() -> None:
-    curriculum, stub = _curriculum_stub()
+def test_curriculum_split_skips_empty_lists(rclpy_context: object) -> None:
+    import rclpy
 
-    task, plain = curriculum._split_task_params(stub, {"task.random.static.models": []}, {"random": "task.random"})
+    node = rclpy.create_node("curriculum_probe")
+    try:
+        task, plain = _curriculum(node)._split_task_params({"task.random.static.models": []}, {"random": "task.random"})
+    finally:
+        node.destroy_node()
 
     assert task == []
     assert plain == {}
@@ -360,60 +400,55 @@ def test_curriculum_split_skips_empty_lists() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_reset_episode_in_flight_resolves_skipped() -> None:
-    import asyncio
+async def _until(pred: typing.Callable[[], bool], what: str, timeout: float = 60.0) -> None:
+    for _ in range(int(timeout / 0.1)):
+        if pred():
+            return
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"timed out waiting for {what}")
 
+
+def test_reset_episode_in_flight_resolves_skipped(rclpy_context: object, fake_task_layer: object) -> None:
     import arena_runtime_msgs.action
+    import arena_runtime_msgs.msg
     import arena_runtime_msgs.srv
-    from arena_runtime.env.episode_node import EpisodeNode, EpisodeRuntime
-    from arena_runtime.env.task_layer import EpisodeRecord
 
-    async def run() -> None:
-        stub = object.__new__(EpisodeNode)
-        stub._force_reset = False
-        stub._episodes = EpisodeRuntime(
-            current=EpisodeRecord(episode_id=7),
-        )
-        stub._episodes.action_in_flight = True
-        fut: asyncio.Future = asyncio.get_event_loop().create_future()
-        stub._episodes.pending_outcomes[7] = fut
-        stub._pending_lock = asyncio.Lock()
-        stub._task = object()
-
+    async def body(env: object, rig: object) -> None:
+        episode = asyncio.ensure_future(env._run_episode())
+        for _ in range(600):
+            if env._episodes.current.outcome_state == arena_runtime_msgs.msg.EpisodeRecord.RUNNING:
+                break
+            await asyncio.sleep(0.1)
         request = arena_runtime_msgs.srv.ResetEpisode.Request()
         request.world = "map_empty"
         request.seed = -1
-        response = arena_runtime_msgs.srv.ResetEpisode.Response()
-
-        await EpisodeNode._cb_reset_episode(stub, request, response)
+        response = await env._cb_reset_episode(request, arena_runtime_msgs.srv.ResetEpisode.Response())
 
         assert response.success
-        assert stub._episodes.pending.world == "map_empty"
-        assert stub._episodes.pending.seed == -1
-        assert fut.done()
-        state, reason = fut.result()
-        assert state == arena_runtime_msgs.action.RunEpisode.Result.SKIPPED
-        assert reason == "reset"
-        assert stub._force_reset is False
+        assert env._episodes.pending.world == "map_empty"
+        assert env._episodes.pending.seed == -1
+        result = await asyncio.wait_for(episode, 60.0)
+        assert (result.state, result.info) == (arena_runtime_msgs.action.RunEpisode.Result.SKIPPED, "reset")
 
-    asyncio.run(run())
+        running = arena_runtime_msgs.msg.EpisodeRecord.RUNNING
+        await _until(lambda: env._episodes.current.episode_id == 2 and env._episodes.current.outcome_state == running, "the next episode to run")
+        await asyncio.sleep(2.0)
+        assert (env._episodes.current.episode_id, env._episodes.current.outcome_state) == (2, running)
+        fake_task_layer.task.finished = True
+        await _until(lambda: env._episodes.current.outcome_state == arena_runtime_msgs.msg.EpisodeRecord.SUCCESS, "the next episode to succeed")
+
+    asyncio.run(on_running_env(body))
 
 
-def test_a_tearing_down_node_refuses_new_episodes() -> None:
-    import asyncio
-    import threading
-
+def test_a_tearing_down_node_refuses_new_episodes(rclpy_context: object, fake_task_layer: object) -> None:
     import arena_runtime_msgs.action
     from rclpy.action import GoalResponse
-    from arena_runtime.env.episode_node import EpisodeRuntime, EpisodeNode
 
-    stub = object.__new__(EpisodeNode)
-    stub._episodes = EpisodeRuntime()
-    stub._heartbeat_stop = threading.Event()
-    stub._tick_loop_task = stub._check_status_task = stub._node_watch_task = stub._episode_task = None
-    stub._task = stub._robots_manager = stub._simulator = None
-    asyncio.run(stub.teardown())
+    async def body(node: object) -> None:
+        await node.teardown()
 
-    assert EpisodeNode._goal_callback(stub, None) == GoalResponse.REJECT
-    result = asyncio.run(EpisodeNode._run_episode(stub))
-    assert (result.state, result.info) == (arena_runtime_msgs.action.RunEpisode.Result.SKIPPED, "shutting down")
+        assert node._goal_callback(None) == GoalResponse.REJECT
+        result = await node._run_episode()
+        assert (result.state, result.info) == (arena_runtime_msgs.action.RunEpisode.Result.SKIPPED, "shutting down")
+
+    _on_node(body)

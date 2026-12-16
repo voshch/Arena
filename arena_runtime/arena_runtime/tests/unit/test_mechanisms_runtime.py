@@ -1,4 +1,4 @@
-"""Elevator, door and gate runtime driven through the real _tick against a duck-typed mechanism double."""
+"""Elevator, door and gate runtime driven through the real _tick on a MechanismITF host with recording simulator primitives."""
 
 from __future__ import annotations
 
@@ -28,67 +28,12 @@ from arena_runtime.sim._mechanism_shim import (  # noqa: E402
     _step_elevator,
     _swept_slab_blocked,
     _tick,
-    reset_mechanisms,
-    shim_remove_doors,
-    shim_remove_elevators,
-    shim_spawn_doors,
-    shim_spawn_elevators,
 )
-from arena_runtime.sim._semantics import GateSemantics, SemanticsManager  # noqa: E402
+from arena_runtime.sim._semantics import GateSemantics  # noqa: E402
 from arena_simulation_setup.shared.semantics import SemanticCfg  # noqa: E402
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position  # noqa: E402
 from arena_runtime.shared import Door, Elevator  # noqa: E402
-
-DT = 1.0 / 30.0
-
-
-# ---------------------------------------------------------------------------
-# doubles
-# ---------------------------------------------------------------------------
-
-
-class _Cfg:
-    def __init__(self, role, name, value=None, params=None):
-        self.role = role
-        self.name = name
-        self.value = value
-        self.params = params or {}
-
-
-class _Logger:
-    def __init__(self) -> None:
-        self.infos: list[str] = []
-        self.warnings: list[str] = []
-
-    def info(self, msg: str) -> None:
-        self.infos.append(msg)
-
-    def warning(self, msg: str) -> None:
-        self.warnings.append(msg)
-
-
-class _Time:
-    def __init__(self) -> None:
-        self.seconds = 0.0
-
-    def to_seconds(self) -> float:
-        return self.seconds
-
-
-class _Node:
-    def __init__(self) -> None:
-        self._logger = _Logger()
-        self.sim_time = _Time()
-
-    def get_logger(self) -> _Logger:
-        return self._logger
-
-
-class _BusyTask:
-    """Stands in for a running mechanism loop so spawn helpers do not start a real one."""
-
-    def done(self) -> bool:
-        return False
+from mechanism_host_support import DT, Logger, MechanismHost  # noqa: E402
 
 
 class _HumanSim:
@@ -112,59 +57,11 @@ class _HumanSim:
         pass
 
 
-class _Mech:
-    def __init__(self, human: _HumanSim | None = None) -> None:
-        self.node = _Node()
-        self._human_simulator = human
-        self._incident_callback = None
-        self._door_runtime: dict[str, _DoorRuntime] = {}
-        self._elevator_runtime: dict[str, _ElevatorRuntime] = {}
-        self._elevator_doors: dict[str, str] = {}
-        self._door_primitives: dict[str, list[str]] = {}
-        self._elevator_primitives: dict[str, list[str]] = {}
-        self._stair_runtime: dict = {}
-        self._stair_primitives: dict[str, list[str]] = {}
-        self._mechanism_loop_task = _BusyTask()
-        self._robots: dict[str, tuple[float, float]] = {}
-        self._lights: dict = {}
-        self._light_outputs: dict = {}
-        self._light_poses: dict = {}
-        self._articulated: dict = {}
-        self._carried: dict = {}
-        self.robot_teleport_ok = True
-        self._semantics = SemanticsManager(self)
-        self._semantics.set_sim("gazebo")
-        self.boxes: dict[str, Pose] = {}
-        self.boxes_in_wall: set[str] = set()
-
-    def robot_discs(self):
-        return [(name, xy, 0.3) for name, xy in self._robots.items()]
-
-    def robot_pose(self, sim_path: str) -> Pose | None:
-        xy = self._robots.get(sim_path)
-        if xy is None:
-            return None
-        return Pose(position=Position(xy[0], xy[1], 0.0), orientation=Orientation.from_yaw(0.0))
-
-    async def set_robot_pose(self, sim_path: str, pose: Pose) -> bool:
-        if not self.robot_teleport_ok:
-            return False
-        self._robots[sim_path] = (pose.position.x, pose.position.y)
-        return True
-
-    async def spawn_box(self, name, size, pose, material=None, *, in_wall=False) -> bool:
-        self.boxes[name] = pose
-        if in_wall:
-            self.boxes_in_wall.add(name)
-        return True
-
-    async def move_box(self, name, pose) -> bool:
-        self.boxes[name] = pose
-        return True
-
-    async def delete_box(self, name) -> bool:
-        self.boxes.pop(name, None)
-        return True
+def _host(human: _HumanSim | None = None) -> MechanismHost:
+    mech = MechanismHost()
+    if human is not None:
+        mech.attach_human_simulator(human)
+    return mech
 
 
 def _door(name="d", start=(0.0, 0.0), end=(1.0, 0.0), *, kind="sliding", activation=1.5, hold_time=2.0, transition_time=1.0, swing_direction=1, width=0.1) -> Door:
@@ -181,7 +78,7 @@ def _door(name="d", start=(0.0, 0.0), end=(1.0, 0.0), *, kind="sliding", activat
     )
 
 
-def _elevator(name, position=(0.0, 0.0), destination="", *, capacity=None, travel_time=3.0, accept_outside_calls=True, call_mode="level") -> Elevator:
+def _elevator(name, position=(0.0, 0.0), destination="", *, capacity=None, travel_time=3.0, accept_outside_calls=True, call_mode="level", recall_on="") -> Elevator:
     return Elevator(
         name=name,
         position=Position(position[0], position[1], 0.0),
@@ -195,26 +92,26 @@ def _elevator(name, position=(0.0, 0.0), destination="", *, capacity=None, trave
         accept_outside_calls=accept_outside_calls,
         capacity=capacity,
         call_mode=call_mode,
+        recall_on=recall_on,
     )
 
 
-async def _spawn_elevators(mech: _Mech, *elevators: Elevator) -> None:
-    assert await shim_spawn_elevators(mech, elevators)
-    for elevator in elevators:
-        mech._semantics.attach("elevator", elevator.name)
+async def _spawn_elevators(mech: MechanismHost, *elevators: Elevator) -> None:
+    assert await mech.spawn_elevators(elevators)
 
 
-async def _run(mech: _Mech, seconds: float, robots=None) -> None:
+async def _run(mech: MechanismHost, seconds: float, robots=None) -> None:
     """Advance sim time by `seconds`, optionally pinning robot positions each tick (None = leave as is)."""
     for _ in range(int(round(seconds / DT))):
         mech.node.sim_time.seconds += DT
         if robots is not None:
-            mech._robots.update(robots)
+            for name, (x, y) in robots.items():
+                mech.place(name, x, y)
         await _tick(mech, DT)
 
 
-def _snap(mech: _Mech, entity: str, kind: str):
-    return next(s for s in mech._semantics.snapshot() if s.entity == entity and s.kind == kind)
+def _snap(mech: MechanismHost, entity: str, kind: str):
+    return next(s for s in mech.semantics_snapshot() if s.entity == entity and s.kind == kind)
 
 
 # ---------------------------------------------------------------------------
@@ -264,7 +161,7 @@ def test_cabin_with_room_still_answers_outside_calls():
 
 def test_capacity_semantic_fields():
     async def scenario():
-        mech = _Mech(_HumanSim({"p1": (0.2, 0.2)}))
+        mech = _host(_HumanSim({"p1": (0.2, 0.2)}))
         await _spawn_elevators(mech, _elevator("a", (0.0, 0.0), "b", capacity=2), _elevator("b", (10.0, 0.0), "a"))
         await _run(mech, DT, robots={"r1": (-0.5, 0.0)})
         return _snap(mech, "a", "elevator"), _snap(mech, "b", "elevator")
@@ -311,12 +208,15 @@ def test_round_robin_advances_one_step_per_departure():
 
 
 def test_target_write_overrides_round_robin_and_clears():
-    mech = _Mech()
-    rt = _multi_runtime()
-    mech._elevator_runtime["env/hub/0"] = rt
-    mech._semantics.attach("elevator", "env/hub/0")
+    async def scenario() -> MechanismHost:
+        mech = _host()
+        await _spawn_elevators(mech, _elevator("env/hub/0", destination="env/up/1,env/down/2"))
+        return mech
+
+    mech = asyncio.run(scenario())
+    rt = mech.elevator_runtime("env/hub/0")
     assert _snap(mech, "env/hub/0", "elevator").discrete["target"] == "env/up/1"
-    assert mech._semantics.set_value("env/hub/0", "target", "2.down")
+    assert mech.set_semantic_value("env/hub/0", "target", "2.down")
     assert rt.target_override == "env/down/2"
     rt.car = _CarState.DEPARTING
     rt.next_stop = rt.current_destination()
@@ -325,17 +225,20 @@ def test_target_write_overrides_round_robin_and_clears():
     _step_elevator(rt, door, dest, occupants=[("r1", (0.0, 0.0))], outside_trigger=False, now=1.0)
     assert rt.current_destination() == "env/down/2"
     with pytest.raises(ValueError, match="malformed value"):
-        mech._semantics.set_value("env/hub/0", "target", "nowhere")
-    mech._semantics.set_value("env/hub/0", "target", "")
+        mech.set_semantic_value("env/hub/0", "target", "nowhere")
+    mech.set_semantic_value("env/hub/0", "target", "")
     assert rt.target_override is None
-    reset_mechanisms(mech)
+    mech.reset_semantics()
     assert rt.rr_index == 0
 
 
 def test_single_destination_target_is_empty():
-    mech = _Mech()
-    mech._elevator_runtime["a"] = _ElevatorRuntime(elevator=_elevator("a"), door_name="a/door", destination_name="b")
-    mech._semantics.attach("elevator", "a")
+    async def scenario() -> MechanismHost:
+        mech = _host()
+        await _spawn_elevators(mech, _elevator("a", destination="b"))
+        return mech
+
+    mech = asyncio.run(scenario())
     assert _snap(mech, "a", "elevator").discrete["target"] == ""
 
 
@@ -343,20 +246,20 @@ def test_tick_multi_destination_rides_follow_target():
     """End to end: a hub with two destinations sends the rider to the written target."""
 
     async def scenario():
-        mech = _Mech()
+        mech = _host()
         await _spawn_elevators(
             mech,
             _elevator("hub", (0.0, 0.0), "up,down"),
             _elevator("up", (10.0, 0.0), "hub"),
             _elevator("down", (20.0, 0.0), "hub"),
         )
-        mech._semantics.set_value("hub", "target", "down")
+        mech.set_semantic_value("hub", "target", "down")
         await _run(mech, 0.2, robots={"r1": (-0.5, 0.0)})
         await _run(mech, 15.0)
         return mech
 
     mech = asyncio.run(scenario())
-    assert mech._robots["r1"] == pytest.approx((19.5, 0.0))
+    assert mech.position_of("r1") == pytest.approx((19.5, 0.0))
 
 
 # ---------------------------------------------------------------------------
@@ -368,34 +271,34 @@ def test_two_cabins_sending_to_one_destination_are_served_one_after_the_other():
     """One car per group: r1's ride lands before the car fetches r2, both end in b."""
 
     async def scenario():
-        mech = _Mech()
+        mech = _host()
         await _spawn_elevators(
             mech,
             _elevator("a", (0.0, 0.0), "b"),
             _elevator("b", (10.0, 0.0), "a"),
             _elevator("c", (20.0, 0.0), "b"),
         )
-        mech._robots = {"r1": (-0.5, 0.0)}
+        mech.set_robots({"r1": (-0.5, 0.0)})
         await _run(mech, 0.5)
-        mech._robots["r2"] = (19.5, 0.0)
+        mech.place("r2", *(19.5, 0.0))
         await _run(mech, 0.5)
-        assert len(mech._elevator_runtime["b"].arrivals) == 1
-        assert mech._elevator_runtime["c"].call_since < math.inf
+        assert len(mech.elevator_runtime("b").arrivals) == 1
+        assert mech.elevator_runtime("c").call_since < math.inf
         r1_landed = False
         for _ in range(900):
             await _run(mech, DT)
-            if not r1_landed and mech._robots["r1"] == pytest.approx((9.5, 0.0)):
+            if not r1_landed and mech.position_of("r1") == pytest.approx((9.5, 0.0)):
                 r1_landed = True
-                assert mech._robots["r2"] == (19.5, 0.0)
-                mech._robots["r1"] = (12.5, 0.0)
+                assert mech.position_of("r2") == (19.5, 0.0)
+                mech.place("r1", *(12.5, 0.0))
         return mech
 
     mech = asyncio.run(scenario())
-    assert mech._robots["r1"] == (12.5, 0.0)
-    assert mech._robots["r2"] == pytest.approx((9.5, 0.0))
-    assert mech._elevator_runtime["b"].arrivals == []
-    assert mech._elevator_runtime["a"].dispatched == set()
-    assert mech._elevator_runtime["c"].dispatched == set()
+    assert mech.position_of("r1") == (12.5, 0.0)
+    assert mech.position_of("r2") == pytest.approx((9.5, 0.0))
+    assert mech.elevator_runtime("b").arrivals == []
+    assert mech.elevator_runtime("a").dispatched == set()
+    assert mech.elevator_runtime("c").dispatched == set()
 
 
 def test_arrival_queue_orders_by_eta():
@@ -419,16 +322,16 @@ def test_arrival_queue_orders_by_eta():
 
 def test_refused_robot_teleport_releases_source_and_destination():
     async def scenario():
-        mech = _Mech()
+        mech = _host()
         mech.robot_teleport_ok = False
         await _spawn_elevators(mech, _elevator("a", (0.0, 0.0), "b"), _elevator("b", (10.0, 0.0), "a"))
-        mech._robots = {"r1": (-0.5, 0.0)}
+        mech.set_robots({"r1": (-0.5, 0.0)})
         await _run(mech, 3.2)
         return mech
 
     mech = asyncio.run(scenario())
-    assert mech._robots["r1"] == (-0.5, 0.0)
-    assert "r1" not in mech._elevator_runtime["b"].just_arrived
+    assert mech.position_of("r1") == (-0.5, 0.0)
+    assert "r1" not in mech.elevator_runtime("b").just_arrived
     assert any("refused" in w for w in mech.node.get_logger().warnings)
 
 
@@ -466,7 +369,7 @@ def test_unconfirmed_arrival_expires_after_grace():
 
 def _hinged_runtime(swing_direction=1, **kw) -> _DoorRuntime:
     door = _door("h", (0.0, 0.0), (1.0, 0.0), kind="hinged", swing_direction=swing_direction, **kw)
-    kind = _effective_kind(_Logger(), door)
+    kind = _effective_kind(Logger(), door)
     _size, closed = _door_geometry(door)
     return _DoorRuntime(door=door, closed_pose=closed, open_pose=_door_open_pose(door, closed, kind), effective_kind=kind)
 
@@ -521,15 +424,15 @@ def test_hinged_opening_holds_at_contact_and_close_reverses():
 
 def test_hinged_door_ticks_move_box_with_yaw():
     async def scenario():
-        mech = _Mech()
-        assert await shim_spawn_doors(mech, [_door("h", (0.0, 0.0), (1.0, 0.0), kind="hinged")])
+        mech = _host()
+        assert await mech.spawn_doors([_door("h", (0.0, 0.0), (1.0, 0.0), kind="hinged")])
         await _run(mech, 1.5, robots={"r": (0.5, -1.0)})
         return mech
 
     mech = asyncio.run(scenario())
-    pose = mech.boxes["h"]
-    assert mech._door_runtime["h"].progress == 1.0
-    assert mech.boxes_in_wall == {"h"}
+    pose = mech.moved["h"]
+    assert mech.door_runtime("h").progress == 1.0
+    assert mech.in_wall == {"h"}
     assert pose.position.y == pytest.approx(0.5)
     assert pose.orientation == Orientation.from_yaw(math.pi / 2.0)
 
@@ -541,9 +444,8 @@ def test_hinged_door_ticks_move_box_with_yaw():
 
 def test_door_members_are_agents_in_activation_radius():
     async def scenario():
-        mech = _Mech(_HumanSim({"p_near": (0.5, 1.0), "p_far": (0.5, 5.0)}))
-        await shim_spawn_doors(mech, [_door("d", activation=1.5)])
-        mech._semantics.attach("door", "d")
+        mech = _host(_HumanSim({"p_near": (0.5, 1.0), "p_far": (0.5, 5.0)}))
+        await mech.spawn_doors([_door("d", activation=1.5)])
         await _run(mech, DT, robots={"r_near": (0.0, -1.0), "r_far": (9.0, 0.0)})
         return _snap(mech, "d", "door")
 
@@ -560,10 +462,10 @@ def test_door_members_are_agents_in_activation_radius():
 def test_elevator_spawn_and_remove_push_cabin_walls():
     async def scenario():
         hs = _HumanSim()
-        mech = _Mech(hs)
+        mech = _host(hs)
         elevator = _elevator("a", (0.0, 0.0), "b")
-        await shim_spawn_elevators(mech, [elevator])
-        await shim_remove_elevators(mech, ["a"])
+        await mech.spawn_elevators([elevator])
+        await mech.remove_elevators(["a"])
         return hs, elevator
 
     hs, elevator = asyncio.run(scenario())
@@ -581,9 +483,9 @@ def test_elevator_wall_segments_leave_door_side_open():
 def test_door_without_activation_is_a_ped_wall_until_a_plate_drives_it():
     async def scenario():
         hs = _HumanSim()
-        mech = _Mech(hs)
-        await shim_spawn_doors(mech, [_door("d", activation=0.0), _door("open_door", (5.0, 0.0), (6.0, 0.0))])
-        mech._semantics.attach("pressure_plate", "d", [_Cfg("predicate", "pressed", params={"position": [3.0, 3.0], "radius": 0.5, "drives": "d"})])
+        mech = _host(hs)
+        await mech.spawn_doors([_door("d", activation=0.0), _door("open_door", (5.0, 0.0), (6.0, 0.0))])
+        mech.attach_semantics("pressure_plate", "d", [SemanticCfg(role="predicate", name="pressed", params={"position": [3.0, 3.0], "radius": 0.5, "drives": "d"})])
         await _run(mech, 0.2)
         calls_idle = list(hs.wall_calls)
         await _run(mech, 0.2, robots={"r": (3.0, 3.0)})
@@ -602,13 +504,13 @@ def test_door_without_activation_is_a_ped_wall_until_a_plate_drives_it():
 def test_locked_gate_walls_peds_until_authorized_robot_arrives():
     async def scenario():
         hs = _HumanSim()
-        mech = _Mech(hs)
-        await shim_spawn_doors(mech, [_door("g", activation=1.5)])
-        mech._semantics.attach("gate", "g", [_Cfg("predicate", "locked", value=True, params={"authorized": ["robot1"]}), _Cfg("predicate", "blocked")])
+        mech = _host(hs)
+        await mech.spawn_doors([_door("g", activation=1.5)])
+        mech.attach_semantics("gate", "g", [SemanticCfg(role="predicate", name="locked", value=True, params={"authorized": ["robot1"]}), SemanticCfg(role="predicate", name="blocked")])
         await _run(mech, 0.2)
         locked_calls = list(hs.wall_calls)
         await _run(mech, 0.2, robots={"env/robot1": (0.5, 1.0)})
-        await shim_remove_doors(mech, ["g"])
+        await mech.remove_doors(["g"])
         return locked_calls, list(hs.wall_calls)
 
     locked, after = asyncio.run(scenario())
@@ -619,14 +521,14 @@ def test_locked_gate_walls_peds_until_authorized_robot_arrives():
 
 def test_wall_hooks_are_skipped_without_a_human_sim():
     async def scenario():
-        mech = _Mech(None)
-        await shim_spawn_elevators(mech, [_elevator("a", (0.0, 0.0), "b")])
-        await shim_spawn_doors(mech, [_door("d", (5.0, 0.0), (6.0, 0.0), activation=0.0)])
+        mech = _host()
+        await mech.spawn_elevators([_elevator("a", (0.0, 0.0), "b")])
+        await mech.spawn_doors([_door("d", (5.0, 0.0), (6.0, 0.0), activation=0.0)])
         await _run(mech, 0.1)
         return mech
 
     mech = asyncio.run(scenario())
-    assert mech._door_runtime["d"].ped_wall is True
+    assert mech.door_runtime("d").ped_wall is True
     assert not mech.node.get_logger().warnings
 
 
@@ -636,23 +538,30 @@ def test_wall_hooks_are_skipped_without_a_human_sim():
 
 
 def test_gate_without_locked_logs_default_once():
-    mech = _Mech()
-    mech._door_runtime["g_default_log"] = _DoorRuntime(door=_door("g_default_log"), closed_pose=Pose(), open_pose=Pose(), effective_kind="sliding")
-    inst = GateSemantics.attach(mech, "g_default_log", [_Cfg("predicate", "locked"), _Cfg("predicate", "blocked")])
-    GateSemantics.attach(mech, "g_default_log", [_Cfg("predicate", "locked"), _Cfg("predicate", "blocked")])
-    assert inst._locked is True
+    async def scenario() -> tuple[MechanismHost, bool, bool]:
+        mech = _host()
+        assert await mech.spawn_doors([_door("g_default_log")])
+        cfgs = [SemanticCfg(role="predicate", name="locked"), SemanticCfg(role="predicate", name="blocked")]
+        inst = GateSemantics.attach(mech, "g_default_log", cfgs)
+        GateSemantics.attach(mech, "g_default_log", cfgs)
+        explicit = GateSemantics.attach(mech, "g_default_log", [SemanticCfg(role="predicate", name="locked", value=False)])
+        return mech, inst.snapshot().predicates["locked"], explicit.snapshot().predicates["locked"]
+
+    mech, default_locked, explicit_locked = asyncio.run(scenario())
+    assert default_locked is True
     assert sum("authored without `locked`" in m for m in mech.node.get_logger().infos) == 1
-    explicit = GateSemantics.attach(mech, "g_default_log", [_Cfg("predicate", "locked", value=False)])
-    assert explicit._locked is False
+    assert explicit_locked is False
 
 
 def test_plate_driving_unknown_door_warns_once():
-    mech = _Mech()
-    mech._semantics.attach("pressure_plate", "p", [_Cfg("predicate", "pressed", value=None, params={"position": [0.0, 0.0], "radius": 1.0, "drives": "ghost"})])
-    mech._semantics.set_value("p", "pressed", "true")
-    mech._semantics.step(1.0)
-    mech._semantics.apply_plate_drives(1.0)
-    mech._semantics.apply_plate_drives(1.1)
+    async def scenario() -> MechanismHost:
+        mech = _host()
+        assert mech.attach_semantics("pressure_plate", "p", [SemanticCfg(role="predicate", name="pressed", value=None, params={"position": [0.0, 0.0], "radius": 1.0, "drives": "ghost"})])
+        mech.set_semantic_value("p", "pressed", "true")
+        await _run(mech, 0.2)
+        return mech
+
+    mech = asyncio.run(scenario())
     assert sum("ghost" in w for w in mech.node.get_logger().warnings) == 1
 
 
@@ -698,12 +607,12 @@ def test_edge_waiting_caller_holds_an_empty_open_cabin():
 
 def test_edge_waiting_caller_keeps_the_empty_car_open_without_a_reopen():
     async def scenario():
-        mech = _Mech(_HumanSim({"p1": (1.4, 0.6)}))
+        mech = _host(_HumanSim({"p1": (1.4, 0.6)}))
         await _spawn_elevators(mech, _elevator("a", (0.0, 0.0), "b", call_mode="edge"), _elevator("b", (10.0, 0.0), "a"))
         states = []
         for _ in range(int(round(12.0 / DT))):
             await _run(mech, DT)
-            states.append(mech._door_runtime["a/door"].state)
+            states.append(mech.door_runtime("a/door").state)
         return states
 
     states = asyncio.run(scenario())
@@ -743,15 +652,15 @@ def test_crowded_lobby_tick(call_mode):
     """Peds idling at the hall door hold a loaded cabin at most hold_time, then it departs."""
 
     async def scenario():
-        mech = _Mech(_HumanSim({"p1": (1.4, 0.6), "p2": (1.4, -0.6)}))
+        mech = _host(_HumanSim({"p1": (1.4, 0.6), "p2": (1.4, -0.6)}))
         await _spawn_elevators(mech, _elevator("a", (0.0, 0.0), "b", call_mode=call_mode), _elevator("b", (10.0, 0.0), "a"))
         await _run(mech, 1.0)
-        mech._robots = {"r1": (-0.5, 0.0)}
+        mech.set_robots({"r1": (-0.5, 0.0)})
         await _run(mech, 10.0)
         return mech
 
     mech = asyncio.run(scenario())
-    assert mech._robots["r1"] == pytest.approx((9.5, 0.0))
+    assert mech.position_of("r1") == pytest.approx((9.5, 0.0))
 
 
 # ---------------------------------------------------------------------------
@@ -759,43 +668,43 @@ def test_crowded_lobby_tick(call_mode):
 # ---------------------------------------------------------------------------
 
 
-def _open(mech: _Mech, name: str) -> bool:
-    return mech._door_runtime[f"{name}/door"].state != _DoorState.CLOSED
+def _open(mech: MechanismHost, name: str) -> bool:
+    return mech.door_runtime(f"{name}/door").state != _DoorState.CLOSED
 
 
 def test_a_call_at_the_cabin_without_the_car_brings_it_there_empty():
     async def scenario():
-        mech = _Mech()
+        mech = _host()
         await _spawn_elevators(mech, _elevator("a", (0.0, 0.0), "b"), _elevator("b", (10.0, 0.0), "a"))
-        cars = (mech._elevator_runtime["a"].car, mech._elevator_runtime["b"].car)
-        mech._robots = {"r1": (11.8, 0.0)}
+        cars = (mech.elevator_runtime("a").car, mech.elevator_runtime("b").car)
+        mech.set_robots({"r1": (11.8, 0.0)})
         opened_without_car = False
         for _ in range(int(round(8.0 / DT))):
             await _run(mech, DT)
-            opened_without_car |= mech._elevator_runtime["b"].car != _CarState.PRESENT and _open(mech, "b")
+            opened_without_car |= mech.elevator_runtime("b").car != _CarState.PRESENT and _open(mech, "b")
         return mech, cars, opened_without_car
 
     mech, cars, opened_without_car = asyncio.run(scenario())
     assert cars == (_CarState.PRESENT, _CarState.ABSENT)
     assert not opened_without_car
-    assert mech._elevator_runtime["b"].car == _CarState.PRESENT
-    assert mech._elevator_runtime["a"].car == _CarState.ABSENT
+    assert mech.elevator_runtime("b").car == _CarState.PRESENT
+    assert mech.elevator_runtime("a").car == _CarState.ABSENT
     assert _open(mech, "b")
-    assert mech._robots["r1"] == (11.8, 0.0)
+    assert mech.position_of("r1") == (11.8, 0.0)
 
 
 @pytest.mark.parametrize("seed", range(5))
 def test_never_two_open_doors_in_a_group_under_random_calls(seed):
     async def scenario():
-        mech = _Mech(_HumanSim())
+        mech = _host(_HumanSim())
         incidents: list[str] = []
-        mech._incident_callback = incidents.append
+        mech.set_incident_callback(incidents.append)
         await _spawn_elevators(mech, _elevator("a", (0.0, 0.0), "b"), _elevator("b", (10.0, 0.0), "c"), _elevator("c", (20.0, 0.0), "a"))
         rng = random.Random(seed)
         spots = [(x + dx, 0.0) for x in (0.0, 10.0, 20.0) for dx in (-0.5, 1.8, 4.0)]
         worst = 0
         for _ in range(60):
-            mech._robots = {f"r{i}": rng.choice(spots) for i in range(3)}
+            mech.set_robots({f"r{i}": rng.choice(spots) for i in range(3)})
             mech._human_simulator.peds = {f"p{i}": rng.choice(spots) for i in range(3)}
             for _ in range(int(round(1.0 / DT))):
                 await _run(mech, DT)
@@ -823,17 +732,17 @@ def test_an_idle_car_answers_the_oldest_call_first():
 
 def test_an_empty_car_held_open_by_a_passerby_still_answers_a_call_elsewhere():
     async def scenario():
-        mech = _Mech(_HumanSim({"p1": (1.8, 0.4)}))
+        mech = _host(_HumanSim({"p1": (1.8, 0.4)}))
         await _spawn_elevators(mech, _elevator("a", (0.0, 0.0), "b"), _elevator("b", (10.0, 0.0), "a"))
         await _run(mech, 1.0)
         held = _open(mech, "a")
-        mech._robots = {"r1": (11.8, 0.0)}
+        mech.set_robots({"r1": (11.8, 0.0)})
         await _run(mech, 9.0)
         return mech, held
 
     mech, held = asyncio.run(scenario())
     assert held
-    assert mech._elevator_runtime["b"].car == _CarState.PRESENT
+    assert mech.elevator_runtime("b").car == _CarState.PRESENT
     assert not _open(mech, "a")
 
 
@@ -853,88 +762,87 @@ def test_an_arriving_empty_car_answers_its_callers_for_hold_time_after_its_door_
 
 def test_the_arrival_hold_ends_at_teleport_grace_when_a_call_waits():
     async def scenario():
-        mech = _Mech()
+        mech = _host()
         await _spawn_elevators(mech, _elevator("a", (0.0, 0.0), "b"), _elevator("b", (10.0, 0.0), "a"))
-        mech._robots = {"r1": (-0.5, 0.0)}
+        mech.set_robots({"r1": (-0.5, 0.0)})
         await _run(mech, 4.0)
-        landed = mech._robots["r1"]
-        mech._robots["r2"] = (1.8, 0.0)
+        landed = mech.position_of("r1")
+        mech.place("r2", *(1.8, 0.0))
         await _run(mech, 8.0)
-        held = _open(mech, "b") and mech._elevator_runtime["b"].car == _CarState.PRESENT
+        held = _open(mech, "b") and mech.elevator_runtime("b").car == _CarState.PRESENT
         await _run(mech, 10.0)
         return mech, landed, held
 
     mech, landed, held = asyncio.run(scenario())
     assert landed == pytest.approx((9.5, 0.0))
     assert held
-    assert mech._robots["r1"] == pytest.approx((-0.5, 0.0))
-    assert mech._elevator_runtime["a"].car == _CarState.PRESENT
+    assert mech.position_of("r1") == pytest.approx((-0.5, 0.0))
+    assert mech.elevator_runtime("a").car == _CarState.PRESENT
 
 
 def test_a_recall_brings_the_car_and_keeps_it_there_with_the_door_open():
     async def scenario():
-        mech = _Mech()
-        await _spawn_elevators(mech, _elevator("a", (0.0, 0.0), "b"), _elevator("b", (10.0, 0.0), "a"))
+        mech = _host()
+        await _spawn_elevators(mech, _elevator("a", (0.0, 0.0), "b"), _elevator("b", (10.0, 0.0), "a", recall_on="alarm"))
         cfgs = [SemanticCfg(role="state", name="state", params={"windows": [{"start": 0.0, "end": 100.0, "value": "on"}], "regime": "alarm"})]
-        assert mech._semantics.attach("schedule", "fire", cfgs)
-        mech._semantics.set_recall("b", "alarm")
+        assert mech.attach_semantics("schedule", "fire", cfgs)
         await _run(mech, 8.0)
-        arrived = (mech._elevator_runtime["b"].car, _open(mech, "b"), _open(mech, "a"))
-        mech._robots = {"r1": (1.8, 0.0)}
+        arrived = (mech.elevator_runtime("b").car, _open(mech, "b"), _open(mech, "a"))
+        mech.set_robots({"r1": (1.8, 0.0)})
         await _run(mech, 20.0)
         return mech, arrived
 
     mech, arrived = asyncio.run(scenario())
     assert arrived == (_CarState.PRESENT, True, False)
-    assert mech._elevator_runtime["b"].car == _CarState.PRESENT
+    assert mech.elevator_runtime("b").car == _CarState.PRESENT
     assert _open(mech, "b")
     assert not _open(mech, "a")
 
 
 def test_a_failed_teleport_brings_the_car_back_to_its_riders():
     async def scenario():
-        mech = _Mech()
+        mech = _host()
         mech.robot_teleport_ok = False
         await _spawn_elevators(mech, _elevator("a", (0.0, 0.0), "b"), _elevator("b", (10.0, 0.0), "a"))
-        mech._robots = {"r1": (-0.5, 0.0)}
+        mech.set_robots({"r1": (-0.5, 0.0)})
         left = returned = False
         for _ in range(int(round(15.0 / DT))):
             await _run(mech, DT)
-            left |= mech._elevator_runtime["b"].car == _CarState.PRESENT
-            returned |= left and mech._elevator_runtime["a"].car == _CarState.PRESENT and _open(mech, "a")
+            left |= mech.elevator_runtime("b").car == _CarState.PRESENT
+            returned |= left and mech.elevator_runtime("a").car == _CarState.PRESENT and _open(mech, "a")
         return mech, left, returned
 
     mech, left, returned = asyncio.run(scenario())
     assert left
     assert returned
-    assert mech._robots["r1"] == (-0.5, 0.0)
+    assert mech.position_of("r1") == (-0.5, 0.0)
 
 
 def test_reset_puts_the_car_back_at_the_first_cabin():
     async def scenario():
-        mech = _Mech()
+        mech = _host()
         await _spawn_elevators(mech, _elevator("b", (10.0, 0.0), "a"), _elevator("a", (0.0, 0.0), "b"))
-        mech._robots = {"r1": (11.8, 0.0)}
+        mech.set_robots({"r1": (11.8, 0.0)})
         await _run(mech, 6.0)
-        moved = mech._elevator_runtime["b"].car
-        reset_mechanisms(mech)
+        moved = mech.elevator_runtime("b").car
+        mech.reset_semantics()
         return mech, moved
 
     mech, moved = asyncio.run(scenario())
     assert moved == _CarState.PRESENT
-    assert mech._elevator_runtime["a"].car == _CarState.PRESENT
-    assert mech._elevator_runtime["b"].car == _CarState.ABSENT
-    assert mech._elevator_runtime["b"].call_since == math.inf
+    assert mech.elevator_runtime("a").car == _CarState.PRESENT
+    assert mech.elevator_runtime("b").car == _CarState.ABSENT
+    assert mech.elevator_runtime("b").call_since == math.inf
 
 
 def test_two_open_doors_in_a_group_are_reported_once():
     async def scenario():
-        mech = _Mech()
+        mech = _host()
         incidents: list[str] = []
-        mech._incident_callback = incidents.append
+        mech.set_incident_callback(incidents.append)
         await _spawn_elevators(mech, _elevator("a", (0.0, 0.0), "b"), _elevator("b", (10.0, 0.0), "a"))
         for name in "ab":
-            mech._door_runtime[f"{name}/door"].state = _DoorState.OPEN
+            mech.door_runtime(f"{name}/door").state = _DoorState.OPEN
         _check_door_conflicts(mech)
         _check_door_conflicts(mech)
         return incidents

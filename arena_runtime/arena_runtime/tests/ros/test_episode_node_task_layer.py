@@ -35,7 +35,7 @@ async def _on_running_env(body: object) -> None:
     import rclpy.parameter
 
     from arena_runtime.env.episode_node import EpisodeNode
-    from arena_runtime.testing.env_host import arena_on_dummy
+    from arena_runtime.testing.env_host import arena_on_dummy, release_node
 
     async with arena_on_dummy(on_taken=pytest.skip) as rig:
         overrides = [
@@ -54,7 +54,7 @@ async def _on_running_env(body: object) -> None:
             await env.teardown()
         finally:
             rig.executor.remove_node(env)
-            env.destroy_node()
+            release_node(env)
 
 
 def test_setup_hands_the_layer_the_env_parts(rclpy_context: object, fake_task_layer: object) -> None:

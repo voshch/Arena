@@ -17,7 +17,7 @@ def _ros_gate():
     pytest.importorskip("arena_humansim.core.agent_manager")
 
 
-def _with_engine(scenario: Callable[..., Awaitable[None]], engine_up: bool = True) -> None:
+def _with_engine(scenario: Callable[..., Awaitable[None]], notify_timeout: float = 60.0) -> None:
     import tf2_ros
     from arena_humansim.core.agent_manager import AgentManager
     from arena_humansim.params import MODE_SUBSYSTEM
@@ -35,6 +35,9 @@ def _with_engine(scenario: Callable[..., Awaitable[None]], engine_up: bool = Tru
     class _Node(ServiceNamespace, AsyncNode):
         pass
 
+    class _Human(Human):
+        NOTIFY_TIMEOUT = notify_timeout
+
     suffix = f"t_{uuid.uuid4().hex[:8]}"
     ns = Namespace(f"/test/{suffix}")
 
@@ -47,21 +50,19 @@ def _with_engine(scenario: Callable[..., Awaitable[None]], engine_up: bool = Tru
             realizer = Realizer(Realizer._Configuration(x=0.0, y=0.0, prefix=""))
             simulator = DummySimulator(node=node, namespace=ns, realizer=realizer)
             acoustics = NoopAcousticsSimulator(node=node, namespace=ns)
-            human = Human(node=node, namespace=ns, simulator=simulator, realizer=realizer, acoustics=acoustics)
+            human = _Human(node=node, namespace=ns, simulator=simulator, realizer=realizer, acoustics=acoustics)
             executor.add_node(node)
-            if engine_up:
-                engine = AgentManager(
-                    namespace=node.get_fully_qualified_name(),
-                    parameter_overrides=[Parameter("mode", value=MODE_SUBSYSTEM), Parameter("publish_markers", value=0)],
-                )
-                executor.add_node(engine)
+            engine = AgentManager(
+                namespace=node.get_fully_qualified_name(),
+                parameter_overrides=[Parameter("mode", value=MODE_SUBSYSTEM), Parameter("publish_markers", value=0)],
+            )
+            executor.add_node(engine)
 
-            if engine_up:
-                for client in (human._spawn_client, human._notify_stimulus_client):
-                    for _ in range(500):
-                        if client.client.service_is_ready():
-                            break
-                        executor.spin_once(timeout_sec=0.02)
+            for client in (human._spawn_client, human._notify_stimulus_client):
+                for _ in range(500):
+                    if client.client.service_is_ready():
+                        break
+                    executor.spin_once(timeout_sec=0.02)
 
             async def drive(coro: Awaitable[object]) -> object:
                 future = asyncio.ensure_future(coro)
@@ -86,9 +87,9 @@ async def _spawn_ped(human, drive) -> int:
     from arena_runtime.shared import Pose, Position
 
     ped = human._runtime_obstacle(name="edge_0", pose=Pose(Position(x=2.0, y=3.0)))
-    human._known_obstacles.create_or_get(name="edge_0", obstacle=ped)
-    assert await drive(human._spawn_dynamic_obstacles_impl([ped])) == [ped]
-    (ped_id,) = human._bridge_agent_ids
+    await drive(human.spawn_dynamic_obstacles([ped]))
+    ped_id = human._agent_id("edge_0")
+    assert ped_id is not None
     return ped_id
 
 
@@ -130,9 +131,8 @@ def test_an_id_the_engine_does_not_know_is_refused(rclpy_context):
 
 def test_a_call_without_an_engine_times_out_as_not_taken(rclpy_context):
     async def scenario(human, engine, drive) -> None:
-        del engine
-        human._agent_names = {4: "edge_0"}
-        human._notify_stimulus_client._timeout = 0.3
+        await _spawn_ped(human, drive)
+        engine.executor.remove_node(engine)
         assert await drive(human.notify_stimulus("edge_0", "go", 1.0)) is False
 
-    _with_engine(scenario, engine_up=False)
+    _with_engine(scenario, notify_timeout=0.3)

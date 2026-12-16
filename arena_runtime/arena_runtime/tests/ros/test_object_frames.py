@@ -7,8 +7,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-HAND = "env_0/tiago/arm_tool_link"
-
 
 @pytest.fixture
 def node():
@@ -78,17 +76,12 @@ def test_a_moved_object_carries_the_time_it_was_measured_at(node) -> None:
     assert Time.from_msg(resting.header.stamp).to_seconds() == pytest.approx(10.7)
 
 
-def test_only_grasped_objects_are_movable_where_every_object_is_a_static_body(node, tmp_path: Path) -> None:
+def test_only_grasped_objects_are_movable_where_every_object_is_a_static_body(tmp_path: Path) -> None:
     import asyncio
-    from types import SimpleNamespace
 
-    import tf2_ros
-    from arena_rclpy_mixins import ArenaMixinNode
-    from arena_rclpy_mixins.shared import Namespace
     from arena_simulation_setup.tree.assets.Object import ObjectIdentifier, ObjectView
-    from geometry_msgs.msg import TransformStamped
+    from carry_support import HAND, carrying
 
-    from arena_runtime.env.realizer import Realizer
     from arena_runtime.shared import Obstacle
     from arena_runtime.sim.dummy_simulator import DummySimulator
 
@@ -96,40 +89,28 @@ def test_only_grasped_objects_are_movable_where_every_object_is_a_static_body(no
     bundle.mkdir()
     (bundle / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": [[-0.2, 0.2], [-0.2, 0.2], [0.0, 0.4]]}))
     model = ObjectIdentifier.inline(ObjectView(bundle), name="crate")
-    tiago = SimpleNamespace(name="tiago", sim_path="env_0/tiago")
 
     class Welding(DummySimulator):
         async def _carry_weld(self, carry) -> bool:
             del carry
             return True
 
-    def hand_at(buffer: tf2_ros.Buffer, x: float, z: float) -> None:
-        t = TransformStamped()
-        t.header.frame_id, t.child_frame_id = "map", HAND
-        t.transform.translation.x, t.transform.translation.z, t.transform.rotation.w = x, z, 1.0
-        buffer.set_transform_static(t, "test")
-
     async def main() -> None:
-        sim_node = ArenaMixinNode("object_poses_unit", namespace="/object_poses_unit")
-        sim = Welding(node=sim_node, namespace=Namespace("/object_poses_unit"), realizer=Realizer(), env_id=0)
-        try:
-            buffer = sim._mechanism_tf_buffer = tf2_ros.Buffer()
+        async with carrying(Welding, "object_poses_unit") as rig:
+            sim, frames, tiago = rig
             await sim.spawn_objects([Obstacle(name="world_crate", model=model, pose=_pose(1.0)), Obstacle(name="shelf", model=model, pose=_pose(4.0))])
             assert sim.object_poses() == {}
-            hand_at(buffer, 1.0, 0.4)
+            await frames.hand_at(1.0, 0.0, 0.4)
             assert await sim.grasp_attach(tiago, "finger", "crate", HAND) is True
-            hand_at(buffer, 2.5, 1.4)
+            await frames.hand_at(2.5, 0.0, 1.4)
             assert tuple(sim.object_poses()["crate"].pose.position) == pytest.approx((2.5, 0.0, 1.0))
             await sim.grasp_detach(tiago, "finger")
-            hand_at(buffer, 0.0, 2.0)
+            await frames.hand_at(0.0, 0.0, 2.0)
             assert tuple(sim.object_poses()["crate"].pose.position) == pytest.approx((2.5, 0.0, 0.0))
             await sim.before_reset_episode()
             assert tuple(sim.object_poses()["crate"].pose.position) == pytest.approx((1.0, 0.0, 0.0))
             await sim.delete_objects([Obstacle(name="world_crate", model=model, pose=_pose(1.0))])
             assert sim.object_poses() == {}
-        finally:
-            await sim.stop_mechanisms()
-            sim_node.destroy_node()
 
     asyncio.run(main())
 
@@ -188,21 +169,16 @@ def test_interest_phase_names_and_failed_spawns_decide_which_objects_are_framed(
 
 def test_a_loose_object_takes_the_pose_physics_reports_until_a_gripper_carries_it_without_a_weld(tmp_path: Path) -> None:
     import asyncio
-    from types import SimpleNamespace
 
-    import tf2_ros
-    from arena_rclpy_mixins import ArenaMixinNode
-    from arena_rclpy_mixins.shared import Namespace
+    from carry_support import HAND, carrying
     from geometry_msgs.msg import TransformStamped
     from tf2_msgs.msg import TFMessage
 
-    from arena_runtime.env.realizer import Realizer
     from arena_runtime.shared import Obstacle
     from arena_runtime.sim._carry import follow
     from arena_runtime.sim.dummy_simulator import DummySimulator
 
     loose = _bundle(tmp_path, "cube", mass=0.5)
-    tiago = SimpleNamespace(name="tiago", sim_path="env_0/tiago")
 
     class Physics(DummySimulator):
         OBJECT_POSES_TOPIC = "/object_physics_unit/object_poses"
@@ -219,32 +195,26 @@ def test_a_loose_object_takes_the_pose_physics_reports_until_a_gripper_carries_i
         transform.transform.translation.x, transform.transform.translation.z, transform.transform.rotation.w = x, z, 1.0
         return TFMessage(transforms=[transform])
 
-    def hand_at(buffer: tf2_ros.Buffer, x: float, z: float) -> None:
-        t = TransformStamped()
-        t.header.frame_id, t.child_frame_id = "map", HAND
-        t.transform.translation.x, t.transform.translation.z, t.transform.rotation.w = x, z, 1.0
-        buffer.set_transform_static(t, "test")
-
     async def main() -> None:
-        sim_node = ArenaMixinNode("object_physics_unit", namespace="/object_physics_unit")
-        sim = Physics(node=sim_node, namespace=Namespace("/object_physics_unit"), realizer=Realizer(), env_id=0)
-        try:
-            buffer = sim._mechanism_tf_buffer = tf2_ros.Buffer()
+        async with carrying(Physics, "object_physics_unit") as rig:
+            sim, frames, tiago = rig
+            physics = sim.node.create_publisher(TFMessage, Physics.OBJECT_POSES_TOPIC, 10)
             await sim.spawn_objects([Obstacle(name="cube", model=loose, pose=_pose(1.0, 0.5))])
             assert tuple(sim.object_poses()["cube"].pose.position) == pytest.approx((1.0, 0.0, 0.5))
-            sim._on_object_poses(measured(1.0, 0.05, 3.25))
+            deadline = asyncio.get_running_loop().time() + 10.0
+            while sim.object_poses()["cube"].stamp is None:
+                assert asyncio.get_running_loop().time() < deadline, "the physics pose never reached the simulator"
+                physics.publish(measured(1.0, 0.05, 3.25))
+                await asyncio.sleep(0.05)
             fallen = sim.object_poses()["cube"]
             assert tuple(fallen.pose.position) == pytest.approx((1.0, 0.0, 0.05))
             assert fallen.stamp is not None and fallen.stamp.to_seconds() == pytest.approx(3.25)
-            hand_at(buffer, 1.0, 0.25)
+            await frames.hand_at(1.0, 0.0, 0.25)
             assert await sim.grasp_attach(tiago, "finger", "cube", HAND) is True
-            hand_at(buffer, 2.0, 1.0)
+            await frames.hand_at(2.0, 0.0, 1.0)
             await follow(sim)
             assert tuple(sim.object_poses()["cube"].pose.position) == pytest.approx((2.0, 0.0, 0.8))
             await sim.grasp_detach(tiago, "finger")
             assert tuple(sim.object_poses()["cube"].pose.position) == pytest.approx((2.0, 0.0, 0.8))
-        finally:
-            await sim.stop_mechanisms()
-            sim_node.destroy_node()
 
     asyncio.run(main())

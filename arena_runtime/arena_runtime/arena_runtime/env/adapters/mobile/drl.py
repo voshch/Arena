@@ -60,20 +60,13 @@ class DrlAdapter(MobileAdapter):
             config_override[key.removeprefix("config.")] = bringup_kwargs.pop(key)
         super().__init__(robot_manager, **bringup_kwargs)
 
-        from arena_planners.resolver import ResolverError, planner_dir, resolve  # noqa: PLC0415
-
-        resolved = resolve(planner)
-        if resolved.source != "registry":
-            raise ResolverError(f"DrlAdapter requires a registry planner; '{planner}' resolved as source={resolved.source!r}. Use robot.mobile:=rosnav_rl or robot.mobile:=nav2 for that planner.")
-        if not resolved.package_name:
-            raise ResolverError(f"DrlAdapter: planner '{planner}' has no package.xml <name> entry; cannot resolve ros2 run target.")
+        package_name, sub_path = self._registry_planner(planner)
 
         self._planner_name = planner
         self._observations_override: dict = dict(observations) if observations else {}
 
-        sub_path: Path = planner_dir(planner)
         planner_script = sub_path / "planner.py"
-        self._planner_command: list[str] = ["ros2", "run", resolved.package_name, "python", str(planner_script)]
+        self._planner_command: list[str] = ["ros2", "run", package_name, "python", str(planner_script)]
 
         import yaml  # noqa: PLC0415
 
@@ -122,6 +115,17 @@ class DrlAdapter(MobileAdapter):
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
+
+    def _registry_planner(self, planner: str) -> tuple[str, Path]:
+        """Package name and directory of the registry planner `planner`."""
+        from arena_planners.resolver import ResolverError, planner_dir, resolve  # noqa: PLC0415
+
+        resolved = resolve(planner)
+        if resolved.source != "registry":
+            raise ResolverError(f"DrlAdapter requires a registry planner; '{planner}' resolved as source={resolved.source!r}. Use robot.mobile:=rosnav_rl or robot.mobile:=nav2 for that planner.")
+        if not resolved.package_name:
+            raise ResolverError(f"DrlAdapter: planner '{planner}' has no package.xml <name> entry; cannot resolve ros2 run target.")
+        return resolved.package_name, planner_dir(planner)
 
     def _adapt_manifest(self, manifest: dict) -> dict:
         """Planner manifest as the edge receives it."""

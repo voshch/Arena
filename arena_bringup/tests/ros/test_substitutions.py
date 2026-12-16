@@ -105,7 +105,7 @@ class TestLaunchArgument:
     def test_auto_append_off_by_default(self) -> None:
         from arena_rclpy_mixins.launch_argument import LaunchArgument
 
-        LaunchArgument._auto_append = None
+        LaunchArgument.auto_append(None)
         target = []
         LaunchArgument("standalone_arg", default_value="v", description="probe argument")
         assert target == []

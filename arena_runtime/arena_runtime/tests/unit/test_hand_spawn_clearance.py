@@ -2,80 +2,80 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
+import asyncio
 import pytest
 
 pytest.importorskip("rclpy")
 
-SAFE_DIST = 0.25
+PATCH = (2.5, 2.5)
 
 
-class _World:
-    def __init__(self) -> None:
-        from arena_runtime.env.constants.rng import EpisodeRng
+def _spawn_on_patch(layer: object, fleet: tuple[str, ...], half_width: float, pose: object = None) -> tuple[bool, tuple[float, float] | None]:
+    import numpy as np
+    import shapely
+    from arena_rclpy_mixins.Time import Time
+    from arena_runtime_msgs.srv import SpawnRobot
+    from arena_simulation_setup.tree.World import Level, World, Zone
+    from arena_simulation_setup.utils.geometry import Position
 
-        self.clearances: list[float] = []
-        self.node = SimpleNamespace(conf=SimpleNamespace(General=SimpleNamespace(RNG=EpisodeRng())))
+    from arena_runtime.env.world_manager.utils import WorldLayers, WorldMap, WorldOccupancy
+    from arena_runtime.testing.env_host import episode_on_dummy, register_as_ros_future, spawn_robot
 
-    def get_positions_on_map(self, n: int, safe_dist: float, level_id: str = "") -> list[object]:
-        from arena_runtime.shared import Position
+    resolution = 0.05
+    box = shapely.box(PATCH[0] - half_width, PATCH[1] - half_width, PATCH[0] + half_width, PATCH[1] + half_width)
+    corners = [Position(x, y) for x, y in box.exterior.coords]
 
-        del n, level_id
-        self.clearances.append(safe_dist)
-        return [Position(7.0, 8.0, 0.0)]
+    async def main() -> tuple[bool, tuple[float, float] | None]:
+        async with episode_on_dummy({"robot.mobile_adapter": "none"}, on_taken=pytest.skip) as (env, rig):
+            for index, model in enumerate(fleet):
+                await spawn_robot(env, rig, model, f"fleet_{index}")
+            grid = np.full((100, 100), WorldOccupancy.FULL, dtype=np.uint8)
+            world_map = WorldMap(occupancy=WorldLayers(walls=WorldOccupancy(grid)), origin=Position(0.0, 0.0), resolution=resolution, time=Time())
+            grid[world_map.tf_poly2mask(box)] = WorldOccupancy.EMPTY
+            layer.ctx.world_manager.update_world(world_map, World(levels={"0": Level(id="0", zones=[Zone(name="patch", polygon=corners)])}))  # pyright: ignore[reportAttributeAccessIssue]
+            client = rig.probe.create_client(SpawnRobot, f"{env.get_fully_qualified_name()}/runtime/spawn_robot")
+            assert await asyncio.to_thread(client.wait_for_service, 10.0)
+            request = SpawnRobot.Request(model="jackal", name="hand", use_pose=pose is not None, immediate=pose is not None)
+            if pose is not None:
+                request.pose.header.frame_id = "map"
+                shift = layer.ctx.realizer.realize(pose.position.__class__(0.0, 0.0, 0.0))  # pyright: ignore[reportAttributeAccessIssue]
+                request.pose.pose = pose.to_msg()  # pyright: ignore[reportAttributeAccessIssue]
+                request.pose.pose.position.x += shift.x
+                request.pose.pose.position.y += shift.y
+            response = await asyncio.wrap_future(register_as_ros_future(client.call_async(request)))
+            start = env.robots_manager.managers["hand"].start_pos.position if response.success and pose is not None else None
+            return response.success, None if start is None else (start.x, start.y)
+
+    return asyncio.run(main())
 
 
-class _Robots:
-    def __init__(self, *fleet: float) -> None:
-        self.managers = {f"r{index}": SimpleNamespace(safe_distance=distance) for index, distance in enumerate(fleet)}
-        self.pending: dict[str, object] = {}
-
-    def next_name(self, model: str) -> str:
-        return f"{model}_0"
-
-    def add_pending(self, name: str, robot: object) -> None:
-        self.pending[name] = robot
-
-
-def _spawn(robots: _Robots, world: _World, pose: object = None, **args: str) -> object:
-    from arena_runtime.env.episode_node import EpisodeNode
-
-    node = SimpleNamespace(_robots_manager=robots, _world_manager=world, conf=SimpleNamespace(Robot=SimpleNamespace(SPAWN_ROBOT_SAFE_DIST=SimpleNamespace(value=SAFE_DIST))))
-    return robots.pending[EpisodeNode._add_pending_robot(node, "jackal", None, pose, args)]
-
-
-def _own_clearance() -> float:
+def _clearance(model: str, extra: float = 0.25) -> float:
     from arena_robots.Robot import RobotIdentifier
+
     from arena_runtime.shared import footprint_radius
 
-    return footprint_radius(RobotIdentifier.parse("jackal").resolve_sync().caps, "jackal") + SAFE_DIST
+    return footprint_radius(RobotIdentifier.parse(model).resolve_sync().caps, model) + extra
 
 
-def test_a_robot_bigger_than_the_fleet_gets_its_own_clearance() -> None:
-    world = _World()
-    robot = _spawn(_Robots(0.01), world)
-    assert world.clearances == [pytest.approx(_own_clearance())]
-    assert _own_clearance() > 0.01
-    assert (robot.pose.position.x, robot.pose.position.y) == (7.0, 8.0)
+def test_a_robot_bigger_than_the_fleet_gets_its_own_clearance(fake_task_layer: object) -> None:
+    half_width = (_clearance("turtlebot") + _clearance("jackal")) / 2
+    assert _clearance("turtlebot") + 0.05 < half_width < _clearance("jackal") - 0.05
+    assert _spawn_on_patch(fake_task_layer, ("turtlebot",), half_width)[0] is False
 
 
-def test_a_robot_on_an_empty_fleet_gets_its_own_clearance() -> None:
-    world = _World()
-    _spawn(_Robots(), world)
-    assert world.clearances == [pytest.approx(_own_clearance())]
+def test_a_robot_on_an_empty_fleet_gets_its_own_clearance(fake_task_layer: object) -> None:
+    assert _spawn_on_patch(fake_task_layer, (), _clearance("jackal") - 0.1)[0] is False
+    assert _spawn_on_patch(fake_task_layer, (), _clearance("jackal") + 0.2)[0] is True
 
 
-def test_a_robot_smaller_than_the_fleet_gets_the_clearance_of_the_biggest() -> None:
-    world = _World()
-    _spawn(_Robots(_own_clearance() + 1.0), world)
-    assert world.clearances == [pytest.approx(_own_clearance() + 1.0)]
+def test_a_robot_smaller_than_the_fleet_gets_the_clearance_of_the_biggest(fake_task_layer: object) -> None:
+    half_width = (_clearance("jackal") + _clearance("f1tenth")) / 2
+    assert _clearance("jackal") + 0.05 < half_width < _clearance("f1tenth") - 0.05
+    assert _spawn_on_patch(fake_task_layer, ("f1tenth",), half_width)[0] is False
 
 
-def test_a_given_pose_is_kept_and_samples_nothing() -> None:
+def test_a_given_pose_is_kept_and_samples_nothing(fake_task_layer: object) -> None:
     from arena_runtime.shared import Orientation, Pose, Position
 
-    world = _World()
-    robot = _spawn(_Robots(), world, pose=Pose(Position(1.0, 2.0, 0.0), Orientation.from_yaw(0.0)))
-    assert world.clearances == []
-    assert (robot.pose.position.x, robot.pose.position.y) == (1.0, 2.0)
+    pose = Pose(Position(1.0, 2.0, 0.0), Orientation.from_yaw(0.0))
+    assert _spawn_on_patch(fake_task_layer, (), 0.05, pose=pose) == (True, pytest.approx((1.0, 2.0)))

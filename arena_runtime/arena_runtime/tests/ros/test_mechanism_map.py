@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
-from types import SimpleNamespace
+from pathlib import Path
 
 import pytest
 
@@ -13,7 +13,6 @@ try:
     from arena_runtime.sim._semantics import SemanticEntitySnapshot
     from arena_simulation_setup.shared import Door
     from arena_simulation_setup.tree.World.Map import Map
-    from arena_simulation_setup.tree.World import Level, World, Zone
     from arena_simulation_setup.utils.geometry import Position as GeoPosition
 
     from arena_runtime.env.world_manager import mechanism_map
@@ -86,7 +85,8 @@ def _pixel(png: bytes, yaml_text: str, x: float, y: float) -> int:
     img = PIL.Image.open(io.BytesIO(png))
     col = int((x - meta["origin"][0]) / meta["resolution"])
     row = img.size[1] - 1 - int((y - meta["origin"][1]) / meta["resolution"])
-    return img.getpixel((col, row))
+    value = img.getpixel((col, row))
+    return value[0] if isinstance(value, tuple) else value
 
 
 def test_paint_marks_segment_occupied_in_nav2_image_frame():
@@ -120,124 +120,211 @@ def test_door_mask_leaves_out_the_doors_served_as_blocked():
 
 # WorldManagerROS flow
 
+WORLD = "mechanism_map_rig"
+TIMEOUT = 10.0
 
-def _wm_ros(doors: list[Door], level_origin=(10.0, 0.0)):
-    from arena_runtime.env.world_manager.utils import WorldLayers, WorldMap, WorldOccupancy
+
+def _write_world(root, doors: list[dict], ramps: list[dict], level_origin: tuple[float, float] | None) -> None:
+    import yaml
+
+    world = root / "worlds" / WORLD
+    world.mkdir(parents=True)
+    zone = {"name": "z", "polygon": [[0.0, 0.0], [8.0, 0.0], [8.0, 4.0], [0.0, 4.0]]}
+    level = {"id": "1", "zones": [zone], "doors": doors, "ramps": ramps}
+    (world / "world.yaml").write_text(yaml.safe_dump({"format": "arena-world/2", "levels": [level]}), encoding="utf-8")
+    if level_origin is not None:
+        (world / "level_origins.yaml").write_text(yaml.safe_dump({"1": list(level_origin)}), encoding="utf-8")
+
+
+def _door_entry(name: str, *, activation: float = 3.0, gate: dict | None = None) -> dict:
+    entry: dict = {"name": name, "span": [[4.0, 1.5], [4.0, 2.5]], "activation_distance": activation}
+    if gate is not None:
+        entry["semantics"] = [{"preset": "gate", "params": gate}]
+    return entry
+
+
+class _Rig:
+    def __init__(self, manager, node, realizer, simulator, loads, grids) -> None:
+        self.manager = manager
+        self.node = node
+        self.realizer = realizer
+        self.simulator = simulator
+        self.loads = loads
+        self.grids = grids
+
+    def name(self, door: str) -> str:
+        return str(self.realizer.prefix(door, "1"))
+
+    def snap(self, door: str, kind: str, **fields) -> SemanticEntitySnapshot:
+        return _snap(self.name(door), kind, **fields)
+
+    def cell(self, x: float, y: float) -> int:
+        grid = self.grids[-1]
+        res = grid.info.resolution
+        col = int((x - grid.info.origin.position.x) / res)
+        row = int((y - grid.info.origin.position.y) / res)
+        return grid.data[row * grid.info.width + col]
+
+    async def until(self, condition) -> None:
+        deadline = asyncio.get_running_loop().time() + TIMEOUT
+        while not condition():
+            assert asyncio.get_running_loop().time() < deadline, "timed out"
+            await asyncio.sleep(0.02)
+
+    async def settle(self) -> None:
+        await asyncio.sleep(0.3)
+
+
+def _on_world_manager(tmp_path, monkeypatch, doors: list[dict], body, *, ramps: list[dict] | None = None, level_origin: tuple[float, float] | None = (10.0, 0.0)) -> None:
+    """Run `body` on a real WorldManagerROS, the map server and confirm_world served by doubles."""
+    import nav2_msgs.srv
+    import nav_msgs.msg
+    import rclpy.parameter
+    import rclpy.qos
+    import yaml
+    from arena_rclpy_mixins.spin import create_executor
+    from arena_runtime_msgs.srv import ConfirmWorld
+
+    from arena_runtime.acoustics import AcousticsSimulatorRegistry
+    from arena_runtime.env.constants import Constants
+    from arena_runtime.env.environment_manager import EnvironmentManager
+    from arena_runtime.env.realizer import Realizer
     from arena_runtime.env.world_manager.world_manager_ros import WorldManagerROS
-    from arena_rclpy_mixins.Time import Time
-    from arena_runtime.shared import Position
-    import numpy as np
+    from arena_runtime.humans.noop import NoopHumanSimulator
+    from arena_runtime.sim.dummy_simulator import DummySimulator
+    from arena_runtime.testing.env_host import EnvHost, stop_executor
 
-    class _Logger:
-        def get_child(self, _n):
-            return self
+    _write_world(tmp_path, doors, ramps or [], level_origin)
+    monkeypatch.setenv("ARENA_ASSETS_DIR_LOCAL", str(tmp_path))
 
-        def __getattr__(self, _n):
-            return lambda *a, **kw: None
+    snapshots: list[SemanticEntitySnapshot] = []
 
-    snapshots: list = []
-    wm = WorldManagerROS.__new__(WorldManagerROS)
-    wm._NodeInterface__node = SimpleNamespace(
-        _realizer=SimpleNamespace(prefix=lambda name, level: f"env0/{name}/{level}"),
-        _simulator=SimpleNamespace(semantics_snapshot=lambda: list(snapshots)),
-        get_logger=lambda: _Logger(),
-    )
-    zone = Zone(name="z", polygon=[GeoPosition(0, 0), GeoPosition(8, 0), GeoPosition(8, 4), GeoPosition(0, 4)])
-    wm._world = World(levels={"1": Level(id="1", zones=[zone], doors=doors)})
-    wm._map = WorldMap(
-        occupancy=WorldLayers(walls=WorldOccupancy(np.full((1, 1), WorldOccupancy.EMPTY, dtype=np.uint8))),
-        origin=Position(0.0, 0.0),
-        resolution=0.1,
-        time=Time(),
-        level_origins={"1": level_origin},
-    )
-    wm._map_server_present = True
-    wm._map_server_lock = asyncio.Lock()
-    wm._served_map = None
-    wm._mechanism_map_enabled = False
-    wm._mechanism_agents = ()
-    wm._mechanism_blocked = frozenset()
-    wm._mechanism_served = frozenset()
-    wm._mechanism_task = None
-    loads: list[bytes] = []
+    class Simulator(DummySimulator):
+        def semantics_snapshot(self) -> list[SemanticEntitySnapshot]:
+            return list(snapshots)
 
-    async def _load(png, yaml_text):
-        loads.append(png)
+    class ManagerWithoutMapServerProcess(WorldManagerROS):
+        async def launch_map_server(self, log_spec: str) -> None:
+            del log_spec
 
-    wm._load_png_to_server = _load
-    wm.masks = []
-    wm._publish_door_mask = lambda *a, **kw: wm.masks.append(wm._mechanism_served)
-    return wm, snapshots, loads
+        async def ensure_map_server(self) -> None:
+            return
 
+    loads: list[tuple[bytes, str]] = []
+    grids: list = []
 
-def test_door_mask_leaves_ramps_to_the_sensors():
-    from arena_simulation_setup.shared import Stairs
-    from builtin_interfaces.msg import Time as TimeMsg
+    def on_load_map(request, response):
+        map_yaml = yaml.safe_load(open(request.map_url).read())
+        image = (Path(request.map_url).parent / map_yaml["image"]).read_bytes()
+        loads.append((image, open(request.map_url).read()))
+        response.result = nav2_msgs.srv.LoadMap.Response.RESULT_SUCCESS
+        return response
 
-    wm, _snapshots, _loads = _wm_ros([])
-    del wm.__dict__["_publish_door_mask"]
-    sent: list = []
-    wm._door_mask_pub = SimpleNamespace(publish=sent.append)
-    wm._NodeInterface__node.sim_time = SimpleNamespace(to_msg=TimeMsg)
-    wm._environment_manager = SimpleNamespace(realize=lambda position: position)
-    slab = Stairs(name="slab", kind="ramp", position=GeoPosition(4.0, 1.0), size=[4.0, 1.0], rise=0.5)
-    scan = Stairs(name="scan", kind="ramp", position=GeoPosition(4.0, 3.0), size=[4.0, 1.0], rise=0.5, floor=False)
-    png, yaml_text = _blank_map(w=100, h=50, origin=(0.0, 0.0))
+    def on_confirm_world(request, response):
+        del request
+        response.success = True
+        response.reallocated = False
+        return response
 
-    wm._publish_door_mask(Level(id="1", stairs=[slab, scan]), png, yaml_text)
+    async def main() -> None:
+        executor = create_executor()
+        node = EnvHost("env_host", automatically_declare_parameters_from_overrides=True, parameter_overrides=[rclpy.parameter.Parameter("world", value=WORLD)])
+        executor.add_node(node)
+        spin = asyncio.get_running_loop().run_in_executor(None, executor.spin)
+        try:
+            realizer = Realizer(Realizer._Configuration(x=0.0, y=0.0, prefix="env_0"), level_origins={"1": (0.0, 0.0)})
+            simulator = Simulator(node=node, namespace=node._namespace, realizer=realizer)
+            acoustics = await AcousticsSimulatorRegistry.get(Constants.AcousticsSimulator.NONE, node=node, namespace=node._namespace)
+            human = NoopHumanSimulator(node=node, namespace=node._namespace, simulator=simulator, realizer=realizer, acoustics=acoustics)
+            environment = EnvironmentManager(node=node, simulator=simulator, human_simulator=human, realizer=realizer)
+            node.host(realizer=realizer, simulator=simulator)
+            node.create_service(nav2_msgs.srv.LoadMap, node.service_namespace("map_server", "load_map"), on_load_map)
+            node.create_service(ConfirmWorld, "/arena/confirm_world", on_confirm_world)
+            latched = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE)
+            node.create_subscription(nav_msgs.msg.OccupancyGrid, "door_mask", grids.append, latched)
+            manager = ManagerWithoutMapServerProcess(node=node, environment_manager=environment)
+            node.host(world_manager=manager)
+            await manager.start()
+            await body(_Rig(manager, node, realizer, simulator, loads, grids), snapshots)
+        finally:
+            node._heartbeat_stop.set()
+            await stop_executor(executor, spin)
 
-    cell = lambda x, y: sent[-1].data[int(y / sent[-1].info.resolution) * sent[-1].info.width + int(x / sent[-1].info.resolution)]
-    assert (cell(4.0, 1.0), cell(4.0, 3.0), cell(8.0, 1.0)) == (-1, -1, -1)
+    asyncio.run(main())
 
 
-def test_world_manager_ros_mechanism_map_follows_semantics():
-    wm, snapshots, loads = _wm_ros([_door("g", gate={"authorized": ["jackal"], "locked": False})])
-    png, yaml_text = _blank_map(w=200, h=60, origin=(0.0, 0.0))
+def test_door_mask_leaves_ramps_to_the_sensors(tmp_path, monkeypatch):
+    ramps = [
+        {"name": "slab", "mouth": [2.0, 1.0], "size": [4.0, 1.0], "rise": 0.5},
+        {"name": "scan", "mouth": [2.0, 3.0], "size": [4.0, 1.0], "rise": 0.5, "floor": False},
+    ]
 
-    async def scenario():
-        await wm._load_map_to_server(png, yaml_text, None)
-        assert loads == [png]
-        snapshots[:] = [_snap("env0/g/1", "gate", locked=True)]
-        wm._update_mechanism_map(snapshots)
-        assert wm._mechanism_task is None and len(loads) == 1
+    async def body(rig, snapshots):
+        await rig.manager.require_map_server()
+        await rig.until(lambda: rig.grids)
+        assert (rig.cell(4.0, 1.0), rig.cell(4.0, 3.0), rig.cell(8.0, 1.0)) == (-1, -1, -1)
 
-        wm.set_mechanism_map(True, ["burger", "env0/burger"])
-        await wm._mechanism_task
-        assert wm._mechanism_served == {"env0/g/1"} and len(loads) == 2
-        assert wm.masks[-1] == {"env0/g/1"}
-        assert _pixel(loads[-1], yaml_text, 14.0, 2.0) == 0
-        assert _pixel(loads[-1], yaml_text, 4.0, 2.0) == 255
-
-        wm._update_mechanism_map(snapshots)
-        assert wm._mechanism_task.done() and len(loads) == 2
-
-        snapshots[:] = [_snap("env0/g/1", "gate", locked=False)]
-        wm._update_mechanism_map(snapshots)
-        await wm._mechanism_task
-        assert wm._mechanism_served == frozenset() and loads[-1] == png
-        assert wm.masks[-1] == frozenset()
-
-        snapshots[:] = [_snap("env0/g/1", "gate", locked=True)]
-        wm._update_mechanism_map(snapshots)
-        await wm._mechanism_task
-        await wm._load_map_to_server(png, yaml_text, None)
-        assert _pixel(loads[-1], yaml_text, 14.0, 2.0) == 0
-
-        wm.set_mechanism_map(True, ["jackal"])
-        await wm._mechanism_task
-        assert loads[-1] == png
-        snapshots[:] = [_snap("env0/g/1", "gate", locked=True)]
-        wm.set_mechanism_map(True, ["burger"])
-        await wm._mechanism_task
-        wm.set_mechanism_map(False, [])
-        await wm._mechanism_task
-        assert loads[-1] == png and wm._mechanism_served == frozenset()
-
-    asyncio.run(scenario())
+    _on_world_manager(tmp_path, monkeypatch, [], body, ramps=ramps, level_origin=None)
 
 
-def test_mechanism_map_without_map_server_is_noop():
-    wm, snapshots, loads = _wm_ros([_door("d", activation=0.0)])
-    wm._map_server_present = False
-    wm.set_mechanism_map(True, ["jackal"])
-    assert wm._mechanism_blocked == {"env0/d/1"} and wm._mechanism_task is None and loads == []
+def test_world_manager_ros_mechanism_map_follows_semantics(tmp_path, monkeypatch):
+    gate = _door_entry("g", gate={"authorized": ["jackal"], "locked": False})
+
+    async def body(rig, snapshots):
+        manager = rig.manager
+        await manager.require_map_server()
+        await rig.until(lambda: len(rig.loads) == 1 and rig.grids)
+        png = rig.loads[0][0]
+        yaml_text = rig.loads[0][1]
+        assert rig.cell(14.0, 2.0) == 0
+
+        snapshots[:] = [rig.snap("g", "gate", locked=True)]
+        manager.publish_world_markers(snapshots)
+        await rig.settle()
+        assert len(rig.loads) == 1
+
+        manager.set_mechanism_map(True, ["burger", "env_0/burger"])
+        await rig.until(lambda: len(rig.loads) == 2)
+        await rig.until(lambda: rig.cell(14.0, 2.0) == -1)
+        assert _pixel(rig.loads[-1][0], yaml_text, 14.0, 2.0) == 0
+        assert _pixel(rig.loads[-1][0], yaml_text, 4.0, 2.0) == 255
+
+        manager.publish_world_markers(snapshots)
+        await rig.settle()
+        assert len(rig.loads) == 2
+
+        snapshots[:] = [rig.snap("g", "gate", locked=False)]
+        manager.publish_world_markers(snapshots)
+        await rig.until(lambda: len(rig.loads) == 3)
+        assert rig.loads[-1][0] == png
+        await rig.until(lambda: rig.cell(14.0, 2.0) == 0)
+
+        snapshots[:] = [rig.snap("g", "gate", locked=True)]
+        manager.publish_world_markers(snapshots)
+        await rig.until(lambda: len(rig.loads) == 4)
+        await manager.require_map_server()
+        assert _pixel(rig.loads[-1][0], yaml_text, 14.0, 2.0) == 0
+
+        manager.set_mechanism_map(True, ["jackal"])
+        await rig.until(lambda: rig.loads[-1][0] == png)
+        snapshots[:] = [rig.snap("g", "gate", locked=True)]
+        manager.set_mechanism_map(True, ["burger"])
+        await rig.until(lambda: _pixel(rig.loads[-1][0], yaml_text, 14.0, 2.0) == 0)
+        manager.set_mechanism_map(False, [])
+        await rig.until(lambda: rig.loads[-1][0] == png)
+        await rig.until(lambda: rig.cell(14.0, 2.0) == 0)
+
+    _on_world_manager(tmp_path, monkeypatch, [gate], body)
+
+
+def test_mechanism_map_without_map_server_is_noop(tmp_path, monkeypatch):
+    async def body(rig, snapshots):
+        rig.manager.set_mechanism_map(True, ["jackal"])
+        await rig.settle()
+        assert rig.loads == []
+        assert rig.grids == []
+        await rig.manager.require_map_server()
+        await rig.until(lambda: len(rig.loads) == 1)
+        assert _pixel(rig.loads[0][0], rig.loads[0][1], 14.0, 2.0) == 0
+
+    _on_world_manager(tmp_path, monkeypatch, [_door_entry("d", activation=0.0)], body)

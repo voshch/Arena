@@ -87,6 +87,7 @@ async def _run(scenario: typing.Callable[[Rig], typing.Awaitable[None]], sim: st
     from std_srvs.srv import Trigger
 
     from arena_runtime.arena_runtime_node import ArenaRuntimeNode
+    from arena_runtime.testing.env_host import release_node
 
     latched = rclpy.qos.QoSProfile(depth=LATCHED_DEPTH, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
 
@@ -203,7 +204,7 @@ async def _run(scenario: typing.Callable[[Rig], typing.Awaitable[None]], sim: st
         rig.destroy_extra()
         executor.remove_node(arena)
         executor.remove_node(probe)
-        arena.destroy_node()
+        release_node(arena)
         probe.destroy_node()
         for server in servers:
             executor.remove_node(server)

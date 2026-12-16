@@ -5,7 +5,6 @@ import contextlib
 import math
 import uuid
 from collections.abc import AsyncIterator
-from types import SimpleNamespace
 
 import pytest
 
@@ -14,19 +13,15 @@ pytest.importorskip("tf2_ros")
 pytest.importorskip("arena_humansim")
 pytest.importorskip("arena_humansim_msgs.msg")
 
-import tf2_ros
 from arena_humansim.core.agent_manager import AgentManager
 from arena_humansim.params import MODE_SUBSYSTEM
-from arena_humansim_msgs.srv import RemoveAgents
-from arena_rclpy_mixins.Async import AsyncNode
-from arena_rclpy_mixins.ServiceNamespace import ServiceNamespace
 from arena_rclpy_mixins.shared import Namespace
 from arena_runtime.acoustics.noop import NoopAcousticsSimulator
-from arena_runtime.env.constants.rng import EpisodeRng
 from arena_runtime.env.realizer import Realizer
 from arena_runtime.humans.arena_humansim.arena_humansim import ArenaHumanSimulator
 from arena_runtime.shared import DynamicObstacle, Pose, Position
 from arena_runtime.sim.dummy_simulator import DummySimulator
+from arena_runtime.testing.env_host import EnvHost, env_host, release_node
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.parameter import Parameter
 from rosgraph_msgs.msg import Clock
@@ -39,17 +34,10 @@ _PRE_START_TICKS = 10
 _ZERO_TOL_M = 0.0
 
 
-class _HarnessNode(ServiceNamespace, AsyncNode):
-    def __init__(self, name: str, namespace: str, seed: int) -> None:
-        super().__init__(name, namespace=namespace)
-        self.tf_buffer = tf2_ros.Buffer()
-        rng = EpisodeRng()
-        rng.reseed(seed)
-        self.conf = SimpleNamespace(General=SimpleNamespace(RNG=rng))
-        self.failures: list[tuple[str, bool]] = []
-
-    def fail_episode(self, reason: str, *, fatal: bool = False) -> None:
-        self.failures.append((reason, fatal))
+def _host(name: str, namespace: str, seed: int) -> EnvHost:
+    node = env_host(name, namespace)
+    node.conf.General.RNG.reseed(seed)
+    return node
 
 
 def _sample_obstacles() -> list[DynamicObstacle]:
@@ -85,7 +73,7 @@ def _agent_positions(mgr: AgentManager) -> dict[str, tuple[float, float]]:
 async def _spawn_and_maybe_tick(robots_visible: bool, seed: int, pre_start_ticks: int) -> tuple[int, dict[str, tuple[float, float]]]:
     suffix = f"p_{uuid.uuid4().hex[:8]}"
     ns = Namespace(f"/test/{suffix}")
-    node = _HarnessNode(f"paired_node_{suffix}", str(ns), seed)
+    node = _host(f"paired_node_{suffix}", str(ns), seed)
     mgr = AgentManager(
         namespace=node.get_fully_qualified_name(),
         parameter_overrides=[
@@ -135,7 +123,7 @@ async def _spawn_and_maybe_tick(robots_visible: bool, seed: int, pre_start_ticks
         spin_task.cancel()
         await asyncio.gather(spin_task, return_exceptions=True)
         mgr.destroy_node()
-        node.destroy_node()
+        release_node(node)
 
 
 def test_paired_condition_seed_and_spawn_positions_match_before_clock() -> None:
@@ -161,7 +149,7 @@ def test_subsequent_episode_reset_rearms_clock_hold() -> None:
     async def scenario() -> None:
         suffix = f"r_{uuid.uuid4().hex[:8]}"
         ns = Namespace(f"/test/{suffix}")
-        node = _HarnessNode(f"rearm_node_{suffix}", str(ns), _TEST_SEED)
+        node = _host(f"rearm_node_{suffix}", str(ns), _TEST_SEED)
         mgr = AgentManager(
             namespace=node.get_fully_qualified_name(),
             parameter_overrides=[
@@ -223,17 +211,21 @@ def test_subsequent_episode_reset_rearms_clock_hold() -> None:
             spin_task.cancel()
             await asyncio.gather(spin_task, return_exceptions=True)
             mgr.destroy_node()
-            node.destroy_node()
+            release_node(node)
 
     asyncio.run(scenario())
 
 
+class _LateReplyHuman(ArenaHumanSimulator):
+    REMOVE_TIMEOUT = 0.001
+
+
 @contextlib.asynccontextmanager
-async def _held_episode(remove_timeout: float | None = None) -> AsyncIterator[tuple[_HarnessNode, AgentManager, ArenaHumanSimulator]]:
+async def _held_episode(*, late_remove_reply: bool = False) -> AsyncIterator[tuple[EnvHost, AgentManager, ArenaHumanSimulator]]:
     """A crowd spawned behind a held engine clock, optionally with a RemoveAgents reply that comes too late."""
     suffix = f"h_{uuid.uuid4().hex[:8]}"
     ns = Namespace(f"/test/{suffix}")
-    node = _HarnessNode(f"held_node_{suffix}", str(ns), _TEST_SEED)
+    node = _host(f"held_node_{suffix}", str(ns), _TEST_SEED)
     mgr = AgentManager(
         namespace=node.get_fully_qualified_name(),
         parameter_overrides=[
@@ -256,12 +248,9 @@ async def _held_episode(remove_timeout: float | None = None) -> AsyncIterator[tu
         realizer = Realizer(Realizer._Configuration(x=0.0, y=0.0, prefix=""))
         sim = DummySimulator(node=node, namespace=ns, realizer=realizer)
         acoustics = NoopAcousticsSimulator(node=node, namespace=ns)
-        human = ArenaHumanSimulator(node=node, namespace=ns, simulator=sim, realizer=realizer, acoustics=acoustics, robots_visible=True)
+        human = (_LateReplyHuman if late_remove_reply else ArenaHumanSimulator)(node=node, namespace=ns, simulator=sim, realizer=realizer, acoustics=acoustics, robots_visible=True)
         await human.setup()
         await human.pause()
-        if remove_timeout is not None:
-            human._remove_client = node.create_client_wrapper(RemoveAgents, node.service_namespace(human.SERVICE_REMOVE_AGENTS), timeout=remove_timeout)
-            await human._remove_client.ensure()
         await human.unuse_obstacles()
         async with asyncio.timeout(10.0):
             while not mgr._clock_held:
@@ -273,7 +262,7 @@ async def _held_episode(remove_timeout: float | None = None) -> AsyncIterator[tu
         spin_task.cancel()
         await asyncio.gather(spin_task, return_exceptions=True)
         mgr.destroy_node()
-        node.destroy_node()
+        release_node(node)
 
 
 def test_a_refused_clock_start_ends_the_episode_fatal() -> None:
@@ -294,7 +283,7 @@ def test_a_refused_clock_start_ends_the_episode_fatal() -> None:
 
 def test_a_lost_remove_agents_reply_still_starts_the_clock() -> None:
     async def scenario() -> None:
-        async with _held_episode(remove_timeout=0.001) as (node, mgr, human):
+        async with _held_episode(late_remove_reply=True) as (node, mgr, human):
             await human.unpause()
             assert not mgr._clock_held
             assert node.failures == []
