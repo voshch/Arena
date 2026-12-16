@@ -9,6 +9,7 @@ import typing
 
 import ament_index_python
 import arena_bringup.extensions.NodeLogLevelExtension as NodeLogLevelExtension
+import arena_runtime_msgs.msg
 import attrs
 import geometry_msgs.msg
 import launch
@@ -32,8 +33,9 @@ from arena_robots.caps import BodySpec, MobileSpec, typed_fields
 from arena_robots.champ import served_champ_files
 from arena_robots.policies import POLICY_CONTROLLER
 from arena_robots.Robot import RobotView
-from arena_runtime_msgs.msg import PhaseObject, PhaseObjects
+from arena_runtime_msgs.msg import PhaseObject
 from arena_simulation_setup.shared.conditions import render_until
+from arena_simulation_setup.shared.task import condition_entities
 
 from arena_runtime._node import NodeInterface
 from arena_runtime.env.environment_manager import EnvironmentManager
@@ -271,12 +273,12 @@ class RobotManager(NodeInterface):
             rclpy.qos.QoSProfile(depth=1, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL),
         )
         self._ref_key: tuple | None = None
-        self._phase_objects_pub = self.node.create_publisher(
-            PhaseObjects,
-            str(self.namespace("phase_objects")),
+        self._task_phase_pub = self.node.create_publisher(
+            arena_runtime_msgs.msg.TaskPhase,
+            str(self.namespace("task_phase")),
             rclpy.qos.QoSProfile(depth=1, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL),
         )
-        self._phase_objects_key: tuple[int, int] | None = None
+        self._task_phase_key: tuple | None = None
 
         # Deferred to break the import cycle between this module and the adapters.
         from arena_runtime.env.adapters import ADAPTERS
@@ -490,7 +492,7 @@ class RobotManager(NodeInterface):
         self._runner.begin_episode()
         self._follow_observer = None
         self._ref_key = None
-        self._phase_objects_key = None
+        self._task_phase_key = None
         self._publish_ref(None)
         self._placed = False
         self._phase_failure = None
@@ -526,6 +528,7 @@ class RobotManager(NodeInterface):
     def set_episode_conditions(self, conditions: Sequence[EpisodeCondition]) -> None:
         self._judge_epoch += 1
         self._runner.set_episode_conditions(conditions)
+        self._environment_manager.frame_objects({name for condition in conditions for name in condition_entities(condition)})
 
     def finish_episode(self) -> None:
         self._runner.finish_episode()
@@ -565,26 +568,15 @@ class RobotManager(NodeInterface):
             self._publish_ref(self._runner.active_state)
 
     def _phase_objects(self, state: PhaseState) -> list[PhaseObject]:
-        """The spawned objects the phase addresses, each with its TF frame."""
+        """The spawned objects the phase and the conditions over it address, each with its TF frame."""
         environment = self._environment_manager
-        return [PhaseObject(key=key, name=name, link=link, frame=environment.object_frame(name)) for key, name, link in phase_object_names(state) if environment.has_object(name)]
-
-    def _publish_phase_objects(self, state: PhaseState | None) -> None:
-        """Publish the objects the active phase addresses on `<ns>/phase_objects`, once per phase, an empty message for no phase."""
-        key = (self.node.episode_id, -1 if state is None else state.index)
-        if key == self._phase_objects_key:
-            return
-        self._phase_objects_key = key
-        message = PhaseObjects(episode=str(key[0]), phase=key[1], kind="" if state is None else state.phase.kind, objects=[] if state is None else self._phase_objects(state))
-        message.header.stamp = self.node.sim_time.to_msg()
-        message.header.frame_id = "map"
-        self._phase_objects_pub.publish(message)
+        conditions = [scoped.condition for scoped in self._runner.scoped if scoped.covers(state.index)]
+        return [PhaseObject(key=key, name=name, link=link, frame=environment.object_frame(f"{name}/{link}" if link and environment.has_link(name, link) else name)) for key, name, link in phase_object_names(state, conditions) if environment.has_object(name)]
 
     def _publish_ref(self, state: PhaseState | None) -> None:
-        """Publish the active phase's ref on `<ns>/ref`, once per phase and goal, the idle message for no phase."""
+        """Publish the active phase on `<ns>/ref` once per phase and goal, and on `<ns>/task_phase` also when its objects change, the idle message for no phase."""
         from arena_runtime.env.request import FollowPhase, GoToPhase
 
-        self._publish_phase_objects(state)
         episode = self.node.episode_id
         pose = None
         if state is not None and isinstance(state.phase, GoToPhase):
@@ -594,9 +586,10 @@ class RobotManager(NodeInterface):
             pose = self._follow_observer.goal
         goal = None if pose is None else [*pose.to_2d()]
         key = (episode, -1 if state is None else state.index, None if goal is None else tuple(round(v, 1) for v in goal))
-        if key == self._ref_key:
+        objects = [] if state is None else self._phase_objects(state)
+        task_phase_key = (key, tuple((o.key, o.name, o.link, o.frame) for o in objects))
+        if key == self._ref_key and task_phase_key == self._task_phase_key:
             return
-        self._ref_key = key
         if state is None:
             payload = {"phase": -1, "kind": "", "goal": None, "ref": None, "task": None}
         else:
@@ -609,7 +602,29 @@ class RobotManager(NodeInterface):
                 "task": self._ref_task(phase),
             }
         message = {"episode": episode, **payload, "world": self.node._episodes.current.world, "scenario": self.node.rosparam[str].get_unsafe("task.scenario.file", None) or "", "occluder_height": self.node._occluder_height}
-        self._ref_pub.publish(std_msgs.msg.String(data=json.dumps(message)))
+        if key != self._ref_key:
+            self._ref_key = key
+            self._ref_pub.publish(std_msgs.msg.String(data=json.dumps(message)))
+        if task_phase_key == self._task_phase_key:
+            return
+        self._task_phase_key = task_phase_key
+        task_phase = arena_runtime_msgs.msg.TaskPhase(
+            episode=str(episode),
+            phase=message["phase"],
+            kind=message["kind"],
+            task="" if state is None else state.task,
+            has_goal=pose is not None,
+            world=message["world"],
+            scenario=message["scenario"],
+            occluder_height=math.nan if message["occluder_height"] is None else message["occluder_height"],
+            ref="" if message["ref"] is None else json.dumps(message["ref"]),
+            objects=objects,
+        )
+        if pose is not None:
+            task_phase.goal = pose.to_msg()
+        task_phase.header.stamp = self.node.sim_time.to_msg()
+        task_phase.header.frame_id = "map"
+        self._task_phase_pub.publish(task_phase)
 
     async def _dispatch(self, state_index: int) -> None:
         """Dispatch one phase to its adapter, a hold or ped-target phase first taking its pose from the live state, a judge-only goto to none."""

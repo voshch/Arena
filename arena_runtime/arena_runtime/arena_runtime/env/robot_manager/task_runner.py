@@ -5,13 +5,13 @@ from __future__ import annotations
 import enum
 import math
 import typing
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 import attrs
 from arena_runtime_msgs.msg import PhaseObject
 from arena_simulation_setup.shared.conditions import EpisodeCondition, OnFailure, node_entities, render_until
 from arena_simulation_setup.shared.judge import ConditionMonitor, FallMonitor, PhaseMonitor, Sample, UntilMonitor, Zones
-from arena_simulation_setup.shared.task import LoopPhase, TaskPhase
+from arena_simulation_setup.shared.task import LoopPhase, TaskPhase, condition_entities
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
 Outcome = typing.Literal["pending", "met", "failed", "dropped"]
@@ -61,8 +61,8 @@ class PhaseState:
     task: str = ""
 
 
-def phase_object_names(state: PhaseState) -> list[tuple[str, str, str]]:
-    """(PhaseObject key, name, link) of every entity the phase names, by the field naming it, the others as subjects."""
+def phase_object_names(state: PhaseState, conditions: Iterable[EpisodeCondition] = ()) -> list[tuple[str, str, str]]:
+    """(PhaseObject key, name, link) of every entity the phase and the request and episode conditions over it name, by the field naming it, the others as subjects."""
     from arena_runtime.env.request import GoToPhase, GraspPhase, ReachPhase
 
     phase = state.phase
@@ -77,6 +77,8 @@ def phase_object_names(state: PhaseState) -> list[tuple[str, str, str]]:
     subjects = phase.entities()
     if state.loop is not None and (until := state.loop.phase.until_node) is not None:
         subjects |= node_entities(until)
+    for condition in conditions:
+        subjects |= condition_entities(condition)
     return named + [(PhaseObject.KEY_SUBJECT, name, "") for name in sorted(subjects - {name for _, name, _ in named})]
 
 

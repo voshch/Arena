@@ -441,8 +441,8 @@ def _robot_manager(wm: WorldManager, env_offset: tuple[float, float] = (100.0, 0
     rm._publish_goal_task = None
     rm._ref_pub = SimpleNamespace(publish=lambda _: None)
     rm._ref_key = None
-    rm._phase_objects_pub = SimpleNamespace(publish=lambda _: None)
-    rm._phase_objects_key = None
+    rm._task_phase_pub = SimpleNamespace(publish=lambda _: None)
+    rm._task_phase_key = None
     rm._watchers = []
     rm._robot = SimpleNamespace(name="jackal")
     rm._robot_radius = 0.3

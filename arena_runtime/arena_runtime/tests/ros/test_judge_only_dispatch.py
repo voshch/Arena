@@ -74,8 +74,8 @@ def _manager(adapter: _Adapter) -> RobotManager:
     manager._cabin_to_clear = ""
     manager._ref_pub = SimpleNamespace(publish=lambda _: None)
     manager._ref_key = None
-    manager._phase_objects_pub = SimpleNamespace(publish=lambda _: None)
-    manager._phase_objects_key = None
+    manager._task_phase_pub = SimpleNamespace(publish=lambda _: None)
+    manager._task_phase_key = None
     manager._NodeInterface__node = SimpleNamespace(
         tf_buffer=tf2_ros.Buffer(),
         episode_id=0,

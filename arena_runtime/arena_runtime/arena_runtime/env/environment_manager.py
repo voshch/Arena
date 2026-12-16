@@ -692,6 +692,10 @@ class EnvironmentManager(NodeInterface):
         """Whether an obstacle of this authored name is spawned."""
         return self._simulator.has_object(name)
 
+    def has_link(self, name: str, link: str) -> bool:
+        """Whether the spawned articulated object of this authored name has a link of this name."""
+        return self._simulator.has_link(name, link)
+
     def frame_objects(self, names: Collection[str]) -> None:
         """Frame the objects of these authored names until the next episode reset."""
         self._simulator.frame_objects(names)

@@ -189,8 +189,9 @@ contestant, and the benchmark runner fails a contestant step as soon as one of i
 records carries that reason. Each scripted adapter returns the `<robot_ns>/ref` topic and the
 status topic of each of its cap's drivers (`<robot_ns>/script/<cap>/status`, or
 `<robot_ns>/script/<cap>/<mount>/status` per mount when the cap has several) from
-`Adapter.recorded_topics()`, and the env node publishes them with the backends' rows on the
-latched `state/recorded_topics` manifest, again whenever the fleet changes.
+`Adapter.recorded_topics()`, and the env node publishes them with the backends' rows and each
+robot's `<robot_ns>/task_phase` on the latched `state/recorded_topics` manifest, again
+whenever the fleet changes.
 
 `MeshNavAdapter` (`robot.mobile_adapter:=meshnav`, needs `arena feature meshnav
 install`) plans with MeshNav (Move Base Flex mesh navigation) on a triangle mesh

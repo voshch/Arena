@@ -540,6 +540,13 @@ class MechanismITF:
 
         return name in self._carry_objects or f'{WORLD_ENTITY_PREFIX}{name}' in self._carry_objects
 
+    def has_link(self, name: str, link: str) -> bool:
+        """Whether the spawned articulated object of this authored name has a link of this name."""
+        from arena_runtime.shared import WORLD_ENTITY_PREFIX
+
+        runtime = self._articulated.get(name) or self._articulated.get(f'{WORLD_ENTITY_PREFIX}{name}')
+        return runtime is not None and link in runtime.articulation.links
+
     def frame_objects(self, names: Iterable[str]) -> None:
         """Give the objects of these authored names a frame until the next episode reset."""
         self._phase_objects.update(names)

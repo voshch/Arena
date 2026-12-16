@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import typing
 from types import SimpleNamespace
 
 import numpy as np
@@ -40,12 +42,20 @@ class _Publisher:
 
 def _manager() -> tuple[RobotManager, _Publisher, _Publisher]:
     class _Environment(Realizer):
+        spawned: typing.ClassVar[set[str]] = set()
+
         def frame_objects(self, names) -> None:
             del names
 
         def has_object(self, name: str) -> bool:
-            del name
+            return name in self.spawned
+
+        def has_link(self, name: str, link: str) -> bool:
+            del name, link
             return False
+
+        def object_frame(self, name: str) -> str:
+            return self.prefix(name)
 
     manager = RobotManager.__new__(RobotManager)
     refs, goals = _Publisher(), _Publisher()
@@ -63,8 +73,8 @@ def _manager() -> tuple[RobotManager, _Publisher, _Publisher]:
     manager._cabin_to_clear = ""
     manager._ref_pub = refs
     manager._ref_key = None
-    manager._phase_objects_pub = SimpleNamespace(publish=lambda _: None)
-    manager._phase_objects_key = None
+    manager._task_phase_pub = _Publisher()
+    manager._task_phase_key = None
     manager._goal_pub = goals
     manager._NodeInterface__node = SimpleNamespace(
         tf_buffer=tf2_ros.Buffer(),
@@ -114,3 +124,25 @@ def test_a_route_in_the_ref_replaces_the_follow_goals() -> None:
     _follow(manager, {"mobile": {"path": {"points": [[2.0, 0.0]]}}}, 4.0, 5.0, 6.0)
     assert [json.loads(message.data)["goal"] for message in refs.messages if json.loads(message.data)["phase"] == 0] == [None]
     assert goals.messages == []
+
+
+def test_task_phase_carries_each_ref_message_typed_and_is_sent_again_when_its_objects_spawn() -> None:
+    manager, refs, _ = _manager()
+    manager._environment_manager.spawned = set()
+    _follow(manager, None, 4.0, 5.0)
+    phases = manager._task_phase_pub.messages
+    assert len(phases) == len(refs.messages)
+    for phase, ref in zip(phases, (json.loads(message.data) for message in refs.messages), strict=True):
+        assert (phase.episode, phase.phase, phase.kind, phase.has_goal, phase.ref) == (str(ref["episode"]), ref["phase"], ref["kind"], ref["goal"] is not None, "")
+        if ref["goal"] is not None:
+            assert (phase.goal.position.x, phase.goal.position.y) == pytest.approx(tuple(ref["goal"][:2]))
+        assert phase.occluder_height == pytest.approx(0.9)
+        assert phase.header.frame_id == "map"
+    assert all(not phase.objects for phase in phases)
+    manager._environment_manager.spawned = {"nurse"}
+    asyncio.run(manager.tick(Sample(t=9.0, robots={FRAME: (0.0, 0.0, 0.0)}, peds={"nurse": (5.0, 0.0)}), {}))
+    assert len(refs.messages) == len(phases) - 1
+    assert [(o.key, o.name, o.link, o.frame) for o in phases[-1].objects] == [("subject", "nurse", "", "env_0/nurse")]
+    manager._NodeInterface__node._occluder_height = None
+    manager.begin_episode()
+    assert (phases[-1].phase, phases[-1].has_goal, math.isnan(phases[-1].occluder_height)) == (-1, False, True)

@@ -446,3 +446,15 @@ def test_phase_object_names_key_each_name_by_the_field_naming_it_and_the_rest_as
         [("target", "kitchen", ""), ("subject", "r", ""), ("subject", "vase", "")],
         [("subject", "plate", "")],
     ]
+
+
+def test_phase_object_names_list_what_the_request_and_episode_conditions_over_the_phase_name_as_subjects():
+    runner = TaskRunner("r")
+    runner.set_episode_conditions([EpisodeCondition.parse({"op": "never", "p": "r holds crate"})])
+    (reach,) = runner.submit(
+        [ReachPhase(target=Pose(Position(0.1, 0.0, 0.0), Orientation.identity()), frame="cabinet/top")],
+        conditions=[EpisodeCondition.parse({"op": "never", "p": "r holds chest"}), EpisodeCondition.parse({"op": "never", "p": "r holds cabinet"})],
+    )
+    conditions = [scoped.condition for scoped in runner.scoped if scoped.covers(reach.index)]
+    assert phase_object_names(reach, conditions) == [("frame", "cabinet", "top"), ("subject", "chest", ""), ("subject", "crate", ""), ("subject", "r", "")]
+    assert phase_object_names(reach) == [("frame", "cabinet", "top")]
