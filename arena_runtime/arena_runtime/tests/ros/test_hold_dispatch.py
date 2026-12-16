@@ -89,10 +89,9 @@ def _manager(adapters: bool = True) -> tuple[RobotManager, _Adapter]:
     manager._publish_goal_task = None
     manager._phase_failure = None
     manager._cabin_to_clear = ""
-    manager._ref_pub = SimpleNamespace(publish=lambda _: None)
-    manager._ref_key = None
     manager._task_phase_pub = SimpleNamespace(publish=lambda _: None)
     manager._task_phase_key = None
+    manager._task_phase = None
     manager._NodeInterface__node = SimpleNamespace(
         tf_buffer=tf2_ros.Buffer(),
         episode_id=0,
