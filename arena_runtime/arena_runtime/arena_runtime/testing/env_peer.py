@@ -100,6 +100,7 @@ def _peer_class(modes: TaskModes) -> type:
             self.humansim: list[tuple[str, object]] = []
             self.running_goal = False
             self.cancelled = False
+            self.goal_reset = False
             self.pub_episode = self.create_publisher(EpisodeRecord, f"{self.fqn}/state/episode", _latched(20))
             self.pub_queue = self.create_publisher(EpisodeRecord, f"{self.fqn}/state/queue", _latched(10))
             self.pub_resetting = self.create_publisher(Bool, f"{self.fqn}/state/resetting", _latched())
@@ -187,6 +188,7 @@ def _peer_class(modes: TaskModes) -> type:
         def on_reset(self, request: srv.ResetEpisode.Request, response: srv.ResetEpisode.Response) -> srv.ResetEpisode.Response:
             self.resets.append((request.world, request.seed))
             current = self.episode_id
+            self.goal_reset = self.running_goal
 
             def finish() -> None:
                 self.publish_record(EpisodeRecord.SKIPPED, current, info="reset")
@@ -298,6 +300,7 @@ def _peer_class(modes: TaskModes) -> type:
 
         def on_execute(self, handle: ServerGoalHandle) -> RunEpisode.Result:
             self.running_goal = True
+            self.goal_reset = False
             try:
                 current = self.episode_id + 1
                 world = handle.request.world
@@ -312,6 +315,9 @@ def _peer_class(modes: TaskModes) -> type:
                         self.publish_record(EpisodeRecord.SKIPPED, current, seed=handle.request.seed, info="cancelled")
                         handle.canceled()
                         return RunEpisode.Result(state=RunEpisode.Result.SKIPPED, info="cancelled", episode_id=current)
+                    if self.goal_reset:
+                        handle.abort()
+                        return RunEpisode.Result(state=RunEpisode.Result.SKIPPED, info="reset", episode_id=current)
                     time.sleep(0.02)
                 self.publish_record(EpisodeRecord.SUCCESS, current, seed=handle.request.seed, info="finished after 0.3s")
                 handle.succeed()

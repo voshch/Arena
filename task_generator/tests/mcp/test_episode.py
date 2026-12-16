@@ -84,6 +84,19 @@ def test_run_rejects_a_second_goal_and_cancel_cancels_the_goal(run, peers):
         run(asyncio.sleep(0.05))
 
 
+def test_a_reset_during_a_run_ends_the_job_with_the_skipped_episode(run, peers):
+    job = run(episode.episode_run(env_id=ENV, world="forever"))
+    deadline = time.monotonic() + 20
+    while not peers.humansim.running_goal and time.monotonic() < deadline:
+        run(asyncio.sleep(0.05))
+    skipped = run(episode.episode_wait(env_id=ENV, until="running"))["record"]["episode_id"]
+    reset = run(episode.episode_reset(env_id=ENV, seed=9))
+    assert (reset["episode_id"], reset["seed"]) == (skipped + 1, 9)
+    done = run(JOBS.wait(job["id"], 20)).as_dict()
+    assert done["state"] == "succeeded", done
+    assert (done["result"]["state"], done["result"]["info"], done["result"]["episode_id"]) == ("skipped", "reset", skipped)
+
+
 def test_run_fails_the_job_when_the_node_answers_busy(run):
     job = run(episode.episode_run(env_id=ENV, world="busy_result"))
     done = run(JOBS.wait(job["id"], 20)).as_dict()

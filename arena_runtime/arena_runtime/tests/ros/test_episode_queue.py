@@ -442,3 +442,142 @@ def test_a_robot_failure_seen_on_another_thread_ends_the_episode_on_the_event_lo
         assert (result.state, result.info) == (RunEpisode.Result.FAILED, {"_on_fall": "fell", "_on_collision": "collision"}[bound])
 
     asyncio.run(_on_running_env(body))
+
+
+@pytest.mark.parametrize("bound", ["_on_fall", "_on_collision"])
+def test_a_robot_failure_reported_during_a_reset_does_not_fail_the_episode_it_starts(rclpy_context: object, fake_task_layer: object, bound: str) -> None:
+    import rclpy.parameter
+    from arena_runtime_msgs.action import RunEpisode
+
+    from arena_runtime.env.task_layer import EpisodeRecord, ResetPlan
+    from arena_runtime.testing.env_host import FakeTask
+
+    reports: list[Callable[[], None]] = []
+
+    class ReportingTask(FakeTask):
+        async def reset_robots(self, record: EpisodeRecord) -> ResetPlan:
+            for report in reports:
+                await asyncio.to_thread(report)
+            return await super().reset_robots(record)
+
+    fake_task_layer.task = ReportingTask()
+
+    async def body(env: object, rig: object) -> None:
+        await asyncio.to_thread(env.set_parameters, [rclpy.parameter.Parameter("task.episode.fail_on_collision", value=True)])
+        reports.append(getattr(env._robots_manager, bound))
+        episode = asyncio.create_task(env._run_episode())
+        await _until(lambda: env._episodes.current.outcome_state == RunEpisode.Result.RUNNING, "episode 1 running")
+        fake_task_layer.task.finished = True
+        result = await asyncio.wait_for(episode, TIMEOUT)
+        assert result.state == RunEpisode.Result.SUCCESS
+
+    asyncio.run(_on_running_env(body))
+
+
+async def _send_goal(env: object, rig: object) -> object:
+    from arena_runtime_msgs.action import RunEpisode
+    from rclpy.action import ActionClient
+
+    from arena_runtime.testing.env_host import register_as_ros_future
+
+    client = ActionClient(rig.probe, RunEpisode, env.service_namespace("lifecycle", "run_episode"))
+    assert await asyncio.to_thread(client.wait_for_server, TIMEOUT)
+    goal = await asyncio.wait_for(asyncio.wrap_future(register_as_ros_future(client.send_goal_async(RunEpisode.Goal(seed=-1)))), TIMEOUT)
+    assert goal.accepted
+    return goal
+
+
+@pytest.mark.parametrize("cancel_first", [False, True])
+def test_a_cancel_racing_a_robot_failure_leaves_the_outcome_that_came_first(rclpy_context: object, fake_task_layer: object, cancel_first: bool) -> None:
+    import threading
+
+    from arena_runtime_msgs.action import RunEpisode
+
+    from arena_runtime.testing.env_host import register_as_ros_future
+
+    async def body(env: object, rig: object) -> None:
+        loop_errors: list[dict] = []
+        asyncio.get_running_loop().set_exception_handler(lambda loop, context: loop_errors.append(context))
+        goal = await _send_goal(env, rig)
+        result = asyncio.wrap_future(register_as_ros_future(goal.get_result_async()))
+        await _until(lambda: 1 in env._episodes.pending_outcomes, "episode 1 running")
+        calls = [env._robots_manager._on_fall, lambda: register_as_ros_future(goal.cancel_goal_async()).result(TIMEOUT)]
+        for call in reversed(calls) if cancel_first else calls:
+            caller = threading.Thread(target=call)
+            caller.start()
+            caller.join()
+        outcome = (await asyncio.wait_for(result, TIMEOUT)).result
+        assert (outcome.state, outcome.info) == ((RunEpisode.Result.SKIPPED, "cancelled") if cancel_first else (RunEpisode.Result.FAILED, "fell"))
+        assert loop_errors == []
+
+    asyncio.run(_on_running_env(body))
+
+
+@pytest.mark.parametrize("stage", ["deciding", "resetting"])
+def test_a_goal_cancelled_before_its_episode_runs_ends_skipped_after_the_reset(rclpy_context: object, fake_task_layer: object, stage: str) -> None:
+    from action_msgs.msg import GoalStatus
+    from arena_runtime_msgs.action import RunEpisode
+
+    from arena_runtime.env.task_layer import EpisodeRecord, ResetPlan
+    from arena_runtime.testing.env_host import FakeTask, register_as_ros_future
+
+    resetting, plan = asyncio.Event(), asyncio.Event()
+
+    class GatedTask(FakeTask):
+        async def reset_robots(self, record: EpisodeRecord) -> ResetPlan:
+            resetting.set()
+            await plan.wait()
+            return await super().reset_robots(record)
+
+    fake_task_layer.task = GatedTask()
+
+    async def body(env: object, rig: object) -> None:
+        if stage == "deciding":
+            fake_task_layer.gate = asyncio.Event()
+        goal = await _send_goal(env, rig)
+        result = asyncio.wrap_future(register_as_ros_future(goal.get_result_async()))
+        if stage == "deciding":
+            await _until(lambda: len(fake_task_layer.previous) == 1, "the layer being asked")
+        else:
+            await asyncio.wait_for(resetting.wait(), TIMEOUT)
+        answer = await asyncio.wait_for(asyncio.wrap_future(register_as_ros_future(goal.cancel_goal_async())), TIMEOUT)
+        assert len(answer.goals_canceling) == 1
+        assert not result.done()
+
+        if stage == "deciding":
+            fake_task_layer.gate.set()
+        plan.set()
+        response = await asyncio.wait_for(result, TIMEOUT)
+        assert response.status == GoalStatus.STATUS_CANCELED
+        assert (response.result.episode_id, response.result.state, response.result.info) == (1, RunEpisode.Result.SKIPPED, "cancelled")
+        assert not env._reset_running
+
+        fake_task_layer.task.finished = True
+        following = await _send_goal(env, rig)
+        response = await asyncio.wait_for(asyncio.wrap_future(register_as_ros_future(following.get_result_async())), TIMEOUT)
+        assert (response.result.episode_id, response.result.state) == (2, RunEpisode.Result.SUCCESS)
+
+    asyncio.run(_on_running_env(body))
+
+
+def test_a_reset_episode_during_a_goal_ends_it_skipped_and_starts_the_next_episode(rclpy_context: object, fake_task_layer: object) -> None:
+    import arena_runtime_msgs.srv
+    from action_msgs.msg import GoalStatus
+    from arena_runtime_msgs.action import RunEpisode
+
+    from arena_runtime.testing.env_host import register_as_ros_future
+
+    async def body(env: object, rig: object) -> None:
+        goal = await _send_goal(env, rig)
+        result = asyncio.wrap_future(register_as_ros_future(goal.get_result_async()))
+        await _until(lambda: 1 in env._episodes.pending_outcomes, "episode 1 running")
+        response = await env._cb_reset_episode(arena_runtime_msgs.srv.ResetEpisode.Request(seed=9), arena_runtime_msgs.srv.ResetEpisode.Response())
+        assert response.success
+        ended = await asyncio.wait_for(result, TIMEOUT)
+        assert ended.status == GoalStatus.STATUS_ABORTED
+        assert (ended.result.episode_id, ended.result.state, ended.result.info) == (1, RunEpisode.Result.SKIPPED, "reset")
+
+        await _until(lambda: env._episodes.current.episode_id == 2 and env._episodes.current.outcome_state == RunEpisode.Result.RUNNING, "episode 2 running")
+        assert env._episodes.current.seed == 9
+
+    asyncio.run(_on_running_env(body))

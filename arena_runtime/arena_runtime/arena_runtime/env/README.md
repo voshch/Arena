@@ -111,7 +111,8 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
 `EpisodeNode._reset_episode(record)` runs in this order:
 
 1. Publish `reset_start` (`std_msgs/Empty`), reseed the RNG and reset the
-   scenario asset pointer.
+   scenario asset pointer. From here until `reset_end` a fall or collision that a
+   tracker still reports belongs to the previous episode and is dropped.
 2. `Task.fleet_for(record, params)` is asked for the fleet the record wants,
    given the string params staged for it. A fleet is reconciled into the queue
    (`RobotsManager.reconcile`: robots missing from it are despawned, missing
