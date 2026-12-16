@@ -62,6 +62,19 @@ class DirectGripperAdapter(Adapter):
             endpoints={name: str(robot_manager.namespace(spec.controller, "gripper_cmd")) for name, spec in self._specs.items()},
         )
 
+    async def teardown(self) -> None:
+        if self._attach_task is not None:
+            self._attach_task.cancel()
+            self._attach_task = None
+        await super().teardown()
+
+    def release(self) -> None:
+        super().release()
+        for subscription in self._subscriptions:
+            self.rm.node.destroy_subscription(subscription)
+        for publisher in self._applied.values():
+            self.rm.node.destroy_publisher(publisher)
+
     def _handler(self, name: str, spec: GripperSpec) -> Callable[[control_msgs.msg.GripperCommand], Awaitable[None]]:
         async def on_command(msg: control_msgs.msg.GripperCommand) -> None:
             try:

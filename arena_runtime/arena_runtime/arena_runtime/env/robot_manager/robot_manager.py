@@ -22,7 +22,6 @@ import rclpy.node
 import rclpy.publisher
 import rclpy.qos
 import rclpy.time
-import rclpy.timer
 import sensor_msgs.msg
 import shapely
 import std_msgs.msg
@@ -133,7 +132,6 @@ class RobotManager(NodeInterface):
     _robot: Robot
     _move_base_pub: rclpy.publisher.Publisher
     _goal_pub: rclpy.publisher.Publisher
-    _rate_setup: rclpy.timer.Rate
     _config: RobotView
     _adapters: dict[TaskKind, Adapter]
     _adapter_instances: list[Adapter]
@@ -246,7 +244,6 @@ class RobotManager(NodeInterface):
         **kwargs: object,
     ):
         super().__init__(*args, **kwargs)
-        self._rate_setup = self.node.create_rate(0.1)
 
         self._config = robot.model.resolve_sync()
         self._caps = robot.caps_of(self._config)
@@ -275,6 +272,7 @@ class RobotManager(NodeInterface):
         )
         self._task_phase_key: tuple | None = None
         self._task_phase: arena_runtime_msgs.msg.TaskPhase | None = None
+        self._publishers = [self._task_phase_pub]
 
         # Deferred to break the import cycle between this module and the adapters.
         from arena_runtime.env.adapters import ADAPTERS
@@ -392,6 +390,7 @@ class RobotManager(NodeInterface):
             _gen_goal_topic,
             10,
         )
+        self._publishers += (self._stop_pub, self._task_pose_pub, self._goal_pub)
 
     async def launch(self, node_names: set[str]):
         """Bring up the robot's navstack. Split from set_up_robot so callers can sequence the
@@ -1247,7 +1246,14 @@ class RobotManager(NodeInterface):
         finally:
             cm.close()
 
+    def _release(self) -> None:
+        while self._publishers:
+            self.node.destroy_publisher(self._publishers.pop())
+
     async def destroy(self):
+        if self._publish_goal_task is not None:
+            self._publish_goal_task.cancel()
+            self._publish_goal_task = None
         if self._fall_tracker is not None:
             self._fall_tracker.destroy()
             self._fall_tracker = None
@@ -1267,3 +1273,4 @@ class RobotManager(NodeInterface):
         await drop_channels(self.node, str(self.namespace))
         await self._environment_manager.remove_robot((self.robot,))
         await self._environment_manager.remove_robot_lights(self.name)
+        await self.node.on_executor(self._release)

@@ -84,14 +84,14 @@ class Nav2Adapter(MobileAdapter):
         self._last_redispatch: float = -_REDISPATCH_MIN_S
         self._goal_update_pub: rclpy.publisher.Publisher | None = None
 
-    async def teardown(self) -> None:
+    def release(self) -> None:
+        super().release()
         for cli in self._service_clients.values():
             self.rm.node.destroy_client(cli.client)
         self._service_clients.clear()
         if self._goal_update_pub is not None:
             self.rm.node.destroy_publisher(self._goal_update_pub)
             self._goal_update_pub = None
-        await super().teardown()
 
     async def publish_goal_loop(self) -> None:
         if declare(self.rm.node, NodeParams.ROBOT_TRAIN).value:

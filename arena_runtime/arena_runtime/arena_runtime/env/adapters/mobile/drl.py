@@ -276,7 +276,7 @@ class DrlAdapter(MobileAdapter):
                 await edge_node.teardown()
             except BaseException as teardown_exc:
                 robot.node.get_logger().error(f"DRL edge teardown after setup failure also failed: {teardown_exc!r}")
-            robot.node.executor.remove_node(edge_node)
+            await robot.node.on_executor(lambda: _leave_graph(edge_node))
             raise
 
         self._edge_node = edge_node
@@ -308,10 +308,15 @@ class DrlAdapter(MobileAdapter):
                 pass
             self._run_loop_task = None
 
-        if self._edge_node is not None:
-            await self._edge_node.teardown()
-            self._edge_node = None
-        await super().teardown()
+        edge_node, self._edge_node = self._edge_node, None
+        try:
+            if edge_node is not None:
+                try:
+                    await edge_node.teardown()
+                finally:
+                    await self.rm.node.on_executor(lambda: _leave_graph(edge_node))
+        finally:
+            await super().teardown()
 
     # ------------------------------------------------------------------
     # Phase dispatch
@@ -456,6 +461,12 @@ class DrlAdapter(MobileAdapter):
 # ------------------------------------------------------------------
 # Helpers
 # ------------------------------------------------------------------
+
+
+def _leave_graph(node: PlannerEdgeNode) -> None:
+    if node.executor is not None:
+        node.executor.remove_node(node)
+    node.destroy_node()
 
 
 def _deep_merge(base: dict, override: dict) -> None:

@@ -280,4 +280,7 @@ class CollisionTrackerNode(TimeNode):
         return any((body is not None and poly.intersects(body)) or (device is not None and poly.intersects(device)) for _, body, device in self._pedestrian_shapes())
 
     def shutdown(self):
+        """Leave the executor and the graph, on the executor's thread."""
+        if self.executor is not None:
+            self.executor.remove_node(self)
         self.destroy_node()

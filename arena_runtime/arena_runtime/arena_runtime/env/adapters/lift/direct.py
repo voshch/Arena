@@ -46,6 +46,13 @@ class DirectLiftAdapter(Adapter):
             self._applied[name] = node.create_publisher(std_msgs.msg.Float64, lift_topic(namespace, name, "applied"), _LATCHED)
             self._subscriptions.append(node.create_subscription(std_msgs.msg.Float64, lift_topic(namespace, name), self._handler(name, spec), 10))
 
+    def release(self) -> None:
+        super().release()
+        for subscription in self._subscriptions:
+            self.rm.node.destroy_subscription(subscription)
+        for publisher in (*self._commands.values(), *self._applied.values()):
+            self.rm.node.destroy_publisher(publisher)
+
     def _handler(self, name: str, spec: LiftSpec) -> Callable[[std_msgs.msg.Float64], None]:
         def on_command(msg: std_msgs.msg.Float64) -> None:
             self.set_height(name, spec, msg.data)

@@ -352,7 +352,12 @@ class Adapter(ABC):
 
     async def teardown(self) -> None:
         """Release any out-of-band resources this adapter owns (subprocesses, threads). Called on robot destroy and env shutdown."""
-        return None
+        await self.rm.node.on_executor(self.release)
+
+    def release(self) -> None:
+        """Destroy the nodes and the env node's entities this adapter created, on the executor's thread."""
+        for client in self._clients.values():
+            client.destroy()
 
 
 __all__ = [

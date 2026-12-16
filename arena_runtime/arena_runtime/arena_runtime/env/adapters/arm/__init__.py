@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import control_msgs.action
 import trajectory_msgs.msg
+from arena_rclpy_mixins.Async import ActionClientWrapper
 from arena_rclpy_mixins.Time import Time
 from arena_robots import urdf_facts
 
@@ -22,10 +23,31 @@ _PARK_GOAL_TIMEOUT_S = 2.0
 _PARK_GOAL_ATTEMPTS = 3
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from arena_robots.caps import ArmSpec
     from arena_robots.urdf_facts import JointLimit
+    from rclpy.publisher import Publisher
 
     from arena_runtime.env.robot_manager.robot_manager import RobotManager
+
+
+class ArmAdapter(Adapter):
+    """An adapter that parks the robot's arms once their controllers are up."""
+
+    _park_handles: Sequence[ActionClientWrapper | Publisher] = ()
+
+    async def on_controllers_active(self, robot: RobotManager) -> None:
+        self._park_handles = await park_arms(robot)
+
+    def release(self) -> None:
+        super().release()
+        for handle in self._park_handles:
+            if isinstance(handle, ActionClientWrapper):
+                handle.client.destroy()
+            else:
+                self.rm.node.destroy_publisher(handle)
+        self._park_handles = ()
 
 
 @ADAPTERS["arm"].register("moveit")
