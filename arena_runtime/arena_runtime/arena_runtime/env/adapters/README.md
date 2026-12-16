@@ -323,7 +323,16 @@ class MyMobileAdapter(Adapter):
         mobile = self.rm.caps.mobile
         self._collision = CollisionTrackerNode(self.rm, mobile.polygons_dict, footprint=mobile.footprint)
         self.rm.node.executor.add_node(self._collision)
+
+    def release(self) -> None:
+        super().release()
+        self._collision.shutdown()
 ```
+
+`Adapter.teardown` runs `release` on the executor's thread when the robot is
+removed. An adapter destroys there every node, publisher, subscription and client
+it created: destroyed from the event loop, one whose callback is running raises
+`InvalidHandle` in the executor.
 
 [`mobile/test_collision.py`](mobile/test_collision.py) is a `MobileAdapter`
 subclass that drives a constant forward cmd_vel, for exercising the tracker.

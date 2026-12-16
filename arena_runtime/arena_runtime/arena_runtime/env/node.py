@@ -6,7 +6,7 @@ import contextlib
 import threading
 import traceback
 import typing
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 import arena_runtime_msgs.msg
 import arena_runtime_msgs.srv
@@ -288,6 +288,13 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
             await self._robots_manager.teardown()
         if self._simulator is not None:
             await self._simulator.shutdown()
+
+    async def on_executor(self, release: Callable[[], None]) -> None:
+        """Run `release` on the executor's thread, where no callback of what it destroys is running."""
+        if self.executor is None:
+            release()
+            return
+        await self.await_ros(self.executor.create_task(release))
 
     def aiomonitor_config(self) -> AiomonitorConfig | None:
         # Skip when not in debug mode (no client attaches), and offset ports per

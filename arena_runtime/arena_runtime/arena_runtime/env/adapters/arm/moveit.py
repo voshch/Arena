@@ -22,9 +22,9 @@ from arena_viz.style import StyleSpec
 from moveit_msgs.srv import ApplyPlanningScene
 from std_msgs.msg import String
 
-from arena_runtime.env.adapters import Adapter, AdapterDisplayHint, AdapterMeta
+from arena_runtime.env.adapters import AdapterDisplayHint, AdapterMeta
 from arena_runtime.env.adapters._reach_sampling import MAP_FRAME, reach_frame, reach_target, sample_reach_target
-from arena_runtime.env.adapters.arm import park_arms
+from arena_runtime.env.adapters.arm import ArmAdapter
 from arena_runtime.env.adapters.arm.scene import LINK_SEPARATOR, Articulated, StaticBox, attached_objects, collision_objects, detached_objects, object_id, read_urdf, scene_diff, urdf_root_link
 from arena_runtime.env.request import PlayGesturePhase, ReachPhase
 from arena_runtime.humans.utils import ObstacleLayer
@@ -72,7 +72,7 @@ type Entity = Articulated | StaticBox
         ),
     ),
 )
-class MoveItArmAdapter(Adapter):
+class MoveItArmAdapter(ArmAdapter):
     kind: ClassVar[str] = "moveit"
     bringup: MoveItArmBringup
 
@@ -83,6 +83,16 @@ class MoveItArmAdapter(Adapter):
         self._scene_clients: dict[str, ClientWrapper] = {}
         self._root_frame: str | None = None
         self._deferred: asyncio.Task[None] | None = None
+
+    async def teardown(self) -> None:
+        self._drop_deferred()
+        await super().teardown()
+
+    def release(self) -> None:
+        super().release()
+        for client in self._scene_clients.values():
+            self.rm.node.destroy_client(client.client)
+        self._scene_clients.clear()
 
     async def dispatch_phase(self, phase: TaskPhase, robot: RobotManager) -> None:
         if isinstance(phase, ReachPhase):
@@ -264,9 +274,6 @@ class MoveItArmAdapter(Adapter):
         # MoveIt cannot plan while sim is paused (no /joint_states, no current state),
         # the TM is responsible for emitting a stow phase if it wants the arm parked.
         del robot, ctx
-
-    async def on_controllers_active(self, robot: RobotManager) -> None:
-        self._park_pubs = await park_arms(robot)
 
     async def wait_until_ready(self, robot: RobotManager, node_paths: set[str]) -> None:
         for mount in self.bringup.arms():

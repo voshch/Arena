@@ -582,3 +582,40 @@ def test_collision_fails_the_episode_only_under_fail_on_collision(on_stage, fake
         await _until(lambda: stage.node._abort_reason == "collision", "the collision failing the episode")
 
     on_stage(body, host=EpisodeNode)
+
+
+@pytest.mark.parametrize(
+    ("model", "adapters"),
+    [
+        ("jackal", {"mobile": "none"}),
+        ("tiago", {"mobile": "none", "arm": "none", "gripper": "direct", "lift": "direct"}),
+    ],
+)
+def test_a_removed_robot_leaves_nothing_on_the_env_node_or_in_the_graph(on_stage, model, adapters):
+    from arena_rclpy_mixins.shared import Namespace
+    from arena_robots.Robot import RobotIdentifier
+
+    from arena_runtime.env.robot_manager.robot_manager import RobotManager
+    from arena_runtime.shared import Pose, Robot
+
+    async def body(stage: Stage):
+        node = stage.node
+        namespace = Namespace(node.get_namespace())(node.get_name())
+
+        def held() -> tuple[int, ...]:
+            return tuple(len(list(entities)) for entities in (node.publishers, node.subscriptions, node.clients, node.timers, node.waitables))
+
+        def trackers() -> int:
+            return sum(name == "collision_tracker" for name, _ in stage.probe.get_node_names_and_namespaces())
+
+        before = held()
+        for _ in range(3):
+            rm = RobotManager(node=node, namespace=namespace, environment_manager=stage.env, robot=Robot(name=model, pose=Pose(), model=RobotIdentifier.parse(model), adapters=adapters, extra={}))
+            await rm.set_up_robot()
+            await _until(lambda: trackers() == 1, "the tracker joining the graph")
+            assert held() != before
+            await asyncio.wait_for(rm.destroy(), 30.0)
+            assert held() == before
+            await _until(lambda: trackers() == 0, "the tracker leaving the graph")
+
+    on_stage(body)

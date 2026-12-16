@@ -72,6 +72,10 @@ class GripperGraspClient(Client):
             raise RuntimeError("No goal in flight; call send_goal first.")
         return await self.node.await_ros(self._result_future)
 
+    def destroy(self) -> None:
+        for action in self._actions.values():
+            action.client.destroy()
+
     def is_done(self) -> bool | None:
         return self._done
 

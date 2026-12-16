@@ -10,9 +10,9 @@ from arena_robots.clients.reach_pose import ReachPoseClient
 from arena_robots.task_kinds import TaskKind
 from arena_robots_msgs.action import PlayGesture, ReachPose
 
-from arena_runtime.env.adapters import INTEGRITY_REASON, Adapter, AdapterMeta, scripted_recorded_topics
+from arena_runtime.env.adapters import INTEGRITY_REASON, AdapterMeta, scripted_recorded_topics
 from arena_runtime.env.adapters._reach_sampling import reach_frame
-from arena_runtime.env.adapters.arm import park_arms
+from arena_runtime.env.adapters.arm import ArmAdapter
 from arena_runtime.env.request import PlayGesturePhase, ReachPhase
 
 if TYPE_CHECKING:
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     clients={TaskKind.REACH_POSE: ReachPoseClient, TaskKind.PLAY_GESTURE: PlayGestureClient},
     cap="arm",
 )
-class ScriptedArmAdapter(Adapter):
+class ScriptedArmAdapter(ArmAdapter):
     kind: ClassVar[str] = "scripted"
 
     async def dispatch_phase(self, phase: TaskPhase, robot: RobotManager) -> None:
@@ -67,9 +67,6 @@ class ScriptedArmAdapter(Adapter):
 
     async def on_reset(self, robot: RobotManager, ctx: ResetContext) -> None:
         robot.node._compromise(INTEGRITY_REASON)
-
-    async def on_controllers_active(self, robot: RobotManager) -> None:
-        self._park_pubs = await park_arms(robot)
 
 
 __all__ = ["ScriptedArmAdapter"]

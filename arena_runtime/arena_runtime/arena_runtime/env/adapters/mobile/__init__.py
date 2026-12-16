@@ -203,10 +203,13 @@ class MobileAdapter(Adapter):
         self._trail.header.stamp = self.rm.node.sim_time.to_msg()
         self._trail_pub.publish(self._trail)
 
-    async def teardown(self) -> None:
+    def release(self) -> None:
+        super().release()
         self.rm.node.destroy_subscription(self._trail_sub)
         self.rm.node.destroy_publisher(self._trail_pub)
-        await super().teardown()
+        if self._collision is not None:
+            self._collision.shutdown()
+            self._collision = None
 
     async def on_reset(self, robot: RobotManager, ctx: ResetContext) -> None:
         self._follow_epoch += 1
