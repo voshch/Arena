@@ -630,7 +630,8 @@ def cleanup(args: list[str]) -> None:
 def build(args: list[str]) -> None:
     """Build the workspace (or selected packages) with colcon.
 
-    Bare package names are shorthand for --packages-above. The shell
+    Bare package names are shorthand for --packages-above. Installed
+    symlinks whose source was deleted are removed before colcon runs. The shell
     shim re-sources the environment afterwards.
     """
     from arena_cli.build import build_main
