@@ -82,5 +82,5 @@ Audio frames and sound detections live in `arena_robots_msgs`. Types of the aren
 
 | File | Purpose |
 |---|---|
-| `RunEpisode.action` | Single-flight episode runner: goal carries optional world; result `state` is one of `QUEUED` / `RUNNING` / `SUCCESS` / `FAILED` / `SKIPPED` / `FATAL` (FATAL = env never reached a runnable state, do not retry). A concurrent `ResetEpisode` resolves the in-flight goal with `SKIPPED`. |
+| `RunEpisode.action` | Single-flight episode runner: goal carries optional world; result `state` is one of `QUEUED` / `RUNNING` / `SUCCESS` / `FAILED` / `SKIPPED` / `FATAL` (FATAL = env never reached a runnable state, do not retry). A concurrent `ResetEpisode` resolves the in-flight goal with `SKIPPED`, and so does a cancel (`info` `cancelled`), which during the reset takes effect once the reset is over. |
 | `RunTask.action` | Assign a task to one robot on `runtime/run_task`, the action form of `SubmitTask.srv`: feedback names each phase as it ends, the result is `met`, `failed` or `dropped`. A later goal for the same robot replaces the running one, cancel stops the robot. |

@@ -118,6 +118,7 @@ class EpisodeRuntime:
     decided: bool = False
     action_in_flight: bool = False
     respawn_requested: bool = False
+    cancelled_goal: str = ""
 
 
 def stamp_task_event(event: TaskEvent, t: float) -> dict[str, object]:
@@ -1454,16 +1455,17 @@ class EpisodeNode(EnvNode):
     def _goal_callback(self, goal_request: object) -> GoalResponse:
         return GoalResponse.REJECT if self._shutting_down or self._episodes.action_in_flight else GoalResponse.ACCEPT
 
-    def _cancel_callback(self, goal_handle: object) -> CancelResponse:
-        episode_id = self._episodes.current.episode_id
-
-        def _cancel() -> None:
-            fut = self._episodes.pending_outcomes.get(episode_id)
-            if fut is not None and not fut.done():
-                fut.set_result((arena_runtime_msgs.action.RunEpisode.Result.SKIPPED, "cancelled"))
-
-        self.event_loop.call_soon_threadsafe(_cancel)
+    def _cancel_callback(self, goal_handle: ServerGoalHandle) -> CancelResponse:
+        self.event_loop.call_soon_threadsafe(self._cancel_episode, bytes(goal_handle.goal_id.uuid).hex())
         return CancelResponse.ACCEPT
+
+    def _cancel_episode(self, goal_uuid: str) -> None:
+        """Skip the goal's episode, right away if it runs and after its reset otherwise."""
+        self._episodes.cancelled_goal = goal_uuid
+        record = self._episodes.current
+        fut = self._episodes.pending_outcomes.get(record.episode_id)
+        if record.goal_uuid == goal_uuid and fut is not None and not fut.done():
+            fut.set_result((arena_runtime_msgs.action.RunEpisode.Result.SKIPPED, "cancelled"))
 
     async def _execute_callback(self, goal_handle: ServerGoalHandle) -> arena_runtime_msgs.action.RunEpisode.Result:
         result = await self.loop_future(
@@ -1517,6 +1519,8 @@ class EpisodeNode(EnvNode):
                 episode_id = record.episode_id
                 fut = self.event_loop.create_future()
                 self._episodes.pending_outcomes[episode_id] = fut
+                if goal_handle is not None and record.goal_uuid == self._episodes.cancelled_goal:
+                    self._cancel_episode(record.goal_uuid)
 
                 try:
                     outcome_state, outcome_info = await fut
@@ -1570,6 +1574,8 @@ class EpisodeNode(EnvNode):
 
         if goal_handle is not None:
             if outcome_state == arena_runtime_msgs.action.RunEpisode.Result.SKIPPED:
+                if record is not None and record.goal_uuid == self._episodes.cancelled_goal:
+                    await self._until_cancel_requested(goal_handle)
                 goal_handle.canceled()
             elif outcome_state in (
                 arena_runtime_msgs.action.RunEpisode.Result.FAILED,
