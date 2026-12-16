@@ -1456,12 +1456,13 @@ class EpisodeNode(EnvNode):
 
     def _cancel_callback(self, goal_handle: object) -> CancelResponse:
         episode_id = self._episodes.current.episode_id
-        fut = self._episodes.pending_outcomes.get(episode_id)
-        if fut is not None and not fut.done():
-            self.event_loop.call_soon_threadsafe(
-                fut.set_result,
-                (arena_runtime_msgs.action.RunEpisode.Result.SKIPPED, "cancelled"),
-            )
+
+        def _cancel() -> None:
+            fut = self._episodes.pending_outcomes.get(episode_id)
+            if fut is not None and not fut.done():
+                fut.set_result((arena_runtime_msgs.action.RunEpisode.Result.SKIPPED, "cancelled"))
+
+        self.event_loop.call_soon_threadsafe(_cancel)
         return CancelResponse.ACCEPT
 
     async def _execute_callback(self, goal_handle: ServerGoalHandle) -> arena_runtime_msgs.action.RunEpisode.Result:

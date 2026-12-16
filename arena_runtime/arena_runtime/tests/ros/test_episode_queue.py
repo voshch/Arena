@@ -472,3 +472,26 @@ def test_a_robot_failure_reported_during_a_reset_does_not_fail_the_episode_it_st
         assert result.state == RunEpisode.Result.SUCCESS
 
     asyncio.run(_on_running_env(body))
+
+
+@pytest.mark.parametrize("cancel_first", [False, True])
+def test_a_cancel_racing_a_robot_failure_leaves_the_outcome_that_came_first(rclpy_context: object, fake_task_layer: object, cancel_first: bool) -> None:
+    import threading
+
+    from arena_runtime_msgs.action import RunEpisode
+
+    async def body(env: object, rig: object) -> None:
+        loop_errors: list[dict] = []
+        asyncio.get_running_loop().set_exception_handler(lambda loop, context: loop_errors.append(context))
+        episode = asyncio.create_task(env._run_episode())
+        await _until(lambda: 1 in env._episodes.pending_outcomes, "episode 1 running")
+        calls = [env._robots_manager._on_fall, lambda: env._cancel_callback(None)]
+        for call in reversed(calls) if cancel_first else calls:
+            caller = threading.Thread(target=call)
+            caller.start()
+            caller.join()
+        result = await asyncio.wait_for(episode, TIMEOUT)
+        assert (result.state, result.info) == ((RunEpisode.Result.SKIPPED, "cancelled") if cancel_first else (RunEpisode.Result.FAILED, "fell"))
+        assert loop_errors == []
+
+    asyncio.run(_on_running_env(body))
