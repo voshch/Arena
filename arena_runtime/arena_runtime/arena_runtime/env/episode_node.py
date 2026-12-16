@@ -183,6 +183,7 @@ class EpisodeNode(EnvNode):
         self._force_reset = False
         self._abort_reason: str | None = None
         self._reset_count = 0
+        self._reset_running = False
         self._consecutive_reset_failures = 0
         self._reset_sim_time = 0
 
@@ -911,6 +912,7 @@ class EpisodeNode(EnvNode):
 
     async def _reset_episode(self, record: EpisodeRecord, clock: PhaseClock) -> None:
         assert self._task is not None and self._robots_manager is not None
+        self._reset_running = True
         self._reset_count += 1
         self._force_reset = False
         self._abort_reason = None
@@ -1009,11 +1011,14 @@ class EpisodeNode(EnvNode):
             raise
 
         finally:
+            self._reset_running = False
             self._pub_reset_end.publish(Empty())
 
     def _report_failure(self, reason: str) -> None:
-        """Fail the episode on the event loop, unless a later reset begins first."""
+        """Fail the episode on the event loop, unless a reset is running or begins first."""
         reset = self._reset_count
+        if self._reset_running:
+            return
 
         def _fail() -> None:
             if reset == self._reset_count:

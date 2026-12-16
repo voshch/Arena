@@ -442,3 +442,33 @@ def test_a_robot_failure_seen_on_another_thread_ends_the_episode_on_the_event_lo
         assert (result.state, result.info) == (RunEpisode.Result.FAILED, {"_on_fall": "fell", "_on_collision": "collision"}[bound])
 
     asyncio.run(_on_running_env(body))
+
+
+@pytest.mark.parametrize("bound", ["_on_fall", "_on_collision"])
+def test_a_robot_failure_reported_during_a_reset_does_not_fail_the_episode_it_starts(rclpy_context: object, fake_task_layer: object, bound: str) -> None:
+    import rclpy.parameter
+    from arena_runtime_msgs.action import RunEpisode
+
+    from arena_runtime.env.task_layer import EpisodeRecord, ResetPlan
+    from arena_runtime.testing.env_host import FakeTask
+
+    reports: list[Callable[[], None]] = []
+
+    class ReportingTask(FakeTask):
+        async def reset_robots(self, record: EpisodeRecord) -> ResetPlan:
+            for report in reports:
+                await asyncio.to_thread(report)
+            return await super().reset_robots(record)
+
+    fake_task_layer.task = ReportingTask()
+
+    async def body(env: object, rig: object) -> None:
+        await asyncio.to_thread(env.set_parameters, [rclpy.parameter.Parameter("task.episode.fail_on_collision", value=True)])
+        reports.append(getattr(env._robots_manager, bound))
+        episode = asyncio.create_task(env._run_episode())
+        await _until(lambda: env._episodes.current.outcome_state == RunEpisode.Result.RUNNING, "episode 1 running")
+        fake_task_layer.task.finished = True
+        result = await asyncio.wait_for(episode, TIMEOUT)
+        assert result.state == RunEpisode.Result.SUCCESS
+
+    asyncio.run(_on_running_env(body))
