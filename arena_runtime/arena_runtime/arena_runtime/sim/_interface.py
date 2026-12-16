@@ -17,6 +17,7 @@ from geometry_msgs.msg import TransformStamped
 from tf2_msgs.msg import TFMessage
 
 from arena_runtime.shared import (
+    WORLD_ENTITY_PREFIX,
     Door,
     DynamicObstacle,
     Elevator,
@@ -532,19 +533,19 @@ class MechanismITF:
 
     def link_poses(self, roots: Mapping[str, ObjectPose]) -> Mapping[str, ObjectPose]:
         """Map pose of each link frame of the articulated objects among roots, by `<object>/<link>`, from the object's pose in roots and its joint values."""
-        return {f'{name}/{link}': ObjectPose(pose, root.stamp) for name, root in roots.items() if (runtime := self._articulated.get(name)) is not None for link, pose in runtime.link_frames(root.pose).items()}
+        return {f'{name}/{link}': ObjectPose(pose, root.stamp) for name, root in roots.items() if (runtime := self._articulated_named(name)) is not None for link, pose in runtime.link_frames(root.pose).items()}
 
     def has_object(self, name: str) -> bool:
         """Whether an obstacle of this authored name is spawned."""
-        from arena_runtime.shared import WORLD_ENTITY_PREFIX
-
         return name in self._carry_objects or f'{WORLD_ENTITY_PREFIX}{name}' in self._carry_objects
+
+    def _articulated_named(self, name: str) -> 'ArticulatedObject | None':
+        """The spawned articulated object of this authored name."""
+        return self._articulated.get(name) or self._articulated.get(f'{WORLD_ENTITY_PREFIX}{name}')
 
     def has_link(self, name: str, link: str) -> bool:
         """Whether the spawned articulated object of this authored name has a link of this name."""
-        from arena_runtime.shared import WORLD_ENTITY_PREFIX
-
-        runtime = self._articulated.get(name) or self._articulated.get(f'{WORLD_ENTITY_PREFIX}{name}')
+        runtime = self._articulated_named(name)
         return runtime is not None and link in runtime.articulation.links
 
     def frame_objects(self, names: Iterable[str]) -> None:

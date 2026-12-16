@@ -337,6 +337,17 @@ def test_link_frames_sit_at_their_joints_and_follow_the_joints_from_the_object_f
     on_dummy_sim(body)
 
 
+def test_an_articulated_world_object_has_its_link_frames_under_its_authored_name(assets, on_dummy_sim):
+    async def body(sim):
+        await sim.spawn_objects([_obstacle("world_cabinet", assets["cabinet"], x=2.0)])
+        links = sim.link_poses(sim.object_poses())
+        assert sorted(links) == ["cabinet/body", "cabinet/door", "cabinet/drawer", "cabinet/knob"]
+        assert all(sim.has_link(*frame.split("/")) for frame in links)
+        assert not sim.has_link("cabinet", "wheel")
+
+    on_dummy_sim(body)
+
+
 def _door_light(link: str, x: float, y: float, yaw: float):
     from arena_simulation_setup.shared import Light
     from arena_runtime.shared import Orientation, Pose, Position
