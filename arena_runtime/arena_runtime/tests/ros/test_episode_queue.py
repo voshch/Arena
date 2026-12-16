@@ -558,3 +558,26 @@ def test_a_goal_cancelled_before_its_episode_runs_ends_skipped_after_the_reset(r
         assert (response.result.episode_id, response.result.state) == (2, RunEpisode.Result.SUCCESS)
 
     asyncio.run(_on_running_env(body))
+
+
+def test_a_reset_episode_during_a_goal_ends_it_skipped_and_starts_the_next_episode(rclpy_context: object, fake_task_layer: object) -> None:
+    import arena_runtime_msgs.srv
+    from action_msgs.msg import GoalStatus
+    from arena_runtime_msgs.action import RunEpisode
+
+    from arena_runtime.testing.env_host import register_as_ros_future
+
+    async def body(env: object, rig: object) -> None:
+        goal = await _send_goal(env, rig)
+        result = asyncio.wrap_future(register_as_ros_future(goal.get_result_async()))
+        await _until(lambda: 1 in env._episodes.pending_outcomes, "episode 1 running")
+        response = await env._cb_reset_episode(arena_runtime_msgs.srv.ResetEpisode.Request(seed=9), arena_runtime_msgs.srv.ResetEpisode.Response())
+        assert response.success
+        ended = await asyncio.wait_for(result, TIMEOUT)
+        assert ended.status == GoalStatus.STATUS_ABORTED
+        assert (ended.result.episode_id, ended.result.state, ended.result.info) == (1, RunEpisode.Result.SKIPPED, "reset")
+
+        await _until(lambda: env._episodes.current.episode_id == 2 and env._episodes.current.outcome_state == RunEpisode.Result.RUNNING, "episode 2 running")
+        assert env._episodes.current.seed == 9
+
+    asyncio.run(_on_running_env(body))

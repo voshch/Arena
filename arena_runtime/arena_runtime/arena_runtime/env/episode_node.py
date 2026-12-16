@@ -1573,11 +1573,12 @@ class EpisodeNode(EnvNode):
         result.episode_id = episode_id
 
         if goal_handle is not None:
-            if outcome_state == arena_runtime_msgs.action.RunEpisode.Result.SKIPPED:
-                if record is not None and record.goal_uuid == self._episodes.cancelled_goal:
-                    await self._until_cancel_requested(goal_handle)
+            if record is not None and record.goal_uuid == self._episodes.cancelled_goal:
+                await self._until_cancel_requested(goal_handle)
+            if outcome_state == arena_runtime_msgs.action.RunEpisode.Result.SKIPPED and goal_handle.is_cancel_requested:
                 goal_handle.canceled()
             elif outcome_state in (
+                arena_runtime_msgs.action.RunEpisode.Result.SKIPPED,
                 arena_runtime_msgs.action.RunEpisode.Result.FAILED,
                 arena_runtime_msgs.action.RunEpisode.Result.FATAL,
             ):
