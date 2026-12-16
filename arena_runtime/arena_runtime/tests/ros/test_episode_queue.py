@@ -390,3 +390,55 @@ def test_a_reset_episode_arriving_after_the_outcome_is_set_respawns_through_the_
         assert not env._episodes.respawn_requested
 
     asyncio.run(_on_running_env(body))
+
+
+def test_an_episode_failed_while_its_task_is_asked_leaves_the_watcher_ending_the_next_one(rclpy_context: object, fake_task_layer: object) -> None:
+    from arena_runtime_msgs.action import RunEpisode
+
+    from arena_runtime.testing.env_host import FakeTask
+
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    class SlowTask(FakeTask):
+        @property
+        async def done(self) -> bool:
+            asked.set()
+            await answer.wait()
+            return True
+
+    fake_task_layer.task = SlowTask()
+
+    async def body(env: object, rig: object) -> None:
+        first = asyncio.create_task(env._run_episode())
+        await asyncio.wait_for(asked.wait(), TIMEOUT)
+        env.fail_episode("fell")
+        answer.set()
+        result = await asyncio.wait_for(first, TIMEOUT)
+        assert (result.state, result.info) == (RunEpisode.Result.FAILED, "fell")
+
+        result = await asyncio.wait_for(env._run_episode(), TIMEOUT)
+        assert (result.episode_id, result.state) == (2, RunEpisode.Result.SUCCESS)
+
+    asyncio.run(_on_running_env(body))
+
+
+@pytest.mark.parametrize("bound", ["_on_fall", "_on_collision"])
+def test_a_robot_failure_seen_on_another_thread_ends_the_episode_on_the_event_loop(rclpy_context: object, fake_task_layer: object, bound: str) -> None:
+    import threading
+
+    import rclpy.parameter
+    from arena_runtime_msgs.action import RunEpisode
+
+    async def body(env: object, rig: object) -> None:
+        await asyncio.to_thread(env.set_parameters, [rclpy.parameter.Parameter("task.episode.fail_on_collision", value=True)])
+        first = asyncio.create_task(env._run_episode())
+        await _until(lambda: env._episodes.current.outcome_state == RunEpisode.Result.RUNNING and 1 in env._episodes.pending_outcomes, "episode 1 running")
+        reporter = threading.Thread(target=getattr(env._robots_manager, bound))
+        reporter.start()
+        reporter.join()
+        assert not env._episodes.pending_outcomes[1].done()
+
+        result = await asyncio.wait_for(first, TIMEOUT)
+        assert (result.state, result.info) == (RunEpisode.Result.FAILED, {"_on_fall": "fell", "_on_collision": "collision"}[bound])
+
+    asyncio.run(_on_running_env(body))

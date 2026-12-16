@@ -182,6 +182,7 @@ class EpisodeNode(EnvNode):
         self._task: EpisodeTask | None = None
         self._force_reset = False
         self._abort_reason: str | None = None
+        self._reset_count = 0
         self._consecutive_reset_failures = 0
         self._reset_sim_time = 0
 
@@ -274,7 +275,7 @@ class EpisodeNode(EnvNode):
         assert self._robots_manager is not None and self._simulator is not None
         self._robots_manager.bind_abort(self.abort_episode)
         self._robots_manager.bind_collision(self._on_collision)
-        self._robots_manager.bind_fall(lambda: self.fail_episode("fell"))
+        self._robots_manager.bind_fall(lambda: self._report_failure("fell"))
         self._entities = EntityHandles(self.markers, self._realizer, self._environment_manager)
         self._reset_sim_time = self.sim_time.sec
         self._pub_reset_start = self.create_publisher(Empty, "reset_start", 1)
@@ -830,7 +831,7 @@ class EpisodeNode(EnvNode):
                 if self._goal_progress.longest_stall(self.sim_time.to_seconds()) > stall_limit:
                     self.fail_episode("no progress")
                     continue
-                if not await self._episode_done():
+                if not await self._episode_done() or fut.done():
                     continue
                 self._close_condition_scopes()
                 if self._abort_reason is not None:
@@ -910,6 +911,7 @@ class EpisodeNode(EnvNode):
 
     async def _reset_episode(self, record: EpisodeRecord, clock: PhaseClock) -> None:
         assert self._task is not None and self._robots_manager is not None
+        self._reset_count += 1
         self._force_reset = False
         self._abort_reason = None
         self._reset_sim_time = self.sim_time.sec
@@ -1009,9 +1011,19 @@ class EpisodeNode(EnvNode):
         finally:
             self._pub_reset_end.publish(Empty())
 
+    def _report_failure(self, reason: str) -> None:
+        """Fail the episode on the event loop, unless a later reset begins first."""
+        reset = self._reset_count
+
+        def _fail() -> None:
+            if reset == self._reset_count:
+                self.fail_episode(reason)
+
+        self.event_loop.call_soon_threadsafe(_fail)
+
     def _on_collision(self) -> None:
         if self.rosparam[bool].get_unsafe("task.episode.fail_on_collision"):
-            self.fail_episode("collision")
+            self._report_failure("collision")
 
     def fail_episode(self, reason: str, *, fatal: bool = False) -> None:
         """Abort the running episode as FAILED with ``reason``, or FATAL for an env fault (ignored between episodes), unless it is already aborting."""

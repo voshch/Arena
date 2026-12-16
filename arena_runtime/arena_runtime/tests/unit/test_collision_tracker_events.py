@@ -579,6 +579,6 @@ def test_collision_fails_the_episode_only_under_fail_on_collision(on_stage, fake
         assert stage.node._abort_reason is None
         stage.place(rm, *IN_MAP, after=3.0)
         assert len(await stage.tick(tracker, received)) == 1
-        assert stage.node._abort_reason == "collision"
+        await _until(lambda: stage.node._abort_reason == "collision", "the collision failing the episode")
 
     on_stage(body, host=EpisodeNode)

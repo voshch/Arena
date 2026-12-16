@@ -136,6 +136,7 @@ def test_the_node_applies_the_plan_between_the_robot_and_the_obstacle_reset() ->
         _node_pinger=None,
         _apply_staged_params=lambda: None,
         _apply_staged_human_params=nothing,
+        _reset_count=0,
         _consecutive_reset_failures=0,
         conf=SimpleNamespace(General=SimpleNamespace(RNG=EpisodeRng())),
         sim_time=SimpleNamespace(sec=0.0),
