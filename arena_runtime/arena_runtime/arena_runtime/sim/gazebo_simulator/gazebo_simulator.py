@@ -23,7 +23,6 @@ import gz.transport13
 import launch
 import launch_ros
 import rclpy.impl.rcutils_logger
-import rclpy.subscription
 import rclpy.time
 from arena_bringup.constants import SimSimulator
 from arena_people_msgs.msg import PedestrianFrame
@@ -47,7 +46,6 @@ from ros_gz_interfaces.msg import Entity as EntityMsg
 from ros_gz_interfaces.msg import EntityFactory, WorldControl
 from ros_gz_interfaces.srv import ControlWorld, DeleteEntity, SetEntityPose, SpawnEntity
 from std_msgs.msg import Bool, String
-from tf2_msgs.msg import TFMessage
 from viewport_control_msgs.msg import ViewportView
 from viewport_control_msgs.srv import ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
 
@@ -66,7 +64,7 @@ from arena_runtime.shared import (
     Robot,
     Wall,
 )
-from arena_runtime.sim import BaseSim, ObjectPose, SimKwargs, SimLifecycle, SimUnavailable
+from arena_runtime.sim import BaseSim, SimKwargs, SimLifecycle, SimUnavailable
 from arena_runtime.sim._articulation import ArticulatedObject, command_fields, surface
 from arena_runtime.sim._articulation import JointCommand as ArticulatedCommand
 from arena_runtime.sim._control import (
@@ -454,6 +452,7 @@ class GazeboSimulator(BaseSim):
     SIM_NAME = 'gazebo'
     STACKS_LEVELS = True
     ARTICULATED_PHYSICS = True
+    OBJECT_POSES_TOPIC = '/gazebo/object_poses'
 
     def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
         super().__init__(**kwargs)
@@ -480,8 +479,6 @@ class GazeboSimulator(BaseSim):
         self._joint_commands: dict[str, gz.transport13.Publisher] = {}
         self._sensor_periods: dict[str, float] = {}
         self._joint_states: dict[str, list[float]] = {}
-        self._physics_poses: dict[str, TransformStamped] = {}
-        self._object_poses_sub: rclpy.subscription.Subscription | None = None
 
         # gz leaves a model unactuated after a SetEntityPose issued while the
         # world is paused; re-issuing the same pose once it runs wakes it.
@@ -556,10 +553,16 @@ class GazeboSimulator(BaseSim):
 
     async def _spawn_box_obstacle(self, obstacle: Obstacle, size: tuple[float, float, float], center: tuple[float, float, float]) -> bool:
         sdf = _generate_box_sdf(obstacle.sim_path, size, center)
+        framed = self._carry_objects.get(obstacle.name) is obstacle
+        mass = await self._loose_mass(obstacle) if framed else None
+        if mass is not None:
+            sdf = _with_mass(sdf, None, mass, (size, (0.0, 0.0, 0.0)))
         async with self._semaphore:
             ok = await self._spawn_sdf(obstacle.sim_path, sdf, self._placed(obstacle.pose))
         if ok:
             self.entities[obstacle.name] = obstacle
+        if ok and mass is not None:
+            self._track_physics(obstacle)
         return ok
 
     async def _ghost_sdf(self, obstacle: Obstacle) -> str | None:
@@ -613,29 +616,6 @@ class GazeboSimulator(BaseSim):
         dx, dy, dz = self._robot_shift(carry.sim_path)
         position, orientation = reply.position, reply.orientation
         return Pose(position=Position(position.x - dx, position.y - dy, position.z - dz), orientation=Orientation(w=orientation.w, x=orientation.x, y=orientation.y, z=orientation.z))
-
-    def _on_object_poses(self, msg: TFMessage) -> None:
-        self._physics_poses.update({t.child_frame_id: t for t in msg.transforms})
-
-    def _track_physics(self, obstacle: Obstacle) -> None:
-        """Follow the poses physics gives a non-static obstacle."""
-        self._movable.add(obstacle.name)
-        if self._object_poses_sub is None:
-            self._object_poses_sub = self.node.create_subscription(TFMessage, _OBJECT_POSES_TOPIC, self._on_object_poses, 10)
-
-    def _measured_poses(self) -> Mapping[str, ObjectPose]:
-        carriers = {carry.obstacle.name: carry.sim_path for carry in self._carried.values()}
-        poses: dict[str, ObjectPose] = {}
-        for name in self._movable:
-            obstacle = self._carry_objects.get(name)
-            if obstacle is None or (measured := self._physics_poses.get(obstacle.sim_path)) is None:
-                continue
-            carrier = carriers.get(name)
-            dx, dy, dz = self._shift(obstacle.pose.position.x, obstacle.pose.position.y) if carrier is None else self._robot_shift(carrier)
-            position, orientation = measured.transform.translation, measured.transform.rotation
-            pose = Pose(position=Position(position.x - dx, position.y - dy, position.z - dz), orientation=Orientation(w=orientation.w, x=orientation.x, y=orientation.y, z=orientation.z))
-            poses[name] = ObjectPose(pose, Time.from_msg(measured.header.stamp))
-        return poses
 
     async def pedestrian_spawn(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
         # Ped actors are created and removed by PedSkeletonPlugin from arena_peds.
@@ -1094,12 +1074,21 @@ class GazeboSimulator(BaseSim):
                     self._logger.warning(f"Failed to resolve model for entity {entity.name}: unknown model type {model}")
                     return False
 
-                ok = await self._spawn_model(entity.sim_path, model, self._placed(entity.pose))
+                obstacle = self._carry_objects.get(entity.name)
+                if obstacle is not entity or model.type is not ModelType.SDF:
+                    obstacle = None
+                mass = await self._loose_mass(obstacle) if obstacle is not None else None
+                if obstacle is not None and (mass is not None or not _is_static(model.description)):
+                    box = (await obstacle.model.resolve()).bbox if mass is not None else None
+                    sdf = _with_mass(model.description, _sdf_file(model.path).parent if model.path else None, mass, box)
+                    ok = await self._spawn_sdf(entity.sim_path, sdf, self._placed(entity.pose))
+                else:
+                    ok = await self._spawn_model(entity.sim_path, model, self._placed(entity.pose))
                 if ok and model.path is None:
                     self.entities[entity.name] = entity
                 if ok and model.path:
                     self._bind_glow(entity, _sdf_file(model.path))
-                if ok and (obstacle := self._carry_objects.get(entity.name)) is not None and obstacle is entity and not _is_static(model.description):
+                if ok and obstacle is not None and mass is not None:
                     self._track_physics(obstacle)
                 return ok
 
@@ -1803,7 +1792,6 @@ _SET_POSE_VECTOR_SERVICE = '/world/default/set_pose_vector'
 _POSE_BATCH_TIMEOUT_MS = 1000
 _CARRY_WELD_SERVICE = '/world/default/carry_weld'
 _CARRY_WELD_TIMEOUT_MS = 2000
-_OBJECT_POSES_TOPIC = '/gazebo/object_poses'
 _GLOW_VISUAL_PREFIX = 'glow_'
 _GZ_GLOW_RESPONSE = 0.65
 _LIGHT_LINK_TIMEOUT = 5.0
@@ -2018,18 +2006,48 @@ def without_collisions(sdf: str, base: Path | None) -> str:
     """The SDF as a static model with every collision removed and, given the directory it was read from, its relative URIs made absolute."""
     root = xml.etree.ElementTree.fromstring(sdf)
     if (model := root.find('.//model')) is not None:
-        static = model.find('static')
-        (xml.etree.ElementTree.SubElement(model, 'static') if static is None else static).text = 'true'
+        _set_static(model, True)
     for parent in list(root.iter()):
         for child in list(parent):
             if child.tag == "collision":
                 parent.remove(child)
-    if base is not None:
-        for uri in root.iter("uri"):
-            text = (uri.text or "").strip()
-            if text and "://" not in text and not text.startswith("/"):
-                uri.text = (base / text).resolve().as_uri()
+    _absolute_uris(root, base)
     return xml.etree.ElementTree.tostring(root, encoding="unicode")
+
+
+def _with_mass(sdf: str, base: Path | None, mass: float | None, box: tuple[tuple[float, float, float], tuple[float, float, float]] | None) -> str:
+    """The SDF as a static model without `mass`, else a free one whose links share `mass` kg with the inertia of `box` (size, center in the link frame), its relative URIs made absolute given the directory it was read from."""
+    root = xml.etree.ElementTree.fromstring(sdf)
+    if (model := root.find('.//model')) is not None:
+        _set_static(model, mass is None)
+        if mass is not None:
+            links = model.findall('link')
+            for link in links:
+                for inertial in link.findall('inertial'):
+                    link.remove(inertial)
+                link.append(_box_inertial(mass / len(links), box))
+    _absolute_uris(root, base)
+    return xml.etree.ElementTree.tostring(root, encoding="unicode")
+
+
+def _set_static(model: xml.etree.ElementTree.Element, static: bool) -> None:
+    element = model.find('static')
+    (xml.etree.ElementTree.SubElement(model, 'static') if element is None else element).text = 'true' if static else 'false'
+
+
+def _absolute_uris(root: xml.etree.ElementTree.Element, base: Path | None) -> None:
+    if base is None:
+        return
+    for uri in root.iter("uri"):
+        text = (uri.text or "").strip()
+        if text and "://" not in text and not text.startswith("/"):
+            uri.text = (base / text).resolve().as_uri()
+
+
+def _box_inertial(mass: float, box: tuple[tuple[float, float, float], tuple[float, float, float]] | None) -> xml.etree.ElementTree.Element:
+    """An `<inertial>` of a solid box of `mass` kg, a 0.1 m cube at the link origin without `box`."""
+    (sx, sy, sz), (cx, cy, cz) = box if box is not None else ((0.1, 0.1, 0.1), (0.0, 0.0, 0.0))
+    return xml.etree.ElementTree.fromstring(f"<inertial><pose>{cx} {cy} {cz} 0 0 0</pose><mass>{mass}</mass><inertia><ixx>{mass * (sy * sy + sz * sz) / 12.0}</ixx><iyy>{mass * (sx * sx + sz * sz) / 12.0}</iyy><izz>{mass * (sx * sx + sy * sy) / 12.0}</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia></inertial>")
 
 
 def _free_position_joints(urdf: str) -> str:

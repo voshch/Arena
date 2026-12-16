@@ -29,6 +29,10 @@ class Renderer(BaseSim):
 
         def _placement(self, obstacle: Obstacle) -> tuple[str, Pose]: ...
 
+    async def _loose_mass(self, obstacle: Obstacle) -> float | None:
+        del obstacle
+        return None
+
     @property
     def cameras_topic(self) -> str:
         """Latched JSON list of the cameras this simulator draws."""

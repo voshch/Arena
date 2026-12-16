@@ -218,6 +218,7 @@ class Obstacle(Entity):
     light: ObjectLightSettings | None = None
     humansim: dict = attrs.field(factory=dict, converter=_humansim_object)
     joints: Joints = attrs.field(default=None, converter=_joints)
+    interest: bool = False
 
     async def _corners(self) -> list[Position] | None:
         try:

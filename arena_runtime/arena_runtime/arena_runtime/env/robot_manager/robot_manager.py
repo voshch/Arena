@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import math
 import os
@@ -9,6 +10,7 @@ import typing
 
 import ament_index_python
 import arena_bringup.extensions.NodeLogLevelExtension as NodeLogLevelExtension
+import arena_runtime_msgs.msg
 import attrs
 import geometry_msgs.msg
 import launch
@@ -32,14 +34,16 @@ from arena_robots.caps import BodySpec, MobileSpec, typed_fields
 from arena_robots.champ import served_champ_files
 from arena_robots.policies import POLICY_CONTROLLER
 from arena_robots.Robot import RobotView
+from arena_runtime_msgs.msg import PhaseObject
 from arena_simulation_setup.shared.conditions import render_until
+from arena_simulation_setup.shared.task import condition_entities
 
 from arena_runtime._node import NodeInterface
 from arena_runtime.env.environment_manager import EnvironmentManager
 from arena_runtime.env.robot_manager.controller_manager_client import ControllerManagerClient
 from arena_runtime.env.robot_manager.controller_transitions import next_transition
 from arena_runtime.env.robot_manager.follow_goal import GOAL_ROTATION_RAD, FollowObserver
-from arena_runtime.env.robot_manager.task_runner import PhaseState, TaskRunner, Transition, standoff_pose
+from arena_runtime.env.robot_manager.task_runner import PhaseState, TaskRunner, Transition, phase_object_names, standoff_pose
 from arena_runtime.lockstep import drop_channels
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Orientation, Pose, Position, PositionRadius, Robot, footprint_radius
@@ -264,12 +268,13 @@ class RobotManager(NodeInterface):
         self._publish_goal_task: asyncio.Task | None = None
         self._watchers: list[Callable[[RobotManager], None]] = []
         self._launch_handle = None
-        self._ref_pub = self.node.create_publisher(
-            std_msgs.msg.String,
-            str(self.namespace("ref")),
+        self._task_phase_pub = self.node.create_publisher(
+            arena_runtime_msgs.msg.TaskPhase,
+            str(self.namespace("task_phase")),
             rclpy.qos.QoSProfile(depth=1, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL),
         )
-        self._ref_key: tuple | None = None
+        self._task_phase_key: tuple | None = None
+        self._task_phase: arena_runtime_msgs.msg.TaskPhase | None = None
 
         # Deferred to break the import cycle between this module and the adapters.
         from arena_runtime.env.adapters import ADAPTERS
@@ -482,8 +487,8 @@ class RobotManager(NodeInterface):
         self._judge_epoch += 1
         self._runner.begin_episode()
         self._follow_observer = None
-        self._ref_key = None
-        self._publish_ref(None)
+        self._task_phase_key = None
+        self._publish_task_phase(None)
         self._placed = False
         self._phase_failure = None
         self._cabin_to_clear = ""
@@ -518,6 +523,7 @@ class RobotManager(NodeInterface):
     def set_episode_conditions(self, conditions: Sequence[EpisodeCondition]) -> None:
         self._judge_epoch += 1
         self._runner.set_episode_conditions(conditions)
+        self._environment_manager.frame_objects({name for condition in conditions for name in condition_entities(condition)})
 
     def finish_episode(self) -> None:
         self._runner.finish_episode()
@@ -534,30 +540,36 @@ class RobotManager(NodeInterface):
         return None if ped is None else standoff_pose((here.position.x, here.position.y), ped)
 
     @staticmethod
-    def _ref_task(phase: TaskPhase) -> dict[str, object]:
-        """What a scripted driver needs of a phase to default its reference, `yaw_tolerance` null when the judge checks no heading."""
+    def _driver_hints(phase: TaskPhase) -> tuple[str, str, float]:
+        """The target, instance and yaw tolerance of a phase's TaskPhase message, NaN when the judge checks no heading."""
         from arena_runtime.env.request import FollowPhase, GoToPhase, PlayGesturePhase, ReachPhase
 
         if isinstance(phase, FollowPhase):
-            return {"follow": phase.target, "yaw_tolerance": GOAL_ROTATION_RAD}
+            return phase.target, "", GOAL_ROTATION_RAD
         if isinstance(phase, GoToPhase):
             angle = phase.tolerance_angle
             judged = phase.pose is not None and phase.target is None and angle is not None and angle > 0.0
-            return {"yaw_tolerance": float(angle) if judged and angle is not None else None}
+            return "", "", float(angle) if judged and angle is not None else math.nan
         if isinstance(phase, ReachPhase):
-            return {"named": phase.named_target, "instance": phase.instance}
+            return phase.named_target or "", phase.instance, math.nan
         if isinstance(phase, PlayGesturePhase):
-            return {"gesture": phase.gesture, "instance": phase.instance}
-        return {}
+            return phase.gesture or "", phase.instance, math.nan
+        return "", "", math.nan
 
-    def publish_follow_ref(self, goal: Pose) -> None:
+    def publish_follow_goal(self, goal: Pose) -> None:
         """Give the scripted drivers the map-frame standoff `goal` of the active follow phase."""
         if self._follow_observer is not None:
             self._follow_observer.goal = self._environment_manager.ezilear(goal)
-            self._publish_ref(self._runner.active_state)
+            self._publish_task_phase(self._runner.active_state)
 
-    def _publish_ref(self, state: PhaseState | None) -> None:
-        """Publish the active phase's ref on `<ns>/ref`, once per phase and goal, the idle message for no phase."""
+    def _phase_objects(self, state: PhaseState) -> list[PhaseObject]:
+        """The spawned objects the phase and the conditions over it address, each with its TF frame."""
+        environment = self._environment_manager
+        conditions = [scoped.condition for scoped in self._runner.scoped if scoped.covers(state.index)]
+        return [PhaseObject(key=key, name=name, link=link, frame=environment.object_frame(f"{name}/{link}" if link and environment.has_link(name, link) else name)) for key, name, link in phase_object_names(state, conditions) if environment.has_object(name)]
+
+    def _publish_task_phase(self, state: PhaseState | None) -> None:
+        """Publish the active phase on `<ns>/task_phase` once per phase and goal, again with the last goal when its objects change, the idle message for no phase."""
         from arena_runtime.env.request import FollowPhase, GoToPhase
 
         episode = self.node.episode_id
@@ -567,24 +579,39 @@ class RobotManager(NodeInterface):
             pose = phase.pose if phase.pose is not None or phase.hold else self._dispatch_pose(phase)
         elif state is not None and isinstance(state.phase, FollowPhase) and self._follow_observer is not None:
             pose = self._follow_observer.goal
-        goal = None if pose is None else [*pose.to_2d()]
-        key = (episode, -1 if state is None else state.index, None if goal is None else tuple(round(v, 1) for v in goal))
-        if key == self._ref_key:
-            return
-        self._ref_key = key
-        if state is None:
-            payload = {"phase": -1, "kind": "", "goal": None, "ref": None, "task": None}
+        key = (episode, -1 if state is None else state.index, None if pose is None else tuple(round(v, 1) for v in pose.to_2d()))
+        objects = [] if state is None else self._phase_objects(state)
+        last = self._task_phase
+        if last is not None and key == self._task_phase_key:
+            if objects == list(last.objects):
+                return
+            message = copy.copy(last)
+            message.header = std_msgs.msg.Header()
         else:
-            phase = state.phase
-            payload = {
-                "phase": state.index,
-                "kind": "hold" if isinstance(phase, GoToPhase) and phase.hold else phase.kind,
-                "goal": goal,
-                "ref": None if phase.ref is None else phase.ref.serialize(),
-                "task": self._ref_task(phase),
-            }
-        message = {"episode": episode, **payload, "world": self.node._episodes.current.world, "scenario": self.node.rosparam[str].get_unsafe("task.scenario.file", None) or "", "occluder_height": self.node._occluder_height}
-        self._ref_pub.publish(std_msgs.msg.String(data=json.dumps(message)))
+            message = arena_runtime_msgs.msg.TaskPhase(
+                episode=str(episode),
+                phase=-1,
+                yaw_tolerance=math.nan,
+                has_goal=pose is not None,
+                world=self.node._episodes.current.world,
+                scenario=self.node.rosparam[str].get_unsafe("task.scenario.file", None) or "",
+                occluder_height=math.nan if self.node._occluder_height is None else self.node._occluder_height,
+            )
+            if state is not None:
+                phase = state.phase
+                message.phase = state.index
+                message.kind = "hold" if isinstance(phase, GoToPhase) and phase.hold else phase.kind
+                message.task = state.task
+                message.target, message.instance, message.yaw_tolerance = self._driver_hints(phase)
+                message.ref = "" if phase.ref is None else json.dumps(phase.ref.serialize())
+            if pose is not None:
+                message.goal = pose.to_msg()
+        message.objects = objects
+        message.header.stamp = self.node.sim_time.to_msg()
+        message.header.frame_id = "map"
+        self._task_phase_key = key
+        self._task_phase = message
+        self._task_phase_pub.publish(message)
 
     async def _dispatch(self, state_index: int) -> None:
         """Dispatch one phase to its adapter, a hold or ped-target phase first taking its pose from the live state, a judge-only goto to none."""
@@ -594,7 +621,7 @@ class RobotManager(NodeInterface):
         state = self._runner.phases[state_index]
         phase = state.phase
         self._follow_observer = None
-        self._publish_ref(state)
+        self._publish_task_phase(state)
         if isinstance(phase, GoToPhase) and not phase.dispatch:
             state.dispatched = True
             return
@@ -608,7 +635,7 @@ class RobotManager(NodeInterface):
             state.phase = phase
             state.monitor.phase = phase
             self.node.on_task_submitted(self)
-            self._publish_ref(state)
+            self._publish_task_phase(state)
         state.dispatched = True
         if isinstance(phase, ElevatorRidePhase):
             self._set_elevator_target(phase)
@@ -661,9 +688,9 @@ class RobotManager(NodeInterface):
         if self._judge_epoch != epoch:
             return Transition()
         if state is None:
-            self._publish_ref(None)
+            self._publish_task_phase(None)
             return await self._settle(self._runner.step(sample, zones, None, (None, None)))
-        self._publish_ref(state)
+        self._publish_task_phase(state)
         if not state.dispatched:
             await self._dispatch(state.index)
             state = self._runner.active_state
@@ -816,6 +843,7 @@ class RobotManager(NodeInterface):
 
         if not request.phases:
             raise ValueError(f"TaskRequest has no phases; nothing to dispatch (robot={self.name!r})")
+        self._environment_manager.frame_objects(request.entities())
 
         world_manager = self.node._world_manager
         if start is None:

@@ -409,6 +409,7 @@ def _robot_manager(wm: WorldManager, env_offset: tuple[float, float] = (100.0, 0
         _known_subjects=set(),
         conf=SimpleNamespace(Robot=robot_conf),
         episode_id=0,
+        sim_time=Time(0, 0),
         _occluder_height=None,
         _episodes=SimpleNamespace(current=SimpleNamespace(world="")),
         rosparam={str: SimpleNamespace(get_unsafe=lambda name, default: default)},
@@ -422,6 +423,8 @@ def _robot_manager(wm: WorldManager, env_offset: tuple[float, float] = (100.0, 0
     rm._environment_manager = SimpleNamespace(
         realize=lambda pose: Pose(Position(pose.position.x + env_offset[0], pose.position.y + env_offset[1]), pose.orientation),
         ezilear=lambda pose: Pose(Position(pose.position.x - env_offset[0], pose.position.y - env_offset[1]), pose.orientation),
+        frame_objects=lambda names: None,
+        has_object=lambda name: False,
     )
     adapter = adapter_cls()
     rm._adapters = {TaskKind.GOTO_POSE: adapter}
@@ -436,8 +439,9 @@ def _robot_manager(wm: WorldManager, env_offset: tuple[float, float] = (100.0, 0
     rm._phase_failure = None
     rm._cabin_to_clear = ""
     rm._publish_goal_task = None
-    rm._ref_pub = SimpleNamespace(publish=lambda _: None)
-    rm._ref_key = None
+    rm._task_phase_pub = SimpleNamespace(publish=lambda _: None)
+    rm._task_phase_key = None
+    rm._task_phase = None
     rm._watchers = []
     rm._robot = SimpleNamespace(name="jackal")
     rm._robot_radius = 0.3

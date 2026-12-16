@@ -237,6 +237,7 @@ class Rendered(_Physics):
             hand = self._lookup('map', carry.hand, stamp, expired) if carry.welded else None
             if hand is not None:
                 self._mirror([attrs.evolve(carry.obstacle, pose=Pose(Position(hand.translation.x, hand.translation.y, hand.translation.z), Orientation(hand.rotation.w, hand.rotation.x, hand.rotation.y, hand.rotation.z)) * carry.offset)])
+        self._mirror([attrs.evolve(self._carry_objects[name], pose=pose) for name, (pose, _) in self._measured_poses().items()])
         self._render_poses.update({name: (self._placed(box.at(stamp.nanoseconds * 1e-9)), 1) for name, box in self._render_moving.items()})
         for name, (pose, _) in self._render_poses.items():
             transforms.append(entry(stamp, WORLD, name, pose_transform(pose)))

@@ -603,6 +603,19 @@ def node_families(node: Node) -> set[tuple[str, str]]:
     return set().union(*(node_families(child) for child in node_children(node)))
 
 
+def node_entities(node: Node) -> frozenset[str]:
+    """Every entity name a node refers to: subjects, held objects and the entities of field and family tests."""
+    if isinstance(node, NotAtom):
+        return node_entities(node.atom)
+    if isinstance(node, HoldsAtom):
+        return frozenset({node.subject, node.object})
+    if isinstance(node, (EntityAtom, FieldTest, FamilyTest)):
+        return frozenset({node.entity})
+    if isinstance(node, ATOM_TYPES):
+        return atom_subjects(typing.cast('Atom', node))
+    return frozenset().union(*(node_entities(child) for child in node_children(node)))
+
+
 def check_fields(node: Node, fields_of: Callable[[str], frozenset[str] | None]) -> list[str]:
     """Problems with the fields and families a node reads, skipping entities whose field set is None."""
     problems: list[str] = []
@@ -723,6 +736,7 @@ __all__ = [
     'check_fields',
     'needs_parentheses',
     'node_children',
+    'node_entities',
     'node_families',
     'node_fields',
     'node_subjects',

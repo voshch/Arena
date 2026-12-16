@@ -44,13 +44,13 @@ class Settings:
 
 @attrs.frozen
 class Phase:
-    """What a realizer needs to begin a phase: sim time, pose and goal in the scenario frame, where relative track files resolve, and the `task` of the ref message."""
+    """What a realizer needs to begin a phase: sim time, pose and goal in the scenario frame, where relative track files resolve, and the heading tolerance at the goal, None when no heading is judged."""
 
     t: float
     pose: tuple[float, float, float]
     goal: tuple[float, float, float] | None
     track_path: Callable[[str], Path]
-    task: Mapping[str, object] = attrs.field(factory=dict)
+    yaw_tolerance: float | None = None
 
 
 class Realizer(ABC):
@@ -108,8 +108,7 @@ class MobileRealizer(Realizer):
             raise ValueError("the phase has no goal and the mobile ref names no via points or track")
         track = Track.load(phase.track_path(block.track)) if block.track is not None else None
         controller = Controller(block, self._settings.limits, track)
-        tolerance = phase.task.get("yaw_tolerance")
-        controller.begin(phase.pose, phase.goal, phase.t, float(tolerance) if isinstance(tolerance, int | float) and not isinstance(tolerance, bool) else None)
+        controller.begin(phase.pose, phase.goal, phase.t, phase.yaw_tolerance)
         self._controller = controller
 
     def tick(self, sample: Sample, zones: Zones, dt: float) -> None:

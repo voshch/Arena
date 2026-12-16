@@ -227,6 +227,12 @@ class ArticulatedObject:
         poses = self.articulation.link_poses(values)
         return {link: self.obstacle.pose * scaled(poses[link], self.obstacle.scale) for link in self.links}
 
+    def link_frames(self, origin: Pose) -> dict[str, Pose]:
+        """Map-frame pose of every link's URDF frame, at its parent joint's origin, at the current joint values with the object's frame at origin."""
+        joints = {joint.child: joint.origin for joint in self.articulation.joints}
+        poses = self.articulation.link_poses(self.current)
+        return {link: origin * scaled(pose * Pose(position=joints.get(link, Position(0.0, 0.0, 0.0))), self.obstacle.scale) for link, pose in poses.items()}
+
     def link_obstacle(self, link: str, pose: Pose) -> Obstacle:
         name = f'{self.name}{LINK_SEPARATOR}{link}'
         part = Obstacle(

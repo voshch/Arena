@@ -5,13 +5,12 @@ from arena_runtime.env.adapters import scripted_recorded_topics
 
 def test_a_sole_instance_has_one_status_topic_without_a_mount_segment():
     rows = scripted_recorded_topics("arm", [""])
-    assert [(row.key, row.topic) for row in rows] == [("robot_ref", "{ns}/ref"), ("script_status_arm", "{ns}/script/arm/status")]
+    assert [(row.key, row.topic) for row in rows] == [("script_status_arm", "{ns}/script/arm/status")]
 
 
 def test_several_instances_each_get_a_status_topic_under_their_mount():
     rows = scripted_recorded_topics("gripper", iter(["left", "right"]))
     assert [(row.key, row.topic) for row in rows] == [
-        ("robot_ref", "{ns}/ref"),
         ("script_status_gripper_left", "{ns}/script/gripper/left/status"),
         ("script_status_gripper_right", "{ns}/script/gripper/right/status"),
     ]

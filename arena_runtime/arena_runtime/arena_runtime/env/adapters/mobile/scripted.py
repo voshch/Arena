@@ -68,7 +68,7 @@ class ScriptedAdapter(MobileAdapter):
         goal = self.standoff_goal(phase, target, robot)
         if goal is not None:
             robot.publish_goal(goal)
-            robot.publish_follow_ref(goal)
+            robot.publish_follow_goal(goal)
 
     async def _send_goal(self, phase: GoToPhase, robot: RobotManager) -> None:
         goal = GotoPose.Goal()

@@ -15,7 +15,7 @@ from arena_rclpy_mixins.params import Choices, Param, Range, declare
 from arena_rclpy_mixins.spin import spin_node
 from arena_rclpy_mixins.Time import TimeNode
 from arena_robots.lockstep_beat import LockstepBeat
-from arena_runtime_msgs.msg import RobotFleet, SemanticSnapshot
+from arena_runtime_msgs.msg import RobotFleet, SemanticSnapshot, TaskPhase
 from arena_simulation_setup.shared.judge import Sample, WallGrid, Zones
 from arena_simulation_setup.shared.ref import CAPS, ArmRef, MobileRef, Ref, SetpointRef
 from geometry_msgs.msg import PoseStamped, Quaternion
@@ -82,7 +82,7 @@ class ScriptDriver(TimeNode):
         self._instance = declare(self, Param[str]("instance", "", "Mount name of the cap instance, empty for the only one.")).value
         self._mount = declare(self, Param[str]("mount", "", "Mount name of the cap instance, also when it is the only one.")).value
         self._mounts = tuple(declare(self, Param[list[str]]("mounts", [], "Mount names of every instance of the cap.", type_=RosParameter.Type.STRING_ARRAY)).value)
-        ref_topic = declare(self, Param[str]("ref_topic", "", "Absolute topic of the JSON std_msgs/String ref messages of the robot.")).value
+        task_phase_topic = declare(self, Param[str]("task_phase_topic", "", "Absolute topic of the robot's arena_runtime_msgs/TaskPhase.")).value
         status_topic = declare(self, Param[str]("status_topic", "", "Absolute topic the JSON std_msgs/String status goes to.")).value
         command_topic = declare(self, Param[str]("command_topic", "", "Absolute topic the cap's commands go to.")).value
         task_pose_topic = declare(self, Param[str]("task_pose_topic", "", "Absolute topic of the robot's geometry_msgs/PoseStamped in the scenario frame.")).value
@@ -121,8 +121,7 @@ class ScriptDriver(TimeNode):
         self._block: MobileRef | ArmRef | SetpointRef | ArmDefault | None = None
         self._default = False
         self._ref: Ref | None = None
-        self._kind = ""
-        self._task: dict[str, object] = {}
+        self._phase = TaskPhase(yaw_tolerance=math.nan)
         self._goal: tuple[float, float, float] | None = None
         self._world_name = ""
         self._scenario = ""
@@ -151,7 +150,7 @@ class ScriptDriver(TimeNode):
         self._buffer = tf2_ros.Buffer()
         self._listener = tf2_ros.TransformListener(self._buffer, self)
         self._status_pub = self.create_publisher(String, status_topic, LATCHED)
-        self.create_subscription(String, ref_topic, self._on_ref, LATCHED)
+        self.create_subscription(TaskPhase, task_phase_topic, self._on_task_phase, LATCHED)
         self.create_subscription(SemanticSnapshot, f"{env_node}/state/semantics", self._semantics.update, LATCHED)
         self.create_subscription(RobotFleet, f"{env_node}/state/robots", self._on_robots, LATCHED)
         self.create_subscription(PoseStamped, task_pose_topic, self._on_task_pose, 10)
@@ -269,10 +268,9 @@ class ScriptDriver(TimeNode):
         self._last_tick = None
         self._warned.clear()
 
-    def _on_ref(self, msg: String) -> None:
-        data = json.loads(msg.data)
-        key = (int(data["episode"]), int(data["phase"]))
-        goal = (float(data["goal"][0]), float(data["goal"][1]), float(data["goal"][2])) if data.get("goal") else None
+    def _on_task_phase(self, msg: TaskPhase) -> None:
+        key = (int(msg.episode), msg.phase)
+        goal = (msg.goal.position.x, msg.goal.position.y, _yaw_of(msg.goal.orientation)) if msg.has_goal else None
         if key == self._key and key[1] >= 0:
             self._on_goal(goal)
             return
@@ -282,19 +280,17 @@ class ScriptDriver(TimeNode):
         self._clear()
         self._key = key
         self._goal = goal
-        self._world_name = str(data.get("world") or "")
-        self._scenario = str(data.get("scenario") or "")
-        height = data.get("occluder_height")
-        self._occluder_height = None if height is None else float(height)
-        self._kind = str(data.get("kind") or "")
-        self._task = dict(data.get("task") or {})
+        self._world_name = msg.world
+        self._scenario = msg.scenario
+        self._occluder_height = None if math.isnan(msg.occluder_height) else msg.occluder_height
+        self._phase = msg
         self._ref = None
         self._want_world(self._world_name, self._occluder_height)
         if key[1] < 0:
             self._set_state(IDLE)
             return
         try:
-            self._ref = Ref.parse(data["ref"]) if data.get("ref") else None
+            self._ref = Ref.parse(json.loads(msg.ref)) if msg.ref else None
         except ValueError as error:
             self._set_state(FAILED, str(error))
             self.get_logger().error(f"ref of episode {key[0]} phase {key[1]} does not parse: {error}")
@@ -314,7 +310,7 @@ class ScriptDriver(TimeNode):
                 raise ValueError(f"ref.{cap}.instance is required, several exist: {sorted(self._mounts)}")
             return block, False
         if cap == "mobile":
-            if "follow" in self._task:
+            if self._follows:
                 return MobileRef(speed=self._limits.v_max), True
             return (MobileRef(), True) if self._goal is not None else None
         if cap == "arm":
@@ -322,24 +318,26 @@ class ScriptDriver(TimeNode):
             return None if default is None else (default, True)
         return None
 
+    @property
+    def _follows(self) -> bool:
+        return self._phase.kind == "goto_pose" and bool(self._phase.target)
+
     def _awaits_target(self, block: MobileRef | ArmRef | SetpointRef | ArmDefault) -> bool:
         """Whether the base follows a pedestrian it has no goal for yet."""
-        return isinstance(block, MobileRef) and "follow" in self._task and self._goal is None and not block.routed
+        return isinstance(block, MobileRef) and self._follows and self._goal is None and not block.routed
 
     def _arm_default(self) -> ArmDefault | None:
-        target = str(self._task.get("instance") or "")
-        if (target and target != self._mount) or (not target and len(self._mounts) > 1):
+        phase = self._phase
+        if (phase.instance and phase.instance != self._mount) or (not phase.instance and len(self._mounts) > 1):
             return None
-        if self._kind == "reach_pose":
-            named = self._task.get("named")
-            if not isinstance(named, str) or not named:
+        if phase.kind == "reach_pose":
+            if not phase.target:
                 raise ValueError("a Cartesian reach under robot.arm:=scripted needs ref.arm")
-            return ArmDefault(named=named)
-        if self._kind == "play_gesture":
-            gesture = self._task.get("gesture")
-            if not isinstance(gesture, str) or not gesture:
+            return ArmDefault(named=phase.target)
+        if phase.kind == "play_gesture":
+            if not phase.target:
                 raise ValueError("a random gesture under robot.arm:=scripted needs ref.arm")
-            return ArmDefault(gesture=gesture)
+            return ArmDefault(gesture=phase.target)
         return None
 
     def _start(self) -> None:
@@ -389,7 +387,7 @@ class ScriptDriver(TimeNode):
     def _try_begin(self) -> None:
         if not self._pending or self._block is None or self._pose is None or self._offset is None or self._pose_stamp <= self._pose_floor or not self._world_ready():
             return
-        phase = Phase(self._now(), self._pose, self._goal, self._track_path, self._task)
+        phase = Phase(self._now(), self._pose, self._goal, self._track_path, None if math.isnan(self._phase.yaw_tolerance) else self._phase.yaw_tolerance)
         try:
             self._realizer.begin(self._block, phase)
         except (ValueError, OSError) as error:

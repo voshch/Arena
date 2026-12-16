@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping, Sequence
 
 import attrs
 
-from arena_simulation_setup.shared.conditions import ConditionSource, EpisodeCondition, Node, OnFailure, parse_node
+from arena_simulation_setup.shared.conditions import ConditionSource, EpisodeCondition, Node, OnFailure, node_entities, parse_node
 from arena_simulation_setup.shared.ref import Ref
 from arena_simulation_setup.utils.cattrs import converter
 from arena_simulation_setup.utils.geometry import Pose
@@ -58,6 +58,11 @@ def _pose_dict(pose: Pose) -> list[float]:
     return [float(x), float(y), float(yaw)]
 
 
+def condition_entities(condition: EpisodeCondition) -> set[str]:
+    """Every entity name an episode condition refers to."""
+    return set(node_entities(condition.p_node)) | (set() if condition.q_node is None else set(node_entities(condition.q_node)))
+
+
 @attrs.define
 class TaskPhase(ABC):
     """One typed step within a :class:`TaskRequest`."""
@@ -78,6 +83,15 @@ class TaskPhase(ABC):
     def until_node(self) -> Node | None:
         """The parsed `until`, None without one."""
         return None if self.until is None else parse_node(self.until)
+
+    def entities(self) -> set[str]:
+        """Every entity name the phase refers to, robots, pedestrians and zones included."""
+        names = set() if (until := self.until_node) is None else set(node_entities(until))
+        for condition in self.conditions:
+            names |= condition_entities(condition)
+        if self.ref is not None:
+            names |= self.ref.subjects()
+        return names
 
     @classmethod
     def parse(cls, value: Mapping[str, object]) -> TaskPhase:
@@ -151,6 +165,9 @@ class GoToPhase(TaskPhase):
     @property
     def hold(self) -> bool:
         return self.pose is None and self.target is None
+
+    def entities(self) -> set[str]:
+        return super().entities() | ({self.target} if self.target else set())
 
     @classmethod
     def _parse_body(cls, data: dict, common: dict) -> GoToPhase:
@@ -227,6 +244,9 @@ class FollowPhase(TaskPhase):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < math.inf:
                 raise ValueError(f"follow {name} must be a finite non-negative number, got {value!r}")
 
+    def entities(self) -> set[str]:
+        return super().entities() | {self.target}
+
     @classmethod
     def _parse_body(cls, data: dict, common: dict) -> FollowPhase:
         return cls(
@@ -289,6 +309,10 @@ class ReachPhase(TaskPhase):
     def stop_node(self) -> Node | None:
         """The parsed `stop`, None without one."""
         return None if self.stop is None else parse_node(self.stop)
+
+    def entities(self) -> set[str]:
+        names = super().entities() | ({self.frame.split("/", 1)[0]} if self.frame else set())
+        return names if (stop := self.stop_node) is None else names | node_entities(stop)
 
     @classmethod
     def _parse_body(cls, data: dict, common: dict) -> ReachPhase:
@@ -379,6 +403,9 @@ class GraspPhase(TaskPhase):
         if self.action not in GRASP_ACTIONS:
             raise ValueError(f"GraspPhase action must be one of {list(GRASP_ACTIONS)}, got {self.action!r}")
 
+    def entities(self) -> set[str]:
+        return super().entities() | ({self.object} if self.object else set())
+
     def serialize(self) -> dict:
         result = super().serialize()
         result["grasp"] = self.action
@@ -403,6 +430,9 @@ class LoopPhase(TaskPhase):
             raise ValueError("LoopPhase requires at least one phase")
         if any(isinstance(phase, LoopPhase) for phase in self.phases):
             raise ValueError("LoopPhase cannot nest another loop")
+
+    def entities(self) -> set[str]:
+        return super().entities().union(*(phase.entities() for phase in self.phases))
 
     def serialize(self) -> dict:
         result = super().serialize()
@@ -429,6 +459,13 @@ class TaskRequest:
             if phase.kind != first:
                 return None
         return first
+
+    def entities(self) -> set[str]:
+        """Every entity name the request's phases and conditions refer to, robots, pedestrians and zones included."""
+        names: set[str] = set().union(*(phase.entities() for phase in self.phases))
+        for condition in self.conditions:
+            names |= condition_entities(condition)
+        return names
 
     @classmethod
     def parse(cls, value: Mapping[str, object] | Sequence[Mapping[str, object]]) -> TaskRequest:
@@ -470,5 +507,6 @@ __all__ = [
     "ReachPhase",
     "TaskPhase",
     "TaskRequest",
+    "condition_entities",
     "via_list",
 ]

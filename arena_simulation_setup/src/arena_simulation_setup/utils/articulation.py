@@ -504,6 +504,15 @@ class Articulation:
     def movable(self) -> list[Joint]:
         return [joint for joint in self.joints if joint.movable]
 
+    def with_total(self, mass: float) -> Articulation:
+        """This articulation with its root link weighing the object's total mass minus the links `masses` lists."""
+        if self.root in self.masses:
+            raise ValueError(f"masses lists the root link {self.root}, which an object mass of {mass:g} kg weighs")
+        listed = sum(self.masses.values())
+        if not mass > listed:
+            raise ValueError(f"object mass {mass:g} kg must be larger than its links' masses, {listed:g} kg")
+        return attrs.evolve(self, masses={**self.masses, self.root: mass - listed})
+
     def order(self) -> list[Joint]:
         """Joints parents first, the joints a cycle cuts off left out."""
         children = {joint.child for joint in self.joints}

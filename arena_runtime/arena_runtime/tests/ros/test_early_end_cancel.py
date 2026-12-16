@@ -14,6 +14,8 @@ try:
     from arena_rclpy_mixins.shared import FrameNamespace
     from arena_robots.Robot import RobotIdentifier
     from arena_runtime.env.adapters import Adapter
+    from arena_rclpy_mixins.Time import Time
+
     from arena_runtime.env.realizer import Realizer
     from arena_runtime.env.request import TaskKind
     from arena_runtime.env.robot_manager.robot_manager import RobotManager
@@ -81,11 +83,19 @@ class _Adapter:
 
 
 def _manager(events: list[str]) -> RobotManager:
+    class _Environment(Realizer):
+        def frame_objects(self, names) -> None:
+            del names
+
+        def has_object(self, name: str) -> bool:
+            del name
+            return False
+
     adapter = _Adapter(events)
     manager = RobotManager.__new__(RobotManager)
     manager._adapter_instances = [adapter]
     manager._adapters = {TaskKind.REACH_POSE: adapter}
-    manager._environment_manager = Realizer(Realizer._Configuration(x=0.0, y=0.0, prefix="env_0"))
+    manager._environment_manager = _Environment(Realizer._Configuration(x=0.0, y=0.0, prefix="env_0"))
     manager._robot = SimpleNamespace(name=FRAME, frame=FrameNamespace(FRAME))
     manager._caps = RobotIdentifier.parse("jackal").resolve_sync().caps
     manager._runner = TaskRunner(FRAME)
@@ -93,10 +103,18 @@ def _manager(events: list[str]) -> RobotManager:
     manager._phase_failure = None
     manager._cabin_to_clear = ""
     manager._abort_episode = lambda reason: events.append("abort")
-    manager._ref_pub = SimpleNamespace(publish=lambda _: None)
-    manager._ref_key = None
+    manager._task_phase_pub = SimpleNamespace(publish=lambda _: None)
+    manager._task_phase_key = None
+    manager._task_phase = None
     manager._NodeInterface__node = SimpleNamespace(
-        tf_buffer=tf2_ros.Buffer(), episode_id=0, _occluder_height=None, _episodes=SimpleNamespace(current=SimpleNamespace(world="")), rosparam={str: SimpleNamespace(get_unsafe=lambda name, default: default)}, on_task_submitted=lambda _: None, get_logger=lambda: rclpy.logging.get_logger("test_early_end_cancel")
+        tf_buffer=tf2_ros.Buffer(),
+        episode_id=0,
+        sim_time=Time(0, 0),
+        _occluder_height=None,
+        _episodes=SimpleNamespace(current=SimpleNamespace(world="")),
+        rosparam={str: SimpleNamespace(get_unsafe=lambda name, default: default)},
+        on_task_submitted=lambda _: None,
+        get_logger=lambda: rclpy.logging.get_logger("test_early_end_cancel"),
     )
     manager.begin_episode()
     transform = geometry_msgs.msg.TransformStamped()

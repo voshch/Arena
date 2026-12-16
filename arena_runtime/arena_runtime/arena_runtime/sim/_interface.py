@@ -5,6 +5,7 @@ import asyncio
 import typing
 from collections.abc import Collection, Iterable, Mapping, Sequence
 
+import rclpy.subscription
 import rclpy.time
 import tf2_ros
 from arena_people_msgs.msg import PedestrianFrame
@@ -12,8 +13,11 @@ from arena_rclpy_mixins.Time import Time
 from arena_simulation_setup.shared import Ceiling, Light, Stairs
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
 from arena_simulation_setup.utils.geometry import Orientation, Position
+from geometry_msgs.msg import TransformStamped
+from tf2_msgs.msg import TFMessage
 
 from arena_runtime.shared import (
+    WORLD_ENTITY_PREFIX,
     Door,
     DynamicObstacle,
     Elevator,
@@ -331,6 +335,11 @@ class MechanismITF:
         _carried: dict[tuple[str, str], Carry]
         _carry_resting: dict[str, Obstacle]
         _movable: set[str]
+        _interest: set[str]
+        _loose: set[str]
+        _phase_objects: set[str]
+        _physics_poses: dict[str, TransformStamped]
+        _object_poses_sub: rclpy.subscription.Subscription | None
         _realizer: Realizer
 
         @property
@@ -342,9 +351,14 @@ class MechanismITF:
 
         async def obstacle_delete(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]: ...
 
+        def _shift(self, x: float, y: float) -> tuple[float, float, float]: ...
+
+        def _robot_shift(self, sim_path: str) -> tuple[float, float, float]: ...
+
     SIM_NAME: typing.ClassVar[str]
     STACKS_LEVELS: typing.ClassVar[bool] = False
     ARTICULATED_PHYSICS: typing.ClassVar[bool] = False
+    OBJECT_POSES_TOPIC: typing.ClassVar[str | None] = None
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)
@@ -374,6 +388,11 @@ class MechanismITF:
         self._carried = {}
         self._carry_resting = {}
         self._movable = set()
+        self._interest = set()
+        self._loose = set()
+        self._phase_objects = set()
+        self._physics_poses = {}
+        self._object_poses_sub = None
 
     def _register_agent_robot(self, robot: Robot, view: "arena_robots.Robot.RobotView") -> None:
         """Track a spawned robot for disc and pose reads, bringing up the TF machinery on first use."""
@@ -458,10 +477,13 @@ class MechanismITF:
     async def spawn_objects(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
         """Spawn obstacles, an articulated one as one obstacle per link bundle, its joints driven by the tick loop."""
         from ._articulation import spawn_objects
-        from ._carry import remember
+        from ._carry import forget, note_interest, remember
 
         remember(self, obstacles)
-        return await spawn_objects(self, obstacles)
+        await note_interest(self, obstacles)
+        results = await spawn_objects(self, obstacles)
+        forget(self, [obstacle for obstacle, ok in zip(obstacles, results, strict=True) if not ok])
+        return results
 
     async def move_objects(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
         """Move obstacles, an articulated one placed with its joints back at the initial values of its `joints`."""
@@ -504,14 +526,76 @@ class MechanismITF:
         return offsets(self, robot)
 
     def object_poses(self) -> Mapping[str, ObjectPose]:
-        """Map pose of every object that can move, by authored name: those physics moves and those a gripper has carried since their spawn."""
+        """Map pose of every framed object, by authored name: loose, carried, of interest or named in the episode's task phases."""
         from ._carry import object_poses
 
         return object_poses(self)
 
+    def link_poses(self, roots: Mapping[str, ObjectPose]) -> Mapping[str, ObjectPose]:
+        """Map pose of each link frame of the articulated objects among roots, by `<object>/<link>`, from the object's pose in roots and its joint values."""
+        return {f'{name}/{link}': ObjectPose(pose, root.stamp) for name, root in roots.items() if (runtime := self._articulated_named(name)) is not None for link, pose in runtime.link_frames(root.pose).items()}
+
+    def has_object(self, name: str) -> bool:
+        """Whether an obstacle of this authored name is spawned."""
+        return name in self._carry_objects or f'{WORLD_ENTITY_PREFIX}{name}' in self._carry_objects
+
+    def _articulated_named(self, name: str) -> 'ArticulatedObject | None':
+        """The spawned articulated object of this authored name."""
+        return self._articulated.get(name) or self._articulated.get(f'{WORLD_ENTITY_PREFIX}{name}')
+
+    def has_link(self, name: str, link: str) -> bool:
+        """Whether the spawned articulated object of this authored name has a link of this name."""
+        runtime = self._articulated_named(name)
+        return runtime is not None and link in runtime.articulation.links
+
+    def frame_objects(self, names: Iterable[str]) -> None:
+        """Give the objects of these authored names a frame until the next episode reset."""
+        self._phase_objects.update(names)
+
+    def _on_object_poses(self, msg: TFMessage) -> None:
+        self._physics_poses.update({t.child_frame_id: t for t in msg.transforms})
+
+    def _track_physics(self, obstacle: Obstacle) -> None:
+        """Follow the poses physics gives a loose obstacle on OBJECT_POSES_TOPIC."""
+        assert self.OBJECT_POSES_TOPIC is not None, f"{self.SIM_NAME} publishes no object poses"
+        self._movable.add(obstacle.name)
+        self._loose.add(obstacle.name)
+        if self._object_poses_sub is None:
+            self._object_poses_sub = self.node.create_subscription(TFMessage, self.OBJECT_POSES_TOPIC, self._on_object_poses, 10)
+
+    async def _loose_mass(self, obstacle: Obstacle) -> float | None:
+        """Mass in kg of an obstacle physics moves, None for one that stays where it is placed."""
+        try:
+            return (await obstacle.model.resolve()).mass
+        except FileNotFoundError:
+            return None
+
+    def _physics_name(self, obstacle: Obstacle) -> str:
+        """The obstacle's name on OBJECT_POSES_TOPIC."""
+        return obstacle.sim_path
+
+    def _physics_pose(self, obstacle: Obstacle, pose: Pose) -> Pose:
+        """The obstacle pose behind the pose physics reports for its body, both in the abstract frame."""
+        del obstacle
+        return pose
+
     def _measured_poses(self) -> Mapping[str, ObjectPose]:
-        """Map poses physics gives the movable objects, by obstacle name. None by default, objects being static bodies."""
-        return {}
+        """Map poses physics gives the loose objects, by obstacle name."""
+        from ._carry import carriers
+
+        carried = carriers(self)
+        followed = {carry.obstacle.name for carry in self._carried.values() if not carry.welded}
+        poses: dict[str, ObjectPose] = {}
+        for name in self._movable - followed:
+            obstacle = self._carry_objects.get(name)
+            if obstacle is None or (measured := self._physics_poses.get(self._physics_name(obstacle))) is None:
+                continue
+            carrier = carried.get(name)
+            dx, dy, dz = self._shift(obstacle.pose.position.x, obstacle.pose.position.y) if carrier is None else self._robot_shift(carrier)
+            position, orientation = measured.transform.translation, measured.transform.rotation
+            pose = Pose(position=Position(position.x - dx, position.y - dy, position.z - dz), orientation=Orientation(w=orientation.w, x=orientation.x, y=orientation.y, z=orientation.z))
+            poses[name] = ObjectPose(self._physics_pose(obstacle, pose), Time.from_msg(measured.header.stamp))
+        return poses
 
     async def _carry_lift(self, obstacles: Sequence[Obstacle]) -> None:
         """Take obstacles a gripper starts to carry without a weld out of the way of the robot. No-op by default."""

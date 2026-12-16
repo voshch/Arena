@@ -39,7 +39,7 @@ from rcl_interfaces.srv import GetParameters, SetParameters
 
 from arena_runtime.humans import PED_RADIUS
 from arena_runtime.node_params import NodeParams
-from arena_runtime.shared import DynamicObstacle, Floor, Obstacle, Pose, Robot, Wall
+from arena_runtime.shared import DynamicObstacle, Floor, Obstacle, Orientation, Pose, Position, Robot, Wall
 from arena_runtime.sim import BaseSim, SimKwargs, SimLifecycle, SimUnavailable, step_link
 from arena_runtime.sim._control import effective_control_yaml, robot_controllers, state_publisher_node
 from arena_runtime.sim._interface import robot_footprint_radius
@@ -239,6 +239,7 @@ class FlatsimSimulator(BaseSim):
     """Mirrors one env into the world of the flatsim server under the env's name prefix, the server steps it and publishes the robots' topics."""
 
     SIM_NAME = 'flatsim'
+    OBJECT_POSES_TOPIC = '/flatsim/object_poses'
 
     def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
         super().__init__(**kwargs)
@@ -443,7 +444,11 @@ class FlatsimSimulator(BaseSim):
             return None
         z = obstacle.pose.position.z
         span = await obstacle.span() or (z, z + _OBSTACLE_HEIGHT)
-        return _outline(key, [_ring(poly.exterior), *map(_ring, poly.interiors)], span)
+        outline = _outline(key, [_ring(poly.exterior), *map(_ring, poly.interiors)], span)
+        if (mass := await self._loose_mass(obstacle)) is not None:
+            outline.dynamic, outline.mass = True, mass
+            outline.x, outline.y, outline.yaw = obstacle.pose.position.x, obstacle.pose.position.y, obstacle.pose.orientation.to_yaw()
+        return outline
 
     async def _send_outlines(self, outlines: Sequence[Outline]) -> bool:
         if not outlines:
@@ -464,7 +469,19 @@ class FlatsimSimulator(BaseSim):
         return list(_answer(await self._delete_entities.call_timeout(DeleteEntities.Request(names=list(names)))).removed)
 
     async def obstacle_spawn(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
-        return await self._add_obstacles([(self._name(obstacle.sim_path), obstacle) for obstacle in obstacles])
+        results = await self._add_obstacles([(self._name(obstacle.sim_path), obstacle) for obstacle in obstacles])
+        for obstacle, ok in zip(obstacles, results, strict=True):
+            if ok and await self._loose_mass(obstacle) is not None:
+                self._track_physics(obstacle)
+        return results
+
+    def _physics_name(self, obstacle: Obstacle) -> str:
+        return self._name(obstacle.sim_path)
+
+    def _physics_pose(self, obstacle: Obstacle, pose: Pose) -> Pose:
+        last = obstacle.pose.orientation
+        turn = Orientation.from_yaw(pose.orientation.to_yaw() - last.to_yaw())
+        return Pose(position=Position(pose.position.x, pose.position.y, obstacle.pose.position.z), orientation=turn * last)
 
     async def obstacle_move(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
         return await self._add_obstacles([(self._name(obstacle.sim_path), obstacle) for obstacle in obstacles])

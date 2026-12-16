@@ -20,6 +20,7 @@ pytest.importorskip("arena_robots.lockstep_beat")
 import rclpy
 import rclpy.qos
 import tf2_ros
+from arena_runtime_msgs.msg import PhaseObject, TaskPhase
 from control_msgs.msg import GripperCommand
 from geometry_msgs.msg import PoseStamped, TransformStamped, Twist
 from rclpy.executors import SingleThreadedExecutor
@@ -44,7 +45,7 @@ def topics(cap: str) -> dict[str, object]:
     command = {"mobile": "/bot/cmd_vel", "arm": "/bot/arm_controller/joint_trajectory", "gripper": "/bot/gripper_command"}[cap]
     return {
         "cap": cap,
-        "ref_topic": "/bot/ref",
+        "task_phase_topic": "/bot/task_phase",
         "status_topic": f"/bot/script/{cap}/status",
         "command_topic": command,
         "task_pose_topic": "/bot/task_pose",
@@ -56,8 +57,12 @@ def topics(cap: str) -> dict[str, object]:
     }
 
 
-def ref_message(episode: int, phase: int, kind: str, *, goal: list[float] | None = None, ref: dict | None = None, task: dict | None = None) -> dict:
-    return {"episode": episode, "phase": phase, "kind": kind, "goal": goal, "ref": ref, "task": task, "world": "", "scenario": ""}
+def phase_message(episode: int, phase: int, kind: str, *, goal: list[float] | None = None, ref: dict | None = None, target: str = "", instance: str = "", yaw_tolerance: float = math.nan) -> TaskPhase:
+    message = TaskPhase(episode=str(episode), phase=phase, kind=kind, has_goal=goal is not None, ref="" if ref is None else json.dumps(ref), target=target, instance=instance, yaw_tolerance=yaw_tolerance, occluder_height=math.nan)
+    if goal is not None:
+        message.goal.position.x, message.goal.position.y = goal[0], goal[1]
+        message.goal.orientation.z, message.goal.orientation.w = math.sin(0.5 * goal[2]), math.cos(0.5 * goal[2])
+    return message
 
 
 class Rig:
@@ -81,7 +86,7 @@ class Rig:
         self.statuses: list[dict] = []
         self.commands: list = []
         self.clock_pub = self.node.create_publisher(Clock, "/clock", 10)
-        self.ref_pub = self.node.create_publisher(String, str(self.params["ref_topic"]), LATCHED)
+        self.phase_pub = self.node.create_publisher(TaskPhase, str(self.params["task_phase_topic"]), LATCHED)
         self.pose_pub = self.node.create_publisher(PoseStamped, str(self.params["task_pose_topic"]), 10)
         self.joint_pub = self.node.create_publisher(JointState, "/bot/joint_states", 10)
         self.node.create_subscription(String, str(self.params["status_topic"]), lambda msg: self.statuses.append(json.loads(msg.data)), LATCHED)
@@ -106,7 +111,7 @@ class Rig:
     def _connect(self) -> None:
         deadline = time.monotonic() + 15.0
         wanted: list[Callable[[], int]] = [
-            lambda: self.node.count_subscribers(str(self.params["ref_topic"])),
+            lambda: self.node.count_subscribers(str(self.params["task_phase_topic"])),
             lambda: self.node.count_subscribers(str(self.params["task_pose_topic"])),
             lambda: self.node.count_publishers(str(self.params["command_topic"])),
             lambda: self.node.count_publishers(str(self.params["status_topic"])),
@@ -119,8 +124,8 @@ class Rig:
             time.sleep(0.01)
         assert self.statuses, "the driver published no initial status"
 
-    def send_ref(self, message: dict) -> None:
-        self.ref_pub.publish(String(data=json.dumps(message)))
+    def send_phase(self, message: TaskPhase) -> None:
+        self.phase_pub.publish(message)
         self.pump()
 
     def step(self) -> None:
@@ -198,7 +203,7 @@ def test_gripper_driver_sends_each_set_at_its_time_and_reports_done(rig: Callabl
     r = rig("gripper", mount="gripper", mounts=["gripper"], open_position=0.04, close_position=0.01, max_effort=20.0)
     assert r.status["state"] == "idle"
     block = {"events": [{"at": 0.5, "do": [{"set": "close"}]}, {"at": 1.0, "do": [{"set": 0.02}]}]}
-    r.send_ref(ref_message(1, 0, "hold", ref={"gripper": block}, task={}))
+    r.send_phase(phase_message(1, 0, "hold", ref={"gripper": block}))
     assert r.reaches("done", 5.0)
     assert [round(command.position, 3) for command in r.commands] == [0.01, 0.02]
     assert all(command.max_effort == 20.0 for command in r.commands)
@@ -208,7 +213,7 @@ def test_gripper_driver_sends_each_set_at_its_time_and_reports_done(rig: Callabl
 
 def test_a_phase_without_a_gripper_block_leaves_the_gripper_idle(rig: Callable[..., Rig]) -> None:
     r = rig("gripper", mount="gripper", mounts=["gripper"])
-    r.send_ref(ref_message(1, 0, "hold", ref=None, task={}))
+    r.send_phase(phase_message(1, 0, "hold", ref=None))
     r.run(1.0)
     assert r.status["state"] == "idle"
     assert r.commands == []
@@ -216,7 +221,7 @@ def test_a_phase_without_a_gripper_block_leaves_the_gripper_idle(rig: Callable[.
 
 def test_reach_without_an_arm_block_moves_to_its_named_pose(rig: Callable[..., Rig]) -> None:
     r = rig("arm", **arm_params())
-    r.send_ref(ref_message(1, 0, "reach_pose", ref=None, task={"named": "up", "instance": ""}))
+    r.send_phase(phase_message(1, 0, "reach_pose", ref=None, target="up"))
     assert r.reaches("done", 8.0)
     assert r.status["default"] is True
     assert 1.5 < r.t < 4.0
@@ -228,7 +233,7 @@ def test_reach_without_an_arm_block_moves_to_its_named_pose(rig: Callable[..., R
 def test_gesture_without_an_arm_block_plays_the_overridden_keyframes(rig: Callable[..., Rig]) -> None:
     gestures = {"wave": {"keyframes": [{"pose": "ready", "t": 0.0}, {"pose": "up", "t": 1.0}], "interp": "linear"}}
     r = rig("arm", **arm_params(gestures=json.dumps(gestures)))
-    r.send_ref(ref_message(1, 0, "play_gesture", ref=None, task={"gesture": "wave", "instance": ""}))
+    r.send_phase(phase_message(1, 0, "play_gesture", ref=None, target="wave"))
     assert r.reaches("done", 10.0)
     assert r.status["default"] is True
     assert list(r.commands[-1].points[0].positions) == pytest.approx([1.0, 1.0])
@@ -237,7 +242,7 @@ def test_gesture_without_an_arm_block_plays_the_overridden_keyframes(rig: Callab
 
 def test_cartesian_reach_without_an_arm_block_fails(rig: Callable[..., Rig]) -> None:
     r = rig("arm", **arm_params())
-    r.send_ref(ref_message(1, 0, "reach_pose", ref=None, task={"named": None, "instance": ""}))
+    r.send_phase(phase_message(1, 0, "reach_pose", ref=None))
     r.run(0.5)
     assert r.status["state"] == "failed"
     assert r.status["error"] == "a Cartesian reach under robot.arm:=scripted needs ref.arm"
@@ -245,7 +250,7 @@ def test_cartesian_reach_without_an_arm_block_fails(rig: Callable[..., Rig]) -> 
 
 def test_unknown_gesture_fails_naming_it(rig: Callable[..., Rig]) -> None:
     r = rig("arm", **arm_params())
-    r.send_ref(ref_message(1, 0, "play_gesture", ref=None, task={"gesture": "no_such_gesture", "instance": ""}))
+    r.send_phase(phase_message(1, 0, "play_gesture", ref=None, target="no_such_gesture"))
     assert r.reaches("failed", 3.0)
     assert "unknown gesture 'no_such_gesture'" in r.status["error"]
 
@@ -253,14 +258,14 @@ def test_unknown_gesture_fails_naming_it(rig: Callable[..., Rig]) -> None:
 def test_gesture_keyframe_pose_missing_from_the_arm_fails_naming_it(rig: Callable[..., Rig]) -> None:
     gestures = {"wave": {"keyframes": [{"pose": "ready", "t": 0.0}, {"pose": "wave_l", "t": 1.0}], "interp": "linear"}}
     r = rig("arm", **arm_params(gestures=json.dumps(gestures)))
-    r.send_ref(ref_message(1, 0, "play_gesture", ref=None, task={"gesture": "wave", "instance": ""}))
+    r.send_phase(phase_message(1, 0, "play_gesture", ref=None, target="wave"))
     assert r.reaches("failed", 3.0)
     assert "keyframe pose 'wave_l'" in r.status["error"]
 
 
 def test_phase_of_another_arm_without_a_block_leaves_this_arm_idle(rig: Callable[..., Rig]) -> None:
     r = rig("arm", **arm_params(mount="right", instance="right", mounts=["left", "right"]))
-    r.send_ref(ref_message(1, 0, "reach_pose", ref=None, task={"named": "up", "instance": "left"}))
+    r.send_phase(phase_message(1, 0, "reach_pose", ref=None, target="up", instance="left"))
     r.run(1.0)
     assert r.status["state"] == "idle"
     assert r.commands == []
@@ -272,7 +277,7 @@ def test_listed_arm_blocks_go_to_the_driver_of_their_mount(rig: Callable[..., Ri
         {"instance": "left", "poses": [{"named": "up", "duration": 1.0}]},
         {"instance": "right", "poses": [{"named": "ready", "duration": 1.0}]},
     ]
-    r.send_ref(ref_message(1, 0, "reach_pose", ref={"arm": listed}, task={"named": "ready", "instance": "right"}))
+    r.send_phase(phase_message(1, 0, "reach_pose", ref={"arm": listed}, target="ready", instance="right"))
     assert r.reaches("done", 6.0)
     assert r.status["default"] is False
     assert r.status["instance"] == "right"
@@ -281,7 +286,7 @@ def test_listed_arm_blocks_go_to_the_driver_of_their_mount(rig: Callable[..., Ri
 
 def test_block_without_an_instance_fails_when_several_mounts_exist(rig: Callable[..., Rig]) -> None:
     r = rig("arm", **arm_params(mount="left", instance="left", mounts=["left", "right"]))
-    r.send_ref(ref_message(1, 0, "reach_pose", ref={"arm": {"poses": [{"named": "up", "duration": 1.0}]}}, task={"named": "up", "instance": ""}))
+    r.send_phase(phase_message(1, 0, "reach_pose", ref={"arm": {"poses": [{"named": "up", "duration": 1.0}]}}, target="up"))
     r.run(0.5)
     assert r.status["state"] == "failed"
     assert "several exist: ['left', 'right']" in r.status["error"]
@@ -289,7 +294,7 @@ def test_block_without_an_instance_fails_when_several_mounts_exist(rig: Callable
 
 def test_block_naming_no_mount_fails(rig: Callable[..., Rig]) -> None:
     r = rig("arm", **arm_params())
-    r.send_ref(ref_message(1, 0, "reach_pose", ref={"arm": {"instance": "elbow", "poses": [{"named": "up", "duration": 1.0}]}}, task={"named": "up", "instance": ""}))
+    r.send_phase(phase_message(1, 0, "reach_pose", ref={"arm": {"instance": "elbow", "poses": [{"named": "up", "duration": 1.0}]}}, target="up"))
     r.run(0.5)
     assert r.status["state"] == "failed"
     assert "'elbow' is none of ['arm']" in r.status["error"]
@@ -301,7 +306,7 @@ def mobile_params() -> dict[str, object]:
 
 def test_goto_without_a_ref_drives_to_the_goal_and_turns_to_its_heading(rig: Callable[..., Rig]) -> None:
     r = rig("mobile", **mobile_params())
-    r.send_ref(ref_message(1, 0, "goto_pose", goal=[1.5, 0.0, 1.0], ref=None, task={"yaw_tolerance": 0.2}))
+    r.send_phase(phase_message(1, 0, "goto_pose", goal=[1.5, 0.0, 1.0], ref=None, yaw_tolerance=0.2))
     assert r.reaches("done", 40.0)
     assert r.status["default"] is True
     assert math.hypot(r.pose[0] - 1.5, r.pose[1]) < 0.25
@@ -320,7 +325,7 @@ def test_robot_holds_fires_on_what_this_robot_holds(rig: Callable[..., Rig]) -> 
     held = SemanticEntityState(entity="env_0/bot", kind="robot", discrete_names=["holding"], discrete_values=["cup"])
     r.node.create_publisher(SemanticSnapshot, "/env/arena_env_node/state/semantics", LATCHED).publish(SemanticSnapshot(entities=[held]))
     events = [{"when": "robot holds cup", "do": [{"speed": 0.2}]}, {"when": "robot holds plate", "do": [{"speed": 0.9}]}]
-    r.send_ref(ref_message(1, 0, "goto_pose", goal=[3.0, 0.0, 0.0], ref={"mobile": {"events": events}}))
+    r.send_phase(phase_message(1, 0, "goto_pose", goal=[3.0, 0.0, 0.0], ref={"mobile": {"events": events}}))
     assert r.run(10.0, lambda: bool(r.status["fired"]))
     r.run(2.0)
     assert [fired["text"] for fired in r.status["fired"]] == ["robot holds cup"]
@@ -340,24 +345,24 @@ def test_pedestrians_of_the_array_frame_fire_triggers(rig: Callable[..., Rig]) -
         return [fired["text"] for fired in r.status["fired"]]
 
     events = [{"when": "robot within 2.0 of nurse", "do": [{"speed": 0.2}]}, {"when": "guard plays wave", "do": [{"go": 0.1}]}, {"when": "nurse plays wave", "do": [{"speed": 0.9}]}]
-    r.send_ref(ref_message(1, 0, "goto_pose", goal=[8.0, 0.0, 0.0], ref={"mobile": {"events": events}}))
+    r.send_phase(phase_message(1, 0, "goto_pose", goal=[8.0, 0.0, 0.0], ref={"mobile": {"events": events}}))
     assert fired_with_nurse_at(5.0, 2.0) == ["guard plays wave"]
     assert fired_with_nurse_at(1.0, 2.0) == ["guard plays wave", "robot within 2 of nurse"]
     assert max(command.linear.x for command in r.commands[-10:]) <= 0.2 + 1e-6
 
 
-def follow_message(goal: list[float] | None, ref: dict | None = None) -> dict:
-    return ref_message(1, 0, "goto_pose", goal=goal, ref=ref, task={"follow": "nurse", "yaw_tolerance": 0.26})
+def follow_message(goal: list[float] | None, ref: dict | None = None) -> TaskPhase:
+    return phase_message(1, 0, "goto_pose", goal=goal, ref=ref, target="nurse", yaw_tolerance=0.26)
 
 
 def test_follow_idles_until_its_first_goal_then_tracks_each_one(rig: Callable[..., Rig]) -> None:
     r = rig("mobile", **mobile_params())
-    r.send_ref(follow_message(None))
+    r.send_phase(follow_message(None))
     r.run(1.0)
     assert r.status["state"] == "idle"
     assert not r.commands or max(command.linear.x for command in r.commands) == 0.0
     for x in (1.0, 2.0, 3.0, 4.0):
-        r.send_ref(follow_message([x, 0.0, 0.0]))
+        r.send_phase(follow_message([x, 0.0, 0.0]))
         r.run(1.0)
     assert r.reaches("done")
     assert r.status["default"] is True
@@ -368,24 +373,24 @@ def test_follow_idles_until_its_first_goal_then_tracks_each_one(rig: Callable[..
 def test_follow_with_a_speed_block_waits_for_its_first_goal(rig: Callable[..., Rig]) -> None:
     r = rig("mobile", **mobile_params())
     block = {"mobile": {"speed": 0.3}}
-    r.send_ref(follow_message(None, block))
+    r.send_phase(follow_message(None, block))
     r.run(0.5)
     assert (r.status["state"], r.status["error"]) == ("idle", "")
-    r.send_ref(follow_message([1.0, 0.0, 0.0], block))
+    r.send_phase(follow_message([1.0, 0.0, 0.0], block))
     assert r.reaches("done")
     assert max(command.linear.x for command in r.commands) <= 0.3 + 1e-6
 
 
 def test_follow_with_a_route_drives_it_without_a_goal(rig: Callable[..., Rig]) -> None:
     r = rig("mobile", **mobile_params())
-    r.send_ref(follow_message(None, {"mobile": {"path": {"points": [[1.5, 0.0]]}}}))
+    r.send_phase(follow_message(None, {"mobile": {"path": {"points": [[1.5, 0.0]]}}}))
     assert r.reaches("done")
     assert math.hypot(r.pose[0] - 1.5, r.pose[1]) < 0.25
 
 
 def test_goto_without_a_yaw_tolerance_ends_at_the_goal_position(rig: Callable[..., Rig]) -> None:
     r = rig("mobile", **mobile_params())
-    r.send_ref(ref_message(1, 0, "goto_pose", goal=[1.5, 0.0, 2.0], ref={"gripper": {}}, task={"yaw_tolerance": None}))
+    r.send_phase(phase_message(1, 0, "goto_pose", goal=[1.5, 0.0, 2.0], ref={"gripper": {}}))
     assert r.reaches("done", 40.0)
     assert r.status["default"] is True
     assert abs(r.pose[2]) < 0.2
@@ -393,14 +398,14 @@ def test_goto_without_a_yaw_tolerance_ends_at_the_goal_position(rig: Callable[..
 
 def test_goto_with_a_mobile_block_is_not_a_default(rig: Callable[..., Rig]) -> None:
     r = rig("mobile", **mobile_params())
-    r.send_ref(ref_message(1, 0, "goto_pose", goal=[1.5, 0.0, 0.0], ref={"mobile": {"speed": 0.8}}, task={"yaw_tolerance": None}))
+    r.send_phase(phase_message(1, 0, "goto_pose", goal=[1.5, 0.0, 0.0], ref={"mobile": {"speed": 0.8}}))
     assert r.reaches("done", 40.0)
     assert r.status["default"] is False
 
 
 def test_hold_phase_without_a_goal_leaves_the_base_idle(rig: Callable[..., Rig]) -> None:
     r = rig("mobile", **mobile_params())
-    r.send_ref(ref_message(1, 0, "hold", goal=None, ref=None, task={}))
+    r.send_phase(phase_message(1, 0, "hold", goal=None, ref=None))
     r.run(1.0)
     assert r.status["state"] == "idle"
     assert all(command.linear.x == 0.0 and command.angular.z == 0.0 for command in r.commands)
@@ -408,20 +413,51 @@ def test_hold_phase_without_a_goal_leaves_the_base_idle(rig: Callable[..., Rig])
 
 def test_goal_arriving_after_the_phase_starts_the_default_drive(rig: Callable[..., Rig]) -> None:
     r = rig("mobile", **mobile_params())
-    r.send_ref(ref_message(1, 0, "goto_pose", goal=None, ref=None, task={"yaw_tolerance": None}))
+    r.send_phase(phase_message(1, 0, "goto_pose", goal=None, ref=None))
     r.run(0.5)
     assert r.status["state"] == "idle"
-    r.send_ref(ref_message(1, 0, "goto_pose", goal=[1.0, 0.0, 0.0], ref=None, task={"yaw_tolerance": None}))
+    r.send_phase(phase_message(1, 0, "goto_pose", goal=[1.0, 0.0, 0.0], ref=None))
     assert r.reaches("done", 30.0)
     assert r.status["default"] is True
 
 
 def test_idle_message_ends_the_phase(rig: Callable[..., Rig]) -> None:
     r = rig("mobile", **mobile_params())
-    r.send_ref(ref_message(1, 0, "goto_pose", goal=[8.0, 0.0, 0.0], ref=None, task={"yaw_tolerance": None}))
+    r.send_phase(phase_message(1, 0, "goto_pose", goal=[8.0, 0.0, 0.0], ref=None))
     r.run(1.0)
     assert r.status["state"] == "active"
-    r.send_ref(ref_message(1, -1, "", goal=None, ref=None, task=None))
+    r.send_phase(phase_message(1, -1, "", goal=None, ref=None))
     r.run(0.5)
     assert r.status["state"] == "idle"
     assert r.status["default"] is False
+
+
+def test_a_phase_sent_again_with_other_objects_is_no_new_command(rig: Callable[..., Rig]) -> None:
+    r = rig("arm", **arm_params())
+    message = phase_message(1, 0, "reach_pose", target="up")
+    r.send_phase(message)
+    r.run(0.5)
+    clock, commands = r.status["clock"], len(r.commands)
+    message.objects = [PhaseObject(key=PhaseObject.KEY_SUBJECT, name="mug", frame="env_0/mug")]
+    r.send_phase(message)
+    assert r.status["state"] == "active"
+    assert r.reaches("done", 8.0)
+    assert r.status["clock"] > clock
+    sent = len(r.commands)
+    assert sent >= commands
+    r.send_phase(message)
+    r.run(1.0)
+    assert (r.status["state"], len(r.commands)) == ("done", sent)
+
+
+def test_a_finished_drive_stays_done_when_its_phase_is_sent_again(rig: Callable[..., Rig]) -> None:
+    r = rig("mobile", **mobile_params())
+    message = phase_message(1, 0, "goto_pose", goal=[1.0, 0.0, 0.0])
+    r.send_phase(message)
+    assert r.reaches("done", 30.0)
+    message.objects = [PhaseObject(key=PhaseObject.KEY_SUBJECT, name="mug", frame="env_0/mug")]
+    sent, statuses = len(r.commands), len(r.statuses)
+    r.send_phase(message)
+    r.run(1.0)
+    assert {status["state"] for status in r.statuses[statuses:]} <= {"done"}
+    assert all(command.linear.x == 0.0 and command.angular.z == 0.0 for command in r.commands[sent:])

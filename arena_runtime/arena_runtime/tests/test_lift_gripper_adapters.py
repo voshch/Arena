@@ -126,11 +126,11 @@ def test_direct_gripper_survives_a_rejected_command():
 
 
 @pytest.mark.parametrize(("cap", "mount"), [("lift", "torso"), ("gripper", "gripper")])
-def test_scripted_adapter_records_the_ref_and_the_status_of_its_sole_instance(cap: str, mount: str):
+def test_scripted_adapter_records_the_status_of_its_sole_instance(cap: str, mount: str):
     adapter, _ = _build(cap, "scripted")
     assert list(getattr(adapter.bringup.caps, cap)) == [mount]
     rows = adapter.recorded_topics()
-    assert [(row.key, row.topic) for row in rows] == [("robot_ref", "{ns}/ref"), (f"script_status_{cap}", f"{{ns}}/script/{cap}/status")]
+    assert [(row.key, row.topic) for row in rows] == [(f"script_status_{cap}", f"{{ns}}/script/{cap}/status")]
     assert all((row.msg_type, row.robot_scoped, row.throttled, row.qos_transient_local, row.reliable, row.recorded) == ("std_msgs/msg/String", True, False, True, True, True) for row in rows)
 
 

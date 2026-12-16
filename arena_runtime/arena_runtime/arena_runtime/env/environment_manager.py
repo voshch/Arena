@@ -677,12 +677,28 @@ class EnvironmentManager(NodeInterface):
         return self._simulator.held_objects()
 
     def object_poses(self) -> Mapping[str, ObjectPose]:
-        """Map pose of every object that can move, by authored name."""
+        """Map pose of every framed object, by authored name."""
         return self._simulator.object_poses()
 
+    def link_poses(self, roots: Mapping[str, ObjectPose]) -> Mapping[str, ObjectPose]:
+        """Map pose of each link frame of the articulated objects among roots, by `<object>/<link>`."""
+        return self._simulator.link_poses(roots)
+
     def object_frame(self, name: str) -> str:
-        """TF frame of an object that can move, by authored name."""
+        """TF frame of a framed object by authored name, of a link of an articulated one by `<object>/<link>`."""
         return self._realizer.prefix(name)
+
+    def has_object(self, name: str) -> bool:
+        """Whether an obstacle of this authored name is spawned."""
+        return self._simulator.has_object(name)
+
+    def has_link(self, name: str, link: str) -> bool:
+        """Whether the spawned articulated object of this authored name has a link of this name."""
+        return self._simulator.has_link(name, link)
+
+    def frame_objects(self, names: Collection[str]) -> None:
+        """Frame the objects of these authored names until the next episode reset."""
+        self._simulator.frame_objects(names)
 
     def carry_offsets(self, robot: str) -> Mapping[str, tuple[str, Pose]]:
         """Hand frame and the pose in it of each object the robot carries, by authored name."""

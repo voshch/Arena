@@ -52,20 +52,29 @@ class _BlockingAdapter:
 
 
 def _manager() -> tuple[RobotManager, _BlockingAdapter]:
+    class _Environment(Realizer):
+        def frame_objects(self, names) -> None:
+            del names
+
+        def has_object(self, name: str) -> bool:
+            del name
+            return False
+
     adapter = _BlockingAdapter()
     manager = RobotManager.__new__(RobotManager)
     manager._adapter_instances = [adapter]
     manager._adapters = {TaskKind.GOTO_POSE: adapter}
     manager._unsupported_kinds_logged = set()
-    manager._environment_manager = Realizer(Realizer._Configuration(x=0.0, y=0.0, prefix="env_0"))
+    manager._environment_manager = _Environment(Realizer._Configuration(x=0.0, y=0.0, prefix="env_0"))
     manager._robot = SimpleNamespace(name=FRAME, frame=FrameNamespace(FRAME))
     manager._caps = RobotIdentifier.parse("jackal").resolve_sync().caps
     manager._runner = TaskRunner(FRAME)
     manager._publish_goal_task = None
     manager._phase_failure = None
     manager._cabin_to_clear = ""
-    manager._ref_pub = SimpleNamespace(publish=lambda _: None)
-    manager._ref_key = None
+    manager._task_phase_pub = SimpleNamespace(publish=lambda _: None)
+    manager._task_phase_key = None
+    manager._task_phase = None
     manager._task_pose_pub = SimpleNamespace(publish=lambda _: None)
     manager._NodeInterface__node = SimpleNamespace(
         tf_buffer=tf2_ros.Buffer(),

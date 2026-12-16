@@ -72,6 +72,7 @@ class BaseSim(NodeInterface[ArenaMixinNode], ObstacleITF, PedestrianITF, RobotIT
         the mid-episode pause path (physics state reset, contact caches). Puts carried objects back."""
         from ._carry import release_all
 
+        self._phase_objects.clear()
         await release_all(self)
         return True
 

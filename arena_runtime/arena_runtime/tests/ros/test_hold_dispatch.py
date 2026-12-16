@@ -15,6 +15,8 @@ try:
     from arena_simulation_setup.shared.judge import Sample
     from arena_simulation_setup.shared.task import GoToPhase, ReachPhase
 
+    from arena_rclpy_mixins.Time import Time
+
     from arena_runtime.env.realizer import Realizer
     from arena_runtime.env.robot_manager.robot_manager import RobotManager
     from arena_runtime.env.robot_manager.task_runner import TaskRunner
@@ -67,22 +69,38 @@ def _set_tf(manager: RobotManager, x: float, y: float, qz: float, qw: float) -> 
 
 
 def _manager(adapters: bool = True) -> tuple[RobotManager, _Adapter]:
+    class _Environment(Realizer):
+        def frame_objects(self, names) -> None:
+            del names
+
+        def has_object(self, name: str) -> bool:
+            del name
+            return False
+
     adapter = _Adapter()
     manager = RobotManager.__new__(RobotManager)
     manager._adapter_instances = [adapter] if adapters else []
     manager._adapters = {TaskKind.GOTO_POSE: adapter} if adapters else {}
     manager._unsupported_kinds_logged = set()
-    manager._environment_manager = Realizer(Realizer._Configuration(x=0.0, y=0.0, prefix="env_0"))
+    manager._environment_manager = _Environment(Realizer._Configuration(x=0.0, y=0.0, prefix="env_0"))
     manager._robot = SimpleNamespace(name=FRAME, frame=FrameNamespace(FRAME))
     manager._caps = RobotIdentifier.parse("jackal").resolve_sync().caps
     manager._runner = TaskRunner(FRAME)
     manager._publish_goal_task = None
     manager._phase_failure = None
     manager._cabin_to_clear = ""
-    manager._ref_pub = SimpleNamespace(publish=lambda _: None)
-    manager._ref_key = None
+    manager._task_phase_pub = SimpleNamespace(publish=lambda _: None)
+    manager._task_phase_key = None
+    manager._task_phase = None
     manager._NodeInterface__node = SimpleNamespace(
-        tf_buffer=tf2_ros.Buffer(), episode_id=0, _occluder_height=None, _episodes=SimpleNamespace(current=SimpleNamespace(world="")), rosparam={str: SimpleNamespace(get_unsafe=lambda name, default: default)}, on_task_submitted=lambda _: None, get_logger=lambda: rclpy.logging.get_logger("test_hold_dispatch")
+        tf_buffer=tf2_ros.Buffer(),
+        episode_id=0,
+        sim_time=Time(0, 0),
+        _occluder_height=None,
+        _episodes=SimpleNamespace(current=SimpleNamespace(world="")),
+        rosparam={str: SimpleNamespace(get_unsafe=lambda name, default: default)},
+        on_task_submitted=lambda _: None,
+        get_logger=lambda: rclpy.logging.get_logger("test_hold_dispatch"),
     )
     manager.begin_episode()
     return manager, adapter

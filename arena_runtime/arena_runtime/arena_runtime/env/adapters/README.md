@@ -175,22 +175,23 @@ The `scripted` kind of each cap (`robot.mobile:=scripted`, `robot.arm:=scripted`
 `robot.gripper:=scripted`, `robot.lift:=scripted`) is realized by an
 [arena_script](../../../../../utils/arena_script/README.md) driver node that its bringup
 launches. The driver reads the `ref:` block of the active task phase for its cap from the
-latched `<robot_ns>/ref` topic, which `RobotManager` publishes for every phase kind, also
+latched `<robot_ns>/task_phase` topic, which `RobotManager` publishes for every phase kind, also
 for `dispatch: false` phases, and commands the cap from it. `ScriptedAdapter` (mobile)
 forwards the phase goal through the goal-window passthrough as for `external`. For a
-`FollowPhase` it publishes each standoff goal on `<robot_ns>/ref` with
-`RobotManager.publish_follow_ref`, unless the phase's `ref.mobile` names a route of its own.
+`FollowPhase` it publishes each standoff goal on `<robot_ns>/task_phase` with
+`RobotManager.publish_follow_goal`, unless the phase's `ref.mobile` names a route of its own.
 `ScriptedArmAdapter` sends reach and gesture phases to the task server's actions, which
 hold them open until the driver reports the reference done. `ScriptedGripperAdapter` and
 `ScriptedLiftAdapter` extend the `direct` adapters and accept no phase. Every episode a
 scripted adapter drives carries the integrity reason `scripted_driver`
 (`arena_runtime.env.adapters.INTEGRITY_REASON`), contest preflight refuses a scripted
 contestant, and the benchmark runner fails a contestant step as soon as one of its episode
-records carries that reason. Each scripted adapter returns the `<robot_ns>/ref` topic and the
-status topic of each of its cap's drivers (`<robot_ns>/script/<cap>/status`, or
+records carries that reason. Each scripted adapter returns the status
+topic of each of its cap's drivers (`<robot_ns>/script/<cap>/status`, or
 `<robot_ns>/script/<cap>/<mount>/status` per mount when the cap has several) from
-`Adapter.recorded_topics()`, and the env node publishes them with the backends' rows on the
-latched `state/recorded_topics` manifest, again whenever the fleet changes.
+`Adapter.recorded_topics()`, and the env node publishes them with the backends' rows and each
+robot's `<robot_ns>/task_phase` on the latched `state/recorded_topics` manifest, again
+whenever the fleet changes.
 
 `MeshNavAdapter` (`robot.mobile_adapter:=meshnav`, needs `arena feature meshnav
 install`) plans with MeshNav (Move Base Flex mesh navigation) on a triangle mesh

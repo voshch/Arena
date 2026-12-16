@@ -29,7 +29,7 @@ def _moved(a: Pose, b: Pose) -> bool:
 
 
 class ObjectFrames:
-    """Broadcasts `map -> <env>/<object>` on every tick the object moved and every REST_PERIOD_S of sim time at rest."""
+    """Broadcasts `map -> <env>/<object>` and `map -> <env>/<object>/<link>` on every tick the frame moved and every REST_PERIOD_S of sim time at rest."""
 
     def __init__(self, node: rclpy.node.Node, frame: Callable[[str], str]) -> None:
         self._broadcaster = tf2_ros.TransformBroadcaster(node)

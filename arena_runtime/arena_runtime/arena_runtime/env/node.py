@@ -22,7 +22,7 @@ from arena_rclpy_mixins.Async import ClientWrapper
 from arena_rclpy_mixins.params import Param, declare
 from arena_rclpy_mixins.shared import Namespace
 from arena_robots.Sensor import SensorType
-from arena_runtime_msgs.msg import AdapterDisplay, AdapterEntry, AdapterVizManifest, RecordedTopics
+from arena_runtime_msgs.msg import AdapterDisplay, AdapterEntry, AdapterVizManifest, RecordedTopic, RecordedTopics
 from arena_simulation_setup.shared import Stairs
 from arena_simulation_setup.shared.judge import Sample, WallGrid, floor_clearance
 from arena_simulation_setup.tree.World import Level
@@ -731,7 +731,8 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                 except asyncio.CancelledError:
                     raise
                 try:
-                    self._object_frames.tick(self._environment_manager.object_poses(), self.sim_time)
+                    poses = self._environment_manager.object_poses()
+                    self._object_frames.tick({**poses, **self._environment_manager.link_poses(poses)}, self.sim_time)
                     self._sample = self._build_sample()
                     await self._on_tick(await self._tick_robots())
                     if self._semantics_dirty:
@@ -835,9 +836,10 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         return None
 
     def _publish_recorded_topics(self) -> None:
-        """Publish the backends' and the robots' adapters' recorder rows, one per key."""
+        """Publish the backends' recorder rows, each robot's task phase and its adapters' rows, one per key."""
         rows = [*self._acoustics_simulator.recorded_topics(), *self._hearing.recorded_topics()]
         if self._robots_manager is not None:
+            rows.append(RecordedTopic(key="robot_task_phase", topic="{ns}/task_phase", msg_type="arena_runtime_msgs/msg/TaskPhase", robot_scoped=True, throttled=False, qos_transient_local=True, reliable=True, depth=0, recorded=True))
             for mgr in self._robots_manager.managers.values():
                 for adapter in mgr._adapter_instances:
                     rows.extend(adapter.recorded_topics())

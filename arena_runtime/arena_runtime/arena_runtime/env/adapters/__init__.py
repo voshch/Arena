@@ -35,23 +35,21 @@ INTEGRITY_REASON = "scripted_driver"
 
 
 def scripted_recorded_topics(cap: str, instances: Iterable[str]) -> tuple[RecordedTopic, ...]:
-    """The ref topic and one status topic per driver instance of a scripted cap, latched strings the recorder keeps whole."""
-    rows = [RecordedTopic(key="robot_ref", topic="{ns}/ref", msg_type="std_msgs/msg/String", robot_scoped=True, throttled=False, qos_transient_local=True, reliable=True, depth=0, recorded=True)]
-    for instance in instances:
-        rows.append(
-            RecordedTopic(
-                key=f"script_status_{cap}_{instance}" if instance else f"script_status_{cap}",
-                topic=f"{{ns}}/script/{cap}/{instance}/status" if instance else f"{{ns}}/script/{cap}/status",
-                msg_type="std_msgs/msg/String",
-                robot_scoped=True,
-                throttled=False,
-                qos_transient_local=True,
-                reliable=True,
-                depth=0,
-                recorded=True,
-            )
+    """One status topic per driver instance of a scripted cap, latched strings the recorder keeps whole."""
+    return tuple(
+        RecordedTopic(
+            key=f"script_status_{cap}_{instance}" if instance else f"script_status_{cap}",
+            topic=f"{{ns}}/script/{cap}/{instance}/status" if instance else f"{{ns}}/script/{cap}/status",
+            msg_type="std_msgs/msg/String",
+            robot_scoped=True,
+            throttled=False,
+            qos_transient_local=True,
+            reliable=True,
+            depth=0,
+            recorded=True,
         )
-    return tuple(rows)
+        for instance in instances
+    )
 
 
 @attrs.frozen
