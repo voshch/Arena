@@ -23,6 +23,7 @@ from arena_runtime.env.task_layer import TASK_PARAM_PREFIX, mode_param
 from arena_runtime.flags import expand_flag_namespace, truthy
 from arena_runtime.hearing import nav2_overlay
 from arena_runtime.node_params import TASK_LAYER, NodeParams
+from arena_runtime.planner_selection import select_planner
 from arena_runtime.sim.loop_rates import DEFAULT_ROS
 from arena_simulation_setup import params as world_params
 from launch.actions import (
@@ -209,7 +210,7 @@ def generate_launch_description() -> launch.LaunchDescription:
     planner = LaunchArgument(
         name="robot.planner",
         default_value="",
-        description="Planner, resolved to a mobile adapter and its selector.",
+        description="Planner of any driver, resolved to the mobile driver and its setting (robot.mobile.planner searches the mobile drivers, robot.mobile.<driver>.<key> sets one).",
     )
     hearing = LaunchArgument.from_param(RobotParams.HEARING, keep_default=True)
     hearing_policy = LaunchArgument(
@@ -303,24 +304,6 @@ def generate_launch_description() -> launch.LaunchDescription:
         if static_sounds_val not in ("", "[]") and acoustics_val == "none":
             launch.logging.get_logger("arena_runtime.env.launch").warning("auditory.static_sounds are inaudible with acoustics:=none, select an acoustics backend (acoustics:=arena) to hear them")
 
-        planner_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(planner.substitution))
-        _planner_selector_override: tuple[str, str] | None = None
-        if planner_val:
-            try:
-                from arena_planners.resolver import ResolverError, resolve
-            except ImportError as exc:
-                raise RuntimeError(f"arena_planners is not importable ({exc}); run `arena build --packages-select arena_planners` first") from exc
-            try:
-                resolved = resolve(planner_val)
-            except ResolverError as exc:
-                raise RuntimeError(str(exc)) from exc
-            explicit_mobile = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(mobile.substitution))
-            if explicit_mobile and explicit_mobile != resolved.adapter_kind:
-                launch.logging.get_logger("arena_runtime.env.launch").warning(f"robot.planner:={planner_val!r} resolves to robot.mobile:={resolved.adapter_kind!r} but robot.mobile:={explicit_mobile!r} is set explicitly; explicit robot.mobile:= wins")
-            else:
-                mobile_val = resolved.adapter_kind
-                _planner_selector_override = (resolved.selector_key, resolved.selector_value)
-
         human_launch = IncludeLaunchDescription(
             PathJoinSubstitution(
                 [
@@ -412,11 +395,15 @@ def generate_launch_description() -> launch.LaunchDescription:
                 dotted_overrides[k] = launch_str_to_value(v)
         if hearing_val != "none" and not {"robot.mobile.params_overlay", "robot.mobile.nav2.params_overlay"} & dotted_overrides.keys():
             dotted_overrides["robot.mobile.params_overlay"] = nav2_overlay(hearing_val)
-        if _planner_selector_override is not None:
-            sel_key, sel_val = _planner_selector_override
-            param_key = f"robot.mobile.{sel_key}"
-            if not {param_key, f"robot.mobile.{mobile_val}.{sel_key}"} & dotted_overrides.keys():
-                dotted_overrides[param_key] = sel_val
+        planner_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(planner.substitution))
+        explicit_mobile = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(mobile.substitution))
+        selection = select_planner(planner_val, {"mobile": explicit_mobile}, dotted_overrides)
+        for warning in selection.warnings:
+            launch.logging.get_logger("arena_runtime.env.launch").warning(warning)
+        for key in selection.consumed:
+            del dotted_overrides[key]
+        dotted_overrides.update(selection.settings)
+        mobile_val = selection.drivers.get("mobile", mobile_val)
 
         scenario_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(scenario_file.substitution)).strip()
         if scenario_val:

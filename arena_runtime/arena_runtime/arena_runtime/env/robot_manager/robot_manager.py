@@ -65,6 +65,8 @@ if typing.TYPE_CHECKING:
     from arena_runtime.env.robot_manager.fall_tracker import FallTrackerNode
 
 
+_DEPRECATED_WARNED: set[tuple[str, str, str]] = set()
+
 _NAV2_QUIET_NODES = (
     'behavior_server',
     'bt_navigator',
@@ -383,8 +385,9 @@ class RobotManager(NodeInterface):
             cap_raw = {}  # allocation-derived cap, no static caps.yaml section
         from arena_runtime.env.adapters import ADAPTERS
 
+        bringup = ADAPTERS[cap].get(kind)._meta().bringup
         sub = cap_raw.get(kind, {})
-        kwargs: dict[str, typing.Any] = dict(sub) if isinstance(sub, dict) else {}
+        kwargs, deprecated = bringup.canonical(sub if isinstance(sub, dict) else {})
         # CLI overrides land as `robot.<cap>.<key>` ROS params; they overlay the
         # cap-file YAML so the bound adapter sees flag-level user intent.
         overlay = {key: param.value for key, param in self.node.get_parameters_by_prefix(f"robot.{cap}").items()}
@@ -392,6 +395,13 @@ class RobotManager(NodeInterface):
         own, foreign = bound_kind_overlay(overlay, kind, ADAPTERS[cap].keys())
         for key in foreign:
             self._logger.warning(f"robot {self._robot.name!r}: robot.{cap}.{key} has no effect, its {cap} adapter is {kind!r}")
+        own, deprecated_own = bringup.canonical(own)
+        for key in dict.fromkeys([*deprecated, *deprecated_own]):
+            if (cap, kind, key) not in _DEPRECATED_WARNED:
+                _DEPRECATED_WARNED.add((cap, kind, key))
+                self._logger.warning(f"{kind} setting {key!r} is deprecated, use robot.{cap}.{kind}.{bringup.renamed[key]} (or {bringup.renamed[key]!r} in the caps file)")
+        for key in bringup.unknown_settings(own):
+            self._logger.warning(f"robot {self._robot.name!r}: robot.{cap}.{key} is no setting of its {kind!r} adapter and has no effect")
         kwargs.update(own)
         if cap == 'mobile':
             kwargs.setdefault('train_mode', declare(self.node, NodeParams.ROBOT_TRAIN).value)

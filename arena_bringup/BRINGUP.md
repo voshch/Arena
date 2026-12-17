@@ -79,7 +79,7 @@ arena launch \
     sim:=gazebo \
     world:=map_empty \
     robot:=jackal \
-    robot.mobile.local_planner:=teb \
+    robot.mobile.controller:=teb \
     task.robots:=explore \
     task.obstacles:=random
 ```
@@ -88,7 +88,7 @@ arena launch \
 |---|---|
 | `sim:=gazebo` | Starts gz-sim 8 (dart physics, ogre renderer). `human` defaults to `arena` (arena_humansim) |
 | `world:=map_empty` | Resolved to `arena_simulation_setup/worlds/map_empty/worlds/map_empty.world`; falls back to `configs/gazebo/empty.sdf` if absent |
-| `robot.mobile.local_planner:=teb` | TEB local planner; `mobile` adapter defaults to `nav2` for gazebo, the override lands as ROS param `robot.mobile.local_planner` and is forwarded to nav2's bringup |
+| `robot.mobile.controller:=teb` | TEB controller; `mobile` adapter defaults to `nav2` for gazebo, the override lands as ROS param `robot.mobile.controller` and is forwarded to nav2's bringup |
 | `headless` | Omitted → `false` (sim GUI visible, rviz shown). Pass `headless:=true` to hide the sim GUI (viz also suppressed unless `viz:=true` is set explicitly) |
 | `lockstep:=false` | Free-run the sim instead of the default lockstep scheduler, which advances it tick by tick, gated on every registered hard channel, from bringup on. `arena train` brings the runtime up without it. Toggle later with `arena lockstep on\|off` |
 | `lockstep.paused:=true` | The autostarted lockstep comes up paused (frozen at tick zero) until `arena lockstep resume` |
@@ -514,9 +514,10 @@ shapes of argument:
 | Shape | Example | Lands as | Purpose |
 |---|---|---|---|
 | `robot.<cap>:=<kind>` | `robot.mobile:=rosnav_rl`, `robot.mobile:=drl`, `robot.mobile:=meshnav` | `robot.<cap>_adapter` | Pick which `Bringup` runs for the cap. |
-| `robot.<cap>.<key>:=<val>` | `robot.mobile.local_planner:=teb`, `robot.mobile.planner:=drlvo` | `robot.<cap>.<key>` | Override a value from the `<cap>` section of `caps.yaml`. |
-| `robot.<cap>.<kind>.<key>:=<val>` | `robot.mobile.nav2.composition:=false` | `robot.<cap>.<kind>.<key>` | The same for one adapter kind, like its nested block in `caps.yaml`. Wins over the flat key, and warns on a robot bound to another kind. Keys only nav2 reads: `inter_planner`, `params_overlay`, `composition`. The flat forms keep working. |
-| `<adapter-kwarg>:=<val>` | `global_planner:=smac`, `global_planner:=nav2/navfn` | `robot.<cap>.<key>` (via the adapter's launch file) | Adapter-internal launch kwargs (nav2 planner names, or the `<family>/<kind>` form consumed by the `drl` adapter). |
+| `robot.<cap>.<key>:=<val>` | `robot.mobile.controller:=teb`, `robot.mobile.agent:=jackal_pretrained` | `robot.<cap>.<key>` | Override a value from the `<cap>` section of `caps.yaml`. Nav2 keys `local_planner` and `global_planner` are deprecated spellings of `controller` and `planner`. |
+| `robot.<cap>.<kind>.<key>:=<val>` | `robot.mobile.nav2.controller:=mppi`, `robot.mobile.nav2.composition:=false` | `robot.<cap>.<kind>.<key>` | The same for one adapter kind, like its nested block in `caps.yaml`. Wins over the flat key, and warns on a robot bound to another kind. Keys only nav2 reads: `controller`, `planner`, `inter_planner`, `params_overlay`, `composition`. The flat forms keep working. |
+| `robot.<cap>.planner:=<name>` | `robot.mobile.planner:=drlvo`, `robot.mobile:=drl robot.mobile.planner:=drlvo` | `robot.<cap>.<driver>.<key>` | Search the drivers of the cap for the name (only the given driver when `robot.<cap>:=<driver>` is set) and write the key it fits. A name that fits none is an error listing the names that fit. `robot.planner:=<name>` is the same search over every planner, and the most specific level wins, with a warning when two contradict. |
+| `<adapter-kwarg>:=<val>` | `global_planner:=nav2/navfn` | `robot.<cap>.<key>` (via the adapter's launch file) | Adapter-internal launch kwargs (nav2 planner names, or the `<family>/<kind>` form consumed by the `drl` adapter). |
 
 One adapter-readiness timeout lives under the task namespace: `task.episode.timeout.robot_ready`
 (adapter readiness, default unbounded, `-1` means unbounded).

@@ -124,7 +124,7 @@ async def entities_spawn_robot(
     y: OptionalY = None,
     yaw: Yaw = 0.0,
     immediate: Annotated[bool, Field(description="provision into the live world now (idle) instead of on the next reset")] = False,
-    args: Annotated[dict[str, str | int | float | bool] | None, Field(description="robot args forwarded to Robot.parse, e.g. {'mobile': 'nav2', 'mobile.local_planner': 'dwb'}")] = None,
+    args: Annotated[dict[str, str | int | float | bool] | None, Field(description="robot args forwarded to Robot.parse, e.g. {'mobile': 'nav2', 'mobile.nav2.controller': 'dwb'}")] = None,
 ) -> dict[str, object]:
     """Add a robot model (episode_catalog kind=robots) to the env's fleet; returns the instance name."""
     from arena_runtime_msgs.srv import SpawnRobot

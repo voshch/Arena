@@ -297,7 +297,7 @@ def _ready_names() -> list[str]:
 
 
 def _contestants(names: list[str]) -> list[dict]:
-    """Bridge planners run under the drl adapter (vla when they declare goal_inputs), anything else is a nav2 local planner."""
+    """Bridge planners run under the drl adapter (vla when they declare goal_inputs), anything else is a nav2 controller."""
     from arena_planners.resolver import is_vla
 
     arena = _arena()
@@ -310,7 +310,7 @@ def _contestants(names: list[str]) -> list[dict]:
             driver = "vla" if is_vla(name, workspace_root=arena) else "drl"
             out.append({"name": name, "mobile": {"driver": driver, "planner": name}})
         else:
-            out.append({"name": name, "mobile": {"driver": "nav2", "local_planner": name}})
+            out.append({"name": name, "mobile": {"driver": "nav2", "controller": name}})
     return out
 
 
