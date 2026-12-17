@@ -29,6 +29,7 @@ import tf2_ros
 from arena_rclpy_mixins.Async import LaunchHandle
 from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.shared import FrameNamespace, Namespace
+from arena_robots.bringup import task_server
 from arena_robots.caps import BodySpec, MobileSpec, typed_fields
 from arena_robots.champ import served_champ_files
 from arena_robots.helpers import helper_actions
@@ -1107,25 +1108,7 @@ class RobotManager(NodeInterface):
             *(a.launch_description(adapter_ctx) for a in self._adapter_instances),
         ]
         if self._adapter_instances:
-            bringup_caps = [a.bringup.cap for a in self._adapter_instances]
-            bringup_kinds = [a.bringup.kind for a in self._adapter_instances]
-            adapter_actions.append(
-                launch_ros.actions.Node(
-                    package="arena_robots",
-                    executable="task_server",
-                    name="task_server",
-                    parameters=[
-                        {
-                            "robot_name": self._robot.model.name,
-                            "bringup_caps": bringup_caps,
-                            "bringup_kinds": bringup_kinds,
-                            "request_json": self._robot.instance_request.dumps(),
-                            "frame": self._robot.frame.tf(),
-                            "use_sim_time": adapter_ctx.use_sim_time,
-                        }
-                    ],
-                )
-            )
+            adapter_actions.append(task_server([a.bringup for a in self._adapter_instances], frame=adapter_ctx.frame, use_sim_time=adapter_ctx.use_sim_time))
         bringup = self._config.bringup_launch
         if bringup is not None:
             bringup_arguments = {
