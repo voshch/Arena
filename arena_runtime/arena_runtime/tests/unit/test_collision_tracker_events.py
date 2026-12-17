@@ -590,6 +590,7 @@ def test_collision_fails_the_episode_only_under_fail_on_collision(world_dir, fak
 
                 rm, tracker = stage.robot_manager()
                 rm.bind_collision(env._on_collision)
+                tracker._timer.cancel()
                 received = await stage.listen(tracker)
                 episode = asyncio.ensure_future(env._run_episode())
                 await _until(lambda: tracker._valid_after is not None, "the episode to arm the tracker", timeout=60.0)

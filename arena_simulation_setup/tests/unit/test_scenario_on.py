@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+
+import numpy as np
 import pytest
 import yaml
 
@@ -7,7 +10,8 @@ from arena_simulation_setup.shared.entities import Obstacle
 from arena_simulation_setup.tree.World import WorldFormatError, parse_world
 from arena_simulation_setup.tree.World.model import Level
 from arena_simulation_setup.tree.World.Scenario import parse_scenario
-from arena_simulation_setup.utils.geometry import Pose
+from arena_simulation_setup.utils.cattrs import converter
+from arena_simulation_setup.utils.geometry import PointResolver, Pose, Position
 
 ZONE = {"name": "room", "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]}
 
@@ -72,6 +76,33 @@ def test_world_object_with_volume_is_refused():
 def test_world_object_still_needs_a_pose():
     with pytest.raises(WorldFormatError, match="needs a pose or an on"):
         _world({"name": "cube", "model": "place_cube"})
+
+
+def test_world_object_keeps_its_recorded_extra():
+    box = [[-0.2, 0.2], [-0.8, 0.8], [0.0, 1.8]]
+    (cabinet,) = _world({"name": "cabinet", "model": "place_cube", "pose": [1.0, 1.0], "extra": {"bbox": box}}).levels["0"].objects
+    assert cabinet.extra == {"bbox": box}
+    with pytest.raises(WorldFormatError, match="needs a pose or an on"):
+        _world({"name": "cabinet", "model": "place_cube", "extra": {"bbox": box}})
+    with pytest.raises(WorldFormatError, match="unknown keys"):
+        _world({"name": "cabinet", "model": "place_cube", "pose": [1.0, 1.0], "extra": {}, "colour": "red"})
+
+
+def test_object_posed_by_a_zone_name_keeps_the_zone():
+    zoned = converter.copy()
+    zoned.set_resolver(PointResolver(lookup={"room": [Position(1.0, 2.0)]}.get, rng=np.random.default_rng(0)))
+    cube = zoned.structure({"name": "cube", "model": "place_cube", "pose": "room"}, Obstacle)
+    assert (cube.placement_zone, cube.pose.position) == ("room", Position(1.0, 2.0))
+
+
+@pytest.mark.parametrize(("fields", "message"), [({"on": ""}, "on names the object"), ({"on": 3}, "on names the object"), ({"volume": 1}, "volume 1 without on")])
+def test_obstacle_built_in_code_refuses_a_malformed_on(fields: dict, message: str):
+    with pytest.raises(ValueError, match=message):
+        Obstacle(name="cube", model="place_cube", **fields)
+
+
+def test_an_object_without_a_resolvable_model_offers_no_volumes():
+    assert asyncio.run(Obstacle(name="ghost", model="no_such_model_anywhere", pose=Pose()).placed_volumes()) == []
 
 
 def test_level_built_in_code_refuses_on():

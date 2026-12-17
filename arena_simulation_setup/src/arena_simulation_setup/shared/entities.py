@@ -220,6 +220,21 @@ def _index(value: object) -> int | None:
     return value
 
 
+def _standing(value: Mapping) -> dict:
+    """The raw object with a bare YAML `on` key restored, refused unless it gives a pose or stands on another object."""
+    result = {'on' if key is True else key: item for key, item in value.items()}
+    name = result.get('name')
+    _index(result.get('volume'))
+    if result.get('on') is None:
+        if 'volume' in result:
+            raise ValueError(f'object {name!r} gives volume without on')
+        if 'pose' not in result:
+            raise ValueError(f'object {name!r} needs a pose or an on')
+    elif 'pose' in result:
+        raise ValueError(f'object {name!r} takes on or pose, not both')
+    return result
+
+
 @attrs.define
 class Obstacle(Entity):
     pose: Pose = attrs.field(converter=Pose.converter, factory=Pose, kw_only=True)
@@ -239,18 +254,7 @@ class Obstacle(Entity):
 
     @classmethod
     def parse(cls, value: dict) -> Self:
-        if isinstance(value, Mapping):
-            value = {'on' if key is True else key: item for key, item in value.items()}
-            name = value.get('name')
-            _index(value.get('volume'))
-            if value.get('on') is None:
-                if 'volume' in value:
-                    raise ValueError(f'object {name!r} gives volume without on')
-                if 'pose' not in value:
-                    raise ValueError(f'object {name!r} needs a pose or an on')
-            elif 'pose' in value:
-                raise ValueError(f'object {name!r} takes on or pose, not both')
-        return super().parse(value)
+        return super().parse(_standing(value) if isinstance(value, Mapping) else value)
 
     def serialize(self) -> dict:
         result = super().serialize()
@@ -309,7 +313,8 @@ class Obstacle(Entity):
         return posed_volumes(self.name, volumes, self.pose, self.scale, link_poses)
 
 
-converter.register_structure_hook(Obstacle, lambda value, _t: value if isinstance(value, Obstacle) else Obstacle.parse(value))
+_structure_obstacle = converter.get_structure_hook(Obstacle)
+converter.register_structure_hook(Obstacle, lambda value, t: _structure_obstacle(_standing(value) if isinstance(value, Mapping) else value, t))
 converter.register_structure_hook_func(lambda t: t == dict | str | None, lambda v, _t: v)
 converter.register_structure_hook_func(lambda t: t == Joints, lambda v, _t: _joints(v))
 
