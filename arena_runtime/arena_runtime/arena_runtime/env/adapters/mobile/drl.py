@@ -30,6 +30,30 @@ if TYPE_CHECKING:
     from arena_runtime.shared import Pose, Position
 
 
+PEDS_CHOICES = ("truth", "perceived")
+PEDESTRIANS_TYPE = "arena_people_msgs/Pedestrians"
+
+
+def perceived_peds_topic(namespace: str) -> str:
+    """The robot's absolute perceived_peds topic."""
+    # Absolute, because the pedestrian collector resolves relative topics at the env namespace, not the robot's.
+    return "/" + namespace.strip("/") + "/perceived_peds"
+
+
+def use_perceived_peds(manifest: dict, namespace: str) -> list[str]:
+    """Point the manifest's pedestrian datasources at the robot's perceived_peds topic and return their names."""
+    topic = perceived_peds_topic(namespace)
+    datasources = manifest.get("observations", {}).get("datasources", {})
+    changed = []
+    for name, source in datasources.items():
+        if source.get("type") == PEDESTRIANS_TYPE:
+            params = source.get("params") or {}
+            params["topic"] = topic
+            source["params"] = params
+            changed.append(name)
+    return changed
+
+
 @AdapterMeta.attach(
     accepts={TaskKind.GOTO_POSE},
     bringup=DrlBringup,
@@ -53,8 +77,12 @@ class DrlAdapter(MobileAdapter):
         rate: float | None = None,
         deadline: float | None = None,
         config: dict | None = None,
+        peds: str = "truth",
         **bringup_kwargs: object,
     ) -> None:
+        if peds not in PEDS_CHOICES:
+            raise ValueError(f"robot.mobile.peds must be one of {PEDS_CHOICES}, got {peds!r}")
+        self._peds = peds
         config_override: dict = dict(config) if config else {}
         for key in [k for k in bringup_kwargs if k.startswith("config.")]:
             config_override[key.removeprefix("config.")] = bringup_kwargs.pop(key)
@@ -252,6 +280,12 @@ class DrlAdapter(MobileAdapter):
             if _need not in _available:
                 robot.node.get_logger().warn(f"arena: planner={self._planner_name!r} needs sensor {_need!r} but robot={robot.robot.name!r} sensors={sorted(_available)}; planner will receive empty data")
         _manifest = self._bind_sensor_topics(_sensors, ns, robot.node.get_logger())
+        if self._peds == "perceived":
+            changed = use_perceived_peds(_manifest, ns)
+            if changed:
+                robot.node.get_logger().info(f"arena: planner={self._planner_name!r} reads pedestrians {changed} from perceived_peds")
+            else:
+                robot.node.get_logger().warn(f"arena: planner={self._planner_name!r} reads no pedestrians, robot.mobile.peds:=perceived changes nothing")
 
         robot.node.get_logger().info(f"DRL edge for robot={robot.robot.name!r} planner={self._planner_name!r} ns={ns} holonomic={is_holonomic}")
 
