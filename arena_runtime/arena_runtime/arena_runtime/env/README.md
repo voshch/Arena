@@ -548,9 +548,12 @@ It also publishes the latched `affordance_markers` MarkerArray
 ([`affordance_markers.py`](affordance_markers.py)) with the placed affordance
 slots of every spawned static obstacle, world and episode alike: per slot its
 box with the top diagonals and an arrow from the box edge for each allowed
-facing, one marker namespace per kind (`sit`). A slot an agent holds, walking up or seated, is pink
+facing, one marker namespace per kind (`sit`, `place`). A slot an agent holds, walking up or seated, is pink
 and the slots overlapping it grey, from `AffordanceClaims` over the seats the
-human simulator reports held on the object (`held_seats()`). It is republished
+human simulator reports held on the object (`held_seats()`). Each place volume
+(`Obstacle.placed_volumes()`, link volumes at the joint values the obstacle
+starts from) is an amber box, an open top drawn as its four edges rising 0.3 m
+from the floor. It is republished
 whenever obstacles spawn or are removed and whenever the held seats change, and
 rviz shows it as the
 Affordances display in the Interaction group, off by default.

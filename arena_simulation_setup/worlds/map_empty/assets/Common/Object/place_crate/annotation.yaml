@@ -1,0 +1,17 @@
+asa: 0
+bounding_box:
+- - -0.1
+  - 0.1
+- - -0.07
+  - 0.07
+- - 0.0
+  - 0.08
+desc: Box item, 0.2 x 0.14 x 0.08 m.
+face: +x
+mass: 1.2
+name: place_crate
+note: ''
+path: Object/place_crate
+tags:
+- domain::common
+- kind::box

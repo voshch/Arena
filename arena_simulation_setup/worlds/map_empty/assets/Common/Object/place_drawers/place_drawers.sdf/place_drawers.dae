@@ -1,0 +1,583 @@
+<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <asset>
+    <contributor>
+      <author>Blender User</author>
+      <authoring_tool>Blender 4.5.18 LTS commit date:2026-12-14, commit time:20:51, hash:4b433dc91dcc</authoring_tool>
+    </contributor>
+    <created>2026-12-17T11:00:55</created>
+    <modified>2026-12-17T11:00:55</modified>
+    <unit name="meter" meter="1"/>
+    <up_axis>Z_UP</up_axis>
+  </asset>
+  <library_effects>
+    <effect id="tray_paint-effect">
+      <profile_COMMON>
+        <technique sid="common">
+          <lambert>
+            <emission>
+              <color sid="emission">0 0 0 1</color>
+            </emission>
+            <diffuse>
+              <color sid="diffuse">0.45 0.6 0.65 1</color>
+            </diffuse>
+            <index_of_refraction>
+              <float sid="ior">1.5</float>
+            </index_of_refraction>
+          </lambert>
+        </technique>
+      </profile_COMMON>
+    </effect>
+    <effect id="body_paint-effect">
+      <profile_COMMON>
+        <technique sid="common">
+          <lambert>
+            <emission>
+              <color sid="emission">0 0 0 1</color>
+            </emission>
+            <diffuse>
+              <color sid="diffuse">0.75 0.75 0.72 1</color>
+            </diffuse>
+            <index_of_refraction>
+              <float sid="ior">1.5</float>
+            </index_of_refraction>
+          </lambert>
+        </technique>
+      </profile_COMMON>
+    </effect>
+  </library_effects>
+  <library_images/>
+  <library_materials>
+    <material id="tray_paint-material" name="tray_paint">
+      <instance_effect url="#tray_paint-effect"/>
+    </material>
+    <material id="body_paint-material" name="body_paint">
+      <instance_effect url="#body_paint-effect"/>
+    </material>
+  </library_materials>
+  <library_geometries>
+    <geometry id="tray_4-mesh" name="tray_4">
+      <mesh>
+        <source id="tray_4-mesh-positions">
+          <float_array id="tray_4-mesh-positions-array" count="24">-0.27 -0.27 0.45 -0.27 -0.27 0.72 -0.27 -0.25 0.45 -0.27 -0.25 0.72 0.27 -0.27 0.45 0.27 -0.27 0.72 0.27 -0.25 0.45 0.27 -0.25 0.72</float_array>
+          <technique_common>
+            <accessor source="#tray_4-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="tray_4-mesh-normals">
+          <float_array id="tray_4-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#tray_4-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="tray_4-mesh-vertices">
+          <input semantic="POSITION" source="#tray_4-mesh-positions"/>
+        </vertices>
+        <triangles material="tray_paint-material" count="12">
+          <input semantic="VERTEX" source="#tray_4-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#tray_4-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="tray_3-mesh" name="tray_3">
+      <mesh>
+        <source id="tray_3-mesh-positions">
+          <float_array id="tray_3-mesh-positions-array" count="24">-0.25 0.1949999 0.465 -0.25 0.1949999 0.62 -0.25 0.21 0.465 -0.25 0.21 0.62 0.25 0.1949999 0.465 0.25 0.1949999 0.62 0.25 0.21 0.465 0.25 0.21 0.62</float_array>
+          <technique_common>
+            <accessor source="#tray_3-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="tray_3-mesh-normals">
+          <float_array id="tray_3-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#tray_3-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="tray_3-mesh-vertices">
+          <input semantic="POSITION" source="#tray_3-mesh-positions"/>
+        </vertices>
+        <triangles material="tray_paint-material" count="12">
+          <input semantic="VERTEX" source="#tray_3-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#tray_3-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="tray_2-mesh" name="tray_2">
+      <mesh>
+        <source id="tray_2-mesh-positions">
+          <float_array id="tray_2-mesh-positions-array" count="24">0.25 -0.25 0.465 0.25 -0.25 0.62 0.25 0.21 0.465 0.25 0.21 0.62 0.265 -0.25 0.465 0.265 -0.25 0.62 0.265 0.21 0.465 0.265 0.21 0.62</float_array>
+          <technique_common>
+            <accessor source="#tray_2-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="tray_2-mesh-normals">
+          <float_array id="tray_2-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#tray_2-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="tray_2-mesh-vertices">
+          <input semantic="POSITION" source="#tray_2-mesh-positions"/>
+        </vertices>
+        <triangles material="tray_paint-material" count="12">
+          <input semantic="VERTEX" source="#tray_2-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#tray_2-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="tray_1-mesh" name="tray_1">
+      <mesh>
+        <source id="tray_1-mesh-positions">
+          <float_array id="tray_1-mesh-positions-array" count="24">-0.265 -0.25 0.465 -0.265 -0.25 0.62 -0.265 0.21 0.465 -0.265 0.21 0.62 -0.25 -0.25 0.465 -0.25 -0.25 0.62 -0.25 0.21 0.465 -0.25 0.21 0.62</float_array>
+          <technique_common>
+            <accessor source="#tray_1-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="tray_1-mesh-normals">
+          <float_array id="tray_1-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#tray_1-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="tray_1-mesh-vertices">
+          <input semantic="POSITION" source="#tray_1-mesh-positions"/>
+        </vertices>
+        <triangles material="tray_paint-material" count="12">
+          <input semantic="VERTEX" source="#tray_1-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#tray_1-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="tray_0-mesh" name="tray_0">
+      <mesh>
+        <source id="tray_0-mesh-positions">
+          <float_array id="tray_0-mesh-positions-array" count="24">-0.265 -0.25 0.45 -0.265 -0.25 0.465 -0.265 0.21 0.45 -0.265 0.21 0.465 0.265 -0.25 0.45 0.265 -0.25 0.465 0.265 0.21 0.45 0.265 0.21 0.465</float_array>
+          <technique_common>
+            <accessor source="#tray_0-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="tray_0-mesh-normals">
+          <float_array id="tray_0-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#tray_0-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="tray_0-mesh-vertices">
+          <input semantic="POSITION" source="#tray_0-mesh-positions"/>
+        </vertices>
+        <triangles material="tray_paint-material" count="12">
+          <input semantic="VERTEX" source="#tray_0-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#tray_0-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="body_6-mesh" name="body_6">
+      <mesh>
+        <source id="body_6-mesh-positions">
+          <float_array id="body_6-mesh-positions-array" count="24">-0.3 -0.25 0.73 -0.3 -0.25 0.75 -0.3 0.25 0.73 -0.3 0.25 0.75 0.3 -0.25 0.73 0.3 -0.25 0.75 0.3 0.25 0.73 0.3 0.25 0.75</float_array>
+          <technique_common>
+            <accessor source="#body_6-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="body_6-mesh-normals">
+          <float_array id="body_6-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#body_6-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="body_6-mesh-vertices">
+          <input semantic="POSITION" source="#body_6-mesh-positions"/>
+        </vertices>
+        <triangles material="body_paint-material" count="12">
+          <input semantic="VERTEX" source="#body_6-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#body_6-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="body_5-mesh" name="body_5">
+      <mesh>
+        <source id="body_5-mesh-positions">
+          <float_array id="body_5-mesh-positions-array" count="24">-0.28 -0.25 0.01999998 -0.28 -0.25 0.42 -0.28 -0.23 0.01999998 -0.28 -0.23 0.42 0.28 -0.25 0.01999998 0.28 -0.25 0.42 0.28 -0.23 0.01999998 0.28 -0.23 0.42</float_array>
+          <technique_common>
+            <accessor source="#body_5-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="body_5-mesh-normals">
+          <float_array id="body_5-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#body_5-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="body_5-mesh-vertices">
+          <input semantic="POSITION" source="#body_5-mesh-positions"/>
+        </vertices>
+        <triangles material="body_paint-material" count="12">
+          <input semantic="VERTEX" source="#body_5-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#body_5-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="body_4-mesh" name="body_4">
+      <mesh>
+        <source id="body_4-mesh-positions">
+          <float_array id="body_4-mesh-positions-array" count="24">-0.28 -0.25 0.42 -0.28 -0.25 0.44 -0.28 0.23 0.42 -0.28 0.23 0.44 0.28 -0.25 0.42 0.28 -0.25 0.44 0.28 0.23 0.42 0.28 0.23 0.44</float_array>
+          <technique_common>
+            <accessor source="#body_4-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="body_4-mesh-normals">
+          <float_array id="body_4-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#body_4-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="body_4-mesh-vertices">
+          <input semantic="POSITION" source="#body_4-mesh-positions"/>
+        </vertices>
+        <triangles material="body_paint-material" count="12">
+          <input semantic="VERTEX" source="#body_4-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#body_4-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="body_3-mesh" name="body_3">
+      <mesh>
+        <source id="body_3-mesh-positions">
+          <float_array id="body_3-mesh-positions-array" count="24">-0.28 -0.25 0 -0.28 -0.25 0.01999998 -0.28 0.23 0 -0.28 0.23 0.01999998 0.28 -0.25 0 0.28 -0.25 0.01999998 0.28 0.23 0 0.28 0.23 0.01999998</float_array>
+          <technique_common>
+            <accessor source="#body_3-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="body_3-mesh-normals">
+          <float_array id="body_3-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#body_3-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="body_3-mesh-vertices">
+          <input semantic="POSITION" source="#body_3-mesh-positions"/>
+        </vertices>
+        <triangles material="body_paint-material" count="12">
+          <input semantic="VERTEX" source="#body_3-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#body_3-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="body_2-mesh" name="body_2">
+      <mesh>
+        <source id="body_2-mesh-positions">
+          <float_array id="body_2-mesh-positions-array" count="24">-0.28 0.23 0 -0.28 0.23 0.73 -0.28 0.25 0 -0.28 0.25 0.73 0.28 0.23 0 0.28 0.23 0.73 0.28 0.25 0 0.28 0.25 0.73</float_array>
+          <technique_common>
+            <accessor source="#body_2-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="body_2-mesh-normals">
+          <float_array id="body_2-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#body_2-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="body_2-mesh-vertices">
+          <input semantic="POSITION" source="#body_2-mesh-positions"/>
+        </vertices>
+        <triangles material="body_paint-material" count="12">
+          <input semantic="VERTEX" source="#body_2-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#body_2-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="body_1-mesh" name="body_1">
+      <mesh>
+        <source id="body_1-mesh-positions">
+          <float_array id="body_1-mesh-positions-array" count="24">0.28 -0.25 0 0.28 -0.25 0.73 0.28 0.25 0 0.28 0.25 0.73 0.3 -0.25 0 0.3 -0.25 0.73 0.3 0.25 0 0.3 0.25 0.73</float_array>
+          <technique_common>
+            <accessor source="#body_1-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="body_1-mesh-normals">
+          <float_array id="body_1-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#body_1-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="body_1-mesh-vertices">
+          <input semantic="POSITION" source="#body_1-mesh-positions"/>
+        </vertices>
+        <triangles material="body_paint-material" count="12">
+          <input semantic="VERTEX" source="#body_1-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#body_1-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="body_0-mesh" name="body_0">
+      <mesh>
+        <source id="body_0-mesh-positions">
+          <float_array id="body_0-mesh-positions-array" count="24">-0.3 -0.25 0 -0.3 -0.25 0.73 -0.3 0.25 0 -0.3 0.25 0.73 -0.28 -0.25 0 -0.28 -0.25 0.73 -0.28 0.25 0 -0.28 0.25 0.73</float_array>
+          <technique_common>
+            <accessor source="#body_0-mesh-positions-array" count="8" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="body_0-mesh-normals">
+          <float_array id="body_0-mesh-normals-array" count="18">-1 0 0 1 0 0 0 -1 0 0 1 0 0 0 -1 0 0 1</float_array>
+          <technique_common>
+            <accessor source="#body_0-mesh-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="body_0-mesh-vertices">
+          <input semantic="POSITION" source="#body_0-mesh-positions"/>
+        </vertices>
+        <triangles material="body_paint-material" count="12">
+          <input semantic="VERTEX" source="#body_0-mesh-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#body_0-mesh-normals" offset="1"/>
+          <p>1 0 2 0 0 0 6 1 5 1 4 1 4 2 1 2 0 2 3 3 6 3 2 3 2 4 4 4 0 4 5 5 3 5 1 5 1 0 3 0 2 0 6 1 7 1 5 1 4 2 5 2 1 2 3 3 7 3 6 3 2 4 6 4 4 4 5 5 7 5 3 5</p>
+        </triangles>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_visual_scenes>
+    <visual_scene id="Scene" name="Scene">
+      <node id="Root" name="Root" type="NODE">
+        <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+        <node id="body" name="body" type="NODE">
+          <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+          <node id="body_0" name="body_0" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#body_0-mesh" name="body_0">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="body_paint-material" target="#body_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+          <node id="body_1" name="body_1" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#body_1-mesh" name="body_1">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="body_paint-material" target="#body_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+          <node id="body_2" name="body_2" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#body_2-mesh" name="body_2">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="body_paint-material" target="#body_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+          <node id="body_3" name="body_3" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#body_3-mesh" name="body_3">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="body_paint-material" target="#body_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+          <node id="body_4" name="body_4" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#body_4-mesh" name="body_4">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="body_paint-material" target="#body_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+          <node id="body_5" name="body_5" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#body_5-mesh" name="body_5">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="body_paint-material" target="#body_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+          <node id="body_6" name="body_6" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#body_6-mesh" name="body_6">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="body_paint-material" target="#body_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+        </node>
+        <node id="Looks" name="Looks" type="NODE">
+          <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+        </node>
+        <node id="tray" name="tray" type="NODE">
+          <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+          <node id="tray_0" name="tray_0" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#tray_0-mesh" name="tray_0">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="tray_paint-material" target="#tray_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+          <node id="tray_1" name="tray_1" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#tray_1-mesh" name="tray_1">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="tray_paint-material" target="#tray_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+          <node id="tray_2" name="tray_2" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#tray_2-mesh" name="tray_2">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="tray_paint-material" target="#tray_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+          <node id="tray_3" name="tray_3" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#tray_3-mesh" name="tray_3">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="tray_paint-material" target="#tray_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+          <node id="tray_4" name="tray_4" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#tray_4-mesh" name="tray_4">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="tray_paint-material" target="#tray_paint-material"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+        </node>
+      </node>
+    </visual_scene>
+  </library_visual_scenes>
+  <scene>
+    <instance_visual_scene url="#Scene"/>
+  </scene>
+</COLLADA>

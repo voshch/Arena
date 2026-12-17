@@ -454,6 +454,9 @@ them during the episode. `interest: true` gives an object a TF frame
 articulated asset and an object named in a task phase have one, an articulated
 one also `map -> <env>/<name>/<link>` per link (see
 [env/README.md](../../arena_runtime/arena_runtime/arena_runtime/env/README.md#object-frames)).
+A scenario object takes `on: <object>` in place of `pose`
+and an optional `volume: <index>` to rest on a place volume of another object
+(see [AUTHORING.md](../AUTHORING.md)), level `objects` refuse `on`.
 `humans` (`DynamicObstacle`) also takes
 `velocity` (m/s, default `1.0`), `waypoint_mode` (`repeat`, `reverse`, `once`,
 `random`), `level`, the humansim `agent:` block and a `hunav:` block for the

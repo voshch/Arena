@@ -1,0 +1,17 @@
+asa: 0
+bounding_box:
+- - -0.05
+  - 0.05
+- - -0.05
+  - 0.05
+- - 0.0
+  - 0.1
+desc: Box item, 0.1 x 0.1 x 0.1 m.
+face: +x
+mass: 0.5
+name: place_cube
+note: ''
+path: Object/place_cube
+tags:
+- domain::common
+- kind::box

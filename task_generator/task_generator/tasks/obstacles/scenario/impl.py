@@ -2,9 +2,10 @@ import asyncio
 import typing
 
 import attrs
+import numpy as np
 from arena_rclpy_mixins.params import ParamHandle
 from arena_runtime.env.task_api import Stop
-from arena_runtime.shared import WORLD_ENTITY_PREFIX, DynamicObstacle, Position, Region
+from arena_runtime.shared import WORLD_ENTITY_PREFIX, DynamicObstacle, Obstacle, Position, Region
 from arena_simulation_setup.shared.lane import shift_lane_points
 from arena_simulation_setup.tree.assets.Animation import AnimationIdentifier
 from arena_simulation_setup.tree.World import WorldIdentifier, anchor_light, point_scenario_assets
@@ -15,6 +16,7 @@ from task_generator.tasks.obstacles import Obstacles, TM_Obstacles
 from task_generator.tasks.obstacles._itinerary import attach_itinerary
 from task_generator.tasks.obstacles._validation import make_is_valid
 from task_generator.tasks.obstacles.scenario import ScenarioParams
+from task_generator.tasks.placement import resolve_on
 
 
 class TM_Scenario(TM_Obstacles):
@@ -29,14 +31,13 @@ class TM_Scenario(TM_Obstacles):
 
         is_valid = make_is_valid(self._ctx.world_manager.map, self._ctx.conf.SAFE_DIST.value)
 
-        zone_conv = world_description.zone_converter(
-            self._ctx.conf.RNG.stream("obstacles", "scenario"),
-            is_valid=is_valid,
-        )
+        rng = self._ctx.conf.RNG.stream("obstacles", "scenario")
+        zone_conv = world_description.zone_converter(rng, is_valid=is_valid)
 
         scenario_view = WorldIdentifier(self._ctx.world_manager.loaded_world).resolve_sync().scenario(scenario_name).resolve_sync()
         point_scenario_assets(scenario_view.path)
         scenario = scenario_view.load(converter=zone_conv)
+        scenario.objects = await self._place_on_volumes(scenario.objects, rng)
         self.scenario = scenario
         self.lights = [anchor_light(light, scenario.objects) for light in scenario.lights]
         await self._check_clips(scenario_view, scenario)
@@ -61,6 +62,14 @@ class TM_Scenario(TM_Obstacles):
         self._ctx.episode.register_occluder_height(height if height >= 0.0 else None)
 
         return scenario.objects, [self._with_itinerary(obstacle) for obstacle in scenario.humans]
+
+    async def _place_on_volumes(self, objects: list[Obstacle], rng: np.random.Generator) -> list[Obstacle]:
+        """The scenario objects with each `on` one resting on a place volume of its target."""
+        if all(obj.on is None for obj in objects):
+            return objects
+        realizer = self._ctx.realizer
+        world_objects = [attrs.evolve(obj, name=obj.name.removeprefix(WORLD_ENTITY_PREFIX), level=realizer.placement_level(obj.placement_zone, obj.level, level_id)) for level_id, level in self._ctx.world_manager.world.levels.items() for obj in level.objects]
+        return await resolve_on(objects, world_objects, rng, lambda obj: realizer.placement_level(obj.placement_zone, obj.level))
 
     def _region_config(self, config: dict, polygon: typing.Sequence[Position]) -> dict:
         """Region config with its lane points moved from level-local to the map frame."""
