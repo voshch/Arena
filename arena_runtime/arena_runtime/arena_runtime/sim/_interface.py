@@ -10,6 +10,7 @@ import rclpy.time
 import tf2_ros
 from arena_people_msgs.msg import PedestrianFrame
 from arena_rclpy_mixins.Time import Time
+from arena_robots.helpers import Helper
 from arena_simulation_setup.shared import Ceiling, Light, Stairs
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
 from arena_simulation_setup.utils.geometry import Orientation, Position
@@ -190,6 +191,11 @@ class RobotITF(abc.ABC):
 
     def robot_controllers(self, robot: Robot) -> list[str]:
         """ros2_control controllers this simulator spawns for `robot`. Empty when it runs no control plane."""
+        del robot
+        return []
+
+    def robot_helpers(self, robot: Robot) -> list[Helper]:
+        """The nodes this simulator adds to the robot's helper process."""
         del robot
         return []
 

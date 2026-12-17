@@ -67,6 +67,7 @@ from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.shared import Namespace
 from arena_rclpy_mixins.Time import Time
 from arena_robots.caps import BodySpec
+from arena_robots.helpers import Helper
 from arena_simulation_setup.shared import Light as LightDefinition
 from arena_simulation_setup.shared import Obstacle as ObstacleDefinition
 from arena_simulation_setup.shared import cct_to_rgb
@@ -100,7 +101,7 @@ from arena_runtime.sim._control import (
     effective_control_yaml,
     robot_controllers,
     state_publisher_node,
-    twist_stamper_node,
+    twist_stamper,
 )
 from arena_runtime.sim._interface import offset_pose, resolve_obstacle_box
 from arena_runtime.sim._renderer import Renderer
@@ -347,6 +348,9 @@ class MujocoSimulator(BaseSim, NodeInterface):
     def robot_controllers(self, robot: Robot) -> list[str]:
         return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly, policy=robot.policy)
 
+    def robot_helpers(self, robot: Robot) -> list[Helper]:
+        return twist_stamper(robot)
+
     async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
         async def impl(robot: Robot) -> bool:
             try:
@@ -428,7 +432,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
         body: BodySpec,
         urdf_path: str,
     ) -> None:
-        """Launch RSP, and (if ros2_control) controller_manager + twist_stamper."""
+        """Launch RSP, and (if ros2_control) controller_manager."""
         ns = str(self.node.service_namespace(robot.name))
         with open(urdf_path) as f:
             description = f.read()
@@ -491,12 +495,6 @@ class MujocoSimulator(BaseSim, NodeInterface):
                         target_action=cm_node,
                         on_start=[urdf_pub_node],
                     )
-                )
-            )
-            ld.add_action(
-                twist_stamper_node(
-                    body.cmd_vel_topic,
-                    robot.frame.tf(body.base_frame),
                 )
             )
 

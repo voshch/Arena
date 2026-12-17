@@ -7,6 +7,7 @@ from typing import Any
 import attrs
 import rclpy.qos
 import shapely
+from arena_robots.helpers import Helper
 from arena_simulation_setup.shared import Ceiling, Light, Placement, Stairs
 from arena_simulation_setup.shared.navmesh import NavLevel, nav_floors, nav_walls
 from arena_simulation_setup.tree.World import Level, World, entity_lights
@@ -680,6 +681,9 @@ class EnvironmentManager(NodeInterface):
 
     def robot_controllers(self, robot: Robot) -> list[str]:
         return self._simulator.robot_controllers(robot)
+
+    def robot_helpers(self, robot: Robot) -> list[Helper]:
+        return self._simulator.robot_helpers(robot)
 
     async def grasp_attach(self, robot: Robot, joint: str, obj: str, hand: str) -> bool:
         return await self._simulator.grasp_attach(robot, joint, obj, hand)

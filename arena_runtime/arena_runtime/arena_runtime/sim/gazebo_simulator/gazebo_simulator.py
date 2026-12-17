@@ -30,6 +30,7 @@ from arena_rclpy_mixins import ArenaMixinNode
 from arena_rclpy_mixins.Async import ClientWrapper
 from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.Time import Time
+from arena_robots.helpers import Helper
 from arena_robots.served_urdf import ServedURDF
 from arena_simulation_setup.shared import Ceiling, Light, cct_to_rgb
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
@@ -71,7 +72,7 @@ from arena_runtime.sim._control import (
     effective_control_yaml,
     robot_controllers,
     state_publisher_node,
-    twist_stamper_node,
+    twist_stamper,
 )
 from arena_runtime.sim._interface import resolve_obstacle_box
 from arena_runtime.sim._renderer import Renderer, moving_links
@@ -623,6 +624,9 @@ class GazeboSimulator(BaseSim):
 
     def robot_controllers(self, robot: Robot) -> list[str]:
         return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly, policy=robot.policy)
+
+    def robot_helpers(self, robot: Robot) -> list[Helper]:
+        return twist_stamper(robot)
 
     async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
 
@@ -1372,12 +1376,6 @@ class GazeboSimulator(BaseSim):
             assert ros2_control_spec is not None
             if not ros2_control_spec.controllers:
                 raise ValueError(f"control.mode=ros2_control but no controllers declared for {robot.name}")
-            launch_description.add_action(
-                twist_stamper_node(
-                    body.cmd_vel_topic,
-                    robot.frame.tf(body.base_frame),
-                )
-            )
 
         # launch_description.add_action(
         #     launch_ros.actions.Node(

@@ -1141,13 +1141,13 @@ class RobotManager(NodeInterface):
                 )
             )
 
+        helpers = [*self._environment_manager.robot_helpers(self._robot), *(helper for a in self._adapter_instances for helper in a.helpers(adapter_ctx))]
         if self._adapter_instances:
-            helpers = [helper for a in self._adapter_instances for helper in a.helpers(adapter_ctx)]
             try:
                 helpers.extend(self._adapter_instances[0].bringup.telemetry_helpers(acoustics=self._publishes_acoustics))
             except (OSError, ValueError, RuntimeError) as e:
                 self.node.get_logger().error(f"Failed to add the telemetry publishers of robot {self.model_name!r}: {e!r}")
-            adapter_actions.extend(helper_actions(helpers, str(self.namespace)))
+        adapter_actions.extend(helper_actions(helpers, str(self.namespace)))
 
         fall_limits = self._caps.mobile.fall if 'mobile' in self._caps.available else None
         if fall_limits is not None and self._fall_tracker is None:
