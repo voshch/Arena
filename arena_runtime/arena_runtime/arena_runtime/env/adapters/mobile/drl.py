@@ -217,17 +217,18 @@ class DrlAdapter(MobileAdapter):
     def launch_description(self, ctx: AdapterCtx) -> GroupAction:
         kwargs = dict(self._bringup_kwargs)
         kwargs.pop("global_planner", None)
-        return GroupAction(
-            [
-                *self.bringup._launch_actions(
-                    use_sim_time=ctx.use_sim_time,
-                    frame=ctx.frame,
-                    arena_env_node=ctx.arena_env_node,
-                    global_planner=self._global_planner if self._depends_global_plan else "none",
-                    **kwargs,
-                ),
-            ]
+        actions = list(
+            self.bringup._launch_actions(
+                use_sim_time=ctx.use_sim_time,
+                frame=ctx.frame,
+                arena_env_node=ctx.arena_env_node,
+                global_planner=self._global_planner if self._depends_global_plan else "none",
+                **kwargs,
+            )
         )
+        if self._peds == "perceived":
+            actions.append(self.bringup.perception_action(use_sim_time=ctx.use_sim_time, sensors=ctx.sensors))
+        return GroupAction(actions)
 
     async def ensure_services(self) -> None:
         await super().ensure_services()
