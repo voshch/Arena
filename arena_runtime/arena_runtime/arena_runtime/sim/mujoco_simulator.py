@@ -7,7 +7,7 @@ import traceback
 import types
 import typing
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 import arena_mujoco_msgs.msg
 import arena_robots.catalog
@@ -261,6 +261,11 @@ def _mesh_files(model: Model) -> list[tuple[str, str]]:
     if model.type is ModelType.SDF:
         return [(visual.get("name", ""), str(model.path.parent / uri.removeprefix("file://"))) for visual in ET.fromstring(model.description).iter("visual") if (uri := visual.findtext(".//mesh/uri"))]
     return []
+
+
+def _spawn_timeout(mesh_paths: Iterable[str]) -> float:
+    """Seconds a spawn may take when the server has to cut the collision hulls of every mesh file in it first."""
+    return _SPAWN_ASSETS_TIMEOUT_S * max(len(set(mesh_paths)), 1)
 
 
 def material_to_msg(material: arena_simulation_setup.tree.assets.Material.Material) -> arena_mujoco_msgs.msg.Material:
@@ -547,7 +552,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
             self._logger.warning(f"no mesh or bounding box for {len(skipped)} obstacle(s), not spawned: {skipped[:5]}")
 
         results: list[bool] = [False] * len(obstacles)
-        if req.prims and (response := await self._clients.SpawnPrims.call_timeout(req)) is not None:
+        if req.prims and (response := await self._clients.SpawnPrims.call_timeout(req, _spawn_timeout(path for meshes, _ in plans for _, path in meshes))) is not None:
             for i, ok in zip(indices, response.ret, strict=True):
                 results[i] = bool(ok)
                 name = self._NS_PRIM(obstacles[i].name)
@@ -560,7 +565,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
         return tuple(results)
 
     async def _articulated_spawn(self, objects: Sequence[ArticulatedObject]) -> Sequence[bool]:
-        async def spawn(runtime: ArticulatedObject) -> bool:
+        async def request(runtime: ArticulatedObject) -> SpawnArticulated.Request:
             obstacle = runtime.obstacle
             links: list[ArticulatedLink] = []
             for link, joint in runtime.tree():
@@ -571,17 +576,18 @@ class MujocoSimulator(BaseSim, NodeInterface):
                 message.visuals = [PrimVisual(name=name, mesh_path=path) for name, path in meshes[1:]]
                 links.append(message)
             scale = obstacle.scale
-            request = SpawnArticulated.Request(
+            return SpawnArticulated.Request(
                 env_id=self._env_id,
                 name=self._NS_PRIM(obstacle.name),
                 pose=obstacle.pose.to_msg(),
                 scale=Scale(x=1.0, y=1.0, z=1.0) if scale is None else Scale(x=scale.x, y=scale.y, z=scale.z),
                 links=links,
             )
-            response = await self._clients.SpawnArticulated.call_timeout(request)
-            return response is not None and bool(response.ret)
 
-        return await asyncio.gather(*map(spawn, objects))
+        requests = await asyncio.gather(*map(request, objects))
+        timeout = _spawn_timeout(path for spawn in requests for link in spawn.links for path in (link.mesh_path, *(visual.mesh_path for visual in link.visuals)))
+        responses = await asyncio.gather(*(self._clients.SpawnArticulated.call_timeout(spawn, timeout) for spawn in requests))
+        return [response is not None and bool(response.ret) for response in responses]
 
     async def _articulated_drive(self, commands: Sequence[ArticulatedCommand]) -> Sequence[Values | None]:
         messages = []
