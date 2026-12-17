@@ -410,12 +410,12 @@ def generate_launch_description() -> launch.LaunchDescription:
                 # RobotManager._adapter_kwargs_for, overlaying the cap-file
                 # YAML for the bound adapter.
                 dotted_overrides[k] = launch_str_to_value(v)
-        if hearing_val != "none" and "robot.mobile.params_overlay" not in dotted_overrides:
+        if hearing_val != "none" and not {"robot.mobile.params_overlay", "robot.mobile.nav2.params_overlay"} & dotted_overrides.keys():
             dotted_overrides["robot.mobile.params_overlay"] = nav2_overlay(hearing_val)
         if _planner_selector_override is not None:
             sel_key, sel_val = _planner_selector_override
             param_key = f"robot.mobile.{sel_key}"
-            if param_key not in dotted_overrides:
+            if not {param_key, f"robot.mobile.{mobile_val}.{sel_key}"} & dotted_overrides.keys():
                 dotted_overrides[param_key] = sel_val
 
         scenario_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(scenario_file.substitution)).strip()

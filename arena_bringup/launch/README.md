@@ -30,6 +30,8 @@ Old flat names (`tm_robots`, `mobile`, `env_n`, ...) still work with a warning, 
 | `robot.hearing.<param>` | node param | node default | Every other `robot.hearing.<param>:=<val>` reaches the hearing nodes as ROS param `<param>`. The launch-facing ones (`robot.hearing.seld.device`, `robot.hearing.srp.hop_s`, ...) are declared by arena_hearing's `hearing.launch.py`, empty = node default. Never forwarded to the robot adapters. |
 | `robot.mobile.<key>:=<val>` | adapter-scoped | - | Override any kwarg the bound mobile adapter accepts. Lands as ROS param `robot.mobile.<key>` and overlays the cap-file YAML. Examples: `robot.mobile.local_planner:=teb`, `robot.mobile.global_planner:=smac`, `robot.mobile.agent:=jackal_pretrained`. |
 | `robot.mobile.mapping` | `static` \| `slam` | `static` | Map of the nav2 adapter: `static` reads the env's map server, `slam` maps from the robot's lidar while it drives with slam_toolbox, localization still from the simulator, and every episode starts from an empty map ([adapters README](../../arena_robots/arena_robots/launch/adapters/README.md)). Every other mobile adapter refuses `slam` when the robot spawns. With hearing, pair `slam` with `robot.hearing.belief.standalone.enabled:=true` so the belief grid does not read the env's map. |
+| `robot.mobile.nav2.<key>:=<val>` | adapter-scoped | - | The same for the nav2 adapter alone: `robot.mobile.nav2.inter_planner`, `robot.mobile.nav2.params_overlay`. The flat `robot.mobile.<key>` forms keep working, the nested one wins when both are set. |
+| `robot.mobile.nav2.composition` | `true` \| `false` | `false` | Run the nav2 servers of each robot in one process, for many envs in one runtime ([adapters README](../../arena_robots/arena_robots/launch/adapters/README.md)). |
 | `robot.arm.<key>:=<val>` | adapter-scoped | - | Same shape for the arm cap. |
 | `sim` | string | `arena settings sim` | Simulator you see, and the one that runs the physics unless `sim.physics` names another: `dummy`, `flatsim`, `gazebo`, `isaac`, or `mujoco`. The default is the setting, else the first installed simulator in `SIM_ORDER` ([defaults.py](../arena_bringup/defaults.py)), else `dummy`. Standalone `arena env` may omit it (adopts the runtime's sim). If given explicitly it must match the running runtime. |
 | `sim.physics` | string | `` (empty) | Simulator that runs the physics under the `sim` you see, empty = the default for `sim`. Supported pairs in [BRINGUP.md](../BRINGUP.md#simphysics). |
@@ -126,6 +128,9 @@ quiet rules as a fallback: `log_level:='{**/planner_server:info, warn}'` keeps
 `planner_server` at `info` while the other nav2 nodes stay at `error`. The
 `collision_monitor` falls back to `info` instead, so its stop and slowdown
 reasons ("Robot to stop due to StopPolygon polygon") reach the log.
+
+The components of a container share one process, so `component_log_arguments` turns the rules into
+one `--log-level <logger>:=<level>` per component for the container's `ros_arguments`.
 
 ## Simulator dispatch
 

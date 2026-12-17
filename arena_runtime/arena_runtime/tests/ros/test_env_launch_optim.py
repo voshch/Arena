@@ -65,3 +65,14 @@ def test_a_nav2_planner_name_sets_the_key_the_bringup_reads(planner: str, key: s
 
     assert _env_node_parameters(**{"robot.planner": planner})[f"robot.mobile.{key}"] == planner
     assert key in inspect.signature(Nav2Bringup._launch_arguments).parameters
+
+
+def test_a_planner_selector_yields_to_the_key_of_its_kind() -> None:
+    from arena_planners.resolver import resolve
+
+    planner = resolve("mppi")
+    flat, nested = f"robot.mobile.{planner.selector_key}", f"robot.mobile.{planner.adapter_kind}.{planner.selector_key}"
+    assert _env_node_parameters(**{"robot.planner": "mppi"})[flat] == planner.selector_value
+    params = _env_node_parameters(**{"robot.planner": "mppi", nested: "other"})
+    assert params[nested] == "other"
+    assert flat not in params

@@ -330,7 +330,8 @@ class RobotsManager(NodeInterface):
             return _ARENA_DEFAULT_ROBOT
 
         planner_param_key = dispatch[mobile_kind]
-        planner_name = str(self.node.rosparam[str].get_unsafe(planner_param_key, ""))
+        kind_param_key = f"robot.mobile.{mobile_kind}.{planner_param_key.rpartition('.')[2]}"
+        planner_name = str(self.node.rosparam[str].get_unsafe(kind_param_key, "") or self.node.rosparam[str].get_unsafe(planner_param_key, ""))
         if not planner_name:
             log.warn(f"arena: auto-robot fallback={_ARENA_DEFAULT_ROBOT!r}: {planner_param_key!r} is empty")
             return _ARENA_DEFAULT_ROBOT

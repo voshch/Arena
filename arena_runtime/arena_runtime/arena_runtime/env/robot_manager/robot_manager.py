@@ -53,7 +53,7 @@ from arena_runtime.sim._interface import SimUnavailable
 from arena_runtime.sim.policy_io import exchange_dt
 
 if typing.TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from arena_robots.caps import RobotCaps
     from arena_simulation_setup.shared.conditions import EpisodeCondition
@@ -111,6 +111,22 @@ def cap_file_fields(cap: str, cap_raw: dict[str, typing.Any], adapter_kinds: Col
     if cap != 'mobile':
         return frozenset()
     return frozenset({key for key in cap_raw if key not in adapter_kinds} | typed_fields(MobileSpec))
+
+
+def bound_kind_overlay(overlay: Mapping[str, typing.Any], kind: str, kinds: Collection[str]) -> tuple[dict[str, typing.Any], list[str]]:
+    """The flat keys of a `robot.<cap>.<key>` overlay with the `<kind>.<key>` entries of the bound kind over them, and the keys that name another kind."""
+    flat: dict[str, typing.Any] = {}
+    own: dict[str, typing.Any] = {}
+    foreign: list[str] = []
+    for key, value in overlay.items():
+        head, _, rest = key.partition('.')
+        if not rest or head not in kinds:
+            flat[key] = value
+        elif head == kind:
+            own[rest] = value
+        else:
+            foreign.append(key)
+    return flat | own, foreign
 
 
 def log_level_actions(spec: str) -> list[NodeLogLevelExtension.SetGlobalLogLevelAction]:
@@ -373,7 +389,10 @@ class RobotManager(NodeInterface):
         # cap-file YAML so the bound adapter sees flag-level user intent.
         overlay = {key: param.value for key, param in self.node.get_parameters_by_prefix(f"robot.{cap}").items()}
         reject_cap_field_overlay(cap, overlay, cap_file_fields(cap, cap_raw, ADAPTERS[cap].keys()))
-        kwargs.update(overlay)
+        own, foreign = bound_kind_overlay(overlay, kind, ADAPTERS[cap].keys())
+        for key in foreign:
+            self._logger.warning(f"robot {self._robot.name!r}: robot.{cap}.{key} has no effect, its {cap} adapter is {kind!r}")
+        kwargs.update(own)
         if cap == 'mobile':
             kwargs.setdefault('train_mode', declare(self.node, NodeParams.ROBOT_TRAIN).value)
         return kwargs

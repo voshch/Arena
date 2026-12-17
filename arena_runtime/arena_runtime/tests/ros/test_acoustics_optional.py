@@ -191,6 +191,13 @@ def test_hearing_included_only_when_enabled() -> None:
 
 
 @pytest.mark.usefixtures("requires_auditory", "requires_hearing")
+def test_a_nav2_params_overlay_replaces_the_hearing_overlay() -> None:
+    params = _found(_launch({"acoustics": "arena", "robot.hearing": "srp", "robot.mobile.nav2.params_overlay": "/tmp/overlay.yaml"}, with_auditory=True))["params"]["arena_env_node"]
+    assert params["robot.mobile.nav2.params_overlay"] == "/tmp/overlay.yaml"
+    assert "robot.mobile.params_overlay" not in params
+
+
+@pytest.mark.usefixtures("requires_auditory", "requires_hearing")
 def test_hearing_emission_level_of_an_unknown_kind_is_rejected() -> None:
     proc = _launch({"acoustics": "arena", "robot.hearing": "srp", "robot.hearing.belief.emission_db.footstp": "55.0"}, with_auditory=True)
     assert proc.returncode != 0

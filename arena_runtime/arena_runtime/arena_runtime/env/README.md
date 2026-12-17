@@ -458,6 +458,8 @@ The env-wide `robot.<cap>.<key>` launch overlay only passes adapter arguments to
 the bound adapter. A key whose first segment is a field of the cap file
 (`robot.mobile.velocity_limits`, `robot.mobile.footprint`) raises and names the
 per-instance syntax, `robot:=<model>[<cap>.<path>=<value>]` or the setup-file key.
+`robot.<cap>.<kind>.<key>` reaches only an adapter of that kind, over the flat key, and logs a
+warning for a robot whose adapter is another kind.
 
 A teleport under a hold (every reset) advances the held sim one physics step at
 a time through arena_runtime_node's `sim_lifecycle/step` until a TF sample newer than
