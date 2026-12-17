@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
-from arena_robots.bringup.mobile.drl import DrlBringup
+from arena_robots.bringup.mobile.drl import DrlBringup, load_detector
 from arena_robots.clients.goto_pose import GotoPoseClient
 from arena_robots.task_kinds import TaskKind
 from arena_robots_msgs.action import GotoPose
@@ -78,11 +78,15 @@ class DrlAdapter(MobileAdapter):
         deadline: float | None = None,
         config: dict | None = None,
         peds: str = "truth",
+        detector: str = "dr_spaam",
         **bringup_kwargs: object,
     ) -> None:
         if peds not in PEDS_CHOICES:
             raise ValueError(f"robot.mobile.peds must be one of {PEDS_CHOICES}, got {peds!r}")
         self._peds = peds
+        self._detector = detector
+        if peds == "perceived":  # fail at startup, not at launch, if the detector is not installed
+            load_detector(detector)
         config_override: dict = dict(config) if config else {}
         for key in [k for k in bringup_kwargs if k.startswith("config.")]:
             config_override[key.removeprefix("config.")] = bringup_kwargs.pop(key)
@@ -227,7 +231,7 @@ class DrlAdapter(MobileAdapter):
             )
         )
         if self._peds == "perceived":
-            actions.append(self.bringup.perception_action(use_sim_time=ctx.use_sim_time, sensors=ctx.sensors))
+            actions.append(self.bringup.perception_action(use_sim_time=ctx.use_sim_time, sensors=ctx.sensors, detector=self._detector))
         return GroupAction(actions)
 
     async def ensure_services(self) -> None:

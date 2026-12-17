@@ -60,3 +60,8 @@ def test_cadrl_manifest_reads_pedestrians_from_perceived_peds():
 def test_unknown_peds_value_is_rejected():
     with pytest.raises(ValueError, match="robot.mobile.peds"):
         DrlAdapter(None, planner="cadrl", peds="oracle")
+
+
+def test_unknown_detector_is_rejected_at_startup():
+    with pytest.raises(RuntimeError, match="arena_detectors_oracle"):
+        DrlAdapter(None, planner="cadrl", peds="perceived", detector="oracle")
