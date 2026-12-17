@@ -1,0 +1,20 @@
+# Perception break-it: the robot turning on the spot (every goal lies behind it) with people 2-8 m around.
+# Targets: positions smeared while turning, ghost velocity and id switches from pose timing errors.
+robots:
+- start: [21.0, 9.5, 0.0]
+  phases:
+  - loop:
+    - {goto: [23.0, 9.5, 0.0], tolerance_radius: 0.4}
+    - {goto: [21.0, 9.5, 3.1416], tolerance_radius: 0.4}
+    - {goto: [22.0, 11.0, 1.5708], tolerance_radius: 0.4}
+    - {goto: [22.0, 8.0, -1.5708], tolerance_radius: 0.4}
+
+dynamic:
+- {name: ring_n, model: Common/worker_male_caucasian_young, pose: [16.0, 13.5, 0.0], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[16.0, 13.5], [28.0, 13.5]]}
+- {name: ring_s, model: Common/casual_female_caucasian_young, pose: [28.0, 5.5, 3.1416], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[28.0, 5.5], [16.0, 5.5]]}
+- {name: ring_e, model: Office/office_male_african_young, pose: [26.5, 3.0, 1.5708], agent: {agent_type: adult, desired_velocity: 1.1}, waypoints: [[26.5, 3.0], [26.5, 17.0]]}
+- {name: ring_w, model: Office/office_female_asian_young, pose: [17.5, 17.0, -1.5708], agent: {agent_type: adult, desired_velocity: 1.1}, waypoints: [[17.5, 17.0], [17.5, 3.0]]}
+- {name: near_1, model: Common/worker_male_asian_middleage, pose: [19.0, 7.0, 0.8], agent: {agent_type: adult, desired_velocity: 0.8}, waypoints: [[19.0, 7.0], [25.0, 12.5]]}
+- {name: near_2, model: Hospital/nurse_female_caucasian_young, pose: [25.0, 7.0, 2.4], agent: {agent_type: adult, desired_velocity: 0.8}, waypoints: [[25.0, 7.0], [19.0, 12.5]]}
+- {name: stand_1, model: Common/worker_male_african_young, pose: [24.5, 11.5, 3.1416], agent: {agent_type: adult}, waypoints: [[24.5, 11.5]]}
+- {name: stand_2, model: Common/casual_female_african_young, pose: [19.0, 9.0, 0.0], agent: {agent_type: adult}, waypoints: [[19.0, 9.0]]}

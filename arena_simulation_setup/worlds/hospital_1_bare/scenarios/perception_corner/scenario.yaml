@@ -1,0 +1,15 @@
+# Perception break-it: people stepping out of a side corridor and doors into the central hallway (x 8-12),
+# one hugging the wall, one standing in a doorway. Targets: people appearing close with no history, late detection.
+robots:
+- start: [10.0, 2.0, 1.5708]
+  phases:
+  - loop:
+    - {goto: [10.0, 30.0, 1.5708], tolerance_radius: 2.0}
+    - {goto: [10.0, 2.0, -1.5708], tolerance_radius: 2.0}
+
+dynamic:
+- {name: junction, model: Common/worker_male_caucasian_young, pose: [22.0, 11.5, 3.1416], agent: {agent_type: adult, desired_velocity: 1.1}, waypoints: [[22.0, 11.5], [12.6, 11.5], [10.8, 4.0], [12.6, 11.5]]}
+- {name: or_door, model: Hospital/nurse_female_caucasian_young, pose: [14.5, 17.35, 3.1416], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[14.5, 17.35], [11.0, 17.35], [11.0, 28.0], [11.0, 17.35]]}
+- {name: ward_door, model: Office/office_female_asian_young, pose: [5.5, 14.1, 0.0], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[5.5, 14.1], [9.0, 14.1], [9.0, 6.0], [9.0, 14.1]]}
+- {name: wall_hugger, model: Common/worker_male_asian_middleage, pose: [8.4, 31.0, -1.5708], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[8.4, 31.0], [8.4, 3.0]]}
+- {name: lab_door, model: Common/casual_female_african_young, pose: [12.3, 25.9, 3.1416], agent: {agent_type: adult}, waypoints: [[12.3, 25.9]]}
