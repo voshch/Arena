@@ -57,6 +57,7 @@ class ArenaParams(ParamGroup):
     PHYSICS = Param[str]('sim.physics', '', 'Simulator that runs the physics (empty = mujoco under sim:=isaac when installed, else sim, resolved by the launch).', constraint=Choices('', *(sim.value for sim in SimSimulator)))
     HUMAN = Param[Constants.HumanSimulator]('human', Constants.HumanSimulator.DUMMY, 'Pedestrian simulator of the env.')
     ACOUSTICS = Param[Constants.AcousticsSimulator]('acoustics', Constants.AcousticsSimulator.NONE, 'Acoustics backend of the env.')
+    RECORD_DIR = Param[str]('record.dir', '', 'Episode recording directory (empty = no recording).')
     WORLD = Param[str]('world', None, 'World the env starts in.', type_=rclpy.Parameter.Type.STRING)
     WORLD_LIGHTING = world_params.WORLD_LIGHTING
     WORLD_LEVELS = world_params.WORLD_LEVELS

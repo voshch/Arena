@@ -116,6 +116,13 @@ def test_acoustics_none_launches_without_arena_auditory() -> None:
     assert "robot.mobile.params_overlay" not in found["params"]["arena_env_node"]
 
 
+def test_the_record_dir_reaches_the_env_node_with_and_without_the_auto_recorder() -> None:
+    for extra in ({}, {"record.auto": "false"}):
+        found = _found(_launch({"acoustics": "none", "record.dir": "/tmp/run", **extra}, with_auditory=False))
+        assert found["params"]["arena_env_node"]["record.dir"] == "/tmp/run"
+    assert _found(_launch({"acoustics": "none"}, with_auditory=False))["params"]["arena_env_node"]["record.dir"] == ""
+
+
 def test_a_task_axis_launch_arg_reaches_the_node_without_arena_auditory() -> None:
     found = _found(_launch({"acoustics": "none", "task.modules": "sounds"}, with_auditory=False))
     assert found["params"]["arena_env_node"]["task.modules"] == "sounds"

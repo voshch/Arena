@@ -233,11 +233,7 @@ def generate_launch_description() -> launch.LaunchDescription:
         default_value="direct",
         description="Gripper adapter kind.",
     )
-    record_dir = LaunchArgument(
-        name="record.dir",
-        default_value="",
-        description="Episode recording directory (empty = no recording).",
-    )
+    record_dir = LaunchArgument.from_param(ArenaParams.RECORD_DIR, keep_default=True)
     record_auto = LaunchArgument(
         name="record.auto",
         default_value="true",
@@ -474,6 +470,7 @@ def generate_launch_description() -> launch.LaunchDescription:
                     "sim.dt.ros": ros_dt,
                     "human": human_val,
                     "acoustics": acoustics_val,
+                    **record_dir.str_param,
                     "robot.mobile_adapter": mobile_val,
                     "robot.hearing": hearing_val,
                     "robot.arm_adapter": arm_val,

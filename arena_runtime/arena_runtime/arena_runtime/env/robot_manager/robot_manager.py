@@ -38,6 +38,7 @@ from arena_simulation_setup.shared.conditions import render_until
 from arena_simulation_setup.shared.task import condition_entities
 
 from arena_runtime._node import NodeInterface
+from arena_runtime.env.constants import Constants
 from arena_runtime.env.environment_manager import EnvironmentManager
 from arena_runtime.env.robot_manager.controller_manager_client import ControllerManagerClient
 from arena_runtime.env.robot_manager.controller_transitions import next_transition
@@ -1158,7 +1159,7 @@ class RobotManager(NodeInterface):
 
         if self._adapter_instances:
             try:
-                adapter_actions.extend(self._adapter_instances[0].bringup.telemetry_actions())
+                adapter_actions.extend(self._adapter_instances[0].bringup.telemetry_actions(acoustics=self._publishes_acoustics))
             except (OSError, ValueError, RuntimeError) as e:
                 self.node.get_logger().error(f"Failed to add telemetry actions for robot {self.model_name!r}: {e!r}")
 
@@ -1180,6 +1181,12 @@ class RobotManager(NodeInterface):
                 await self._await_policy(min(ready_timeout, _POLICY_TIMEOUT))
             for adapter in self._adapter_instances:
                 await adapter.on_controllers_active(self)
+
+    @property
+    def _publishes_acoustics(self) -> bool:
+        """Whether the robot's ego-noise level is published: the env has an acoustics backend or a recording directory."""
+        arena = self.node.conf.Arena
+        return arena.ACOUSTICS.value is not Constants.AcousticsSimulator.NONE or bool(arena.RECORD_DIR.value)
 
     @property
     def _runs_policy(self) -> bool:
