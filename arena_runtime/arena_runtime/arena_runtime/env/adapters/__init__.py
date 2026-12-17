@@ -8,7 +8,7 @@ import logging
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, ClassVar, NotRequired, TypedDict, Unpack
+from typing import TYPE_CHECKING, Any, ClassVar, NotRequired, TypedDict, Unpack
 
 import attrs
 from arena_rclpy_mixins.registry import ClassRegistry
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from arena_rclpy_mixins.shared import Namespace
     from arena_robots.bringup import Bringup
     from arena_robots.clients import Client
+    from arena_robots.helpers import Helper
     from arena_robots.task_kinds import TaskKind
 
     from arena_runtime.env.request import TaskPhase
@@ -233,19 +234,22 @@ class Adapter(ABC):
     def requires(self) -> frozenset[str]:
         return self.bringup.requires
 
+    def _bringup_arguments(self, ctx: AdapterCtx) -> dict[str, Any]:
+        return {
+            "use_sim_time": ctx.use_sim_time,
+            "frame": ctx.frame,
+            "arena_env_node": ctx.arena_env_node,
+            "env_namespace": ctx.env_namespace,
+            "sensors": ctx.sensors,
+            **self._bringup_kwargs,
+        }
+
     def launch_description(self, ctx: AdapterCtx) -> GroupAction:
-        return GroupAction(
-            [
-                *self.bringup._launch_actions(
-                    use_sim_time=ctx.use_sim_time,
-                    frame=ctx.frame,
-                    arena_env_node=ctx.arena_env_node,
-                    env_namespace=ctx.env_namespace,
-                    sensors=ctx.sensors,
-                    **self._bringup_kwargs,
-                ),
-            ]
-        )
+        return GroupAction([*self.bringup._launch_actions(**self._bringup_arguments(ctx))])
+
+    def helpers(self, ctx: AdapterCtx) -> list[Helper]:
+        """The nodes this part adds to the robot's helper process."""
+        return self.bringup.helpers(**self._bringup_arguments(ctx))
 
     async def ensure_services(self) -> None:
         """Bring up any shared singletons this adapter consumes. Called before per-robot launch."""

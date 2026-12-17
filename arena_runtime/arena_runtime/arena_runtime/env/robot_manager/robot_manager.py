@@ -31,6 +31,7 @@ from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.shared import FrameNamespace, Namespace
 from arena_robots.caps import BodySpec, MobileSpec, typed_fields
 from arena_robots.champ import served_champ_files
+from arena_robots.helpers import helper_actions
 from arena_robots.policies import POLICY_CONTROLLER
 from arena_robots.Robot import RobotView
 from arena_runtime_msgs.msg import PhaseObject
@@ -1158,10 +1159,12 @@ class RobotManager(NodeInterface):
             )
 
         if self._adapter_instances:
+            helpers = [helper for a in self._adapter_instances for helper in a.helpers(adapter_ctx)]
             try:
-                adapter_actions.extend(self._adapter_instances[0].bringup.telemetry_actions(acoustics=self._publishes_acoustics))
+                helpers.extend(self._adapter_instances[0].bringup.telemetry_helpers(acoustics=self._publishes_acoustics))
             except (OSError, ValueError, RuntimeError) as e:
-                self.node.get_logger().error(f"Failed to add telemetry actions for robot {self.model_name!r}: {e!r}")
+                self.node.get_logger().error(f"Failed to add the telemetry publishers of robot {self.model_name!r}: {e!r}")
+            adapter_actions.extend(helper_actions(helpers, str(self.namespace)))
 
         fall_limits = self._caps.mobile.fall if 'mobile' in self._caps.available else None
         if fall_limits is not None and self._fall_tracker is None:
