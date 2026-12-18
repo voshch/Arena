@@ -131,6 +131,22 @@ def test_env_down_names_its_form_on_a_bad_argument(args: list[str]) -> None:
         cli.env_(args)
 
 
+def test_stop_ends_a_recorded_exec_process(tmp_path: pathlib.Path, started: list[int], capsys: pytest.CaptureFixture[str]) -> None:
+    state = tmp_path / "state"
+    log = tmp_path / "logs" / "exec.log"
+    wrapper = "import os, sys; from arena_cli import bg; bg.record(sys.argv[1], 'launch', os.getpid(), ['sim:=dummy'], sys.argv[2]); os.execvp(sys.executable, [sys.executable, '-c', sys.argv[3], '1'])"
+    pid, wrap_log = bg.detach([sys.executable, "-c", wrapper, str(state), str(log), STANDIN], "exec_wrap", str(tmp_path / "logs"))
+    started.append(pid)
+    deadline = time.monotonic() + 10
+    while (not (state / f"{pid}.json").exists() or "up" not in pathlib.Path(wrap_log).read_text()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert (state / f"{pid}.json").exists()
+    assert bg.stop(str(state), windows=(5.0,)) == 0
+    assert "stopped" in capsys.readouterr().out
+    assert list(state.iterdir()) == []
+    assert "sigint 1" in pathlib.Path(wrap_log).read_text()
+
+
 def test_runtime_down_refuses_arguments() -> None:
     with pytest.raises(CLIError, match="takes no arguments"):
         cli.runtime(["down", "now"])
