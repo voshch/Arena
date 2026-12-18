@@ -36,6 +36,36 @@ def _warn_deprecated(old: str, new: str) -> None:
     sys.stderr.write(f"\033[33marena launch: '{old}' is deprecated, use '{new}'\033[0m\n")
 
 
+def discovers(node: rclpy.node.Node, service: str, quiet_s: float, within_s: float) -> bool:
+    """Whether service shows up before the ROS graph stops growing for quiet_s, waiting at most within_s."""
+    start = changed = time.monotonic()
+    count = -1
+    while True:
+        names = node.get_service_names_and_types()
+        if any(name == service for name, _ in names):
+            return True
+        now = time.monotonic()
+        if len(names) != count:
+            count, changed = len(names), now
+        if now - changed >= quiet_s or now - start >= within_s:
+            return False
+        time.sleep(0.1)
+
+
+def runtime_up() -> bool:
+    """Whether a runtime serves /arena/register_env on this ROS domain, by the discovery a launch attaches on."""
+    context = rclpy.Context()
+    rclpy.init(args=[], context=context)
+    try:
+        node = rclpy.create_node('arena_runtime_probe', context=context)
+        try:
+            return discovers(node, REGISTER_ENV_SERVICE, RUNTIME_DISCOVERY_QUIET_S, RUNTIME_DISCOVERY_MAX_S)
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.shutdown(context=context)
+
+
 class Supervisor:
     def __init__(self, node: rclpy.node.Node) -> None:
         self._node = node
@@ -125,19 +155,7 @@ class Supervisor:
         return any(name == service for name, _ in self._node.get_service_names_and_types())
 
     def discovers(self, service: str, quiet_s: float, within_s: float) -> bool:
-        """Whether service shows up before the ROS graph stops growing for quiet_s, waiting at most within_s."""
-        start = changed = time.monotonic()
-        count = -1
-        while True:
-            names = self._node.get_service_names_and_types()
-            if any(name == service for name, _ in names):
-                return True
-            now = time.monotonic()
-            if len(names) != count:
-                count, changed = len(names), now
-            if now - changed >= quiet_s or now - start >= within_s:
-                return False
-            time.sleep(0.1)
+        return discovers(self._node, service, quiet_s, within_s)
 
     def viz_namespaces(self) -> set[str]:
         return {name[: -len(VIZ_MANIFEST_SUFFIX)] for name, _ in self._node.get_topic_names_and_types() if name.endswith(VIZ_MANIFEST_SUFFIX)}
@@ -276,6 +294,9 @@ def preload_world(args: argparse.Namespace) -> None:
 
 def run(args: argparse.Namespace, sup: Supervisor) -> int:
     if sup.discovers(REGISTER_ENV_SERVICE, RUNTIME_DISCOVERY_QUIET_S, RUNTIME_DISCOVERY_MAX_S):
+        if args.env_n == 0:
+            sys.stderr.write(f'arena launch: a runtime is already up on this ROS domain ({REGISTER_ENV_SERVICE} answers) and env.n:=0 adds nothing to it\n')
+            return 1
         if args.sim is not None:
             existing = sup.get_param_string('/arena', 'sim')
             if existing and existing != args.sim:

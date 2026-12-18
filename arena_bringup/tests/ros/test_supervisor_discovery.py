@@ -53,3 +53,27 @@ def test_supervisor_discovers_a_service_another_process_serves_and_gives_up_on_a
         assert peer.stdin is not None
         peer.stdin.close()
         peer.wait()
+
+
+def test_a_served_register_env_counts_as_a_runtime_and_an_attach_of_no_envs_is_refused(rclpy_context, capsys):
+    if rclpy_context is None:
+        pytest.skip("ROS2 not available")
+    from arena_bringup.supervisor import REGISTER_ENV_SERVICE, Supervisor, parse_args, run, runtime_up
+
+    peer = subprocess.Popen([sys.executable, "-c", SERVER, REGISTER_ENV_SERVICE], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    node = rclpy_context.create_node(f"supervisor_probe_{uuid.uuid4().hex[:8]}")
+    sup = Supervisor(node)
+    try:
+        assert peer.stdout is not None
+        assert "READY" in (line.strip() for line in peer.stdout)
+        assert runtime_up()
+        assert run(parse_args(["env.n:=0", "viz:=false"]), sup) == 1
+        assert sup.alive() == []
+        assert "already up" in capsys.readouterr().err
+    finally:
+        sup.cleanup()
+        sup.release()
+        node.destroy_node()
+        assert peer.stdin is not None
+        peer.stdin.close()
+        peer.wait()
