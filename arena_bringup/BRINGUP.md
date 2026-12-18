@@ -515,7 +515,7 @@ shapes of argument:
 |---|---|---|---|
 | `robot.<cap>:=<kind>` | `robot.mobile:=rosnav_rl`, `robot.mobile:=drl`, `robot.mobile:=meshnav` | `robot.<cap>_adapter` | Pick which `Bringup` runs for the cap. |
 | `robot.<cap>.<key>:=<val>` | `robot.mobile.local_planner:=teb`, `robot.mobile.planner:=drlvo` | `robot.<cap>.<key>` | Override a value from the `<cap>` section of `caps.yaml`. |
-| `robot.<cap>.<kind>.<key>:=<val>` | `robot.mobile.nav2.composition:=true` | `robot.<cap>.<kind>.<key>` | The same for one adapter kind, like its nested block in `caps.yaml`. Wins over the flat key, and warns on a robot bound to another kind. Keys only nav2 reads: `inter_planner`, `params_overlay`, `composition`. The flat forms keep working. |
+| `robot.<cap>.<kind>.<key>:=<val>` | `robot.mobile.nav2.composition:=false` | `robot.<cap>.<kind>.<key>` | The same for one adapter kind, like its nested block in `caps.yaml`. Wins over the flat key, and warns on a robot bound to another kind. Keys only nav2 reads: `inter_planner`, `params_overlay`, `composition`. The flat forms keep working. |
 | `<adapter-kwarg>:=<val>` | `global_planner:=smac`, `global_planner:=nav2/navfn` | `robot.<cap>.<key>` (via the adapter's launch file) | Adapter-internal launch kwargs (nav2 planner names, or the `<family>/<kind>` form consumed by the `drl` adapter). |
 
 One adapter-readiness timeout lives under the task namespace: `task.episode.timeout.robot_ready`
