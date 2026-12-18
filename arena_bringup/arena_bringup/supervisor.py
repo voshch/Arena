@@ -27,7 +27,7 @@ from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper
 REGISTER_ENV_SERVICE = '/arena/register_env'
 VIZ_MANIFEST_SUFFIX = '/state/viz_manifest'
 
-RUNTIME_DISCOVERY_QUIET_S = 3.0
+RUNTIME_DISCOVERY_QUIET_S = 5.0
 RUNTIME_DISCOVERY_MAX_S = 15.0
 _DEPRECATED_KNOBS = {'env_n': 'env.n'}
 

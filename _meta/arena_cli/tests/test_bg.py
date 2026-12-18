@@ -156,9 +156,11 @@ except ExternalShutdownException:
 
 
 @pytest.mark.parametrize("args", [["--bg", "sim:=dummy"], ["sim:=dummy"]])
-def test_runtime_refuses_while_a_runtime_serves_register_env(args: list[str]) -> None:
+def test_runtime_refuses_while_a_runtime_serves_register_env(args: list[str], tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("std_srvs.srv")
     pytest.importorskip("arena_bringup.supervisor")
+    monkeypatch.setenv("ARENA_WS_DIR", str(tmp_path))
+    monkeypatch.setenv("PATHS", str(tmp_path))
     peer = subprocess.Popen([sys.executable, "-c", REGISTER_ENV_PEER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         assert peer.stdout is not None
