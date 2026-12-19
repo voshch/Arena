@@ -496,7 +496,17 @@ def _scenario_verdict(raw: object, world: World | None) -> dict[str, object]:
     nouns = _nouns(world) if world is not None else {}
     return {
         "valid": True,
-        "counts": {"objects": len(scenario.objects), "humans": len(scenario.humans), "sounds": len(scenario.sounds), "lights": len(scenario.lights), "robots": len(scenario.robots), "regions": len(scenario.regions), "timeline": len(scenario.timeline), "conditions": len(scenario.conditions)},
+        "counts": {
+            "objects": len(scenario.objects),
+            "placements": len(scenario.placements),
+            "humans": len(scenario.humans),
+            "sounds": len(scenario.sounds),
+            "lights": len(scenario.lights),
+            "robots": len(scenario.robots),
+            "regions": len(scenario.regions),
+            "timeline": len(scenario.timeline),
+            "conditions": len(scenario.conditions),
+        },
         "instructions": [render_phases(robot.phases, nouns, robot.conditions) for robot in scenario.robots],
     }
 

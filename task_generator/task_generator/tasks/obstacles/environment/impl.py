@@ -12,7 +12,7 @@ from arena_runtime.shared import DynamicObstacle, Obstacle, Orientation, Pose, P
 from shapely.geometry import LineString, Point
 
 from task_generator.tasks.mode import TaskModeKwargs
-from task_generator.tasks.obstacles import Obstacles, TM_Obstacles
+from task_generator.tasks.obstacles import Obstacles, RobotStarts, TM_Obstacles
 from task_generator.tasks.obstacles.environment import EnvironmentParams
 
 
@@ -241,7 +241,7 @@ class TM_Environment(TM_Obstacles):
                 y += step_y
         return _ParsedConfig(static=static_obstacles, dynamic=dynamic_obstacles)
 
-    async def reset(self, *, seed: int) -> Obstacles:
+    async def reset(self, *, seed: int, robots: RobotStarts | None = None) -> Obstacles:
         config = self._environment()
         return config.static, config.dynamic
 

@@ -8,10 +8,12 @@ from arena_simulation_setup.shared.entities import (
     Entity,
     Named,
     Obstacle,
+    ObstacleSpec,
 )
+from arena_simulation_setup.shared.placement import MAP_FRAME, PlacementSpec
 from arena_simulation_setup.tree.assets.Object import ObjectIdentifier
 from arena_simulation_setup.tree.World.Scenario import parse_scenario, upgrade_scenario
-from arena_simulation_setup.utils.geometry import Pose, Scale
+from arena_simulation_setup.utils.geometry import Pose, Position, Scale
 
 
 def _model_id():
@@ -37,6 +39,16 @@ def _make_obstacle(**kwargs) -> Obstacle:
     )
     defaults.update(kwargs)
     return Obstacle(**defaults)
+
+
+def _make_obstacle_spec(**kwargs) -> ObstacleSpec:
+    defaults = dict(
+        name="test_placement",
+        model=_model_id(),
+        place=PlacementSpec(),
+    )
+    defaults.update(kwargs)
+    return ObstacleSpec(**defaults)
 
 
 # ---------------------------------------------------------------------------
@@ -138,6 +150,58 @@ def test_obstacle_serialize_returns_dict():
     d = obs.serialize()
     assert isinstance(d, dict)
     assert d["name"] == obs.name
+
+
+# ---------------------------------------------------------------------------
+# ObstacleSpec
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", ["pose", "position", "pos"])
+def test_obstacle_spec_refuses_inline_pose_keys(key):
+    with pytest.raises(ValueError, match=rf"takes `place`, not '{key}'"):
+        ObstacleSpec.check_placement_keys({"name": "cube", key: [0.0, 0.0]})
+
+
+def test_obstacle_spec_refuses_a_level():
+    with pytest.raises(ValueError, match="takes no level"):
+        ObstacleSpec.check_placement_keys({"name": "cube", "level": "ground"})
+
+
+def test_obstacle_spec_accepts_a_place_only_mapping():
+    assert ObstacleSpec.check_placement_keys({"name": "cube", "place": {}}) is None
+
+
+def test_obstacle_spec_parse_checks_the_placement_keys_first():
+    with pytest.raises(ValueError, match=r"takes `place`, not 'pose'"):
+        ObstacleSpec.parse({"name": "cube", "model": "cube", "place": {}, "pose": [0.0, 0.0]})
+
+
+def test_obstacle_spec_parse_accepts_a_place():
+    spec = ObstacleSpec.parse({"name": "cube", "model": "cube", "place": {"anchor": "robot"}})
+
+    assert spec.place.anchor == "robot"
+
+
+def test_obstacle_spec_parse_requires_a_mapping():
+    with pytest.raises(TypeError, match="must be a mapping"):
+        ObstacleSpec.parse(["not", "a", "mapping"])
+
+
+def test_obstacle_spec_realize_returns_a_spawn_ready_obstacle():
+    spec = _make_obstacle_spec(level="upper", extra={"tag": "kept"}, scale=Scale(2.0, 2.0, 2.0))
+    pose = Pose(position=Position(1.0, 2.0, 3.0))
+
+    obstacle = spec.realize(pose)
+
+    assert isinstance(obstacle, Obstacle)
+    assert obstacle.name == spec.name
+    assert obstacle.model == spec.model
+    assert obstacle.pose == pose
+    assert obstacle.scale == Scale(2.0, 2.0, 2.0)
+    assert obstacle.level == ""
+    assert obstacle.extra == {"tag": "kept", "placement_zone": MAP_FRAME}
+    assert not hasattr(obstacle, "place")
 
 
 # ---------------------------------------------------------------------------
