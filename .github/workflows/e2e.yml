@@ -1,0 +1,123 @@
+name: e2e
+
+on:
+  push:
+    branches: [jazzy]
+  pull_request:
+    branches: [jazzy]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request to launch merged into jazzy
+        required: true
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.pick.outputs.image }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github/ci
+      - id: pick
+        run: .github/ci/pick-image.sh
+
+  preflight:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: ${{ needs.image.outputs.image }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CCACHE_DIR: /github/home/.cache/ccache
+      CCACHE_MAXSIZE: 500M
+      UV_CACHE_DIR: /github/home/.cache/uv
+      UV_LINK_MODE: copy
+      UV_TORCH_BACKEND: cpu
+      HF_HOME: /github/home/.cache/huggingface
+      ARENA_ASSETS_URL: http://127.0.0.1:9
+      INSTALLED: /tmp/arena-installed
+    steps:
+      - run: type -P ccache curl git vcs zstd > /dev/null || { apt-get update && apt-get install -y --no-install-recommends ca-certificates ccache curl git python3-vcstool zstd; }
+      - uses: voshch/ci/trial-merge@v1
+        with:
+          base: jazzy
+          head: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+      - name: fetch the dependency repos
+        run: .github/ci/fetch-deps.sh
+      - name: list the packages with tests
+        run: .github/ci/tested-packages.sh | tee tested.txt
+      - name: install the system dependencies
+        run: .github/ci/system-deps.sh --purge-dropped $(cat tested.txt)
+      - uses: actions/cache/restore@v4
+        with:
+          path: /github/home/.cache/uv
+          key: uv-${{ hashFiles('**/uv.lock') }}
+          restore-keys: uv-
+      - name: install the locked python dependencies
+        run: |
+          type -P uv > /dev/null || curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+          python3 _meta/tools/uv_workspace.py compose
+          uv venv --system-site-packages /opt/venv
+          export VIRTUAL_ENV=/opt/venv
+          members=$(python3 -c 'import re, tomllib, pathlib; norm = lambda n: re.sub(r"[-_.]+", "-", n).lower(); ws = pathlib.Path(".uv-workspace"); tested = {norm(n) for n in pathlib.Path("tested.txt").read_text().split()}; [print(n) for m in tomllib.load(open(ws / "pyproject.toml", "rb"))["tool"]["uv"]["workspace"]["members"] for n in [tomllib.load(open(ws / m / "pyproject.toml", "rb"))["project"]["name"]] if norm(n) in tested]')
+          .github/ci/sync-python.sh $(printf -- '--package %s ' arena-rosnav arena_cli $members)
+      - name: list the message packages
+        id: msgs
+        run: .github/ci/message-packages.sh $(cat tested.txt) >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: msgs-cache
+        with:
+          path: ${{ steps.msgs.outputs.paths }}
+          key: msgs-${{ needs.image.outputs.image }}-${{ steps.msgs.outputs.hash }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: /github/home/.cache/ccache
+          key: ccache-tests-${{ github.run_id }}
+          restore-keys: ccache-tests-
+      - name: build the packages
+        id: build
+        env:
+          CACHED: ${{ steps.msgs-cache.outputs.cache-hit == 'true' && steps.msgs.outputs.packages || '' }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          export PATH=/opt/venv/bin:$PATH
+          export CCACHE_BASEDIR=$GITHUB_WORKSPACE
+          sed "s#/opt/arena_ws/src/Arena#$PWD#" _meta/docker/uv-overrides.txt > uv-overrides.txt
+          export AMENT_CMAKE_VENV_UV_OVERRIDES=$PWD/uv-overrides.txt
+          colcon build --symlink-install --packages-up-to $(cat tested.txt) arena_planners_cadrl ${CACHED:+--packages-skip $CACHED} --cmake-args -DPython3_EXECUTABLE=/opt/venv/bin/python -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - uses: actions/cache@v4
+        with:
+          path: /github/home/.cache/huggingface
+          key: weights-${{ hashFiles('arena_planners/planners/cadrl/weights.yaml') }}
+      - name: fetch the planner weights
+        run: |
+          source install/setup.bash
+          /opt/venv/bin/python -m arena_planners fetch cadrl
+      - name: list flatsim as installed
+        run: echo flatsim > "$INSTALLED"
+      - name: launch flatsim
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          source install/setup.bash
+          export PATH=/opt/venv/bin:$PATH
+          .github/ci/preflight.sh flatsim
+      - name: launch a learned planner
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          source install/setup.bash
+          export PATH=/opt/venv/bin:$PATH
+          .github/ci/preflight.sh flatsim cadrl
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e
+          path: |
+            data/benchmarks
+            /github/home/.ros/log
+          if-no-files-found: ignore
+          overwrite: true

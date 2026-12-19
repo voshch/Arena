@@ -227,3 +227,36 @@ def test_rigid_object_view_has_no_articulation_and_bounds_at_rest(tmp_path: Path
     view = ObjectView(rigid)
     assert view.articulation is None
     assert view.bounds == [(-0.2, -0.1), (-0.2, 0.1), (0.2, 0.1), (0.2, -0.1)]
+
+
+def test_object_view_mass_marks_a_loose_object_and_interest_follows_from_mass_or_articulation(tmp_path: Path) -> None:
+    cube = tmp_path / "cube"
+    cube.mkdir()
+    (cube / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": [[-0.05, 0.05], [-0.05, 0.05], [0.0, 0.1]], "mass": 0.5}))
+    crate = tmp_path / "crate"
+    crate.mkdir()
+    (crate / "annotation.yaml").write_text(yaml.safe_dump({"bounding_box": [[-0.2, 0.2], [-0.2, 0.2], [0.0, 0.4]]}))
+    assert (ObjectView(cube).mass, ObjectView(cube).of_interest) == (0.5, True)
+    assert (ObjectView(crate).mass, ObjectView(crate).of_interest) == (None, False)
+    assert ObjectView(_cabinet(tmp_path)).of_interest is True
+
+
+@pytest.mark.parametrize("mass", [0, -1.0, True, "heavy"])
+def test_object_view_refuses_a_mass_that_is_no_positive_number(tmp_path: Path, mass: object) -> None:
+    (tmp_path / "annotation.yaml").write_text(yaml.safe_dump({"mass": mass}))
+    with pytest.raises(ValueError, match="a positive number of kg"):
+        _ = ObjectView(tmp_path).mass
+
+
+def test_object_view_mass_of_an_articulated_object_is_its_total_and_weighs_the_root(tmp_path: Path) -> None:
+    bundle = _cabinet(tmp_path)
+    annotation = yaml.safe_load((bundle / "annotation.yaml").read_text())
+    annotation["articulation"]["masses"] = {"door": 4.0, "drawer": 2.5}
+    (bundle / "annotation.yaml").write_text(yaml.safe_dump({**annotation, "mass": 20.0}))
+    view = ObjectView(bundle)
+    assert view.mass == 20.0
+    assert view.articulation is not None
+    assert view.articulation.masses == {"door": 4.0, "drawer": 2.5, "body": 13.5}
+    (bundle / "annotation.yaml").write_text(yaml.safe_dump({**annotation, "mass": 6.0}))
+    with pytest.raises(ValueError, match="must be larger than its links' masses"):
+        _ = ObjectView(bundle).articulation

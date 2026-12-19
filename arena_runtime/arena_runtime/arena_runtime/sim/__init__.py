@@ -19,6 +19,7 @@ from arena_runtime.env.realizer import Realizer
 from arena_runtime.shared import Pose, Position
 
 from ._interface import MechanismITF, ObstacleITF, PedestrianITF, RobotITF, SimLifecycle, ViewportITF, WorldITF
+from ._interface import ObjectPose as ObjectPose
 from ._interface import SimUnavailable as SimUnavailable
 
 _STACK_SHUTDOWN_TIMEOUT_S = 15.0
@@ -32,7 +33,7 @@ class SimKwargs(typing.TypedDict):
 
 
 class BaseSim(NodeInterface[ArenaMixinNode], ObstacleITF, PedestrianITF, RobotITF, WorldITF, MechanismITF, ViewportITF, abc.ABC):
-    RENDERED_CAMERAS: typing.ClassVar[bool] = False
+    RENDERED_SENSORS: typing.ClassVar[frozenset[str]] = frozenset()
     _namespace: Namespace
     _realizer: Realizer
     _env_id: int
@@ -71,6 +72,7 @@ class BaseSim(NodeInterface[ArenaMixinNode], ObstacleITF, PedestrianITF, RobotIT
         the mid-episode pause path (physics state reset, contact caches). Puts carried objects back."""
         from ._carry import release_all
 
+        self._phase_objects.clear()
         await release_all(self)
         return True
 

@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from arena_cli import common, features
 from arena_cli.common import CLIError, Verb, make_verb
 from arena_cli.complete import LaunchArgs
-from arena_cli.features import lifecycle_verbs, source_verb
+from arena_cli.features import lifecycle_verbs, mujoco, source_verb
 
 NAME = "isaac"
 ISAAC_VERSION = "4.2.0"
@@ -243,7 +243,7 @@ if features.in_container():
     COMMANDS: dict[str, Verb] = {
         v.name: v
         for v in [
-            *lifecycle_verbs(NAME, _update_container),
+            *lifecycle_verbs(NAME, _update_container, also=mujoco.install),
             make_verb("uninstall", uninstall_container),
             make_verb("launch", launch_container, passthrough=True, complete=LaunchArgs("arena_isaac", "run_isaacsim.launch.py")),
             make_verb("exec", exec_, passthrough=True),
@@ -254,7 +254,7 @@ else:
     COMMANDS = {
         v.name: v
         for v in [
-            *lifecycle_verbs(NAME, _update_host, deinit="arena_isaac"),
+            *lifecycle_verbs(NAME, _update_host, deinit="arena_isaac", also=mujoco.install),
             make_verb("launch", launch_host, passthrough=True, complete=LaunchArgs("arena_isaac", "run_isaacsim.launch.py")),
             source_verb(_shell_source),
         ]

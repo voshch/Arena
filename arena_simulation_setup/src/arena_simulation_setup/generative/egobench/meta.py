@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 import typing
 from collections.abc import Callable
@@ -17,13 +18,15 @@ from arena_simulation_setup.generative.world import BaseConfiguration, WorldGene
 from arena_simulation_setup.generative.world.layout import Layout
 from arena_simulation_setup.tree.World import World
 
-from . import scenario_corridor, scenario_open
+from . import scenario_corridor, scenario_open, scenario_rooms
+from .cameras import FOV, robot_camera
 from .manifest import Encounter, Pedestrian, Space
 from .sampler import Sample
 
 SCENARIO_GENERATORS: dict[Space, Callable[[Layout, Sample], Generated | Rejected]] = {
     Space.CORRIDOR: scenario_corridor.generate,
     Space.OPEN: scenario_open.generate,
+    Space.ROOMS: scenario_rooms.generate,
 }
 
 
@@ -32,7 +35,7 @@ class Unplaceable(ValueError):
 
 
 class WorldGeneratorEgoBench(WorldGeneratorImpl):
-    """A corridor or open world with one pedestrian encounter scenario, failing when the encounter does not fit."""
+    """A corridor, open or rooms world with one pedestrian encounter scenario, failing when the encounter does not fit."""
 
     class Configuration(BaseConfiguration):
         space: str = Space.CORRIDOR.value
@@ -44,6 +47,14 @@ class WorldGeneratorEgoBench(WorldGeneratorImpl):
         robot_speed: float = pydantic.Field(0.5, gt=0)
         ped_speed: float = pydantic.Field(1.2, gt=0)
         agent_type: str = "adult"
+        robot: str = ""  # the robot the rig films from and the pedestrian looks at, empty = generic mount and no gaze
+        ped_fov: float = pydantic.Field(FOV, gt=0, lt=math.pi)  # rad, horizontal, of the pedestrian's view
+
+        @pydantic.field_validator("robot")
+        @classmethod
+        def _robot(cls, value: str) -> str:
+            robot_camera(value or None)
+            return value
 
         @pydantic.field_validator("space")
         @classmethod
@@ -90,6 +101,8 @@ class WorldGeneratorEgoBench(WorldGeneratorImpl):
             robot_speed=self.config.robot_speed,
             ped_speed=self.config.ped_speed,
             agent_type=self.config.agent_type,
+            robot=self.config.robot or None,
+            ped_fov=self.config.ped_fov,
         )
         self._world = WorldGenerator(space.generator, values, self.config.world_seed)
         self._generated = None
@@ -110,6 +123,8 @@ class WorldGeneratorEgoBench(WorldGeneratorImpl):
                 "robot_speed": sample.robot_speed,
                 "ped_speed": sample.ped_speed,
                 "agent_type": sample.agent_type,
+                "robot": sample.robot or "",
+                "ped_fov": sample.ped_fov,
             },
             random.Random(sample.world_seed),
         )

@@ -8,11 +8,12 @@ from collections.abc import Mapping, Sequence
 
 import attrs
 import yaml
+from arena_rclpy_mixins.Time import Time
 
 from arena_runtime.shared import WORLD_ENTITY_PREFIX, Obstacle, Orientation, Pose, Position, Robot
 from arena_runtime.tf_frames import frames_below
 
-from ._interface import resolve_obstacle_box
+from ._interface import ObjectPose, resolve_obstacle_box
 
 if typing.TYPE_CHECKING:
     from ._interface import MechanismITF
@@ -117,6 +118,11 @@ def forget(mech: MechanismITF, obstacles: Sequence[Obstacle]) -> None:
     for name in names:
         mech._carry_objects.pop(name, None)
         mech._carry_resting.pop(name, None)
+        mech._movable.discard(name)
+        mech._interest.discard(name)
+        mech._loose.discard(name)
+    for obstacle in obstacles:
+        mech._physics_poses.pop(mech._physics_name(obstacle), None)
     for key, carry in list(mech._carried.items()):
         if carry.obstacle.name in names:
             del mech._carried[key]
@@ -160,6 +166,7 @@ async def attach(mech: MechanismITF, robot: Robot, joint: str, obj: str, hand: s
         return False
     obstacle = best[1]
     mech._carry_resting.setdefault(obstacle.name, obstacle)
+    mech._movable.add(obstacle.name)
     carry = mech._carried[(robot.name, joint)] = Carry(robot=robot.name, sim_path=robot.sim_path, joint=joint, obj=obj, hand=hand, obstacle=obstacle, offset=tip.inverse() * obstacle.pose)
     carry.welded = await mech._carry_weld(carry)
     if not carry.welded:
@@ -185,6 +192,13 @@ async def detach(mech: MechanismITF, robot: Robot, joint: str) -> None:
         return
     if carry.welded:
         await _unweld(mech, carry)
+    if carry.obstacle.name in mech._loose:
+        mech._carry_objects[carry.obstacle.name] = carry.obstacle
+        if not carry.welded:
+            mech._physics_poses.pop(mech._physics_name(carry.obstacle), None)
+            await mech._carry_drop([carry.obstacle])
+        mech.node.get_logger().info(f"carry: {robot.name!r} lets go of {carry.obstacle.name!r} at {tuple(round(v, 3) for v in carry.obstacle.pose.position)}")
+        return
     carry.obstacle = await settle(mech, carry.obstacle, _robot_floor(mech, carry.hand))
     mech._carry_objects[carry.obstacle.name] = carry.obstacle
     await mech._carry_drop([carry.obstacle])
@@ -200,6 +214,49 @@ def held(mech: MechanismITF) -> Mapping[str, frozenset[str]]:
 
 def offsets(mech: MechanismITF, robot: str) -> Mapping[str, tuple[str, Pose]]:
     return {carry.obj: (carry.hand, carry.offset) for carry in mech._carried.values() if carry.robot == robot}
+
+
+def _frame_time(mech: MechanismITF, frame: str) -> Time | None:
+    """Sim time of the latest map pose of a TF frame, None for a static one."""
+    buffer = mech._mechanism_tf_buffer
+    if buffer is None:
+        return None
+    stamp = buffer.get_latest_common_time('map', frame)
+    return Time.from_rclpy(stamp) if stamp.nanoseconds else None
+
+
+def carriers(mech: MechanismITF) -> Mapping[str, str]:
+    """Sim path of the robot carrying each held obstacle, by obstacle name."""
+    return {carry.obstacle.name: carry.sim_path for carry in mech._carried.values()}
+
+
+async def note_interest(mech: MechanismITF, obstacles: Sequence[Obstacle]) -> None:
+    """Frame the spawned obstacles that are of interest by their asset or by the scenario."""
+    for obstacle in obstacles:
+        try:
+            intrinsic = (await obstacle.model.resolve()).of_interest
+        except FileNotFoundError:
+            intrinsic = False
+        if obstacle.interest or intrinsic:
+            mech._interest.add(obstacle.name)
+
+
+def _framed(mech: MechanismITF) -> set[str]:
+    """Obstacle names that get a frame: movable, of interest, or named in the episode's task phases."""
+    phase = {name for name in mech._carry_objects if name.removeprefix(WORLD_ENTITY_PREFIX) in mech._phase_objects or name in mech._phase_objects}
+    return mech._movable | mech._interest | phase
+
+
+def object_poses(mech: MechanismITF) -> Mapping[str, ObjectPose]:
+    """Map pose of each framed object by authored name, as physics measured it, else from the hand it is welded to, else where it was placed."""
+    measured = mech._measured_poses()
+    for name, (pose, _) in measured.items():
+        mech._carry_objects[name] = attrs.evolve(mech._carry_objects[name], pose=pose)
+    poses = {name: ObjectPose(obstacle.pose) for name in _framed(mech) if (obstacle := mech._carry_objects.get(name)) is not None} | dict(measured)
+    for carry in mech._carried.values():
+        if carry.welded and carry.obstacle.name not in measured and (tip := mech.frame_transform(carry.hand)) is not None:
+            poses[carry.obstacle.name] = ObjectPose(tip * carry.offset, _frame_time(mech, carry.hand))
+    return {name.removeprefix(WORLD_ENTITY_PREFIX): pose for name, pose in poses.items()}
 
 
 async def follow(mech: MechanismITF) -> None:

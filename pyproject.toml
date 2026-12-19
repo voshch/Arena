@@ -12,6 +12,7 @@ members = [
     "arena_simulation_setup/src",
     "task_generator",
     "utils/arena_cam",
+    "utils/arena_script",
     "utils/arena_viz",
     "utils/human_steering",
     "utils/rerun_utils",
@@ -93,11 +94,13 @@ src = [
     "task_layers/casper/casper/casper",
     "arena_bringup/arena_bringup",
     "arena_robots/arena_robots/arena_robots",
+    "arena_robots/arena_legged/arena_legged",
     "arena_simulation_setup/src/arena_simulation_setup",
     "utils/arena_rclpy_mixins/arena_rclpy_mixins/arena_rclpy_mixins",
     "utils/rviz_utils/rviz_utils",
     "utils/human_steering/human_steering",
     "utils/arena_cam/arena_cam",
+    "utils/arena_script/arena_script",
 ]
 extend-exclude = [
     "arena_tools",
@@ -109,6 +112,7 @@ extend-exclude = [
     "**/scripts",
     "**/setup.py",
     "**/*.md",
+    "arena_robots/arena_robots/robots/*/meshes",
 ]
 
 [tool.ruff.lint]
@@ -168,6 +172,7 @@ extraPaths = [
     "arena_mujoco/arena_mujoco",
     "arena_planners/arena_planners",
     "arena_robots/arena_robots",
+    "arena_robots/arena_legged",
     "arena_runtime/arena_runtime",
     "arena_simulation_setup/src",
     "arena_training",
@@ -216,6 +221,7 @@ executionEnvironments = [
     { root = "arena_mujoco/arena_mujoco" },
     { root = "arena_planners/arena_planners" },
     { root = "arena_robots/arena_robots" },
+    { root = "arena_robots/arena_legged" },
     { root = "arena_runtime/arena_runtime" },
     { root = "arena_simulation_setup/src" },
     { root = "arena_training/deps/rosnav_rl/rosnav_rl" },

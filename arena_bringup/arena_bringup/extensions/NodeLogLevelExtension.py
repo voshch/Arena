@@ -140,6 +140,20 @@ def _match_level(rules: list[tuple[str, str]], fqn: str) -> str | None:
     return None
 
 
+def component_log_arguments(context: launch.LaunchContext, components: dict[str, list[str]]) -> list[str]:
+    """``--log-level <logger>:=<level>`` pairs giving each component of a container, and the child nodes listed for it, the level its name matches."""
+    raw = context.launch_configurations.get(_RULES_KEY)
+    rules = [(p, lvl) for p, lvl in json.loads(raw)] if raw else []
+    namespace = context.launch_configurations.get('ros_namespace', '').strip('/')
+    arguments: list[str] = []
+    for name, children in components.items():
+        level = _match_level(rules, f'{namespace}/{name}')
+        if level is not None:
+            for node in (name, *children):
+                arguments += ['--log-level', f"{f'{namespace}/{node}'.strip('/').replace('/', '.')}:={level}"]
+    return arguments
+
+
 class NodeLogLevelExtension(NodeActionExtension):
     NAME = "NodeLogLevelExtension"
     EXTENSION_POINT_VERSION = '0.1'

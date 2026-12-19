@@ -1,69 +1,55 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
+import asyncio
+import typing
+
+import pytest
+
+pytest.importorskip("rclpy")
 
 
-def test_task_context_robots_property_returns_managers_dict():
-    from arena_runtime.env.task_layer import TaskContext
+def _on_context(layer: object, body: typing.Callable[[typing.Any, typing.Any], typing.Awaitable[None]]) -> None:
+    from arena_runtime.testing.env_host import episode_on_dummy
 
-    manager_a = SimpleNamespace(name="robot_a")
-    manager_b = SimpleNamespace(name="robot_b")
-    managers_dict = {"robot_a": manager_a, "robot_b": manager_b}
+    async def main() -> None:
+        async with episode_on_dummy({"robot.mobile_adapter": "none"}, on_taken=pytest.skip) as (env, rig):
+            await body(layer.ctx, (env, rig))  # pyright: ignore[reportAttributeAccessIssue]
 
-    robots_manager = SimpleNamespace(managers=managers_dict)
-    env_manager = SimpleNamespace()
-    world_manager = SimpleNamespace()
-
-    ctx = TaskContext(
-        environment_manager=env_manager,
-        robots_manager=robots_manager,
-        world_manager=world_manager,
-        realizer=SimpleNamespace(),
-        simulator=SimpleNamespace(),
-        acoustics_simulator=SimpleNamespace(),
-        reset_lock=SimpleNamespace(),
-        conf=SimpleNamespace(),
-        episode=SimpleNamespace(),
-        interactive=SimpleNamespace(),
-    )
-
-    assert ctx.robots is managers_dict
-    assert ctx.robots["robot_a"] is manager_a
-    assert ctx.robots["robot_b"] is manager_b
+    asyncio.run(main())
 
 
-def test_task_context_robots_empty():
-    from arena_runtime.env.task_layer import TaskContext
+def test_task_context_robots_property_returns_managers_dict(fake_task_layer: object):
+    from arena_runtime.testing.env_host import spawn_robot
 
-    robots_manager = SimpleNamespace(managers={})
-    env_manager = SimpleNamespace()
-    world_manager = SimpleNamespace()
+    async def body(ctx: typing.Any, host: tuple) -> None:
+        env, rig = host
+        first = await spawn_robot(env, rig, "jackal", "robot_a")
+        second = await spawn_robot(env, rig, "jackal", "robot_b")
+        assert ctx.robots is ctx.robots_manager.managers
+        assert ctx.robots["robot_a"] is first
+        assert ctx.robots["robot_b"] is second
 
-    ctx = TaskContext(
-        environment_manager=env_manager,
-        robots_manager=robots_manager,
-        world_manager=world_manager,
-        realizer=SimpleNamespace(),
-        simulator=SimpleNamespace(),
-        acoustics_simulator=SimpleNamespace(),
-        reset_lock=SimpleNamespace(),
-        conf=SimpleNamespace(),
-        episode=SimpleNamespace(),
-        interactive=SimpleNamespace(),
-    )
-
-    assert ctx.robots == {}
+    _on_context(fake_task_layer, body)
 
 
-def test_task_context_attributes_accessible():
-    from arena_runtime.env.task_layer import TaskContext
+def test_task_context_robots_empty(fake_task_layer: object):
+    async def body(ctx: typing.Any, host: tuple) -> None:
+        assert ctx.robots == {}
 
-    env = SimpleNamespace(test_attr="env")
-    rm = SimpleNamespace(managers={"r": SimpleNamespace()})
-    wm = SimpleNamespace(test_attr="world")
+    _on_context(fake_task_layer, body)
 
-    ctx = TaskContext(environment_manager=env, robots_manager=rm, world_manager=wm, realizer=SimpleNamespace(), simulator=SimpleNamespace(), acoustics_simulator=SimpleNamespace(), reset_lock=SimpleNamespace(), conf=SimpleNamespace(), episode=SimpleNamespace(), interactive=SimpleNamespace())
 
-    assert ctx.environment_manager is env
-    assert ctx.robots_manager is rm
-    assert ctx.world_manager is wm
+def test_task_context_attributes_accessible(fake_task_layer: object):
+    from arena_runtime.env.environment_manager import EnvironmentManager
+    from arena_runtime.env.robot_manager.robots_manager import RobotsManager
+    from arena_runtime.env.world_manager.world_manager import WorldManager
+
+    async def body(ctx: typing.Any, host: tuple) -> None:
+        env, _ = host
+        assert isinstance(ctx.environment_manager, EnvironmentManager)
+        assert isinstance(ctx.robots_manager, RobotsManager)
+        assert isinstance(ctx.world_manager, WorldManager)
+        assert ctx.robots_manager is env.robots_manager
+        assert ctx.robots is ctx.robots_manager.managers
+
+    _on_context(fake_task_layer, body)

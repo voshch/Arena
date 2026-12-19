@@ -156,8 +156,11 @@ share one definition. [`request.py`](../../../../arena_runtime/arena_runtime/are
   or a structured condition node with `for:` holds, numeric comparisons and
   `some`/`each` over a field family, see
   [worlds/README.md](../../../../arena_simulation_setup/worlds/README.md)),
-  `conditions` (clauses judged over the phase only)
-  and `text` (an authored instruction overriding the rendered one).
+  `conditions` (clauses judged over the phase only),
+  `text` (an authored instruction overriding the rendered one) and `ref`
+  (the reference behavior per cap that `robot.<cap>:=scripted` drivers realize,
+  ignored by every other adapter, see
+  [worlds/README.md](../../../../arena_simulation_setup/worlds/README.md)).
 - `LoopPhase(phases, until?)`: the phases repeated in order; the `until` is
   judged on every tick and, once it holds, drops the running phase and
   continues with the phase after the loop.
@@ -177,12 +180,26 @@ share one definition. [`request.py`](../../../../arena_runtime/arena_runtime/are
   signal (read from `Adapter.signal`) and is judged against the tolerance at
   that moment: within it the phase is met, elsewhere the phase fails and the
   episode is aborted as `signaled <signal> <d> m from goal`. `submit_task`
-  rejects a signal the robot's adapter cannot send (`Adapter.signals`). With
+  rejects a signal the robot's adapter cannot send (`Adapter.signals`). A robot
+  under its floor meets nothing: once its base has been more than 0.5 m below
+  its level's floor, or below the stair or ramp under it where that leads down,
+  for 0.5 s, the running phase fails and the episode is aborted as
+  `<robot> fell through the floor, <d> m below it` (`FallMonitor`), also after
+  its last phase. Flatsim and dummy have no heights, so nothing falls there. With
   neither pose nor target the phase holds the robot where it stands once the
   reset has placed it.
   With `dispatch: false` the phase is judged as usual but never sent to the
   robot's adapter, so no planner sees its pose and another node drives the
   robot (the `search` mode uses it).
+- `FollowPhase(target, distance?, lost_after?, noise?, delay?, until)`:
+  follow a named pedestrian until the required condition holds. `distance`
+  is the following distance in metres (default 1.2); `lost_after` is how
+  many seconds the robot may spend without seeing the pedestrian before the
+  phase fails as `lost` (default 10.0). Both must be finite and positive.
+  `noise` (m) and `delay` (s) shape the position the planner observes
+  (default 0). The `scenario` mode's `follow.noise` and `follow.delay`
+  params set them on every follow phase of a scenario. For example:
+  `{follow: nurse, distance: 1.2, lost_after: 10.0, until: "nurse in pharmacy for 2"}`.
 - `ReachPhase`, `PlayGesturePhase`: arm phases, completed by their action
   result. A reach pose's `frame` (the base frame by default) is a robot link,
   put under the robot's TF prefix unless it already carries it, an episode
@@ -226,7 +243,8 @@ on the node's 30 Hz sim tick from a `Sample` of robot poses, ped positions and
 semantic fields, with the same predicate code arena_evaluation replays offline
 ([`shared/judge.py`](../../../../arena_simulation_setup/src/arena_simulation_setup/shared/judge.py)).
 The robot's progress is published as a `robot` semantic entity (`phase`, `met`,
-`failed`, `dropped`, `violated`), its judged pose on `<robot_ns>/task_pose` (stamped
+`failed`, `dropped`, `violated`), its judged pose on `<robot_ns>/task_pose` (`z` the height of
+its base above its level's floor plane, 0 on flatsim and dummy, stamped
 `<prefix>/map`, the flattened env-local frame the judge and the compacted world
 share, the env's map frame less the env offset, published once the episode's reset has landed the robot and a phase is
 active), and the resolved phases in `EpisodeRecord.phases` together with

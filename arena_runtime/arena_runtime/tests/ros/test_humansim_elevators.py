@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import asyncio
+import itertools
 import math
-import threading
 import typing
-import uuid
 
 import pytest
 
 pytest.importorskip("rclpy")
 
-from arena_humansim_msgs.srv import NotifyStimulus, SetTeleportZones, SetZoneAccess, TeleportAgents
+from arena_humansim_msgs.msg import AgentFrame
 from arena_simulation_setup.shared import Elevator, Stairs
 from arena_simulation_setup.shared.world import STAIRS_SEAM_INSET
 from arena_simulation_setup.tree.World.model import Level, World
@@ -21,6 +19,8 @@ from arena_simulation_setup.utils.geometry import Position
 from arena_runtime.env.realizer import Realizer
 from arena_runtime.humans import stair_height, stair_running
 from arena_runtime.humans.arena_humansim.arena_humansim import ArenaHumanSimulator
+from arena_runtime.shared import DynamicObstacle, Pose
+from humansim_bridge_rig import BridgeRig
 
 ENV_OFFSET = (100.0, 50.0)
 LEVEL_ORIGINS = {"0": (0.0, 0.0), "1": (30.0, 0.0), "2": (60.0, 0.0)}
@@ -30,10 +30,10 @@ def _realizer() -> Realizer:
     return Realizer(Realizer._Configuration(x=ENV_OFFSET[0], y=ENV_OFFSET[1], prefix="env_0"), level_origins=dict(LEVEL_ORIGINS))
 
 
-def _adapter(realizer: Realizer) -> ArenaHumanSimulator:
-    adapter = object.__new__(ArenaHumanSimulator)
-    adapter._realizer = realizer
-    return adapter
+@pytest.fixture
+def rig() -> typing.Iterator[BridgeRig]:
+    with BridgeRig(level_origins=LEVEL_ORIGINS, x=ENV_OFFSET[0], y=ENV_OFFSET[1]) as rig:
+        yield rig
 
 
 @pytest.mark.parametrize(
@@ -45,20 +45,19 @@ def _adapter(realizer: Realizer) -> ArenaHumanSimulator:
         ("-y", (0.0, -1.95), math.pi / 2),
     ],
 )
-def test_cabin_doorway_waits_outside_its_door_side_facing_the_cabin(door_side: str, doorway: tuple[float, float], facing_in: float) -> None:
-    realizer = _realizer()
-    elevator = realizer.realize(Elevator(name="lift", position=Position(4.0, 2.0), size=[2.0, 3.0, 2.5], door_side=door_side), "1")
-    msg = _adapter(realizer)._zone_msg(elevator)
+def test_cabin_doorway_waits_outside_its_door_side_facing_the_cabin(rig: BridgeRig, door_side: str, doorway: tuple[float, float], facing_in: float) -> None:
+    elevator = rig.realizer.realize(Elevator(name="lift", position=Position(4.0, 2.0), size=[2.0, 3.0, 2.5], door_side=door_side), "1")
+    msg = rig.bridge._zone_msg(elevator)
 
     assert (msg.entry.x, msg.entry.y) == pytest.approx((34.0 + doorway[0], 2.0 + doorway[1]))
     assert math.remainder(msg.entry.theta - facing_in, math.tau) == pytest.approx(0.0)
     assert math.remainder(msg.hold.theta - facing_in - math.pi, math.tau) == pytest.approx(0.0)
 
 
-def test_cabin_goes_to_the_engine_in_the_laid_out_frame() -> None:
-    realizer = _realizer()
+def test_cabin_goes_to_the_engine_in_the_laid_out_frame(rig: BridgeRig) -> None:
+    realizer = rig.realizer
     elevator = realizer.realize(Elevator(name="lift", position=Position(4.0, 2.0), size=[2.0, 3.0, 2.5], door_side="+y"), "1")
-    msg = _adapter(realizer)._zone_msg(elevator)
+    msg = rig.bridge._zone_msg(elevator)
 
     assert msg.name == realizer.prefix("lift", "1")
     assert (msg.hold.x, msg.hold.y) == pytest.approx((34.0, 2.0))
@@ -67,144 +66,80 @@ def test_cabin_goes_to_the_engine_in_the_laid_out_frame() -> None:
     assert msg.delay < 0.0
 
 
-def test_linked_levels_ring_names_each_next_realized_cabin_as_destination() -> None:
+def test_linked_levels_ring_names_each_next_realized_cabin_as_destination(rig: BridgeRig) -> None:
     world = World(levels={level_id: Level(id=level_id, source="floor", elevators=[Elevator(name=f"lift_{level_id}", position=Position(1.0, 1.0), door_side="+x")]) for level_id in LEVEL_ORIGINS})
     _ring_free_cabins(world)
-    realizer = _realizer()
+    realizer = rig.realizer
     realizer.reset_elevator_levels(world.elevator_levels())
-    adapter = _adapter(realizer)
+    adapter = rig.bridge
     msgs = [adapter._zone_msg(realizer.realize(elevator, level_id)) for level_id, level in world.levels.items() for elevator in level.elevators]
 
     assert [list(msg.destinations) for msg in msgs] == [[msgs[1].name], [msgs[2].name], [msgs[0].name]]
     assert [msg.hold.x for msg in msgs] == pytest.approx([1.0, 31.0, 61.0])
 
 
-class _Engine:
-    """In-process stand-in for the engine's zone, teleport and stimulus services, recording every request."""
-
-    def __init__(self, node: typing.Any) -> None:
-        self.zones: list[list[str]] = []
-        self.requests: list[SetTeleportZones.Request] = []
-        self.access: list[dict[str, bool]] = []
-        self.teleports: list[TeleportAgents.Request] = []
-        self.stimuli: list[tuple[int, str, float]] = []
-        node.create_service(SetTeleportZones, str(node.service_namespace(ArenaHumanSimulator.SERVICE_SET_TELEPORT_ZONES)), self._set_zones)
-        node.create_service(SetZoneAccess, str(node.service_namespace(ArenaHumanSimulator.SERVICE_SET_ZONE_ACCESS)), self._set_access)
-        node.create_service(TeleportAgents, str(node.service_namespace(ArenaHumanSimulator.SERVICE_TELEPORT_AGENTS)), self._teleport)
-        node.create_service(NotifyStimulus, str(node.service_namespace(ArenaHumanSimulator.SERVICE_NOTIFY_STIMULUS)), self._notify)
-
-    def _set_zones(self, request: SetTeleportZones.Request, response: SetTeleportZones.Response) -> SetTeleportZones.Response:
-        self.zones.append([zone.name for zone in request.zones])
-        self.requests.append(request)
-        response.success = True
-        return response
-
-    def _set_access(self, request: SetZoneAccess.Request, response: SetZoneAccess.Response) -> SetZoneAccess.Response:
-        self.access.append(dict(zip(request.name, request.open, strict=True)))
-        response.success = True
-        return response
-
-    def _teleport(self, request: TeleportAgents.Request, response: TeleportAgents.Response) -> TeleportAgents.Response:
-        self.teleports.append(request)
-        response.success = True
-        return response
-
-    def _notify(self, request: NotifyStimulus.Request, response: NotifyStimulus.Response) -> NotifyStimulus.Response:
-        self.stimuli.append((request.agent_id, request.stimulus, request.intensity))
-        response.success = True
-        return response
-
-
-def _on_bridge(body: typing.Callable[[ArenaHumanSimulator, _Engine], typing.Awaitable[None]]) -> None:
-    import rclpy.executors
-    from arena_rclpy_mixins import ArenaMixinNode
-    from arena_rclpy_mixins.shared import Namespace
-    from arena_runtime.sim.dummy_simulator import DummySimulator
-    from arena_runtime.env.constants import Constants
-    from arena_runtime.acoustics import AcousticsSimulatorRegistry
-
-    async def main() -> None:
-        suffix = uuid.uuid4().hex[:8]
-        namespace = Namespace(f"/humansim_elevators_{suffix}")
-        node = ArenaMixinNode(f"humansim_elevators_{suffix}", namespace=str(namespace))
-        realizer = _realizer()
-        sim = DummySimulator(node=node, namespace=namespace, realizer=realizer)
-        acoustics = await AcousticsSimulatorRegistry.get(Constants.AcousticsSimulator.NONE, node=node, namespace=namespace)
-        bridge = ArenaHumanSimulator(node=node, namespace=namespace, simulator=sim, realizer=realizer, acoustics=acoustics)
-        engine = _Engine(node)
-        executor = rclpy.executors.SingleThreadedExecutor()
-        executor.add_node(node)
-        thread = threading.Thread(target=executor.spin, daemon=True)
-        thread.start()
-        try:
-            for client in (bridge._set_teleport_zones_client, bridge._set_zone_access_client, bridge._teleport_agents_client, bridge._notify_stimulus_client):
-                assert await client.ensure(timeout_sec=5.0)
-            await body(bridge, engine)
-        finally:
-            await sim.stop_mechanisms()
-            executor.shutdown()
-            thread.join(timeout=2.0)
-            node.destroy_node()
-
-    asyncio.run(main())
-
-
-def test_teleport_reaches_the_engine_by_agent_id_in_the_engine_frame() -> None:
+def test_teleport_reaches_the_engine_by_agent_id_in_the_engine_frame(rig: BridgeRig) -> None:
     from arena_people_msgs.msg import Pedestrian, Pedestrians
 
-    async def body(bridge: ArenaHumanSimulator, engine: _Engine) -> None:
-        bridge._agent_names = {7: "/env_0/walker"}
-        walker = Pedestrian(name="/env_0/walker")
-        walker.pose.orientation.z = math.sin(math.pi / 4)
-        walker.pose.orientation.w = math.cos(math.pi / 4)
-        bridge._on_arena_peds(Pedestrians(pedestrians=[walker]))
+    walker = DynamicObstacle(name="walker", model="arenian", pose=Pose(Position(0.0, 0.0)), waypoints=[])
+    walker.sim_path = "/env_0/walker"
+    rig.engine.ids = itertools.count(7)
+    rig.run(rig.bridge.spawn_dynamic_obstacles([walker]))
+    rig.set_clock(2)
+    ped = Pedestrian(name="/env_0/walker")
+    ped.pose.orientation.z = math.sin(math.pi / 4)
+    ped.pose.orientation.w = math.cos(math.pi / 4)
+    rig.bridge._on_arena_peds(Pedestrians(pedestrians=[ped]))
 
-        assert await bridge.pedestrian_teleport({"/env_0/walker": (131.0, 52.0), "12": (100.5, 49.0)})
+    assert rig.run(rig.bridge.pedestrian_teleport({"/env_0/walker": (131.0, 52.0), "12": (100.5, 49.0)}))
 
-        (request,) = engine.teleports
-        assert list(request.agent_id) == [7, 12]
-        assert [(pose.x, pose.y) for pose in request.pose] == pytest.approx([(31.0, 2.0), (0.5, -1.0)])
-        assert [pose.theta for pose in request.pose] == pytest.approx([math.pi / 2, 0.0])
-        assert set(bridge._teleport_stamps) == {7, 12}
-        assert engine.stimuli == [(7, "teleported", 1.0), (12, "teleported", 1.0)]
+    (request,) = rig.engine["teleport_agents"]
+    assert list(request.agent_id) == [7, 12]
+    assert [(pose.x, pose.y) for pose in request.pose] == pytest.approx([(31.0, 2.0), (0.5, -1.0)])
+    assert [pose.theta for pose in request.pose] == pytest.approx([math.pi / 2, 0.0])
+    assert rig.engine.stimuli == [(7, "teleported", 1.0), (12, "teleported", 1.0)]
 
-    _on_bridge(body)
-
-
-def test_teleport_of_an_unknown_pedestrian_fails_but_moves_the_known_ones() -> None:
-    async def body(bridge: ArenaHumanSimulator, engine: _Engine) -> None:
-        bridge._agent_names = {7: "/env_0/walker"}
-
-        assert not await bridge.pedestrian_teleport({"/env_0/walker": (131.0, 52.0), "/env_0/ghost": (100.0, 50.0)})
-        assert [list(request.agent_id) for request in engine.teleports] == [[7]]
-
-    _on_bridge(body)
+    frame = AgentFrame(agent_id=[7, 12], x=[0.0, 0.0], y=[0.0, 0.0], theta=[0.0, 0.0], vx=[0.0, 0.0], vy=[0.0, 0.0])
+    frame.header.stamp.sec = 1
+    rig.bridge._agent_states_callback(frame)
+    later = AgentFrame(agent_id=[7, 12], x=[10.0, 10.0], y=[0.0, 0.0], theta=[0.0, 0.0], vx=[0.0, 0.0], vy=[0.0, 0.0])
+    later.header.stamp.sec = 3
+    rig.bridge._agent_states_callback(later)
+    assert list(rig.bridge._interpolate_agent_states(int(2.0e9)).x) == [10.0, 10.0]
 
 
-def test_world_cabins_reach_the_engine_and_leave_with_the_world() -> None:
+def test_teleport_of_an_unknown_pedestrian_fails_but_moves_the_known_ones(rig: BridgeRig) -> None:
+    walker = DynamicObstacle(name="walker", model="arenian", pose=Pose(Position(0.0, 0.0)), waypoints=[])
+    walker.sim_path = "/env_0/walker"
+    rig.engine.ids = itertools.count(7)
+    rig.run(rig.bridge.spawn_dynamic_obstacles([walker]))
+
+    assert not rig.run(rig.bridge.pedestrian_teleport({"/env_0/walker": (131.0, 52.0), "/env_0/ghost": (100.0, 50.0)}))
+    assert [list(request.agent_id) for request in rig.engine["teleport_agents"]] == [[7]]
+
+
+def test_world_cabins_reach_the_engine_and_leave_with_the_world(rig: BridgeRig) -> None:
     from arena_runtime.humans.utils import ObstacleLayer
 
-    async def body(bridge: ArenaHumanSimulator, engine: _Engine) -> None:
-        realizer = bridge._realizer
-        cabins = [realizer.realize(Elevator(name=f"lift_{level_id}", position=Position(1.0, 1.0), door_side="+x"), level_id) for level_id in ("0", "1")]
+    realizer = rig.realizer
+    cabins = [realizer.realize(Elevator(name=f"lift_{level_id}", position=Position(1.0, 1.0), door_side="+x"), level_id) for level_id in ("0", "1")]
 
-        assert await bridge.spawn_elevators(cabins)
-        await bridge.remove_obstacles(purge=ObstacleLayer.WORLD)
-        await bridge.remove_obstacles(purge=ObstacleLayer.WORLD)
-        assert await bridge.spawn_elevators([])
+    assert rig.run(rig.bridge.spawn_elevators(cabins))
+    rig.run(rig.bridge.remove_obstacles(purge=ObstacleLayer.WORLD))
+    rig.run(rig.bridge.remove_obstacles(purge=ObstacleLayer.WORLD))
+    assert rig.run(rig.bridge.spawn_elevators([]))
 
-        assert engine.zones == [[cabin.name for cabin in cabins], []]
-
-    _on_bridge(body)
+    assert _zones(rig) == [[cabin.name for cabin in cabins], []]
 
 
-def test_door_changes_reach_the_engine_by_cabin_name() -> None:
-    async def body(bridge: ArenaHumanSimulator, engine: _Engine) -> None:
-        await bridge.elevator_doors_changed({"env_0/0/lift_0": True, "env_0/1/lift_1": False})
+def _zones(rig: BridgeRig) -> list[list[str]]:
+    return [[zone.name for zone in request.zones] for request in rig.engine["set_teleport_zones"]]
 
-        assert engine.access == [{"env_0/0/lift_0": True, "env_0/1/lift_1": False}]
 
-    _on_bridge(body)
+def test_door_changes_reach_the_engine_by_cabin_name(rig: BridgeRig) -> None:
+    rig.run(rig.bridge.elevator_doors_changed({"env_0/0/lift_0": True, "env_0/1/lift_1": False}))
+
+    assert [dict(zip(request.name, request.open, strict=True)) for request in rig.engine["set_zone_access"]] == [{"env_0/0/lift_0": True, "env_0/1/lift_1": False}]
 
 
 def _escalator(realizer: Realizer) -> tuple[Stairs, Stairs]:
@@ -215,17 +150,16 @@ def _escalator(realizer: Realizer) -> tuple[Stairs, Stairs]:
     return realizer.realize(low, "0"), realizer.realize(high, "1")
 
 
-def _stair_adapter(realizer: Realizer, stairs: tuple[Stairs, ...], running: dict[str, bool]) -> ArenaHumanSimulator:
-    adapter = _adapter(realizer)
-    adapter._known_stairs = stairs
-    adapter._stair_running = running
-    return adapter
+def _stair_adapter(rig: BridgeRig, stairs: tuple[Stairs, ...], running: dict[str, bool]) -> ArenaHumanSimulator:
+    rig.bridge.spawn_stairs(stairs)
+    rig.run(rig.bridge.stairs_changed(running))
+    return rig.bridge
 
 
-def test_stair_half_goes_to_the_engine_walked_from_the_mouth_to_the_seam() -> None:
-    realizer = _realizer()
+def test_stair_half_goes_to_the_engine_walked_from_the_mouth_to_the_seam(rig: BridgeRig) -> None:
+    realizer = rig.realizer
     low, high = _escalator(realizer)
-    adapter = _stair_adapter(realizer, (low, high), {})
+    adapter = _stair_adapter(rig, (low, high), {})
     board, exit_half = adapter._stair_zone_msg(low), adapter._stair_zone_msg(high)
 
     assert (board.name, list(board.destinations), board.kind) == (realizer.prefix("esc_up_low", "0"), [realizer.prefix("esc_up_high", "1")], "escalator")
@@ -237,32 +171,31 @@ def test_stair_half_goes_to_the_engine_walked_from_the_mouth_to_the_seam() -> No
     assert (exit_half.entry.x, exit_half.entry.y) == pytest.approx((35.0, 5.0))
 
 
-def test_half_whose_partner_level_is_not_loaded_has_no_destination() -> None:
-    realizer = _realizer()
-    low, _high = _escalator(realizer)
-    msg = _stair_adapter(realizer, (low,), {})._stair_zone_msg(low)
+def test_half_whose_partner_level_is_not_loaded_has_no_destination(rig: BridgeRig) -> None:
+    low, _high = _escalator(rig.realizer)
+    msg = _stair_adapter(rig, (low,), {})._stair_zone_msg(low)
 
     assert (list(msg.destinations), msg.open) == ([], True)
 
 
 @pytest.mark.parametrize("stopped", ["esc_up_low", "esc_up_high"])
-def test_stopped_escalator_stills_both_halves_and_closes_its_boarding_half(stopped: str) -> None:
-    realizer = _realizer()
+def test_stopped_escalator_stills_both_halves_and_closes_its_boarding_half(rig: BridgeRig, stopped: str) -> None:
+    realizer = rig.realizer
     low, high = _escalator(realizer)
-    adapter = _stair_adapter(realizer, (low, high), {realizer.prefix(stopped, "0" if stopped == "esc_up_low" else "1"): False})
+    adapter = _stair_adapter(rig, (low, high), {realizer.prefix(stopped, "0" if stopped == "esc_up_low" else "1"): False})
     board, exit_half = adapter._stair_zone_msg(low), adapter._stair_zone_msg(high)
 
     assert (board.open, board.belt) == (False, 0.0)
     assert (exit_half.open, exit_half.belt) == (True, 0.0)
 
 
-def test_stairs_are_open_and_still_whatever_is_reported() -> None:
-    realizer = _realizer()
+def test_stairs_are_open_and_still_whatever_is_reported(rig: BridgeRig) -> None:
+    realizer = rig.realizer
     realizer.reset_stair_levels({"up": "0", "down": "1"})
     up = realizer.realize(Stairs(name="up", position=Position(10.3, 2.0), mouth_side="-x", to="down"), "0")
     down = realizer.realize(Stairs(name="down", position=Position(3.7, 2.0), mouth_side="+x", to="up", top=True), "1")
     for running in ({}, {up.name: True}):
-        msgs = [_stair_adapter(realizer, (up, down), running)._stair_zone_msg(stair) for stair in (up, down)]
+        msgs = [_stair_adapter(rig, (up, down), running)._stair_zone_msg(stair) for stair in (up, down)]
         assert [(m.kind, m.open, m.belt, list(m.destinations)) for m in msgs] == [("stairs", True, 0.0, [down.name]), ("stairs", True, 0.0, [up.name])]
 
 
@@ -301,33 +234,27 @@ def test_pedestrian_height_on_a_ramp_rises_from_its_base() -> None:
     assert stair_height((ramp,), mouth.x - 1.0, mouth.y) == 0.0
 
 
-def test_ramps_send_no_teleport_zone() -> None:
-    async def body(bridge: ArenaHumanSimulator, engine: _Engine) -> None:
-        low, high = _escalator(bridge._realizer)
-        ramp = bridge._realizer.realize(Stairs(name="ramp", kind="ramp", position=Position(22.0, 5.0), size=[24.0, 8.0], rise=1.0), "0")
-        bridge.spawn_stairs([low, high, ramp])
-        assert await bridge.spawn_elevators([])
-        assert [zone.name for zone in engine.requests[0].zones] == [low.name, high.name]
-
-    _on_bridge(body)
+def test_ramps_send_no_teleport_zone(rig: BridgeRig) -> None:
+    low, high = _escalator(rig.realizer)
+    ramp = rig.realizer.realize(Stairs(name="ramp", kind="ramp", position=Position(22.0, 5.0), size=[24.0, 8.0], rise=1.0), "0")
+    rig.bridge.spawn_stairs([low, high, ramp])
+    assert rig.run(rig.bridge.spawn_elevators([]))
+    assert _zones(rig)[0] == [low.name, high.name]
 
 
-def test_escalator_running_changes_resend_every_zone() -> None:
+def test_escalator_running_changes_resend_every_zone(rig: BridgeRig) -> None:
     from arena_runtime.humans.utils import ObstacleLayer
 
-    async def body(bridge: ArenaHumanSimulator, engine: _Engine) -> None:
-        low, high = _escalator(bridge._realizer)
-        bridge.spawn_stairs([low, high])
-        assert await bridge.spawn_elevators([])
-        await bridge.stairs_changed({low.name: False})
-        await bridge.stairs_changed({low.name: True})
-        await bridge.remove_obstacles(purge=ObstacleLayer.WORLD)
+    low, high = _escalator(rig.realizer)
+    rig.bridge.spawn_stairs([low, high])
+    assert rig.run(rig.bridge.spawn_elevators([]))
+    rig.run(rig.bridge.stairs_changed({low.name: False}))
+    rig.run(rig.bridge.stairs_changed({low.name: True}))
+    rig.run(rig.bridge.remove_obstacles(purge=ObstacleLayer.WORLD))
 
-        assert [[(zone.name, zone.open, round(zone.belt, 3)) for zone in request.zones] for request in engine.requests] == [
-            [(low.name, True, 0.5), (high.name, True, -0.5)],
-            [(low.name, False, 0.0), (high.name, True, 0.0)],
-            [(low.name, True, 0.5), (high.name, True, -0.5)],
-            [],
-        ]
-
-    _on_bridge(body)
+    assert [[(zone.name, zone.open, round(zone.belt, 3)) for zone in request.zones] for request in rig.engine["set_teleport_zones"]] == [
+        [(low.name, True, 0.5), (high.name, True, -0.5)],
+        [(low.name, False, 0.0), (high.name, True, 0.0)],
+        [(low.name, True, 0.5), (high.name, True, -0.5)],
+        [],
+    ]

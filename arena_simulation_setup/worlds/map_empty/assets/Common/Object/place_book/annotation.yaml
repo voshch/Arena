@@ -1,0 +1,17 @@
+asa: 0
+bounding_box:
+- - -0.11
+  - 0.11
+- - -0.08
+  - 0.08
+- - 0.0
+  - 0.03
+desc: Box item, 0.22 x 0.16 x 0.03 m.
+face: +x
+mass: 0.6
+name: place_book
+note: ''
+path: Object/place_book
+tags:
+- domain::common
+- kind::box

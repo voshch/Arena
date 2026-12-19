@@ -1,0 +1,8 @@
+#!/bin/sh
+stale="$ARENA_WS_DIR/src/deps/vision_opencv"
+for package in cv_bridge image_geometry opencv_tests vision_opencv; do
+    rm -rf "$ARENA_WS_DIR/build/$package" "$ARENA_WS_DIR/install/$package" || exit 1
+done
+[ -d "$stale" ] || exit 0
+touch "$stale/COLCON_IGNORE" || exit 1
+echo "took deps/vision_opencv out of the build, delete it when you no longer need it"

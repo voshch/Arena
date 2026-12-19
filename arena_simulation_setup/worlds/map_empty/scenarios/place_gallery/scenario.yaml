@@ -1,0 +1,22 @@
+format: arena-scenario/2
+objects:
+- {name: gallery_table, model: place_table, pose: [8.0, 12.0, 0.0]}
+- {name: gallery_shelf, model: place_bookshelf, pose: [12.0, 12.0, 0.0]}
+- {name: gallery_counter, model: place_counter, pose: [16.0, 12.0, 0.0]}
+- {name: gallery_drawers, model: place_drawers, pose: [20.0, 12.0, 0.0], joints: open}
+- {name: table_cube, model: place_cube, on: gallery_table}
+- {name: table_crate, model: place_crate, on: gallery_table}
+- {name: table_stack, model: place_cube, on: gallery_table}
+- {name: table_book, model: place_book, on: gallery_table}
+- {name: shelf_book_low, model: place_book, on: gallery_shelf, volume: 0}
+- {name: shelf_crate_low, model: place_crate, on: gallery_shelf, volume: 0}
+- {name: shelf_cube_mid, model: place_cube, on: gallery_shelf, volume: 1}
+- {name: shelf_cube_any, model: place_cube, on: gallery_shelf}
+- {name: counter_cube, model: place_cube, on: gallery_counter}
+- {name: counter_book, model: place_book, on: gallery_counter}
+- {name: counter_crate, model: place_crate, on: gallery_counter}
+- {name: drawer_cube, model: place_cube, on: gallery_drawers, volume: 1}
+- {name: drawer_book, model: place_book, on: gallery_drawers, volume: 1}
+- {name: cabinet_crate, model: place_crate, on: gallery_drawers, volume: 0}
+robots:
+- start: [12.0, 8.0, 1.5708]

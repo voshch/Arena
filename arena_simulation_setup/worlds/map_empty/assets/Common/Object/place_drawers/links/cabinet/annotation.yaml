@@ -1,0 +1,9 @@
+bounding_box:
+- - -0.3
+  - 0.3
+- - -0.25
+  - 0.25
+- - 0.0
+  - 0.75
+name: cabinet
+path: Object/place_drawers/links/cabinet

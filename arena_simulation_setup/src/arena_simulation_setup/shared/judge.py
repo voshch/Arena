@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import math
+import subprocess
 import typing
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 import attrs
 import numpy as np
+import shapely
+import shapely.affinity
 
 from arena_simulation_setup.shared.conditions import (
     AllNode,
@@ -16,6 +19,7 @@ from arena_simulation_setup.shared.conditions import (
     CompareValue,
     EntityAtom,
     EpisodeCondition,
+    FacesAtom,
     FamilyTest,
     FieldTest,
     HoldNode,
@@ -30,16 +34,17 @@ from arena_simulation_setup.shared.conditions import (
     node_children,
     parse_point,
 )
+from arena_simulation_setup.shared.world import PASSAGE_CLEARANCE, Stairs, stair_height
 
 if typing.TYPE_CHECKING:
-    import shapely
-
     from arena_simulation_setup.shared.task import GoToPhase, TaskPhase
     from arena_simulation_setup.tree.World import Level
 
 FLOAT_TOLERANCE = 1e-6
 PARK_DRIFT_M = 0.05
 PARK_TURN_RAD = math.radians(5.0)
+FALL_DEPTH_M = 0.5
+FALL_SECONDS = 0.5
 WALL_GRID_RESOLUTION_M = 0.05
 
 Zones = Mapping[str, 'shapely.Polygon | shapely.MultiPolygon']
@@ -49,17 +54,44 @@ FamilyLookup = Callable[[str, str], Mapping[str, str] | None]
 
 @attrs.frozen
 class WallGrid:
-    """Wall cells of the flattened world as a north-up boolean grid (row 0 is the top edge), `origin` its lower-left corner."""
+    """Sight-blocking cells of the flattened world as a north-up boolean grid (row 0 is the top edge), `origin` its lower-left corner."""
 
     cells: np.ndarray
     origin: tuple[float, float]
     resolution: float
 
     @classmethod
-    def of_level(cls, level: Level, resolution: float = WALL_GRID_RESOLUTION_M) -> WallGrid:
-        """The level's walls rasterized at `resolution` and thickened by one cell, doors and elevator cabins left open."""
+    def of_level(cls, level: Level, resolution: float = WALL_GRID_RESOLUTION_M, occluder_height: float | None = None) -> WallGrid:
+        """Walls and optionally objects reaching `occluder_height`, thickened by one cell; doors and elevator cabins remain open."""
         grid, origin = level.render_grid(resolution=resolution)
         walls = grid < 128
+        if occluder_height is not None:
+            rows, cols = walls.shape
+            for obj in level.objects:
+                bbox = obj.extra.get('bbox')
+                if not isinstance(bbox, (list, tuple)) or len(bbox) != 3 or any(not isinstance(pair, (list, tuple)) or len(pair) != 2 for pair in bbox):
+                    try:
+                        bbox = obj.model.resolve_sync().extent
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        continue
+                if bbox is None:
+                    continue
+                (x_min, x_max), (y_min, y_max), (z_min, z_max) = bbox
+                if obj.pose.position.z + z_min > PASSAGE_CLEARANCE or obj.pose.position.z + z_max < occluder_height:
+                    continue
+                footprint = shapely.box(x_min, y_min, x_max, y_max)
+                footprint = shapely.affinity.rotate(footprint, obj.pose.orientation.to_yaw(), use_radians=True)
+                footprint = shapely.affinity.translate(footprint, obj.pose.position.x, obj.pose.position.y)
+                min_x, min_y, max_x, max_y = footprint.bounds
+                c0 = max(0, math.floor((min_x - origin[0]) / resolution))
+                c1 = min(cols, math.ceil((max_x - origin[0]) / resolution))
+                r0 = max(0, math.floor(rows - (max_y - origin[1]) / resolution))
+                r1 = min(rows, math.ceil(rows - (min_y - origin[1]) / resolution))
+                if c0 >= c1 or r0 >= r1:
+                    continue
+                x = origin[0] + (np.arange(c0, c1) + 0.5) * resolution
+                y = origin[1] + (rows - np.arange(r0, r1) - 0.5) * resolution
+                walls[r0:r1, c0:c1] |= shapely.intersects_xy(footprint, x[None, :], y[:, None])
         cells = walls.copy()
         cells[1:, :] |= walls[:-1, :]
         cells[:-1, :] |= walls[1:, :]
@@ -74,7 +106,7 @@ class WallGrid:
         return row, col
 
     def clear(self, a: tuple[float, float], b: tuple[float, float]) -> bool:
-        """Whether no wall cell lies on the segment from `a` to `b`."""
+        """Whether no sight-blocking cell lies on the segment from `a` to `b`."""
         steps = int(math.hypot(b[0] - a[0], b[1] - a[1]) / self.resolution) + 2
         for i in range(steps):
             f = i / (steps - 1)
@@ -86,7 +118,7 @@ class WallGrid:
 
 @attrs.frozen
 class Sample:
-    """World state at one instant: robot poses (x, y, yaw), ped positions (x, y), ped gesture clips, the entities each robot's gripper holds (None when not measured) and semantic fields by name, a missing subject is nowhere if in `known`, else unresolvable."""
+    """World state at one instant: robot poses (x, y, yaw), ped positions (x, y), ped gesture clips, the entities each robot's gripper holds (None when not measured), the height of each robot's base above its floor where measured and semantic fields by name, a missing subject is nowhere if in `known`, else unresolvable."""
 
     t: float
     robots: Mapping[str, tuple[float, float, float]] = attrs.field(factory=dict)
@@ -97,6 +129,7 @@ class Sample:
     walls: WallGrid | None = None
     family: FamilyLookup = attrs.field(default=lambda entity, name: None)
     holding: Mapping[str, frozenset[str]] | None = None
+    clearance: Mapping[str, float] = attrs.field(factory=dict)
 
     def point(self, subject: str, robot: str) -> tuple[float, float] | None | typing.Literal[False]:
         """Planar position of a subject or an `x,y` literal, False when it is known but absent, None when it is unknown."""
@@ -115,8 +148,6 @@ class Sample:
 
 def zone_polygons(level: Level) -> dict[str, shapely.Polygon | shapely.MultiPolygon]:
     """Zone, door, elevator and stair polygons of a compacted level, keyed by name."""
-    import shapely
-
     polygons: dict[str, shapely.Polygon | shapely.MultiPolygon] = {}
     for name in level.zone_ref_names():
         corners = level.lookup_zone_polygon(name)
@@ -132,6 +163,11 @@ def zone_polygons(level: Level) -> dict[str, shapely.Polygon | shapely.MultiPoly
     return polygons
 
 
+def floor_clearance(stairs: Iterable[Stairs], x: float, y: float, z: float) -> float:
+    """Height of a point above its level's floor, or above the stair or ramp under it where that leads below the floor."""
+    return z - min(0.0, stair_height(stairs, x, y))
+
+
 def values_equal(recorded: str, expected: str) -> bool:
     """Float compare within tolerance when both parse as float, else exact string."""
     try:
@@ -142,8 +178,6 @@ def values_equal(recorded: str, expected: str) -> bool:
 
 def atom_holds(atom: Atom, sample: Sample, zones: Zones, robot: str = 'robot') -> bool | None:
     """Truth of one atom on one sample, None when an input it needs is missing."""
-    import shapely
-
     if isinstance(atom, NotAtom):
         inner = atom_holds(atom.atom, sample, zones, robot)
         return None if inner is None else not inner
@@ -165,6 +199,8 @@ def atom_holds(atom: Atom, sample: Sample, zones: Zones, robot: str = 'robot') -
         return False if atom.subject in sample.known and atom.subject not in sample.peds else None
     if isinstance(atom, HoldsAtom):
         return holds(sample, robot if atom.subject == 'robot' else atom.subject, atom.object)
+    if isinstance(atom, FacesAtom):
+        return _faces(atom, sample, robot)
     a = sample.point(atom.subject, robot)
     b = sample.point(atom.other, robot)
     if a is None or b is None:
@@ -183,6 +219,23 @@ def holds(sample: Sample, robot: str, obj: str) -> bool | None:
     if sample.holding is None:
         return None
     return obj in sample.holding.get(robot, frozenset())
+
+
+def _faces(atom: FacesAtom, sample: Sample, robot: str) -> bool | None:
+    name = robot if atom.subject == 'robot' else atom.subject
+    pose = sample.robots.get(name)
+    other = sample.point(atom.other, robot)
+    if other is None:
+        return None
+    if pose is None:
+        return False if name in sample.known and name not in sample.peds else None
+    if other is False:
+        return False
+    dx, dy = other[0] - pose[0], other[1] - pose[1]
+    if math.hypot(dx, dy) <= FLOAT_TOLERANCE:
+        return False
+    bearing = math.atan2(dy, dx) - pose[2]
+    return abs(math.atan2(math.sin(bearing), math.cos(bearing))) <= math.radians(atom.cone) / 2.0 + FLOAT_TOLERANCE
 
 
 def compare(recorded: str, op: str, value: CompareValue) -> bool | None:
@@ -423,6 +476,32 @@ class ParkTimer:
         return t - self._since
 
 
+@attrs.define
+class FallMonitor:
+    """Whether a robot's base stayed more than FALL_DEPTH_M below its floor for FALL_SECONDS, never without a measured clearance."""
+
+    robot: str = 'robot'
+    below: bool = attrs.field(default=False, init=False)
+    reason: str | None = attrs.field(default=None, init=False)
+    _since: float = attrs.field(default=0.0, init=False)
+
+    def reset(self) -> None:
+        self.below = False
+        self.reason = None
+
+    def step(self, clearance: float | None, t: float) -> bool:
+        """Feed the clearance at `t` and return whether the robot is below its floor, `reason` set once it has fallen."""
+        if clearance is None or clearance >= -FALL_DEPTH_M:
+            self.below = False
+            return False
+        if not self.below:
+            self.below = True
+            self._since = t
+        if self.reason is None and t - self._since >= FALL_SECONDS:
+            self.reason = f'{self.robot} fell through the floor, {-clearance:.2f} m below it'
+        return True
+
+
 def arrived(phase: GoToPhase, sample: Sample, zones: Zones, robot: str) -> bool | None:
     """Whether the robot has reached the goto target on this sample, None without a pose."""
     pose = sample.robots.get(robot)
@@ -460,6 +539,9 @@ class PhaseMonitor:
     held: bool = attrs.field(default=False, init=False)
     met_at: float | None = attrs.field(default=None, init=False)
     misfire: str | None = attrs.field(default=None, init=False)
+    lost: bool = attrs.field(default=False, init=False)
+    seen: bool | None = attrs.field(default=None, init=False)
+    _unseen_since: float | None = attrs.field(default=None, init=False)
 
     def __attrs_post_init__(self) -> None:
         from arena_simulation_setup.shared.task import ReachPhase
@@ -481,13 +563,26 @@ class PhaseMonitor:
 
     def step(self, sample: Sample, zones: Zones, action_done: bool | None = None, signal: str | None = None) -> bool:
         """Feed one sample and return whether the phase is met, a `signal` sent outside the tolerance sets `misfire` instead."""
-        from arena_simulation_setup.shared.task import GoToPhase
+        from arena_simulation_setup.shared.task import FollowPhase, GoToPhase
 
         for monitor in self.conditions:
             monitor.update(sample, zones)
         if self.met_at is not None:
             return True
-        if self.misfire is not None:
+        if self.misfire is not None or self.lost:
+            return False
+
+        if isinstance(self.phase, FollowPhase):
+            if self._until is not None and self._until.step(sample, zones):
+                self.met_at = sample.t
+                return True
+            self.seen = atom_holds(SeesAtom(subject='robot', other=self.phase.target), sample, zones, self.robot)
+            if self.seen is not False:
+                self._unseen_since = None
+            elif self._unseen_since is None:
+                self._unseen_since = sample.t
+            else:
+                self.lost = sample.t - self._unseen_since >= self.phase.lost_after
             return False
 
         if isinstance(self.phase, GoToPhase) and self.phase.signal:
@@ -553,11 +648,14 @@ class PhaseMonitor:
 
 
 __all__ = [
+    'FALL_DEPTH_M',
+    'FALL_SECONDS',
     'FLOAT_TOLERANCE',
     'PARK_DRIFT_M',
     'PARK_TURN_RAD',
     'WALL_GRID_RESOLUTION_M',
     'ConditionMonitor',
+    'FallMonitor',
     'FamilyLookup',
     'FieldLookup',
     'NodeMonitor',
@@ -570,6 +668,7 @@ __all__ = [
     'arrived',
     'atom_holds',
     'compare',
+    'floor_clearance',
     'holds',
     'node_holds',
     'operator_verdict',

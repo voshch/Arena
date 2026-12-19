@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import copy
+import math
 import typing
 from abc import ABC
 from collections.abc import Iterable, Mapping, Sequence
 
 import attrs
 
-from arena_simulation_setup.shared.conditions import ConditionSource, EpisodeCondition, Node, OnFailure, parse_node
+from arena_simulation_setup.shared.conditions import ConditionSource, EpisodeCondition, Node, OnFailure, node_entities, parse_node
+from arena_simulation_setup.shared.ref import Ref
 from arena_simulation_setup.utils.cattrs import converter
 from arena_simulation_setup.utils.geometry import Pose
 
@@ -56,6 +58,11 @@ def _pose_dict(pose: Pose) -> list[float]:
     return [float(x), float(y), float(yaw)]
 
 
+def condition_entities(condition: EpisodeCondition) -> set[str]:
+    """Every entity name an episode condition refers to."""
+    return set(node_entities(condition.p_node)) | (set() if condition.q_node is None else set(node_entities(condition.q_node)))
+
+
 @attrs.define
 class TaskPhase(ABC):
     """One typed step within a :class:`TaskRequest`."""
@@ -66,6 +73,7 @@ class TaskPhase(ABC):
     until: ConditionSource | None = attrs.field(default=None, kw_only=True)
     conditions: list[EpisodeCondition] = attrs.field(factory=list, kw_only=True)
     text: str = attrs.field(default="", kw_only=True)
+    ref: Ref | None = attrs.field(default=None, kw_only=True)
 
     def __attrs_post_init__(self) -> None:
         if self.until is not None:
@@ -76,9 +84,18 @@ class TaskPhase(ABC):
         """The parsed `until`, None without one."""
         return None if self.until is None else parse_node(self.until)
 
+    def entities(self) -> set[str]:
+        """Every entity name the phase refers to, robots, pedestrians and zones included."""
+        names = set() if (until := self.until_node) is None else set(node_entities(until))
+        for condition in self.conditions:
+            names |= condition_entities(condition)
+        if self.ref is not None:
+            names |= self.ref.subjects()
+        return names
+
     @classmethod
     def parse(cls, value: Mapping[str, object]) -> TaskPhase:
-        """Pick the phase type by key presence: `loop`, `goto`, `gesture`, `reach`, `grasp`, or a hold phase with none."""
+        """Pick the phase type by key presence: `loop`, `goto`, `follow`, `gesture`, `reach`, `grasp`, or a hold phase with none."""
         data = dict(value)
         if "loop" in data:
             loop_phases = data.pop("loop")
@@ -98,6 +115,7 @@ class TaskPhase(ABC):
             "until": until,
             "conditions": [EpisodeCondition.parse(c) for c in conditions],
             "text": str(data.pop("text", "")) or instruction,
+            "ref": Ref.parse(typing.cast("Mapping[str, object]", data.pop("ref"))) if "ref" in data else None,
         }
         if "gesture" in data:
             phase: TaskPhase = PlayGesturePhase(gesture=str(data.pop("gesture")), instance=str(data.pop("instance", "")), **common)
@@ -105,6 +123,8 @@ class TaskPhase(ABC):
             phase = ReachPhase._parse_body(data, common)
         elif "grasp" in data:
             phase = GraspPhase(action=str(data.pop("grasp")), object=str(data.pop("object", "")), instance=str(data.pop("instance", "")), **common)
+        elif "follow" in data:
+            phase = FollowPhase._parse_body(data, common)
         else:
             phase = GoToPhase._parse_body(data, common)
         if data:
@@ -121,6 +141,8 @@ class TaskPhase(ABC):
             result["conditions"] = [c.serialize() for c in self.conditions]
         if self.text:
             result["text"] = self.text
+        if self.ref is not None:
+            result["ref"] = self.ref.serialize()
         return result
 
 
@@ -143,6 +165,9 @@ class GoToPhase(TaskPhase):
     @property
     def hold(self) -> bool:
         return self.pose is None and self.target is None
+
+    def entities(self) -> set[str]:
+        return super().entities() | ({self.target} if self.target else set())
 
     @classmethod
     def _parse_body(cls, data: dict, common: dict) -> GoToPhase:
@@ -193,6 +218,61 @@ class GoToPhase(TaskPhase):
 
 
 @attrs.define
+class FollowPhase(TaskPhase):
+    """Follow a named pedestrian at a set distance until a condition holds, observing it with `noise` metres of position noise `delay` seconds late."""
+
+    kind: typing.ClassVar[str] = "goto_pose"
+    DEFAULT_DISTANCE: typing.ClassVar[float] = 1.2
+    DEFAULT_LOST_AFTER: typing.ClassVar[float] = 10.0
+
+    target: str
+    distance: float = DEFAULT_DISTANCE
+    lost_after: float = DEFAULT_LOST_AFTER
+    noise: float = 0.0
+    delay: float = 0.0
+
+    def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+        if not isinstance(self.target, str) or not self.target.strip():
+            raise ValueError("follow must name a pedestrian with a non-empty string")
+        if self.until is None:
+            raise ValueError("follow requires an until condition")
+        for name, value in (("distance", self.distance), ("lost_after", self.lost_after)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < math.inf:
+                raise ValueError(f"follow {name} must be a finite positive number, got {value!r}")
+        for name, value in (("noise", self.noise), ("delay", self.delay)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < math.inf:
+                raise ValueError(f"follow {name} must be a finite non-negative number, got {value!r}")
+
+    def entities(self) -> set[str]:
+        return super().entities() | {self.target}
+
+    @classmethod
+    def _parse_body(cls, data: dict, common: dict) -> FollowPhase:
+        return cls(
+            target=data.pop("follow"),
+            distance=data.pop("distance", cls.DEFAULT_DISTANCE),
+            lost_after=data.pop("lost_after", cls.DEFAULT_LOST_AFTER),
+            noise=data.pop("noise", 0.0),
+            delay=data.pop("delay", 0.0),
+            **common,
+        )
+
+    def serialize(self) -> dict:
+        result = super().serialize()
+        result["follow"] = self.target
+        if self.distance != self.DEFAULT_DISTANCE:
+            result["distance"] = self.distance
+        if self.lost_after != self.DEFAULT_LOST_AFTER:
+            result["lost_after"] = self.lost_after
+        if self.noise:
+            result["noise"] = self.noise
+        if self.delay:
+            result["delay"] = self.delay
+        return result
+
+
+@attrs.define
 class ReachPhase(TaskPhase):
     """Move an arm to a pose in `frame` (a robot frame, an episode object or `<object>/<link>`), to a named configuration, or to a random workspace sample, ended early and canceled when `stop` holds."""
 
@@ -229,6 +309,10 @@ class ReachPhase(TaskPhase):
     def stop_node(self) -> Node | None:
         """The parsed `stop`, None without one."""
         return None if self.stop is None else parse_node(self.stop)
+
+    def entities(self) -> set[str]:
+        names = super().entities() | ({self.frame.split("/", 1)[0]} if self.frame else set())
+        return names if (stop := self.stop_node) is None else names | node_entities(stop)
 
     @classmethod
     def _parse_body(cls, data: dict, common: dict) -> ReachPhase:
@@ -319,6 +403,9 @@ class GraspPhase(TaskPhase):
         if self.action not in GRASP_ACTIONS:
             raise ValueError(f"GraspPhase action must be one of {list(GRASP_ACTIONS)}, got {self.action!r}")
 
+    def entities(self) -> set[str]:
+        return super().entities() | ({self.object} if self.object else set())
+
     def serialize(self) -> dict:
         result = super().serialize()
         result["grasp"] = self.action
@@ -343,6 +430,9 @@ class LoopPhase(TaskPhase):
             raise ValueError("LoopPhase requires at least one phase")
         if any(isinstance(phase, LoopPhase) for phase in self.phases):
             raise ValueError("LoopPhase cannot nest another loop")
+
+    def entities(self) -> set[str]:
+        return super().entities().union(*(phase.entities() for phase in self.phases))
 
     def serialize(self) -> dict:
         result = super().serialize()
@@ -369,6 +459,13 @@ class TaskRequest:
             if phase.kind != first:
                 return None
         return first
+
+    def entities(self) -> set[str]:
+        """Every entity name the request's phases and conditions refer to, robots, pedestrians and zones included."""
+        names: set[str] = set().union(*(phase.entities() for phase in self.phases))
+        for condition in self.conditions:
+            names |= condition_entities(condition)
+        return names
 
     @classmethod
     def parse(cls, value: Mapping[str, object] | Sequence[Mapping[str, object]]) -> TaskRequest:
@@ -402,6 +499,7 @@ converter.register_structure_hook(TaskRequest, lambda v, _t: TaskRequest.parse(v
 
 __all__ = [
     "GRASP_ACTIONS",
+    "FollowPhase",
     "GoToPhase",
     "GraspPhase",
     "LoopPhase",
@@ -409,5 +507,6 @@ __all__ = [
     "ReachPhase",
     "TaskPhase",
     "TaskRequest",
+    "condition_entities",
     "via_list",
 ]

@@ -48,6 +48,18 @@ of those task kinds (all by default) and waits for the servers to answer, at mos
 or an episode abort stops the task. A goto that ended by arriving keeps its planner goal.
 `Client.cancel()` returns the cancel future of the goal, None without one.
 
+For a `FollowPhase`, `update_follow_goal(phase, target, robot)` receives the
+observed map-frame position of the pedestrian on every tick it is seen. The base
+hook sends nothing, so a planner that takes the pedestrian itself reads `target`.
+A planner that takes point goals turns it into a standoff goal `distance` short
+of the pedestrian with `standoff_goal`, which emits only once the goal moves
+0.2 m or turns 15 degrees, and `RobotManager.publish_goal` puts it on
+`<ns>/goal_pose`. An adapter that replaces its action goal sends it with
+`_resend_follow`, so the judge tick does not wait for the server: a goal the
+server rejects or never answers is logged and resent on the next due tick, and
+one accepted after the follow ended is cancelled. `cancel_goals()` and
+`cancel_and_wait()` stop the `drl` planner when they end a follow.
+
 ## MoveIt arm scene
 
 Before every `ReachPhase` dispatch the `moveit` arm adapter rebuilds the arena-owned collision
@@ -106,8 +118,23 @@ appears, at most 10 s of wall time later. A cancel or the next dispatch drops th
 | `meshnav.py` | `MeshNavBringup` | `GotoPoseClient` |
 | `none.py` | `NoneBringup` | `GotoPoseClient` |
 | `external.py` | `ExternalBringup` | `GotoPoseClient` |
+| `scripted.py` | `ScriptedBringup` | `GotoPoseClient` |
+| `arm/scripted.py` | `ScriptedArmBringup` | `ReachPoseClient`, `PlayGestureClient` |
+| `gripper/scripted.py` | `ScriptedGripperBringup` | none |
+| `lift/scripted.py` | `ScriptedLiftBringup` | none |
 | `drl.py` | `DrlBringup` | `GotoPoseClient` |
 | `vla.py` | `DrlBringup` | `GotoPoseClient` |
+
+Follow goals use the mobile adapter as follows:
+
+| Adapter | Follow behavior |
+|---|---|
+| `nav2` | Sends an action goal, then updates it through `GoalUpdater` on `<ns>/goal_update` with the `follow_point` interplanner; other interplanners cancel and resend at most every 0.5 s. Resends at most once a second while no goal runs and none arrived. |
+| `drl` | Resets the planner once for the phase, then publishes live goals on `<ns>/goal_pose`. |
+| `meshnav` | Cancels and resends the action goal at most every 0.5 s, and once a second while no goal runs and none arrived. |
+| `rosnav_rl`, `external` | Publish live goals on `<ns>/goal_pose`. |
+| `vla` | Supplies the follow instruction at reset when revealed; it inherits the DRL goal stream, subject to the planner's revealed inputs. |
+| `none`, `manual` | Judged only; no follow command is sent. |
 
 `VlaAdapter` is a `DrlAdapter` for planners that declare `goal_inputs`
 (see [arena_planners/planners/README.md](../../../../../arena_planners/planners/README.md)).
@@ -143,6 +170,28 @@ cannot send.
 `ExternalBringup` reads `goal_topic`, `cmd_vel_topic`, `launch_file`,
 `requires`, and `extra` from `caps.yaml > mobile > external:`, configure them
 there, not as constructor arguments.
+
+The `scripted` kind of each cap (`robot.mobile:=scripted`, `robot.arm:=scripted`,
+`robot.gripper:=scripted`, `robot.lift:=scripted`) is realized by an
+[arena_script](../../../../../utils/arena_script/README.md) driver node that its bringup
+launches. The driver reads the `ref:` block of the active task phase for its cap from the
+latched `<robot_ns>/task_phase` topic, which `RobotManager` publishes for every phase kind, also
+for `dispatch: false` phases, and commands the cap from it. `ScriptedAdapter` (mobile)
+forwards the phase goal through the goal-window passthrough as for `external`. For a
+`FollowPhase` it publishes each standoff goal on `<robot_ns>/task_phase` with
+`RobotManager.publish_follow_goal`, unless the phase's `ref.mobile` names a route of its own.
+`ScriptedArmAdapter` sends reach and gesture phases to the task server's actions, which
+hold them open until the driver reports the reference done. `ScriptedGripperAdapter` and
+`ScriptedLiftAdapter` extend the `direct` adapters and accept no phase. Every episode a
+scripted adapter drives carries the integrity reason `scripted_driver`
+(`arena_runtime.env.adapters.INTEGRITY_REASON`), contest preflight refuses a scripted
+contestant, and the benchmark runner fails a contestant step as soon as one of its episode
+records carries that reason. Each scripted adapter returns the status
+topic of each of its cap's drivers (`<robot_ns>/script/<cap>/status`, or
+`<robot_ns>/script/<cap>/<mount>/status` per mount when the cap has several) from
+`Adapter.recorded_topics()`, and the env node publishes them with the backends' rows and each
+robot's `<robot_ns>/task_phase` on the latched `state/recorded_topics` manifest, again
+whenever the fleet changes.
 
 `MeshNavAdapter` (`robot.mobile_adapter:=meshnav`, needs `arena feature meshnav
 install`) plans with MeshNav (Move Base Flex mesh navigation) on a triangle mesh
@@ -191,6 +240,7 @@ advertising the cap, `adapters: {lift: none}` in a robot setup file overrides on
 |---|---|---|---|---|
 | `lift` | `direct` | `lift/<instance>/command` | `std_msgs/Float64` | height clamped to the instance's `limits: [lower, upper]` (unclamped without it), published on `<controller>/commands` (`Float64MultiArray`) |
 | `gripper` | `direct` | `gripper/<instance>/command` | `control_msgs/GripperCommand` | position clamped between `positions.open` and `positions.close`, `max_effort` capped at the instance's (0 = the instance's), sent as a `GripperCommand` goal to `<controller>/gripper_cmd` |
+| both | `scripted` | as `direct` | as `direct` | `direct` with the driver commanding the cap from the phase `ref` |
 | both | `none` | - | - | binds nothing |
 
 `direct` echoes the clamped command on `lift/<instance>/applied` and `gripper/<instance>/applied`
@@ -273,7 +323,16 @@ class MyMobileAdapter(Adapter):
         mobile = self.rm.caps.mobile
         self._collision = CollisionTrackerNode(self.rm, mobile.polygons_dict, footprint=mobile.footprint)
         self.rm.node.executor.add_node(self._collision)
+
+    def release(self) -> None:
+        super().release()
+        self._collision.shutdown()
 ```
+
+`Adapter.teardown` runs `release` on the executor's thread when the robot is
+removed. An adapter destroys there every node, publisher, subscription and client
+it created: destroyed from the event loop, one whose callback is running raises
+`InvalidHandle` in the executor.
 
 [`mobile/test_collision.py`](mobile/test_collision.py) is a `MobileAdapter`
 subclass that drives a constant forward cmd_vel, for exercising the tracker.

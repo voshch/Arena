@@ -83,7 +83,7 @@ async def _scenario(record: Record) -> None:
     import rclpy.qos
     from arena_runtime_msgs.msg import AdapterVizManifest, SemanticSnapshot
 
-    from arena_runtime.testing.env_host import arena_on_dummy
+    from arena_runtime.testing.env_host import arena_on_dummy, release_node
 
     async with arena_on_dummy(on_taken=pytest.skip) as rig:
         overrides = [
@@ -124,7 +124,7 @@ async def _scenario(record: Record) -> None:
         finally:
             watchdog = env._arena_watchdog_timer
             rig.executor.remove_node(env)
-            env.destroy_node()
+            release_node(env)
             try:
                 watchdog.callback()
             except Exception as e:

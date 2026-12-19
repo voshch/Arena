@@ -85,7 +85,7 @@ ros2 run arena_fleet dispatcher --ros-args -p resources:=$EX/resources.yaml \
 ```
 
 The node ends the episode `tail_s` after the last robot arrives, or after `duration_s`. With Nav2 DWB instead of drlvo,
-launch with `robot.mobile:=nav2 robot.mobile.local_planner:=dwb` in place of the three `robot.mobile` arguments and
+launch with `robot.mobile:=nav2 robot.mobile.nav2.controller:=dwb` in place of the three `robot.mobile` arguments and
 pass `-p local:=dwb`.
 
 ## Output (`out`)

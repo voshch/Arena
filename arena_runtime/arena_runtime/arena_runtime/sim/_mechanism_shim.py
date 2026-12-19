@@ -1127,7 +1127,7 @@ async def shim_spawn_doors(mech: MechanismITF, doors: Sequence[Door]) -> bool:
             open_pose=_door_open_pose(door, closed_pose, kind),
             effective_kind=kind,
         )
-        spawned = [leaf for leaf, pose in _leaf_poses(door.name, runtime).items() if await mech.spawn_box(leaf, size, pose, door.material)]
+        spawned = [leaf for leaf, pose in _leaf_poses(door.name, runtime).items() if await mech.spawn_box(leaf, size, pose, door.material, in_wall=True)]
         if len(spawned) == len(_leaf_names(door.name, kind)):
             mech._door_primitives[door.name] = spawned
             mech._door_runtime[door.name] = runtime
@@ -1161,7 +1161,7 @@ async def shim_spawn_elevators(mech: MechanismITF, elevators: Sequence[Elevator]
         spawned: list[str] = []
         for suffix, size, pose in _elevator_wall_geometries(elevator):
             name = f'{elevator.name}/{suffix}'
-            if await mech.spawn_box(name, size, pose):
+            if await mech.spawn_box(name, size, pose, in_wall=True):
                 spawned.append(name)
             else:
                 ok = False

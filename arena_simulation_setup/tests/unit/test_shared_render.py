@@ -25,6 +25,9 @@ NOUNS = {"kitchen": "the kitchen", "sofa": "the sofa", "hallway": "the hallway",
         ("robot sees alice within 12", "you can see the visitor within 12 m"),
         ("not robot sees alice", "you cannot see the visitor within 12 m"),
         ("alice plays beckon", "the visitor is making the beckon gesture"),
+        ("robot faces alice", "you are facing the visitor"),
+        ("robot faces alice cone 60", "you are facing the visitor within 30 degrees"),
+        ("not robot faces 12.5,3", "you are not facing the point (12.5, 3)"),
         ("not alice plays beckon", "the visitor is not making the beckon gesture"),
         ("robot within 4 of 12.5,3", "you are within 4 m of the point (12.5, 3)"),
     ],
@@ -122,3 +125,8 @@ def test_render_phase_of_unknown_kind_uses_the_generic_sentence():
 def test_render_condition_with_structured_p_and_q():
     condition = EpisodeCondition.parse({"op": "never_during", "p": {"subject": "robot", "in": "hallway"}, "q": {"some": "door.openness", "lt": 0.5}})
     assert render_condition(condition, NOUNS) == "Never let it happen that you are in the hallway while the openness of some joint of door is below 0.5."
+
+
+def test_render_follow_phase():
+    phase = TaskPhase.parse({"follow": "nurse", "until": "nurse in pharmacy for 2"})
+    assert render_phase(phase) == "Follow the nurse until nurse is in pharmacy for 2 seconds."

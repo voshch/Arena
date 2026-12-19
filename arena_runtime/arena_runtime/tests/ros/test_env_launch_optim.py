@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import os
 
 import pytest
@@ -52,3 +53,47 @@ def test_optim_tokens_reach_the_env_node_as_its_param() -> None:
 def test_optim_defaults_to_the_environment(monkeypatch) -> None:
     monkeypatch.setenv("ARENA_OPTIM", "no_lidar")
     assert _env_node_parameters()["optim"] == "no_lidar"
+
+
+def test_run_seed_reaches_the_env_node_as_its_param() -> None:
+    assert _env_node_parameters(run_seed="c0ffee")["run_seed"] == "c0ffee"
+
+
+@pytest.mark.parametrize(("planner", "key"), [("mppi", "controller"), ("smac_2d", "planner")])
+@pytest.mark.parametrize("level", ["robot.planner", "robot.mobile.planner"])
+def test_a_nav2_planner_name_sets_the_key_the_bringup_reads(level: str, planner: str, key: str) -> None:
+    from arena_robots.bringup.mobile.nav2 import Nav2Bringup
+
+    params = _env_node_parameters(**{level: planner})
+    assert params[f"robot.mobile.nav2.{key}"] == planner
+    assert params["robot.mobile_adapter"] == "nav2"
+    assert "robot.mobile.planner" not in params
+    assert key in inspect.signature(Nav2Bringup._launch_arguments).parameters
+
+
+def test_a_planner_selector_yields_to_the_key_of_its_kind() -> None:
+    params = _env_node_parameters(**{"robot.planner": "mppi", "robot.mobile.nav2.controller": "other"})
+    assert params["robot.mobile.nav2.controller"] == "other"
+    assert "robot.mobile.controller" not in params
+
+
+def test_the_cap_level_wins_over_the_top_level() -> None:
+    params = _env_node_parameters(**{"robot.planner": "mppi", "robot.mobile.planner": "dwb"})
+    assert params["robot.mobile.nav2.controller"] == "dwb"
+
+
+@pytest.mark.parametrize("setting", ["robot.mobile.nav2.controller", "robot.mobile.controller", "robot.mobile.local_planner", "robot.mobile.nav2.local_planner"])
+def test_a_setting_wins_over_a_search(setting: str) -> None:
+    params = _env_node_parameters(**{"robot.mobile.planner": "mppi", setting: "dwb"})
+    assert params[setting] == "dwb"
+    assert params.get("robot.mobile.nav2.controller", "dwb") == "dwb"
+
+
+def test_an_explicit_driver_narrows_the_cap_level() -> None:
+    with pytest.raises(RuntimeError, match="does not fit driver 'rosnav_rl'"):
+        _env_node_parameters(**{"robot.mobile": "rosnav_rl", "robot.mobile.planner": "mppi"})
+
+
+def test_a_driver_without_names_keeps_the_cap_level_setting() -> None:
+    params = _env_node_parameters(**{"robot.mobile": "external", "robot.mobile.planner": "anything"})
+    assert params["robot.mobile.planner"] == "anything"

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from arena_robots.inline import format_inline_override
 from arena_robots.SetupFile import Config
-from arena_runtime.env.robot_manager.robot_manager import cap_file_fields, reject_cap_field_overlay
+from arena_runtime.env.robot_manager.robot_manager import bound_kind_overlay, cap_file_fields, reject_cap_field_overlay
 from arena_runtime.env.robot_manager.robots_manager import (
     _morphology_params,
     desugar_robot_entry,
@@ -103,7 +103,7 @@ class TestPresetEntries:
 
     def test_every_counted_instance_carries_the_preset_parts(self):
         configs = Config.parse(desugar_robot_entry("ridgeback_plus[2]"))
-        assert [(config.robot, config.parts) for config in configs] == [("ridgeback", {"arm": ["ur5e"]})] * 2
+        assert [(config.robot, config.parts) for config in configs] == [("ridgeback", {"arm": ["ur5e[moveit.servo.enabled=true]"]})] * 2
 
 
 class TestCapOverrideGrammar:
@@ -168,6 +168,23 @@ class TestCapFieldOverlayGuard:
 
     def test_instance_caps_have_no_guarded_fields(self):
         assert cap_file_fields("arm", {"fr3": {}, "moveit": {}}, {"moveit"}) == frozenset()
+
+
+class TestBoundKindOverlay:
+    KINDS = ("nav2", "drl")
+
+    def test_a_key_of_the_bound_kind_loses_the_kind(self):
+        assert bound_kind_overlay({"nav2.composition": True, "local_planner": "dwb"}, "nav2", self.KINDS) == ({"composition": True, "local_planner": "dwb"}, [])
+
+    def test_the_kind_key_wins_over_the_flat_key_in_any_order(self):
+        assert bound_kind_overlay({"nav2.composition": True, "composition": False}, "nav2", self.KINDS) == ({"composition": True}, [])
+        assert bound_kind_overlay({"composition": False, "nav2.composition": True}, "nav2", self.KINDS) == ({"composition": True}, [])
+
+    def test_a_key_of_another_kind_is_named_and_not_passed(self):
+        assert bound_kind_overlay({"nav2.composition": True, "planner": "drlvo"}, "drl", self.KINDS) == ({"planner": "drlvo"}, ["nav2.composition"])
+
+    def test_other_dotted_keys_stay_whole(self):
+        assert bound_kind_overlay({"velocity.x": 1.0, "nav2": "x"}, "nav2", self.KINDS) == ({"velocity.x": 1.0, "nav2": "x"}, [])
 
 
 class TestFleetStateCapParams:

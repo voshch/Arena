@@ -1,6 +1,7 @@
 """colcon build wrapper: package-skip and cmake-args logic for the workspace."""
 
 import glob
+import json
 import os
 import shutil
 import sys
@@ -114,6 +115,28 @@ def _changed_build_type(build_dir: str, build_type: str) -> bool:
     return os.path.isfile(os.path.join(build_dir, "colcon_command_prefix_setup_py.sh"))
 
 
+def prune_dangling_links(ws: Workspace) -> dict[str, int]:
+    """Remove the install-tree symlinks whose target in a source base path is gone, and the directories that leaves empty, returning the count per package."""
+    sources = tuple(os.path.join(os.path.abspath(path), "") for path in ws.base_paths)
+    pruned: dict[str, int] = {}
+    emptied: set[str] = set()
+    for root, dirs, files in os.walk(ws.install_base, topdown=False):
+        removed = False
+        for name in files + dirs:
+            path = os.path.join(root, name)
+            if os.path.islink(path) and os.readlink(path).startswith(sources) and not os.path.exists(path):
+                os.unlink(path)
+                package = os.path.relpath(path, ws.install_base).split(os.sep)[0]
+                pruned[package] = pruned.get(package, 0) + 1
+                removed = True
+            elif path in emptied and not os.listdir(path):
+                os.rmdir(path)
+                removed = True
+        if removed and root != ws.install_base and not os.listdir(root):
+            emptied.add(root)
+    return pruned
+
+
 def _stale(listing: str, ws: Workspace) -> list[tuple[str, str]]:
     """The (package, build type) rows of a `colcon list` output whose last build failed or whose install tree is older than their source."""
     stale: list[tuple[str, str]] = []
@@ -217,6 +240,20 @@ def _selects_packages(args: list[str]) -> bool:
     return any(a.startswith("--packages-") and not a.startswith(("--packages-skip", "--packages-ignore")) for a in args)
 
 
+def overlay_metas(arena_dir: str, ws_src: str, build_base: str) -> list[str]:
+    """colcon args that build the overlay packages without their tests, empty when the overlays build none."""
+    from arena_cli import pull
+
+    names = pull.overlay_packages(arena_dir, ws_src)
+    if not names:
+        return []
+    meta = os.path.join(build_base, "arena-overlays.meta")
+    os.makedirs(build_base, exist_ok=True)
+    with open(meta, "w") as f:
+        json.dump({"names": {name: {"cmake-args": ["-DBUILD_TESTING=OFF"]} for name in names}}, f, indent=2)
+    return ["--metas", *(["./colcon.meta"] if os.path.isfile("colcon.meta") else []), meta]
+
+
 def build_main(argv: list[str]) -> int:
     """Run colcon build with the workspace package-skip and cmake-args logic, then collect the venv store. Assumes cwd is ARENA_WS_DIR."""
     import subprocess
@@ -253,6 +290,10 @@ def build_main(argv: list[str]) -> int:
     display_args += ["--install-base", ws.install_base]
     exec_args += ["--install-base", ws.install_base]
 
+    metas = overlay_metas(_env("ARENA_DIR"), os.path.join(_env("ARENA_WS_DIR"), "src"), ws.build_base)
+    display_args += metas
+    exec_args += metas
+
     print(f"Building paths: {' '.join(ws.paths)}")
 
     build_packages: list[str] = []
@@ -265,12 +306,15 @@ def build_main(argv: list[str]) -> int:
                 for tree in (os.path.join(ws.build_base, package), os.path.join(ws.install_base, package)):
                     print(f"CLEANING: {package} changed its build type to {build_type}, rm -rf {tree}", flush=True)
                     shutil.rmtree(tree, ignore_errors=True)
-
-        if not build_packages:
-            print("BUILDING: nothing stale, every package is up to date")
-            return 0
         display_args += ["--packages-above", *build_packages]
         exec_args += ["--packages-above", *build_packages]
+
+    for package, count in sorted(prune_dangling_links(ws).items()):
+        print(f"CLEANING: {package} installed {count} links to deleted sources, removed them", flush=True)
+
+    if skip_old == "1" and not build_packages:
+        print("BUILDING: nothing stale, every package is up to date")
+        return 0
 
     print(f"BUILDING: colcon build {' '.join(display_args)} {' '.join(args)}")
 

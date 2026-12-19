@@ -2,6 +2,7 @@
 geometry_msgs/PoseStamped target
 float32 pose_tolerance    # 0.0 = adapter default
 float32 yaw_tolerance
+bool follow               # moving follow goal, no straight-move shortcut
 ---
 # Result
 uint8 STATUS_SUCCEEDED = 0

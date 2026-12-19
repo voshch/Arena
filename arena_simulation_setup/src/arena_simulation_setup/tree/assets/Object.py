@@ -12,7 +12,7 @@ from arena_simulation_setup.tree import (
     NetResolver,
     PathView,
 )
-from arena_simulation_setup.utils.affordance import AffordanceSlot, placed_slots
+from arena_simulation_setup.utils.affordance import AffordanceSlot, Volume, placed_slots, structure_affordances
 from arena_simulation_setup.utils.articulation import Articulation, Box, structure_articulation
 from arena_simulation_setup.utils.models import ModelWrapper
 from arena_simulation_setup.utils.models.model_loader import (
@@ -55,9 +55,32 @@ class ObjectView(PathView):
         return placed_slots((self.annotation or {}).get('affordances') or {})
 
     @cached_property
+    def volumes(self) -> list[Volume]:
+        """Place volumes in the object frame or their link's, empty when unannotated."""
+        return structure_affordances((self.annotation or {}).get('affordances') or {}).place
+
+    @cached_property
     def articulation(self) -> Articulation | None:
-        """The links, joints and states of an articulated object, None for a rigid one."""
-        return structure_articulation((self.annotation or {}).get('articulation'))
+        """The links, joints and states of an articulated object, its root weighing what the links leave of its `mass`, None for a rigid one."""
+        articulation = structure_articulation((self.annotation or {}).get('articulation'))
+        if articulation is None or self.mass is None:
+            return articulation
+        return articulation.with_total(self.mass)
+
+    @cached_property
+    def mass(self) -> float | None:
+        """Mass in kg of a loose object, the total of an articulated one, None for one that stays where it is placed."""
+        mass = (self.annotation or {}).get('mass')
+        if mass is None:
+            return None
+        if isinstance(mass, bool) or not isinstance(mass, (int, float)) or not mass > 0:
+            raise ValueError(f"object {self.path} annotates mass {mass!r}, a positive number of kg")
+        return float(mass)
+
+    @cached_property
+    def of_interest(self) -> bool:
+        """Whether the object is loose or articulated, so its pose matters to whoever acts on it."""
+        return self.mass is not None or self.articulation is not None
 
     def link(self, name: str) -> ObjectView:
         """The static object bundle of one link, its geometry in the model frame."""

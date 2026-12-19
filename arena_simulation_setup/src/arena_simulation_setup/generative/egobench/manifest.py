@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import math
 import typing
 
 import pydantic
@@ -12,12 +13,15 @@ from arena_simulation_setup.generative.core.profiles import PROFILES
 from arena_simulation_setup.generative.study.manifest import VARIANTS, StudyManifest, check_world_fields
 from arena_simulation_setup.generative.world import WorldGeneratorType
 
+from .cameras import FOV, robot_camera
+
 
 class Space(enum.Enum):
     """World type a sample is generated in, named after its world generator."""
 
     CORRIDOR = "corridor"
     OPEN = "open"
+    ROOMS = "rooms"
 
     @property
     def generator(self) -> WorldGeneratorType:
@@ -40,7 +44,7 @@ class Encounter(enum.Enum):
 class Pedestrian(enum.Enum):
     """How the pedestrian walks its route."""
 
-    FIXED = "fixed"  # ignores the robot and starts on the clock, the same route under every planner
+    FIXED = "fixed"  # ignores the robot and starts as the robot nears, the same route under every planner
     REACTIVE = "reactive"  # avoids the robot under the social force model and starts as the robot nears
 
 
@@ -57,11 +61,14 @@ class Manifest(StudyManifest):
     robot_speed: Axis = 0.5  # m/s
     ped_speed: Axis = 1.2  # m/s
     agent_type: Axis = "adult"
+    robot: str | None = None  # the robot the rig films from and the pedestrian looks at, None = generic mount and no gaze
+    ped_fov: float = pydantic.Field(FOV, gt=0, lt=math.pi)  # rad, horizontal, of the pedestrian's view
 
     @pydantic.model_validator(mode="after")
     def _consistent(self) -> Manifest:
         if not self.worlds:
             raise ValueError("a manifest needs at least one world type")
+        robot_camera(self.robot)
         if self.sampling == "random" and self.samples == 0:
             raise ValueError("random sampling needs a sample count above 0")
         for space, axes in self.worlds.items():

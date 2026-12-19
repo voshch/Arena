@@ -589,11 +589,28 @@ def lockstep(args: list[str]) -> None:
     )
 
 
-@verb("preload", passthrough=True, complete=Union(Manifest("world"), Flags({"--no-scenarios": "skip scenario assets", "--dry-run": "report what is missing without downloading", "--sounds": "also preload the default sound of every sound kind"})))
+@verb(
+    "preload",
+    passthrough=True,
+    complete=Union(
+        Manifest("world"),
+        Flags(
+            {
+                "--no-scenarios": "skip scenario assets",
+                "--scenario": "only the assets of this scenario, repeatable",
+                "--human": "also this human, repeatable",
+                "--object": "also this object, repeatable",
+                "--dry-run": "report what is missing without downloading",
+                "--sounds": "also preload the default sound of every sound kind",
+            },
+            valued=("--scenario", "--human", "--object"),
+        ),
+    ),
+)
 def preload(args: list[str]) -> None:
-    """Preload a world's assets ahead of launch. `arena launch` does this for you.
+    """Preload a world's assets ahead of launch. `arena launch` and the benchmark runner do this for you.
 
-    `arena preload [<world_name>] [--no-scenarios] [--dry-run] [--sounds]`.
+    `arena preload [<world_name>] [--no-scenarios | --scenario NAME] [--human NAME] [--object NAME] [--dry-run] [--sounds]`.
     """
     if not args:
         raise CLIError("missing argument WORLD (or --sounds)")
@@ -613,7 +630,8 @@ def cleanup(args: list[str]) -> None:
 def build(args: list[str]) -> None:
     """Build the workspace (or selected packages) with colcon.
 
-    Bare package names are shorthand for --packages-above. The shell
+    Bare package names are shorthand for --packages-above. Installed
+    symlinks whose source was deleted are removed before colcon runs. The shell
     shim re-sources the environment afterwards.
     """
     from arena_cli.build import build_main

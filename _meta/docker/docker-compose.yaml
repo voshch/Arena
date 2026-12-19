@@ -31,6 +31,7 @@ services:
       - "$HOST_ARENA_DATA_DIR:/opt/arena_ws/data"
       - "$HOST_ARENA_SCREENSHOTS_DIR:/opt/arena_ws/screenshots"
       - "$HOST_ARENA_SCREENSHOTS_DIR:/home/arena/.gz/gui/pictures"
+      - "${HOST_ARENA_CLAIMS_DIR:-$HOST_ARENA_WS_DIR/../tmp/box-lanes}:${HOST_ARENA_CLAIMS_DIR:-$HOST_ARENA_WS_DIR/../tmp/box-lanes}"
     environment:
       - QT_X11_NO_MITSHM=1
       - HOME=/home/arena
@@ -55,6 +56,8 @@ services:
       - HOST_ARENA_WS_DIR
       - HOST_ARENA_DATA_DIR
       - HOST_ARENA_SCREENSHOTS_DIR
+      - HOST_ARENA_CLAIMS_DIR
+      - ARENA_DOMAIN_CLAIMS_DIR=${HOST_ARENA_CLAIMS_DIR:-}
       - ARENA_DATA_DIR=/opt/arena_ws/data
       - ARENA_SCREENSHOTS_DIR=/opt/arena_ws/screenshots
       - ROSNAV_AGENTS_DIR=/opt/arena_ws/data/agents

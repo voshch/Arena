@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import threading
 import typing
-import uuid
-from types import SimpleNamespace
 
 import pytest
 
@@ -13,10 +10,10 @@ pytest.importorskip("slam_toolbox")
 
 import lifecycle_msgs.msg
 import lifecycle_msgs.srv
-from nav2_msgs.srv import ClearEntireCostmap
-from slam_toolbox.srv import Reset
-
 from arena_runtime.env.adapters.mobile.nav2 import Nav2Adapter
+from nav2_msgs.srv import ClearEntireCostmap
+from world_rig import robot_on_dummy
+from slam_toolbox.srv import Reset
 
 ACTIVE = lifecycle_msgs.msg.State.PRIMARY_STATE_ACTIVE
 INACTIVE = lifecycle_msgs.msg.State.PRIMARY_STATE_INACTIVE
@@ -54,34 +51,15 @@ class _Stack:
         return response
 
 
-def _adapter(mapping: str) -> Nav2Adapter:
-    adapter = Nav2Adapter.__new__(Nav2Adapter)
-    adapter._bringup_kwargs = {"mapping": mapping}
-    adapter._service_clients = {}
-    return adapter
-
-
 def _reset_map(mapping: str, slam_state: int = ACTIVE, costmap_up: bool = True) -> tuple[bool, _Stack]:
-    import rclpy.executors
-    from arena_rclpy_mixins import ArenaMixinNode
-    from arena_rclpy_mixins.shared import Namespace
-
     async def main() -> tuple[bool, _Stack]:
-        suffix = uuid.uuid4().hex[:8]
-        namespace = Namespace(f"/slam_reset_{suffix}/jackal")
-        node = ArenaMixinNode(f"slam_reset_{suffix}")
-        stack = _Stack(node, namespace, slam_state, costmap_up)
-        executor = rclpy.executors.SingleThreadedExecutor()
-        executor.add_node(node)
-        thread = threading.Thread(target=executor.spin, daemon=True)
-        thread.start()
-        try:
-            done = await _adapter(mapping).reset_map(SimpleNamespace(node=node, namespace=namespace))
-        finally:
-            executor.shutdown()
-            thread.join(timeout=2.0)
-            node.destroy_node()
-        return done, stack
+        async with robot_on_dummy("jackal", {"mobile": "none"}) as rig:
+            adapter = Nav2Adapter(rig.manager, mapping=mapping)
+            stack = _Stack(rig.node, rig.manager.namespace, slam_state, costmap_up)
+            try:
+                return await adapter.reset_map(rig.manager), stack
+            finally:
+                await adapter.teardown()
 
     return asyncio.run(main())
 

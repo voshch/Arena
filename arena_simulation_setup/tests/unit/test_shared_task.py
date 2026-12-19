@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from arena_simulation_setup.shared.conditions import AllNode, EpisodeCondition, FieldTest, HoldNode, MembershipAtom
-from arena_simulation_setup.shared.task import GoToPhase, LoopPhase, PlayGesturePhase, ReachPhase, TaskPhase, TaskRequest
+from arena_simulation_setup.shared.task import FollowPhase, GoToPhase, LoopPhase, PlayGesturePhase, ReachPhase, TaskPhase, TaskRequest
 from arena_simulation_setup.utils.cattrs import converter
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
@@ -280,3 +282,81 @@ def test_parse_rejects_a_malformed_structured_until(until):
         TaskPhase.parse({"goto": "kitchen", "until": until})
     with pytest.raises(ValueError):
         TaskPhase.parse({"loop": [{"goto": "kitchen"}], "until": until})
+
+
+FOLLOW_UNTIL = "nurse in pharmacy for 2"
+
+
+def test_follow_phase_round_trips_the_example_and_omits_defaults():
+    phase = TaskPhase.parse({"follow": "nurse", "distance": 1.2, "lost_after": 10.0, "until": FOLLOW_UNTIL})
+    assert isinstance(phase, FollowPhase)
+    assert (phase.target, phase.distance, phase.lost_after) == ("nurse", 1.2, 10.0)
+    assert phase.serialize() == {"follow": "nurse", "until": FOLLOW_UNTIL}
+    assert TaskPhase.parse(phase.serialize()) == phase
+
+
+def test_follow_phase_defaults_and_custom_values():
+    default = TaskPhase.parse({"follow": "nurse", "until": FOLLOW_UNTIL})
+    assert (default.distance, default.lost_after) == (FollowPhase.DEFAULT_DISTANCE, FollowPhase.DEFAULT_LOST_AFTER) == (1.2, 10.0)
+    custom = TaskPhase.parse({"follow": "nurse", "distance": 2.0, "lost_after": 5, "until": FOLLOW_UNTIL})
+    serialized = custom.serialize()
+    assert serialized["distance"] == 2.0 and serialized["lost_after"] == 5
+    assert TaskPhase.parse(serialized) == custom
+
+
+def test_follow_phase_observation_noise_and_delay_round_trip():
+    phase = TaskPhase.parse({"follow": "nurse", "noise": 0.3, "delay": 0.5, "until": FOLLOW_UNTIL})
+    assert (phase.noise, phase.delay) == (0.3, 0.5)
+    assert phase.serialize()["noise"] == 0.3 and phase.serialize()["delay"] == 0.5
+    assert TaskPhase.parse(phase.serialize()) == phase
+    assert "noise" not in TaskPhase.parse({"follow": "nurse", "until": FOLLOW_UNTIL}).serialize()
+
+
+def test_follow_phase_inside_a_loop_and_with_failure_policy():
+    phase = TaskPhase.parse({"loop": [{"follow": "nurse", "until": FOLLOW_UNTIL, "on_failure": "stop_task"}], "until": "robot in pharmacy"})
+    inner = phase.phases[0]
+    assert isinstance(inner, FollowPhase) and inner.on_failure == "stop_task"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"follow": "nurse", "foo": 1, "until": FOLLOW_UNTIL},
+        {"follow": "nurse", "goto": "nurse", "until": FOLLOW_UNTIL},
+        {"follow": 5, "until": FOLLOW_UNTIL},
+        {"follow": " ", "until": FOLLOW_UNTIL},
+        {"follow": "nurse"},
+        *({"follow": "nurse", key: bad, "until": FOLLOW_UNTIL} for key in ("distance", "lost_after") for bad in (0, -1, math.nan, math.inf, True, "1.2")),
+        *({"follow": "nurse", key: bad, "until": FOLLOW_UNTIL} for key in ("noise", "delay") for bad in (-0.1, math.nan, math.inf, True, "0.3")),
+    ],
+)
+def test_follow_phase_rejects_malformed_values(value):
+    with pytest.raises(ValueError):
+        TaskPhase.parse(dict(value))
+
+
+def test_request_entities_name_every_object_its_phases_and_conditions_refer_to():
+    request = TaskRequest.parse(
+        {
+            "phases": [
+                {"grasp": "close", "object": "mug", "until": "robot holds mug"},
+                {"reach": [0.1, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], "frame": "cabinet/handle", "stop": {"field": "cabinet.openness", "ge": 0.8}},
+                {"goto": "kitchen", "conditions": [{"op": "never", "p": "robot within 0.5 of vase"}]},
+                {"loop": [{"follow": "anna", "until": "robot sees anna"}], "until": {"some": "fridge.openness", "gt": 0.5}},
+            ],
+            "conditions": [{"op": "eventually", "p": "plate in kitchen"}],
+        }
+    )
+    assert request.entities() == {"mug", "robot", "cabinet", "kitchen", "vase", "anna", "fridge", "plate"}
+    assert request.phases[1].entities() == {"cabinet"}
+
+
+def test_phase_entities_reach_through_negations_compound_untils_and_the_ref():
+    phase = TaskPhase.parse(
+        {
+            "goto": "hall",
+            "until": "not caller plays beckon and robot sees lamp within 3",
+            "ref": {"mobile": {"events": [{"when": "robot within 4.0 of ped_0", "do": [{"offset": 0.5, "toward": "ped_1"}]}]}},
+        }
+    )
+    assert phase.entities() == {"caller", "robot", "lamp", "ped_0", "ped_1", "hall"}

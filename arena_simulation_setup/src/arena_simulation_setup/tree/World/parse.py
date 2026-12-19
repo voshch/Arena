@@ -136,6 +136,13 @@ def _named(path: str, raw: object, cls: type[T], c: ArenaConverter, default: Map
     return _at(path, lambda: _structure(c, merged, cls))
 
 
+def _world_object(path: str, raw: object, c: ArenaConverter) -> Obstacle:
+    obstacle = _named(path, raw, Obstacle, c)
+    if obstacle.on is not None:
+        raise WorldFormatError(f'{path}: on {obstacle.on!r} is resolved per episode by a scenario, world objects take a pose')
+    return obstacle
+
+
 def _stair_entries(path: str, raw: Mapping) -> list[tuple[str, str, Mapping]]:
     """The raw stair and escalator entries of a level as (YAML path, kind, mapping)."""
     entries: list[tuple[str, str, Mapping]] = []
@@ -370,7 +377,7 @@ def parse_level(path: str, raw: object, defaults: Mapping, c: ArenaConverter = c
         doors=[_named(f'{path}.doors[{i}]', item, Door, c, door_default) for i, item in enumerate(_items(f'{path}.doors', raw.get('doors')))],
         elevators=[_named(f'{path}.elevators[{i}]', item, Elevator, c) for i, item in enumerate(_items(f'{path}.elevators', raw.get('elevators')))],
         stairs=[_ramp(f'{path}.ramps[{i}]', item, defaults, c) for i, item in enumerate(_items(f'{path}.ramps', raw.get('ramps')))],
-        objects=[_named(f'{path}.objects[{i}]', item, Obstacle, c) for i, item in enumerate(_items(f'{path}.objects', raw.get('objects')))],
+        objects=[_world_object(f'{path}.objects[{i}]', item, c) for i, item in enumerate(_items(f'{path}.objects', raw.get('objects')))],
         humans=[_named(f'{path}.humans[{i}]', item, DynamicObstacle, c) for i, item in enumerate(_items(f'{path}.humans', raw.get('humans')))],
         lights=[_named(f'{path}.lights[{i}]', item, Light, c) for i, item in enumerate(_items(f'{path}.lights', raw.get('lights')))],
         sounds=[_named(f'{path}.sounds[{i}]', item, Sound, c) for i, item in enumerate(_items(f'{path}.sounds', raw.get('sounds')))],

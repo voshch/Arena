@@ -543,6 +543,8 @@ is plain floor there.
 
 `floor: false` spawns no slab, for a world that already has the surface, such as
 a scan with its collider. `defaults: {floor: false}` does this for every ramp.
+A scan that leads more than 0.5 m below its level's floor needs such a ramp
+there, a robot below the floor without one fails its episode as fallen.
 
 ### Microphones
 
@@ -632,7 +634,7 @@ handle sits short of the release fraction, and a push does not open it until
 the handle is pressed: MuJoCo locks the joint's range at closed, Gazebo and
 Isaac hold it with its drive of bounded effort only. A semantic write that
 moves it opens it without the handle, and flatsim and dummy have no pushes
-to hold against. Link masses come from the link boxes (150 kg/m3, 0.2 to 20 kg).
+to hold against. Link masses are the articulation's `masses`, else come from the link boxes (150 kg/m3, 0.2 to 20 kg). An annotation `mass` on an articulated object is its total, and its root link weighs the total less the listed links.
 A joint's friction, damping, armature and spring are the ones its asset
 authors (see [Object articulation](../arena_assets/README.md#object-articulation)),
 else its role's (a drawer rubs harder than a bare slide), else its kind's,
@@ -1063,7 +1065,10 @@ robots runs until `task.episode.timeout`. Phases run in order and are `{goto: <p
 `{reach: <named target | random | pose>}` (a pose in `frame:`, a robot link and the base link by default, or `map`,
 which the arm adapter re-expresses in the base link through TF when it sends the goal), `{grasp: close|open, object: <entity>, instance: <gripper>}` (closes or
 opens the gripper, met when the gripper action returns and, for a close with an
-`object`, the robot holds it), or a hold phase with neither (the robot
+`object`, the robot holds it), `{follow: <ped>, distance, lost_after, noise, delay, until}`
+(requires `until` and fails as `lost` after `lost_after` seconds unseen; see the
+[robot task reference](../task_generator/task_generator/tasks/robots/README.md)),
+or a hold phase with neither (the robot
 stays where it is), or `{loop: [<phases>], until: "<...>"}` (the phases repeated
 in order until the `until` holds, which drops the running phase and continues
 after the loop). Every phase takes `until: "<clause>[ or <clause>...]"`, a
@@ -1076,7 +1081,10 @@ seconds on a goto), `signal`
 (the robot ends the goto itself by sending that signal, such as `arrived`, and
 is judged against the tolerance at that moment), `conditions:` (clauses judged
 over this phase only), `text:` (the instruction handed to language-conditioned
-planners, `instruction:` is accepted as the same key) and `on_failure`. A robot
+planners, `instruction:` is accepted as the same key), `on_failure` and `ref:`
+(the reference behavior a scripted driver realizes for the phase, see
+[worlds/README.md](worlds/README.md), ignored by every cap not launched with
+`robot.<cap>:=scripted`, not allowed on a `loop:` entry). A robot
 entry may also carry `level` (the level it starts on), `goal_level` (the level
 its goto phases aim at), `conditions:` judged over its whole phase list, and
 `name` and `model`. When every entry has a `model`, the scenario declares the
@@ -1102,8 +1110,12 @@ robots:
 Atoms are the `conditions:` grammar of [worlds/README.md](worlds/README.md):
 `<entity>.<field> == <value>`, `<subject> in <zone>`, `<subject> within <r> of
 <subject>`, `<subject> sees <subject> [within <r>]` (in range, default 12 m, with
-no wall of the rendered wall grid between them), `<ped> plays <clip>`, `<robot> holds <object>` and `not
-<atom>`. Either `within` subject may also be a point `x,y` (no spaces), in the
+no wall of the rendered wall grid between them; when
+`task.scenario.sees.occluder_height` is set, objects reaching that height also
+block sight, default off), `<robot> faces <subject> [cone <deg>]` (in front of the
+robot's heading, default cone 180, no wall check), `<ped> plays <clip>`, `<robot>
+holds <object>` and `not <atom>`. Either `within` subject and the right side of
+`faces` may also be a point `x,y` (no spaces), in the
 frame of a scenario pose without `level`, so `robot within 4.2 of 12.1,4.0`.
 A goto to a pedestrian by name is judged by `tolerance_radius` around the
 pedestrian.
@@ -1114,6 +1126,30 @@ stands on, multi-level worlds). An object's `humansim:` block (`type`,
 `capacity`, `satisfies`, `interaction_radius`, `formation`, `seats`) is
 forwarded to humansim as its WorldObject, so a `go_to` step or an interaction
 `target:` can name the entry by `type`.
+
+A scenario object stands on another with `on: <object name>` in place of
+`pose:`, and `volume: <index>` picks one of the target's place volumes (the
+`affordances.place` entries of its annotation, counted from 0, unbuilt ones
+included in the count), else a random one with room. The target is an earlier
+object of the scenario or a world object, and the item stands on its level.
+At each reset the task layer draws the item's yaw and position from the
+seeded stream so that it lies inside the volume, rests 5 mm above the volume
+floor or above the top of the items already placed in that volume (an item
+stacks only where its center lies on every item below it) and, in a closed volume,
+stays below the ceiling. Items are placed in listing order. An unknown or
+later target, a target without built volumes, a bad `volume` or an item that
+does not fit fails the reset naming the object. `on` and `pose` exclude each
+other, `volume` needs `on`, and world objects take no `on`.
+
+```yaml
+objects:
+- {name: shelf_1, model: place_bookshelf, pose: [2.0, 1.0, 0.0]}
+- {name: cube, model: place_cube, on: shelf_1}
+- {name: book, model: place_book, on: shelf_1, volume: 1}
+```
+
+The `place_gallery` scenario of `map_empty` shows a table, a shelf, a counter
+and an open drawer with stacked items.
 
 For HumanSim (arena_humansim) pedestrians include an `agent:` block. The
 `agent_type` is either a built-in type (`adult`, `elder`) or a path-relative

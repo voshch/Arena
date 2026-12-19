@@ -30,6 +30,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   msg/LockstepHeartbeat.msg
   msg/LockstepRegistration.msg
   msg/LockstepStatus.msg
+  msg/PhaseObject.msg
   msg/RecordedTopic.msg
   msg/RecordedTopics.msg
   msg/RobotCap.msg
@@ -42,6 +43,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   msg/ShutdownRequest.msg
   msg/SimState.msg
   msg/TaskEvent.msg
+  msg/TaskPhase.msg
   msg/WorldExtent.msg
   srv/CleanupEnv.srv
   srv/ConfirmWorld.srv

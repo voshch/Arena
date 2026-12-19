@@ -12,11 +12,17 @@ from arena_bringup.constants import SimSimulator
 from arena_robots.assembly import ResolvedAssembly
 from arena_robots.caps import check_effort_drives
 from arena_robots.catalog import Catalog, render_effective_control
+from arena_robots.helpers import Helper
+from arena_robots.policies import POLICY_CONTROLLER
+from arena_robots.Robot import RobotIdentifier
 from arena_robots.urdf_facts import drive_controller, drive_geometry
 
 if typing.TYPE_CHECKING:
     from arena_robots.caps import DriveSpec, PlanarSpec
+    from arena_robots.policies import PolicyAssemblySpec
     from arena_robots.Robot import RobotView
+
+    from arena_runtime.shared import Robot
 
 
 STATE_PUBLISH_HZ = 1000.0
@@ -110,6 +116,26 @@ def render_ros2_control_yaml(
     return out_path
 
 
+def _strip_upper_body_controller(control: dict) -> dict:
+    out = {k: v for k, v in control.items() if k != 'upper_body_controller'}
+    cm = out.get('controller_manager')
+    if isinstance(cm, dict) and isinstance(cm.get('ros__parameters'), dict):
+        cm_params = {k: v for k, v in cm['ros__parameters'].items() if k != 'upper_body_controller'}
+        out['controller_manager'] = {**cm, 'ros__parameters': cm_params}
+    return out
+
+
+def _with_policy_controller(control: dict, spec: "PolicyAssemblySpec") -> dict:
+    """``control`` with a position controller of the policy's joints, the upper body controller dropped when the policy drives the whole body."""
+    out = _strip_upper_body_controller(control) if spec.joint_scope == 'whole_body' else control
+    cm = out['controller_manager']
+    return {
+        **out,
+        'controller_manager': {**cm, 'ros__parameters': {**cm['ros__parameters'], POLICY_CONTROLLER: {'type': 'position_controllers/JointGroupPositionController'}}},
+        POLICY_CONTROLLER: {'ros__parameters': {'use_sim_time': True, 'joints': list(spec.initial_positions)}},
+    }
+
+
 def effective_control_yaml(
     resolved: ResolvedAssembly | None,
     view: "RobotView",
@@ -124,6 +150,7 @@ def effective_control_yaml(
     base_frame: str,
     odom_frame: str,
     drives: "Mapping[str, DriveSpec] | None" = None,
+    policy: str | None = None,
 ) -> str:
     """Render+write the ros2_control YAML for one robot instance, merging
     ``resolved``'s placement control blocks into the chassis config with its
@@ -136,6 +163,9 @@ def effective_control_yaml(
         merged = base_control
     else:
         merged, _ = render_effective_control(resolved, base_control, catalog if catalog is not None else Catalog(), prefix=prefix)
+    policy_spec = view.resolve_policy(policy)
+    if policy_spec is not None:
+        merged = _with_policy_controller(merged, policy_spec)
     check_effort_drives(merged, drives or {})
     return render_ros2_control_yaml(merged, sim_path, frame_prefix)
 
@@ -156,13 +186,17 @@ def effective_controllers(
     return [*controllers, *extra]
 
 
-def robot_controllers(robot_config: "RobotView", resolved: ResolvedAssembly | None) -> list[str]:
+def robot_controllers(robot_config: "RobotView", resolved: ResolvedAssembly | None, *, policy: str | None = None) -> list[str]:
     """Controller names the ros2_control plane spawns for this robot, empty when it is not ros2_control-driven."""
     control_spec = robot_config.model_params.control
     if control_spec is None or not control_spec.is_ros2_control:
         return []
+    controllers = list(control_spec.controllers)
+    policy_spec = robot_config.resolve_policy(policy)
+    if policy_spec is not None:
+        controllers = [*(c for c in controllers if c != 'upper_body_controller' or policy_spec.joint_scope != 'whole_body'), POLICY_CONTROLLER]
     prefix = robot_config.assembly.prefix if robot_config.assembly is not None else 'robot_'
-    return effective_controllers(resolved, control_spec.controllers, prefix=prefix)
+    return effective_controllers(resolved, controllers, prefix=prefix)
 
 
 def state_publisher_node(description: str, frame_prefix: str) -> launch_ros.actions.Node:
@@ -181,33 +215,18 @@ def state_publisher_node(description: str, frame_prefix: str) -> launch_ros.acti
     )
 
 
-def odom_relay_node(odom_topic: str) -> launch_ros.actions.Node:
-    """Relay `<odom_topic>` (controller-specific) -> `odom` for the Arena convention."""
-    return launch_ros.actions.Node(
-        package='topic_tools',
-        executable='relay',
-        name='odom_relay',
-        output='screen',
-        arguments=[odom_topic, 'odom'],
-        parameters=[{'use_sim_time': True}],
-    )
-
-
-def twist_stamper_node(cmd_vel_topic: str, frame_id: str) -> launch_ros.actions.Node:
-    """Stamp `cmd_vel` (Twist) -> `cmd_vel_out` (TwistStamped) for stamped controllers."""
-    return launch_ros.actions.Node(
-        package='twist_stamper',
-        executable='twist_stamper',
-        name='twist_stamper',
-        output='screen',
-        remappings=[
-            ('cmd_vel_in', 'cmd_vel'),
-            ('cmd_vel_out', cmd_vel_topic),
-        ],
-        parameters=[
-            {
-                'use_sim_time': True,
-                'frame_id': frame_id,
-            }
-        ],
-    )
+def twist_stamper(robot: "Robot") -> list[Helper]:
+    """`cmd_vel` (Twist) stamped onto the command topic of a ros2_control robot's drive controller, nothing for any other robot."""
+    robot_config = RobotIdentifier(robot.model.name).resolve_sync()
+    control_spec = robot_config.model_params.control
+    if control_spec is None or not control_spec.is_ros2_control:
+        return []
+    body = robot.body_of(robot_config)
+    return [
+        Helper(
+            'twist_stamper.twist_stamper:TwistStamper',
+            'twist_stamper',
+            {'use_sim_time': True, 'frame_id': robot.frame.tf(body.base_frame)},
+            {'cmd_vel_in': 'cmd_vel', 'cmd_vel_out': body.cmd_vel_topic},
+        )
+    ]

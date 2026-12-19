@@ -8,11 +8,12 @@ import logging
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, ClassVar, NotRequired, TypedDict, Unpack
+from typing import TYPE_CHECKING, Any, ClassVar, NotRequired, TypedDict, Unpack
 
 import attrs
 from arena_rclpy_mixins.registry import ClassRegistry
 from arena_robots.Sensor import SensorSpec, SensorType, SensorTypeOrStr
+from arena_runtime_msgs.msg import RecordedTopic
 from arena_viz.kinds import DisplayKind
 from launch.actions import GroupAction
 
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from arena_rclpy_mixins.shared import Namespace
     from arena_robots.bringup import Bringup
     from arena_robots.clients import Client
+    from arena_robots.helpers import Helper
     from arena_robots.task_kinds import TaskKind
 
     from arena_runtime.env.request import TaskPhase
@@ -29,6 +31,26 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 CANCEL_TIMEOUT = 5.0
+
+INTEGRITY_REASON = "scripted_driver"
+
+
+def scripted_recorded_topics(cap: str, instances: Iterable[str]) -> tuple[RecordedTopic, ...]:
+    """One status topic per driver instance of a scripted cap, latched strings the recorder keeps whole."""
+    return tuple(
+        RecordedTopic(
+            key=f"script_status_{cap}_{instance}" if instance else f"script_status_{cap}",
+            topic=f"{{ns}}/script/{cap}/{instance}/status" if instance else f"{{ns}}/script/{cap}/status",
+            msg_type="std_msgs/msg/String",
+            robot_scoped=True,
+            throttled=False,
+            qos_transient_local=True,
+            reliable=True,
+            depth=0,
+            recorded=True,
+        )
+        for instance in instances
+    )
 
 
 @attrs.frozen
@@ -212,19 +234,22 @@ class Adapter(ABC):
     def requires(self) -> frozenset[str]:
         return self.bringup.requires
 
+    def _bringup_arguments(self, ctx: AdapterCtx) -> dict[str, Any]:
+        return {
+            "use_sim_time": ctx.use_sim_time,
+            "frame": ctx.frame,
+            "arena_env_node": ctx.arena_env_node,
+            "env_namespace": ctx.env_namespace,
+            "sensors": ctx.sensors,
+            **self._bringup_kwargs,
+        }
+
     def launch_description(self, ctx: AdapterCtx) -> GroupAction:
-        return GroupAction(
-            [
-                *self.bringup._launch_actions(
-                    use_sim_time=ctx.use_sim_time,
-                    frame=ctx.frame,
-                    arena_env_node=ctx.arena_env_node,
-                    env_namespace=ctx.env_namespace,
-                    sensors=ctx.sensors,
-                    **self._bringup_kwargs,
-                ),
-            ]
-        )
+        return GroupAction([*self.bringup._launch_actions(**self._bringup_arguments(ctx))])
+
+    def helpers(self, ctx: AdapterCtx) -> list[Helper]:
+        """The nodes this part adds to the robot's helper process."""
+        return self.bringup.helpers(**self._bringup_arguments(ctx))
 
     async def ensure_services(self) -> None:
         """Bring up any shared singletons this adapter consumes. Called before per-robot launch."""
@@ -325,9 +350,18 @@ class Adapter(ABC):
         """Called once per robot bring-up after every spawned controller reports active."""
         return None
 
+    def recorded_topics(self) -> tuple[RecordedTopic, ...]:
+        """Topics this adapter adds to the env's recorded-topics manifest."""
+        return ()
+
     async def teardown(self) -> None:
         """Release any out-of-band resources this adapter owns (subprocesses, threads). Called on robot destroy and env shutdown."""
-        return None
+        await self.rm.node.on_executor(self.release)
+
+    def release(self) -> None:
+        """Destroy the nodes and the env node's entities this adapter created, on the executor's thread."""
+        for client in self._clients.values():
+            client.destroy()
 
 
 __all__ = [
@@ -338,8 +372,10 @@ __all__ = [
     "AdapterDisplayHint",
     "AdapterMeta",
     "Cap",
+    "INTEGRITY_REASON",
     "DisplayKind",
     "ResetContext",
+    "scripted_recorded_topics",
     "SensorSpec",
     "SensorType",
     "SensorTypeOrStr",

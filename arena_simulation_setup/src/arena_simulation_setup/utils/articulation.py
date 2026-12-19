@@ -401,6 +401,20 @@ def _materials(value: object) -> dict[str, Material]:
     return {_name("link", link): Material.parse(material) for link, material in value.items()}
 
 
+def _masses(value: object) -> dict[str, float]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ValueError(f"masses must map link names to kg, got {value!r}")
+    result = {}
+    for link, mass in value.items():
+        number = _number(f"mass of link {link}", mass, "a number of kg > 0")
+        if not number > 0.0:
+            raise ValueError(f"mass of link {link} takes a number of kg > 0, got {mass!r}")
+        result[_name("link", link)] = number
+    return result
+
+
 def _box(value: object) -> Box | None:
     if value is None:
         return None
@@ -420,6 +434,7 @@ class Articulation:
     detents: dict[str, Values] = attrs.field(factory=dict, converter=_detents)
     swept: Box | None = attrs.field(default=None, converter=_box)
     materials: dict[str, Material] = attrs.field(factory=dict, converter=_materials)
+    masses: dict[str, float] = attrs.field(factory=dict, converter=_masses)
 
     def __attrs_post_init__(self) -> None:
         names = [joint.name for joint in self.joints]
@@ -445,6 +460,8 @@ class Articulation:
             raise ValueError(f"links {', '.join(unreached)} hang on no joint")
         if strays := sorted(set(self.materials) - set(self.links)):
             raise ValueError(f"materials name links {', '.join(strays)}, which links does not list (links: {', '.join(self.links)})")
+        if strays := sorted(set(self.masses) - set(self.links)):
+            raise ValueError(f"masses name links {', '.join(strays)}, which links does not list (links: {', '.join(self.links)})")
         nodes = [node for link_nodes in self.links.values() for node in link_nodes]
         if repeated := sorted({node for node in nodes if nodes.count(node) > 1}):
             raise ValueError(f"source nodes belong to one link each, {', '.join(repeated)} is listed twice")
@@ -486,6 +503,15 @@ class Articulation:
     @property
     def movable(self) -> list[Joint]:
         return [joint for joint in self.joints if joint.movable]
+
+    def with_total(self, mass: float) -> Articulation:
+        """This articulation with its root link weighing the object's total mass minus the links `masses` lists."""
+        if self.root in self.masses:
+            raise ValueError(f"masses lists the root link {self.root}, which an object mass of {mass:g} kg weighs")
+        listed = sum(self.masses.values())
+        if not mass > listed:
+            raise ValueError(f"object mass {mass:g} kg must be larger than its links' masses, {listed:g} kg")
+        return attrs.evolve(self, masses={**self.masses, self.root: mass - listed})
 
     def order(self) -> list[Joint]:
         """Joints parents first, the joints a cycle cuts off left out."""
@@ -678,7 +704,7 @@ class Articulation:
         prismatic = {joint.name for joint in self.joints if joint.type is JointType.PRISMATIC}
         states = {state: {joint: value * scale if joint in prismatic else value for joint, value in values.items()} for state, values in self.states.items()}
         detents = {joint: {detent: value * scale if joint in prismatic else value for detent, value in values.items()} for joint, values in self.detents.items()}
-        return Articulation(links=self.links, joints=joints, states=states, detents=detents, materials=self.materials)
+        return Articulation(links=self.links, joints=joints, states=states, detents=detents, materials=self.materials, masses=self.masses)
 
     def configurations(self, samples: int = SWEEP_SAMPLES, steps: int = SWEEP_STEPS) -> Iterable[Values]:
         """Joint values covering every joint's reachable range: the full grid of steps per joint when it fits in samples, else every joint's bounds with the others at 0 plus seeded random draws."""
@@ -718,8 +744,8 @@ class Articulation:
             return value
         if not isinstance(value, Mapping):
             raise ValueError(f"articulation must be a mapping of links, joints, states and detents, got {value!r}")
-        if unknown := sorted(set(value) - {"links", "joints", "states", "detents", "swept", "materials"}):
-            raise ValueError(f"articulation has unknown keys {unknown}, known: links, joints, states, detents, swept, materials")
+        if unknown := sorted(set(value) - {"links", "joints", "states", "detents", "swept", "materials", "masses"}):
+            raise ValueError(f"articulation has unknown keys {unknown}, known: links, joints, states, detents, swept, materials, masses")
         if missing := sorted({"links", "joints"} - set(value)):
             raise ValueError(f"articulation is missing {missing}")
         return cls(**value)
@@ -734,6 +760,8 @@ class Articulation:
             result["swept"] = [list(side) for side in self.swept]
         if self.materials:
             result["materials"] = {link: material.unstructure() for link, material in self.materials.items()}
+        if self.masses:
+            result["masses"] = {link: round(mass, 6) + 0.0 for link, mass in self.masses.items()}
         return result
 
 

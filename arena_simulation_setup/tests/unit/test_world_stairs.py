@@ -11,7 +11,7 @@ import pytest
 import yaml
 from arena_simulation_setup.kg import Scene
 from arena_simulation_setup.shared.navmesh import navmesh_levels
-from arena_simulation_setup.shared.judge import zone_polygons
+from arena_simulation_setup.shared.judge import FALL_DEPTH_M, floor_clearance, zone_polygons
 from arena_simulation_setup.shared.world import stair_height
 from arena_simulation_setup.tree.World import FORMAT, WorldFormatError, WorldView, contents, derive, parse_world, write_world
 from arena_simulation_setup.tree.World.model import World
@@ -559,3 +559,14 @@ def test_surfaces_take_models_beside_materials_and_models_write_back() -> None:
 def test_a_broken_model_is_named_by_its_yaml_path(fields: dict, message: str) -> None:
     with pytest.raises(WorldFormatError, match=message):
         parse_world(_world(lambda data: data['levels'][0]['escalators'][0].update(fields)))
+
+
+def test_floor_clearance_follows_a_stair_down_and_ignores_one_up():
+    stairs = parse_world(_world()).compact_world({'0': (0.0, 0.0), '1': (30.0, 0.0)}).stairs
+    top = next(stair for stair in stairs if stair.top and stair.group == 'up')
+    bottom = next(stair for stair in stairs if not stair.top and stair.group == 'up')
+    low, high = top.local(top.length - 0.1, 0.0), bottom.local(bottom.length - 0.1, 0.0)
+    assert stair_height(stairs, low.x, low.y) < -FALL_DEPTH_M
+    assert floor_clearance(stairs, low.x, low.y, stair_height(stairs, low.x, low.y) + 0.06) == pytest.approx(0.06)
+    assert floor_clearance(stairs, high.x, high.y, 0.06) == pytest.approx(0.06)
+    assert floor_clearance(stairs, 45.0, 9.0, -2.94) == pytest.approx(-2.94)

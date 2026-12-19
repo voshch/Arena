@@ -5,12 +5,13 @@ from __future__ import annotations
 import enum
 import math
 import typing
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 import attrs
-from arena_simulation_setup.shared.conditions import EpisodeCondition, OnFailure, render_until
-from arena_simulation_setup.shared.judge import ConditionMonitor, PhaseMonitor, Sample, UntilMonitor, Zones
-from arena_simulation_setup.shared.task import LoopPhase, TaskPhase
+from arena_runtime_msgs.msg import PhaseObject
+from arena_simulation_setup.shared.conditions import EpisodeCondition, OnFailure, node_entities, render_until
+from arena_simulation_setup.shared.judge import ConditionMonitor, FallMonitor, PhaseMonitor, Sample, UntilMonitor, Zones
+from arena_simulation_setup.shared.task import LoopPhase, TaskPhase, condition_entities
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
 Outcome = typing.Literal["pending", "met", "failed", "dropped"]
@@ -60,6 +61,27 @@ class PhaseState:
     task: str = ""
 
 
+def phase_object_names(state: PhaseState, conditions: Iterable[EpisodeCondition] = ()) -> list[tuple[str, str, str]]:
+    """(PhaseObject key, name, link) of every entity the phase and the request and episode conditions over it name, by the field naming it, the others as subjects."""
+    from arena_runtime.env.request import GoToPhase, GraspPhase, ReachPhase
+
+    phase = state.phase
+    named: list[tuple[str, str, str]] = []
+    if isinstance(phase, GraspPhase) and phase.object:
+        named.append((PhaseObject.KEY_OBJECT, phase.object, ""))
+    if isinstance(phase, ReachPhase) and phase.frame:
+        name, _, link = phase.frame.partition("/")
+        named.append((PhaseObject.KEY_FRAME, name, link))
+    if isinstance(phase, GoToPhase) and phase.target:
+        named.append((PhaseObject.KEY_TARGET, phase.target, ""))
+    subjects = phase.entities()
+    if state.loop is not None and (until := state.loop.phase.until_node) is not None:
+        subjects |= node_entities(until)
+    for condition in conditions:
+        subjects |= condition_entities(condition)
+    return named + [(PhaseObject.KEY_SUBJECT, name, "") for name in sorted(subjects - {name for _, name, _ in named})]
+
+
 @attrs.define
 class ScopedCondition:
     """A condition judged over a span of phases: a request's or the episode's."""
@@ -96,6 +118,10 @@ class TaskRunner:
     changed: bool = False
     goal_inputs: tuple[str, ...] = ()
     _requests: int = 0
+    _fall: FallMonitor = attrs.field(init=False)
+
+    def __attrs_post_init__(self) -> None:
+        self._fall = FallMonitor(self.robot)
 
     def begin_episode(self) -> None:
         self.phases.clear()
@@ -104,6 +130,7 @@ class TaskRunner:
         self.scoped.clear()
         self.violated.clear()
         self._requests = 0
+        self._fall.reset()
         self.changed = True
 
     def set_episode_conditions(self, conditions: Sequence[EpisodeCondition]) -> None:
@@ -182,6 +209,11 @@ class TaskRunner:
         """Judge one sample. `failure` is the adapter's (status, reason) for the active phase, read when it ends, `signal` the robot's latched signal."""
         transition = Transition()
         state = self.active_state
+        fallen = self._fall.reason is not None
+        if self._fall.step(sample.clearance.get(self.robot), sample.t):
+            if self._fall.reason is not None and not fallen:
+                self._fail_fallen(state, self._fall.reason, transition)
+            return transition
         for scoped in self.scoped:
             if scoped.covers(self.active) and not scoped.monitor.decided and scoped.monitor.update(sample, zones) is False:
                 self._violate(scoped, transition)
@@ -201,12 +233,20 @@ class TaskRunner:
             if not transition.stop:
                 self._apply_policy("abort_episode", state.monitor.misfire, transition)
             return transition
+        if state.monitor.lost:
+            self._end_phase(state, True, "lost", transition)
+            return transition
         if not met:
             return transition
         status, reason = failure
         failed = status is not None and status != 0
         self._end_phase(state, failed, reason or "", transition)
         return transition
+
+    def _fail_fallen(self, state: PhaseState | None, reason: str, transition: Transition) -> None:
+        if state is not None:
+            self._end_phase(state, True, reason, transition)
+        self._apply_policy("abort_episode", reason, transition)
 
     def fail_active(self, reason: str) -> Transition:
         """End the active phase as failed without waiting for the judge."""

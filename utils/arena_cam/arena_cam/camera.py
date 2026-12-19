@@ -231,6 +231,22 @@ class _Projection(_Action):
         return cursor
 
 
+@primitive("cutaway")
+class _Cutaway(_Action):
+    def __init__(self, depth: int = 1) -> None:
+        if depth != int(depth) or depth < 0:
+            raise ValueError(f"cutaway depth is a number of wall layers, 0 or more, got {depth!r}")
+        self.depth = int(depth)
+
+    @classmethod
+    def from_params(cls, params: _ParamSource) -> _Cutaway:
+        return cls(**_pick(params, ("depth",)))
+
+    async def run(self, take: CameraTake, cursor: _Cursor, span: tuple[float, float] = _WHOLE) -> _Cursor:
+        await take.set_cutaway(self.depth)
+        return cursor
+
+
 # streamed motion ------------------------------------------------------------
 
 

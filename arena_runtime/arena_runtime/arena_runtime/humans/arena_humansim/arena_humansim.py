@@ -81,6 +81,7 @@ from arena_humansim_msgs.srv import (
     SetWaypoints,
     SetZoneAccess,
     SpawnAgents,
+    StartClock,
     TeleportAgents,
     UpdateRobot,
 )
@@ -129,6 +130,9 @@ from arena_runtime.shared import Door, DynamicObstacle, Elevator, Obstacle, Orie
 from .agent import ArenaHumanDynamicObstacle, agent_type_def, agent_type_stimuli, flow_agent_template, path_agent_type_name
 
 _DEFERRED_ID_BASE = 1 << 24
+_START_CLOCK_TRIES = 2
+_START_CLOCK_TIMEOUT_S = 10.0
+_NO_CLOCK_HELD = "no clock is held"
 
 _QUEUE_FRONT_OFFSET = 0.7
 TELEPORT_JUMP_M = 2.0
@@ -320,6 +324,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
 
     SERVICE_SPAWN_AGENTS = "spawn_agents"
     SERVICE_REMOVE_AGENTS = "remove_agents"
+    REMOVE_TIMEOUT: typing.ClassVar[float] = 60.0
     SERVICE_UPDATE_ROBOT = "update_robot"
     SERVICE_SET_WAYPOINTS = "set_waypoints"
     SERVICE_SET_FLOW = "set_flow"
@@ -337,9 +342,11 @@ class ArenaHumanSimulator(BaseHumanSimulator):
     SERVICE_GET_PROFILE = "get_profile"
     SERVICE_FEEDBACK = "feedback"
     SERVICE_NOTIFY_STIMULUS = "notify_stimulus"
+    NOTIFY_TIMEOUT: typing.ClassVar[float] = 60.0
     SERVICE_SET_TELEPORT_ZONES = "set_teleport_zones"
     SERVICE_SET_ZONE_ACCESS = "set_zone_access"
     SERVICE_TELEPORT_AGENTS = "teleport_agents"
+    SERVICE_START_CLOCK = "start_clock"
     TAKES_STIMULI = True
 
     def __init__(self, **kwargs: typing.Unpack[HumanSimulatorOptions]) -> None:
@@ -352,6 +359,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         self._remove_client: ClientWrapper = self.node.create_client_wrapper(
             RemoveAgents,
             self.node.service_namespace(self.SERVICE_REMOVE_AGENTS),
+            timeout=self.REMOVE_TIMEOUT,
         )
         self._set_flow_client: ClientWrapper = self.node.create_client_wrapper(
             SetFlow,
@@ -421,6 +429,11 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             SetParametersAtomically,
             self.node.service_namespace("arena_humansim", "set_parameters_atomically"),
         )
+        self._start_clock_client: ClientWrapper = self.node.create_client_wrapper(
+            StartClock,
+            self.node.service_namespace(self.SERVICE_START_CLOCK),
+        )
+        self._clock_held = False
         self._set_viz_params_client: ClientWrapper = self.node.create_client_wrapper(
             SetParameters,
             self.node.service_namespace("arena_humansim_viz", "set_parameters"),
@@ -431,6 +444,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         self._notify_stimulus_client: ClientWrapper = self.node.create_client_wrapper(
             NotifyStimulus,
             self.node.service_namespace(self.SERVICE_NOTIFY_STIMULUS),
+            timeout=self.NOTIFY_TIMEOUT,
         )
         self._set_teleport_zones_client: ClientWrapper = self.node.create_client_wrapper(
             SetTeleportZones,
@@ -834,10 +848,12 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                     self._set_zone_access_client,
                     self._teleport_agents_client,
                     self._set_params_client,
+                    self._start_clock_client,
                 )
             )
         )
         self._logger.info("All arena_humansim services available")
+        await self._enable_start_on_request()
 
         # gate period = engine dt: one sample per window paces the sim to the
         # engine's true coverage, so the clock cannot outrun the ped simulation
@@ -879,8 +895,32 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def _enable_start_on_request(self) -> None:
+        """Hold engine ticks across reset and bringup until unpause() starts the clock."""
+        request = SetParametersAtomically.Request(parameters=[Parameter("start_on_request", value=True).to_parameter_msg()])
+        response = await self._set_params_client.call_timeout(request)
+        if response is None or not response.result.successful:
+            reason = response.result.reason if response is not None else "timeout"
+            self._logger.warning(f"arena_humansim rejected start_on_request=true: {reason}")
+
+    async def _start_clock(self) -> None:
+        if not self._clock_held:
+            return
+        reason = ""
+        for _ in range(_START_CLOCK_TRIES):
+            request = StartClock.Request()
+            request.epoch = self.node.sim_time.to_msg()
+            response = await self._start_clock_client.call_timeout(request, timeout_sec=_START_CLOCK_TIMEOUT_S)
+            if response is not None and (response.success or response.message.startswith(_NO_CLOCK_HELD)):
+                self._clock_held = False
+                return
+            reason = "timed out" if response is None else response.message
+            self._logger.warning(f"start_clock failed: {reason}")
+        self.node.fail_episode(f"pedestrian clock did not start: {reason}", fatal=True)
+
     async def unpause(self):
         await self.pause()
+        await self._start_clock()
         self._tick_loop_task = asyncio.create_task(self._interpolation_loop())
         self._update_loop_task = asyncio.create_task(self._pedestrian_update_loop())
         self._feedback_loop_task = asyncio.create_task(self._feedback_loop())
@@ -1747,6 +1787,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
 
         try:
             await self._seed_engine()
+            self._clock_held = True
             response = await self._remove_client.call_timeout(request)
             self._removals += 1
             flow = [self._runtime_obstacle(name=f"flow_{aid}", pose=Pose(Position(0.0, 0.0))) for aid in sorted(self._flow_agent_ids)]

@@ -12,6 +12,7 @@ import geometry_msgs.msg
 import numpy as np
 from arena_simulation_setup.tree.assets.Object import ObjectIdentifier, ObjectView
 from arena_simulation_setup.utils.articulation import Articulation, Joint, JointType, Material, Values
+from arena_simulation_setup.utils.geometry import scaled
 
 from arena_runtime.shared import Obstacle, Pose, Position
 
@@ -121,14 +122,6 @@ def joint_gap(joint: Joint, current: float, target: float) -> float:
     return target - current
 
 
-def scaled(pose: Pose, scale: Scale | None) -> Pose:
-    """A model-frame link pose with its translation scaled componentwise."""
-    if scale is None:
-        return pose
-    position = pose.position
-    return Pose(position=Position(position.x * scale.x, position.y * scale.y, position.z * scale.z), orientation=pose.orientation)
-
-
 def hull(points: Sequence[Point]) -> list[Point]:
     """Convex hull, counter-clockwise."""
     ordered = sorted(set(points))
@@ -227,6 +220,12 @@ class ArticulatedObject:
         poses = self.articulation.link_poses(values)
         return {link: self.obstacle.pose * scaled(poses[link], self.obstacle.scale) for link in self.links}
 
+    def link_frames(self, origin: Pose) -> dict[str, Pose]:
+        """Map-frame pose of every link's URDF frame, at its parent joint's origin, at the current joint values with the object's frame at origin."""
+        joints = {joint.child: joint.origin for joint in self.articulation.joints}
+        poses = self.articulation.link_poses(self.current)
+        return {link: origin * scaled(pose * Pose(position=joints.get(link, Position(0.0, 0.0, 0.0))), self.obstacle.scale) for link, pose in poses.items()}
+
     def link_obstacle(self, link: str, pose: Pose) -> Obstacle:
         name = f'{self.name}{LINK_SEPARATOR}{link}'
         part = Obstacle(
@@ -270,7 +269,7 @@ def _scales(scale: Scale | None) -> np.ndarray:
 
 
 def link_inertias(articulation: Articulation, links: Mapping[str, ObjectView], scale: Scale | None) -> dict[str, LinkInertia]:
-    """Each link a solid box of its scaled annotated extent at DENSITY, mass clamped into MASS_RANGE, a link without a box a small point mass at its joint."""
+    """Each link a solid box of its scaled annotated extent, of its authored mass or else at DENSITY clamped into MASS_RANGE, a link without a box a point mass at its joint, authored or small."""
     factors = _scales(scale)
     origins = {joint.child: np.array(list(joint.origin)) * factors for joint in articulation.joints}
     result: dict[str, LinkInertia] = {}
@@ -279,11 +278,11 @@ def link_inertias(articulation: Articulation, links: Mapping[str, ObjectView], s
         box = view.extent if view is not None else None
         if box is None:
             center = origins.get(link, np.zeros(3))
-            result[link] = LinkInertia(BARE_LINK_MASS, (float(center[0]), float(center[1]), float(center[2])), (MIN_INERTIA, MIN_INERTIA, MIN_INERTIA))
+            result[link] = LinkInertia(articulation.masses.get(link, BARE_LINK_MASS), (float(center[0]), float(center[1]), float(center[2])), (MIN_INERTIA, MIN_INERTIA, MIN_INERTIA))
             continue
         low, high = np.sort(np.array(box, dtype=np.float64).T * factors, axis=0)
         size = high - low
-        mass = float(np.clip(DENSITY * np.prod(size), *MASS_RANGE))
+        mass = articulation.masses.get(link) or float(np.clip(DENSITY * np.prod(size), *MASS_RANGE))
         x, y, z = (float(side) ** 2 for side in size)
         center = (low + high) / 2
         result[link] = LinkInertia(

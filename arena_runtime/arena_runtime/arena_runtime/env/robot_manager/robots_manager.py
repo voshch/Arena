@@ -330,7 +330,8 @@ class RobotsManager(NodeInterface):
             return _ARENA_DEFAULT_ROBOT
 
         planner_param_key = dispatch[mobile_kind]
-        planner_name = str(self.node.rosparam[str].get_unsafe(planner_param_key, ""))
+        kind_param_key = f"robot.mobile.{mobile_kind}.{planner_param_key.rpartition('.')[2]}"
+        planner_name = str(self.node.rosparam[str].get_unsafe(kind_param_key, "") or self.node.rosparam[str].get_unsafe(planner_param_key, ""))
         if not planner_name:
             log.warn(f"arena: auto-robot fallback={_ARENA_DEFAULT_ROBOT!r}: {planner_param_key!r} is empty")
             return _ARENA_DEFAULT_ROBOT
@@ -522,6 +523,8 @@ class RobotsManager(NodeInterface):
                 manager.bind_abort(self._abort_episode)
             if self._on_collision is not None:
                 manager.bind_collision(self._on_collision)
+            if self._on_fall is not None:
+                manager.bind_fall(self._on_fall)
             futures.append(manager.set_up_robot())
             self.managers[robot_name] = manager
             self._pending_launch.append(manager)
@@ -588,6 +591,12 @@ class RobotsManager(NodeInterface):
         for mgr in self._managers.values():
             mgr.bind_collision(fn)
 
+    def bind_fall(self, fn: Callable[[], None]) -> None:
+        """Propagate a fall callable to all current and future RobotManagers."""
+        self._on_fall = fn
+        for mgr in self._managers.values():
+            mgr.bind_fall(fn)
+
     def __init__(self, *args: object, environment_manager: EnvironmentManager, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)
         self._environment_manager: EnvironmentManager = environment_manager
@@ -597,6 +606,7 @@ class RobotsManager(NodeInterface):
         self._pending_launch: list[RobotManager] = []
         self._abort_episode: Callable[[str], None] | None = None
         self._on_collision: Callable[[], None] | None = None
+        self._on_fall: Callable[[], None] | None = None
 
         # Launch-time seed: read the `robot` param once to populate the initial
         # fleet, then undeclare it so only spawn/despawn deltas mutate the fleet.
@@ -639,6 +649,8 @@ class RobotsManager(NodeInterface):
             manager.bind_abort(self._abort_episode)
         if self._on_collision is not None:
             manager.bind_collision(self._on_collision)
+        if self._on_fall is not None:
+            manager.bind_fall(self._on_fall)
         await manager.set_up_robot()
         self.managers[name] = manager
         node_paths: set[str] = set()

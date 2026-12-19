@@ -57,6 +57,7 @@ __pycache__/
 
 *.bkup
 *.log
+*.pid
 *install/
 *log/
 

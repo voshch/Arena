@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+import asyncio
 
 import numpy as np
 import pytest
@@ -11,23 +11,31 @@ try:
     import shapely
     import shapely.affinity
     from arena_rclpy_mixins.Time import Time
-    from arena_simulation_setup.shared import Elevator, Stairs
-    from arena_simulation_setup.shared.entities import Obstacle
-    from arena_simulation_setup.tree.World import Level, World, WorldView, Zone
-    from arena_simulation_setup.utils.geometry import Pose
-    from arena_simulation_setup.utils.geometry import Position as GeoPosition
     from arena_runtime.env.world_manager.utils import MultiLevelMap, WorldLayers, WorldMap, WorldOccupancy
     from arena_runtime.env.world_manager.world_manager import (
         WorldManager,
+        _ClearanceCache,
         _occupancy_to_available,
         _sample_grid_positions,
         _zone_mask,
     )
     from arena_runtime.env.world_manager.world_manager_ros import WorldManagerROS
-    from arena_runtime.env.constants.rng import EpisodeRng
     from arena_runtime.shared import Position, PositionRadius
+    from arena_runtime.testing.env_host import env_host
+    from arena_simulation_setup.shared import Elevator, Stairs
+    from arena_simulation_setup.shared.entities import Obstacle
+    from arena_simulation_setup.tree.World import Level, World, WorldView, Zone
+    from arena_simulation_setup.utils.geometry import Pose
+    from arena_simulation_setup.utils.geometry import Position as GeoPosition
+    from world_rig import destroy_nodes, environment_on_dummy, new_world_manager
 except ImportError:
     pytestmark = pytest.mark.skip(reason="ROS2 not available")
+
+
+@pytest.fixture(autouse=True)
+def _destroy_nodes():
+    yield
+    destroy_nodes()
 
 
 def empty_grid(h: int, w: int) -> np.ndarray:
@@ -86,6 +94,22 @@ class TestOccupancyToAvailable:
         assert len(avail) == 0
 
 
+class TestClearanceCache:
+    def test_matches_a_full_recompute_while_cells_get_blocked_and_freed(self):
+        rng = np.random.default_rng(7)
+        walls = empty_grid(120, 90)
+        walls[rng.random(walls.shape) < 0.01] = WorldOccupancy.FULL
+        walls[40:44, 10:70] = WorldOccupancy.FULL
+        cache = _ClearanceCache()
+        for _ in range(4):
+            grid = walls.copy()
+            for _ in range(6):
+                row, col = int(rng.integers(-5, 120)), int(rng.integers(-5, 90))
+                grid[max(row, 0) : row + int(rng.integers(1, 12)), max(col, 0) : col + int(rng.integers(1, 12))] = WorldOccupancy.FULL
+                for sd in (0.5, 2.0, 3.7, 9.0):
+                    np.testing.assert_array_equal(cache.available(grid, sd), _occupancy_to_available(grid, sd))
+
+
 class TestSampleGridPositions:
     def test_returns_n_distinct_cells(self):
         grid = empty_grid(40, 40)
@@ -141,13 +165,8 @@ class TestSampleGridPositions:
 class TestGetPositionsOnMap:
     @staticmethod
     def make_wm(grid: np.ndarray, resolution: float = 0.05, seed: int = 0) -> WorldManager:
-        wm = WorldManager.__new__(WorldManager)
-        wm._map = make_map(grid, resolution=resolution)
-        wm._stair_masks = {}
-        episode_rng = EpisodeRng()
-        episode_rng.reseed(seed)
-        fake_node = SimpleNamespace(conf=SimpleNamespace(General=SimpleNamespace(RNG=episode_rng)))
-        wm._NodeInterface__node = fake_node  # NodeInterface uses name-mangled storage
+        wm = new_world_manager(seed)
+        wm.update_world(make_map(grid, resolution=resolution), World())
         return wm
 
     def test_returns_n_positions(self):
@@ -195,6 +214,36 @@ class TestGetPositionsOnMap:
         for p in out:
             assert not (1.5 <= p.x <= 2.5 and 1.5 <= p.y <= 2.5), f"{p.x},{p.y} inside forbidden zone"
 
+    def test_world_swap_drops_the_cached_clearance(self):
+        wm = self.make_wm(empty_grid(40, 40))
+        blocked = empty_grid(40, 40)
+        blocked[:, :20] = WorldOccupancy.FULL
+        wm.get_positions_on_map(n=1, safe_dist=0.3, forbid=False)
+        wm.update_world(make_map(blocked), World())
+        for _ in range(20):
+            p = wm.get_positions_on_map(n=1, safe_dist=0.3, forbid=False)[0]
+            assert p.x >= 1.0 + 0.3 - wm.resolution, f"{p.x},{p.y} inside the new world's blocked half"
+
+    def test_clearance_is_kept_per_level(self):
+        wm = new_world_manager()
+        whole = empty_grid(40, 80)
+        whole[:, 40:] = WorldOccupancy.FULL
+        lower = empty_grid(40, 40)
+        upper = empty_grid(40, 40)
+        upper[:, :20] = WorldOccupancy.FULL
+        multi = MultiLevelMap(maps={"0": make_map(lower), "1": make_map(upper)})
+        room = [GeoPosition(0, 0), GeoPosition(2, 0), GeoPosition(2, 2), GeoPosition(0, 2)]
+        world = World(levels={level_id: Level(id=level_id, zones=[Zone(name=f"room_{level_id}", polygon=room)]) for level_id in ("0", "1")})
+        whole_map = make_map(whole)
+        whole_map.level_origins = {"0": (0.0, 0.0), "1": (2.0, 0.0)}
+        wm.update_world(whole_map, world, multi_level_map=multi)
+        lower_xs, upper_xs = [], []
+        for _ in range(20):
+            lower_xs.append(wm.get_positions_on_map(n=1, safe_dist=0.3, forbid=False, level_id="0")[0].x)
+            upper_xs.append(wm.get_positions_on_map(n=1, safe_dist=0.3, forbid=False, level_id="1")[0].x)
+        assert min(lower_xs) < 1.0
+        assert min(upper_xs) >= 1.0 + 0.3 - wm.resolution
+
 
 class TestCoordinateTransforms:
     def test_round_trip_asymmetric(self):
@@ -230,14 +279,8 @@ class TestZoneMask:
 class TestRenderedSampling:
     @staticmethod
     def make_wm_from_level(level: Level, seed: int = 0) -> WorldManager:
-        wm = WorldManager.__new__(WorldManager)
-        wm._map = WorldMap.from_world_description(level, resolution=0.05, time=Time())
-        wm._multi_map = None
-        wm._zone_masks = {}
-        wm._stair_masks = {}
-        episode_rng = EpisodeRng()
-        episode_rng.reseed(seed)
-        wm._NodeInterface__node = SimpleNamespace(conf=SimpleNamespace(General=SimpleNamespace(RNG=episode_rng)))
+        wm = new_world_manager(seed)
+        wm.update_world(WorldMap.from_world_description(level, resolution=0.05, time=Time()), World())
         return wm
 
     def test_positions_land_inside_rendered_zone(self):
@@ -255,14 +298,8 @@ class TestStairsExclusion:
     RES = 0.05
 
     def make_wm(self, world: World) -> WorldManager:
-        wm = WorldManager.__new__(WorldManager)
-        wm._map = make_map(empty_grid(100, 100), resolution=self.RES)
-        wm._map.level_origins = {}
-        wm._multi_map = None
-        episode_rng = EpisodeRng()
-        episode_rng.reseed(0)
-        wm._NodeInterface__node = SimpleNamespace(conf=SimpleNamespace(General=SimpleNamespace(RNG=episode_rng)))
-        wm.update_world(wm._map, world)
+        wm = new_world_manager()
+        wm.update_world(make_map(empty_grid(100, 100), resolution=self.RES), world)
         return wm
 
     def test_samples_never_land_on_a_stair_half(self):
@@ -284,10 +321,10 @@ class TestStaticFootprints:
         return Obstacle(name="thing", model="box", pose=Pose(position=GeoPosition(x, y)))
 
     def make_wm(self, h: int = 100, w: int = 100, level_origins: dict | None = None) -> WorldManager:
-        wm = WorldManager.__new__(WorldManager)
-        wm._map = make_map(empty_grid(h, w), resolution=self.RES)
-        wm._map.level_origins = level_origins or {}
-        wm._multi_map = None
+        wm = new_world_manager()
+        world_map = make_map(empty_grid(h, w), resolution=self.RES)
+        world_map.level_origins = level_origins or {}
+        wm.update_world(world_map, World())
         return wm
 
     @staticmethod
@@ -301,7 +338,7 @@ class TestStaticFootprints:
 
     def test_poly2mask_matches_rect_cells(self):
         wm = self.make_wm()
-        mask = wm._map.tf_poly2mask(shapely.box(1.0, 1.0, 2.0, 1.5))
+        mask = wm.map.tf_poly2mask(shapely.box(1.0, 1.0, 2.0, 1.5))
         rows, cols = np.nonzero(mask)
         assert (int(rows.min()), int(rows.max()) + 1) == (100 - 30, 100 - 20)
         assert (int(cols.min()), int(cols.max()) + 1) == (20, 40)
@@ -310,38 +347,38 @@ class TestStaticFootprints:
     def test_diagonal_footprint_is_not_its_envelope(self):
         wm = self.make_wm()
         poly = shapely.affinity.rotate(shapely.box(1.5, 2.25, 3.5, 2.75), 45)
-        wm.update_world(wm._map, self.world_with(self.make_obstacle(2.5, 2.5)), static_footprints=[poly])
-        occupied = int((~WorldOccupancy.not_full(wm._map.occupancy.grid)).sum())
+        wm.update_world(wm.map, self.world_with(self.make_obstacle(2.5, 2.5)), static_footprints=[poly])
+        occupied = int((~WorldOccupancy.not_full(wm.map.occupancy.grid)).sum())
         area_cells = 1.0 / (self.RES**2)
         assert 0.85 * area_cells <= occupied <= 1.2 * area_cells
 
     def test_unannotated_keeps_unit_radius_square(self):
         wm = self.make_wm()
-        wm.update_world(wm._map, self.world_with(self.make_obstacle(2.5, 2.5)), static_footprints=[None])
-        r0, r1, c0, c1 = self.occupied_bbox(wm._map.occupancy.grid)
+        wm.update_world(wm.map, self.world_with(self.make_obstacle(2.5, 2.5)), static_footprints=[None])
+        r0, r1, c0, c1 = self.occupied_bbox(wm.map.occupancy.grid)
         assert (r1 - r0, c1 - c0) == (40, 40)
         assert (c0, c1) == (30, 70)
 
     def test_rect_footprint_keeps_aspect(self):
         wm = self.make_wm()
         poly = shapely.box(1.0, 2.0, 3.0, 2.5)
-        wm.update_world(wm._map, self.world_with(self.make_obstacle(2.0, 2.25)), static_footprints=[poly])
-        r0, r1, c0, c1 = self.occupied_bbox(wm._map.occupancy.grid)
+        wm.update_world(wm.map, self.world_with(self.make_obstacle(2.0, 2.25)), static_footprints=[poly])
+        r0, r1, c0, c1 = self.occupied_bbox(wm.map.occupancy.grid)
         assert (c0, c1) == (20, 60)
         assert (r1 - r0) == 10
 
     def test_rotated_footprint_swaps_axes(self):
         wm = self.make_wm()
         poly = shapely.affinity.rotate(shapely.box(1.0, 2.0, 3.0, 2.5), 90)
-        wm.update_world(wm._map, self.world_with(self.make_obstacle(2.0, 2.25)), static_footprints=[poly])
-        r0, r1, c0, c1 = self.occupied_bbox(wm._map.occupancy.grid)
+        wm.update_world(wm.map, self.world_with(self.make_obstacle(2.0, 2.25)), static_footprints=[poly])
+        r0, r1, c0, c1 = self.occupied_bbox(wm.map.occupancy.grid)
         assert (c1 - c0) == 10
         assert (r1 - r0) == 40
 
     def test_missing_footprints_fall_back(self):
         wm = self.make_wm()
-        wm.update_world(wm._map, self.world_with(self.make_obstacle(2.5, 2.5), self.make_obstacle(1.0, 1.0)), static_footprints=[shapely.box(2.0, 2.0, 3.0, 3.0), None])
-        grid = wm._map.occupancy.grid
+        wm.update_world(wm.map, self.world_with(self.make_obstacle(2.5, 2.5), self.make_obstacle(1.0, 1.0)), static_footprints=[shapely.box(2.0, 2.0, 3.0, 3.0), None])
+        grid = wm.map.occupancy.grid
         assert not WorldOccupancy.not_full(grid)[100 - 30, 30]
         assert not WorldOccupancy.not_full(grid)[100 - 25, 25]
         assert WorldOccupancy.not_full(grid)[100 - 70, 70]
@@ -349,28 +386,28 @@ class TestStaticFootprints:
     def test_footprint_count_mismatch_raises(self):
         wm = self.make_wm()
         with pytest.raises(ValueError):
-            wm.update_world(wm._map, self.world_with(self.make_obstacle(1.0, 1.0)), static_footprints=[])
+            wm.update_world(wm.map, self.world_with(self.make_obstacle(1.0, 1.0)), static_footprints=[])
 
     def test_no_footprints_marks_every_entity(self):
         wm = self.make_wm()
-        wm.update_world(wm._map, self.world_with(self.make_obstacle(1.0, 1.0)))
-        assert not WorldOccupancy.not_full(wm._map.occupancy.grid)[100 - 20, 20]
+        wm.update_world(wm.map, self.world_with(self.make_obstacle(1.0, 1.0)))
+        assert not WorldOccupancy.not_full(wm.map.occupancy.grid)[100 - 20, 20]
 
     def test_level_origin_shifts_combined_map_only(self):
         wm = self.make_wm(level_origins={"1": (2.0, 0.0)})
         level_map = make_map(empty_grid(100, 100), resolution=self.RES)
-        wm._multi_map = MultiLevelMap({"1": level_map})
+        multi = MultiLevelMap({"1": level_map})
         poly = shapely.box(0.5, 0.5, 1.0, 1.0)
-        wm.update_world(wm._map, self.world_with(self.make_obstacle(0.75, 0.75), level_id="1"), multi_level_map=wm._multi_map, static_footprints=[poly])
-        _, _, c0, c1 = self.occupied_bbox(wm._map.occupancy.grid)
+        wm.update_world(wm.map, self.world_with(self.make_obstacle(0.75, 0.75), level_id="1"), multi_level_map=multi, static_footprints=[poly])
+        _, _, c0, c1 = self.occupied_bbox(wm.map.occupancy.grid)
         assert (c0, c1) == (50, 60)
         _, _, lc0, lc1 = self.occupied_bbox(level_map.occupancy.grid)
         assert (lc0, lc1) == (10, 20)
 
     def test_single_frame_map_has_no_level_offset(self):
         wm = self.make_wm()
-        wm.update_world(wm._map, self.world_with(self.make_obstacle(0.75, 0.75)), static_footprints=[shapely.box(0.5, 0.5, 1.0, 1.0)])
-        _, _, c0, c1 = self.occupied_bbox(wm._map.occupancy.grid)
+        wm.update_world(wm.map, self.world_with(self.make_obstacle(0.75, 0.75)), static_footprints=[shapely.box(0.5, 0.5, 1.0, 1.0)])
+        _, _, c0, c1 = self.occupied_bbox(wm.map.occupancy.grid)
         assert (c0, c1) == (10, 20)
 
 
@@ -379,10 +416,10 @@ class TestElevatorHops:
 
     @staticmethod
     def make_wm(world: World, level_origins: dict[str, tuple[float, float]]) -> WorldManager:
-        wm = WorldManager.__new__(WorldManager)
-        wm._map = make_map(empty_grid(10, 10))
-        wm._map.level_origins = level_origins
-        wm._world = world
+        wm = new_world_manager()
+        world_map = make_map(empty_grid(10, 10))
+        world_map.level_origins = level_origins
+        wm.update_world(world_map, world)
         return wm
 
     @staticmethod
@@ -419,10 +456,10 @@ class TestElevatorHops:
 class TestLevelOfPoint:
     def test_point_maps_to_the_level_whose_zones_hold_it(self):
         room = [GeoPosition(0, 0), GeoPosition(4, 0), GeoPosition(4, 3), GeoPosition(0, 3)]
-        wm = WorldManager.__new__(WorldManager)
-        wm._map = make_map(empty_grid(10, 10))
-        wm._map.level_origins = {"0": (0.0, 0.0), "1": (10.0, 0.0)}
-        wm._world = World(levels={"0": Level(id="0", zones=[Zone(name="a", polygon=room)]), "1": Level(id="1", zones=[Zone(name="b", polygon=room)])})
+        wm = new_world_manager()
+        world_map = make_map(empty_grid(10, 10))
+        world_map.level_origins = {"0": (0.0, 0.0), "1": (10.0, 0.0)}
+        wm.update_world(world_map, World(levels={"0": Level(id="0", zones=[Zone(name="a", polygon=room)]), "1": Level(id="1", zones=[Zone(name="b", polygon=room)])}))
         assert wm.level_of_point(2.0, 1.0) == "0"
         assert wm.level_of_point(12.0, 1.0) == "1"
         assert wm.level_of_point(7.0, 1.0) == ""
@@ -433,7 +470,16 @@ class TestPreviewMaps:
         room = [GeoPosition(0, 0), GeoPosition(4, 0), GeoPosition(4, 3), GeoPosition(0, 3)]
         view = WorldView(tmp_path / "one_room")
         view.save(World(levels={"0": Level(id="0", zones=[Zone(name="room", polygon=room)])}))
-        maps = WorldManagerROS._load_multi_level_map(SimpleNamespace(), view, ["0", "1"])
+
+        async def load():
+            node = env_host()
+            try:
+                manager = WorldManagerROS(node=node, environment_manager=await environment_on_dummy(node))
+                return manager._load_multi_level_map(view, ["0", "1"])
+            finally:
+                node.destroy_node()
+
+        maps = asyncio.run(load())
         assert maps is not None
         assert list(maps.level_ids) == ["0"]
         level_map = maps.select_map("0")

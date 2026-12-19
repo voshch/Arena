@@ -1,0 +1,13 @@
+# FollowPhase benchmark: the nurse walks the S-bend at 1.2 m/s; each bend hides her behind a wall corner.
+format: arena-scenario/2
+robots:
+- start: [9.5, 1.5, 3.14159]
+  phases:
+  - {follow: nurse, distance: 1.2, lost_after: 10.0, until: "nurse within 1.0 of 2.0,11.5 and robot within 2.0 of nurse for 3"}
+humans:
+- name: nurse
+  model: Hospital/nurse_female_caucasian_young
+  pose: [7.5, 1.5, 3.14159]
+  agent: {agent_type: adult, desired_velocity: 1.2}
+  waypoint_mode: once
+  waypoints: [[1.5, 1.5], [1.5, 6.5], [8.5, 6.5], [8.5, 11.5], [2.0, 11.5]]

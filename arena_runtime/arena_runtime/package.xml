@@ -36,6 +36,7 @@
   <exec_depend>arena_assets</exec_depend>
   <exec_depend>arena_bringup</exec_depend>
   <exec_depend>arena_planners</exec_depend>
+  <exec_depend>arena_legged</exec_depend>
   <exec_depend>arena_robots_msgs</exec_depend>
   <exec_depend>arena_viz</exec_depend>
   <exec_depend>builtin_interfaces</exec_depend>

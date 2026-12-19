@@ -54,6 +54,8 @@ def test_parse_entry_roles() -> None:
         "x|/t|std_msgs/msg/Header|fast|hard",
         "x|/t|std_msgs/msg/Header|0|hard",
         "x|/t|std_msgs/msg/Header|-1|soft",
+        "x|/t|std_msgs/msg/Header|inf|hard",
+        "x|/t|std_msgs/msg/Header|nan|hard",
     ],
 )
 def test_parse_entry_rejects(entry: str) -> None:
@@ -61,9 +63,10 @@ def test_parse_entry_rejects(entry: str) -> None:
         parse_channel_entry(entry)
 
 
-def test_spec_rejects_nonpositive_period() -> None:
+@pytest.mark.parametrize("period", [0.0, math.inf, math.nan])
+def test_spec_rejects_a_nonpositive_or_nonfinite_period(period: float) -> None:
     with pytest.raises(ValueError):
-        ChannelSpec(name="x", topic_template="/x", type_name=HEARTBEAT, period_s=0.0, hard=True)
+        ChannelSpec(name="x", topic_template="/x", type_name=HEARTBEAT, period_s=period, hard=True)
 
 
 def test_step_slice() -> None:
@@ -574,3 +577,49 @@ def test_steps_to_rounds_a_target_up_to_whole_steps_and_is_zero_at_or_past_it() 
         ledger.advance(DT)
         stepped += DT
     assert ledger.steps_to(10.0 + 3 * DT + stepped) == 0
+
+
+def test_a_render_lagged_roster_shares_the_engine_tick_at_any_phase() -> None:
+    """Engine frames every 50 ms and a roster stamped two frames behind the clock, both on 20 ms steps: the roster due rides the engine tick, so the run ticks once per engine frame."""
+    physics_dt = 0.02
+    for phase in (0.0, 0.007, 0.013, 0.031, 0.049):
+        ledger = GateLedger(dt=physics_dt, base=0.0)
+        ledger.refresh(_desired(_spec("engine", 0.05), _spec("peds", 0.15)))
+        engine, peds = ledger.channels["/engine"], ledger.channels["/peds"]
+        ticks = 0
+        while ledger.now < 20.0:
+            ledger.advance(ledger.next_delta())
+            hard_due = [ch for ch in ledger.due() if ch.hard]
+            ledger.observe(engine, phase + math.floor((ledger.now - phase) / 0.05 + 1e-9) * 0.05)
+            ledger.observe(peds, ledger.now - 0.1)
+            assert ledger.waiting(hard_due) == []
+            ledger.complete(hard_due)
+            ticks += 1
+        assert ticks <= ledger.now / 0.05 + 1
+
+
+def test_a_merged_channel_keeps_its_rate() -> None:
+    ledger = GateLedger(dt=DT, base=0.0)
+    ledger.refresh(_desired(_spec("fast", 0.1), _spec("slow", 0.15)))
+    slow = ledger.channels["/slow"]
+    while ledger.now < 30.0:
+        ledger.advance(ledger.next_delta())
+        due = ledger.due()
+        for ch in due:
+            ledger.observe(ch, ledger.tick)
+        ledger.complete(due)
+    assert ledger.counts[slow.topic].due == pytest.approx(ledger.now / (9 * DT), abs=1)
+
+
+def test_the_fastest_channel_is_never_checked_late() -> None:
+    ledger = GateLedger(dt=DT, base=0.0)
+    ledger.refresh(_desired(_spec("fast", 0.05), _spec("slow", 0.15)))
+    fast = ledger.channels["/fast"]
+    while ledger.now < 10.0:
+        ledger.advance(ledger.next_delta())
+        due = ledger.due()
+        if fast in due:
+            assert ledger.now - fast.next_due < DT
+        for ch in due:
+            ledger.observe(ch, ledger.tick)
+        ledger.complete(due)

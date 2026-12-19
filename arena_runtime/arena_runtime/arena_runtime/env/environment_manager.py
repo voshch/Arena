@@ -7,12 +7,13 @@ from typing import Any
 import attrs
 import rclpy.qos
 import shapely
+from arena_robots.helpers import Helper
 from arena_simulation_setup.shared import Ceiling, Light, Placement, Stairs
 from arena_simulation_setup.shared.navmesh import NavLevel, nav_floors, nav_walls
 from arena_simulation_setup.tree.World import Level, World, entity_lights
 from arena_simulation_setup.tree.World.model import render_door_polygons, render_elevator_polygons
 from arena_simulation_setup.tree.World.Scenario import TimelineEntry
-from arena_simulation_setup.utils.affordance import AffordanceSlot
+from arena_simulation_setup.utils.affordance import AffordanceSlot, PlacedVolume
 from rcl_interfaces.msg import Parameter as ParameterMsg
 from std_msgs.msg import String
 from visualization_msgs.msg import MarkerArray
@@ -39,7 +40,7 @@ from arena_runtime.shared import (
     SemanticCfg,
     Wall,
 )
-from arena_runtime.sim import BaseSim
+from arena_runtime.sim import BaseSim, ObjectPose
 from arena_runtime.sim._semantics import _SEMANTIC_KINDS
 
 EntityT = typing.TypeVar('EntityT', bound=Entity)
@@ -142,6 +143,7 @@ class EnvironmentManager(NodeInterface):
     _nav_levels: tuple[NavLevel, ...]
     _static_polygons: dict[str, shapely.Polygon]
     _affordances: dict[str, tuple[str, Pose, list[AffordanceSlot]]]
+    _volumes: dict[str, list[PlacedVolume]]
 
     def __init__(
         self,
@@ -161,6 +163,7 @@ class EnvironmentManager(NodeInterface):
         self._nav_levels = ()
         self._static_polygons = {}
         self._affordances = {}
+        self._volumes = {}
         self._affordance_markers_pub = self.node.create_publisher(
             MarkerArray,
             'affordance_markers',
@@ -298,6 +301,17 @@ class EnvironmentManager(NodeInterface):
                 self._affordances[obstacle.name] = (obstacle.sim_path, obstacle.pose, found)
             else:
                 self._affordances.pop(obstacle.name, None)
+        volumes = await asyncio.gather(*(o.placed_volumes() for o in obstacles), return_exceptions=True)
+        for obstacle, placed in zip(obstacles, volumes, strict=True):
+            if isinstance(placed, ValueError):
+                self._logger.warning(f"Ignoring the place volumes of '{obstacle.name}': {placed}")
+                placed = []
+            elif isinstance(placed, BaseException):
+                raise placed
+            if placed:
+                self._volumes[obstacle.name] = placed
+            else:
+                self._volumes.pop(obstacle.name, None)
         self._publish_affordance_markers()
 
     def _sync_static_polygons(self) -> None:
@@ -305,15 +319,17 @@ class EnvironmentManager(NodeInterface):
         alive = set(self._human_simulator._known_obstacles.keys())
         self._static_polygons = {n: p for n, p in self._static_polygons.items() if n in alive}
         self._affordances = {n: placed for n, placed in self._affordances.items() if n in alive}
+        self._volumes = {n: placed for n, placed in self._volumes.items() if n in alive}
         if self._collision_grid is not None:
             self._collision_grid.sync(self._static_polygons.keys())
         self._publish_affordance_markers()
 
     def _publish_affordance_markers(self) -> None:
-        """Republish the latched slot overlay of every spawned obstacle, occupancy from the seats agents hold on it."""
+        """Republish the latched slot and volume overlay of every spawned obstacle, occupancy from the seats agents hold on it."""
         held = self._human_simulator.held_seats()
         objects = ((name, pose, slots, held.get(sim_path, [])) for name, (sim_path, pose, slots) in sorted(self._affordances.items()))
-        self._affordance_markers_pub.publish(MarkerArray(markers=affordance_markers(objects, self.node.sim_time.to_msg())))
+        volumes = [volume for _, placed in sorted(self._volumes.items()) for volume in placed]
+        self._affordance_markers_pub.publish(MarkerArray(markers=affordance_markers(objects, self.node.sim_time.to_msg(), volumes)))
 
     async def spawn_world_obstacles(
         self,
@@ -666,6 +682,9 @@ class EnvironmentManager(NodeInterface):
     def robot_controllers(self, robot: Robot) -> list[str]:
         return self._simulator.robot_controllers(robot)
 
+    def robot_helpers(self, robot: Robot) -> list[Helper]:
+        return self._simulator.robot_helpers(robot)
+
     async def grasp_attach(self, robot: Robot, joint: str, obj: str, hand: str) -> bool:
         return await self._simulator.grasp_attach(robot, joint, obj, hand)
 
@@ -676,15 +695,39 @@ class EnvironmentManager(NodeInterface):
         """Authored names of the objects each robot carries, None when the simulator does not measure holding."""
         return self._simulator.held_objects()
 
+    def object_poses(self) -> Mapping[str, ObjectPose]:
+        """Map pose of every framed object, by authored name."""
+        return self._simulator.object_poses()
+
+    def link_poses(self, roots: Mapping[str, ObjectPose]) -> Mapping[str, ObjectPose]:
+        """Map pose of each link frame of the articulated objects among roots, by `<object>/<link>`."""
+        return self._simulator.link_poses(roots)
+
+    def object_frame(self, name: str) -> str:
+        """TF frame of a framed object by authored name, of a link of an articulated one by `<object>/<link>`."""
+        return self._realizer.prefix(name)
+
+    def has_object(self, name: str) -> bool:
+        """Whether an obstacle of this authored name is spawned."""
+        return self._simulator.has_object(name)
+
+    def has_link(self, name: str, link: str) -> bool:
+        """Whether the spawned articulated object of this authored name has a link of this name."""
+        return self._simulator.has_link(name, link)
+
+    def frame_objects(self, names: Collection[str]) -> None:
+        """Frame the objects of these authored names until the next episode reset."""
+        self._simulator.frame_objects(names)
+
     def carry_offsets(self, robot: str) -> Mapping[str, tuple[str, Pose]]:
         """Hand frame and the pose in it of each object the robot carries, by authored name."""
         return self._simulator.carry_offsets(robot)
 
-    async def move_robot(self, robots: Sequence[Robot]) -> Sequence[bool]:
+    async def move_robot(self, robots: Sequence[Robot], *, stand: bool = False) -> Sequence[bool]:
         """
         Moves given robot
         """
-        return await self._human_simulator.move_robot(tuple(map(self.realize, robots)))
+        return await self._human_simulator.move_robot(tuple(map(self.realize, robots)), stand=stand)
 
     async def remove_robot(self, robots: Sequence[Robot]) -> Sequence[bool]:
         """

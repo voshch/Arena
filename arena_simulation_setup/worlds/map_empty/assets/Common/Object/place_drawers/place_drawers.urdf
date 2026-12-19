@@ -1,0 +1,48 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="place_drawers">
+  <link name="cabinet">
+    <inertial>
+      <origin xyz="0 0 0.375" rpy="0 0 0" />
+      <mass value="1" />
+      <inertia ixx="0.067708333" ixy="0" ixz="0" iyy="0.076875" iyz="0" izz="0.050833333" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="1.57079633 0 0" />
+      <geometry>
+        <mesh filename="links/cabinet/cabinet.obj/cabinet.obj" />
+      </geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="1.57079633 0 0" />
+      <geometry>
+        <mesh filename="links/cabinet/cabinet.obj/cabinet.obj" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="drawer">
+    <inertial>
+      <origin xyz="0 0.24 -0.015" rpy="0 0 0" />
+      <mass value="1" />
+      <inertia ixx="0.025275" ixy="0" ixz="0" iyy="0.030375" iyz="0" izz="0.0435" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0.27 -0.6" rpy="1.57079633 0 0" />
+      <geometry>
+        <mesh filename="links/drawer/drawer.obj/drawer.obj" />
+      </geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0.27 -0.6" rpy="1.57079633 0 0" />
+      <geometry>
+        <mesh filename="links/drawer/drawer.obj/drawer.obj" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="slide" type="prismatic">
+    <origin xyz="0 -0.27 0.6" rpy="0 0 0" />
+    <parent link="cabinet" />
+    <child link="drawer" />
+    <axis xyz="0 -1 0" />
+    <limit lower="0" upper="0.35" effort="100" velocity="0.25" />
+  </joint>
+</robot>

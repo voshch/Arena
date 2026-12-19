@@ -115,6 +115,10 @@ def test_continuous_joint_wraps_and_fixed_stays():
         (lambda value: value["joints"][0].update(role="trapdoor"), "joint role must be one of"),
         (lambda value: value.update(materials={"lid": {"static_friction": 0.5}}), "materials name links lid"),
         (lambda value: value.update(materials={"door": {"restitution": 1.5}}), "restitution takes a number in \\[0, 1\\]"),
+        (lambda value: value.update(masses={"lid": 2.0}), "masses name links lid"),
+        (lambda value: value.update(masses={"door": 0.0}), "mass of link door takes a number of kg > 0"),
+        (lambda value: value.update(masses={"door": "heavy"}), "mass of link door takes a number of kg > 0"),
+        (lambda value: value.update(masses=[2.0]), "masses must map link names to kg"),
     ],
 )
 def test_parse_names_the_problem(change, message):
@@ -421,6 +425,35 @@ def test_role_dynamics_and_materials_round_trip():
     assert raw["joints"][1]["dynamics"] == {"friction_coefficient": 0.2}
     assert raw["materials"] == {"door": {"static_friction": 0.6, "dynamic_friction": 0.4, "restitution": 0.1}, "drawer": {"dynamic_friction": 0.3}}
     assert Articulation.parse(raw).unstructure() == raw
+
+
+def test_masses_round_trip_are_left_out_when_empty_and_survive_the_floor_transform():
+    articulation = Articulation.parse({**CABINET, "masses": {"door": 4, "drawer": 2.5}})
+    assert articulation.masses == {"door": 4.0, "drawer": 2.5}
+    raw = articulation.unstructure()
+    assert raw["masses"] == {"door": 4.0, "drawer": 2.5}
+    assert Articulation.parse(raw).unstructure() == raw
+    assert "masses" not in cabinet().unstructure()
+    assert articulation.transformed(np.diag([0.01, 0.01, 0.01, 1.0])).masses == {"door": 4.0, "drawer": 2.5}
+
+
+def test_a_total_mass_weighs_the_root_with_what_the_listed_links_leave():
+    articulation = Articulation.parse({**CABINET, "masses": {"door": 4.0, "drawer": 2.5}}).with_total(10.0)
+    assert articulation.masses == {"door": 4.0, "drawer": 2.5, "base": 3.5}
+    assert cabinet().with_total(2.0).masses == {"base": 2.0}
+
+
+@pytest.mark.parametrize(
+    ("masses", "total", "message"),
+    [
+        ({"door": 4.0, "drawer": 2.5}, 6.5, "must be larger than its links' masses, 6.5 kg"),
+        ({"door": 4.0}, 3.0, "must be larger than its links' masses, 4 kg"),
+        ({"base": 1.0}, 5.0, "masses lists the root link base"),
+    ],
+)
+def test_a_total_mass_is_refused_at_or_below_the_listed_links_or_beside_a_listed_root(masses, total, message):
+    with pytest.raises(ValueError, match=message):
+        Articulation.parse({**CABINET, "masses": masses}).with_total(total)
 
 
 def test_a_fixed_joint_takes_no_dynamics():

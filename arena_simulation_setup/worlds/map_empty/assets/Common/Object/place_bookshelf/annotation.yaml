@@ -1,0 +1,58 @@
+affordances:
+  place:
+  - access:
+    - -y
+    bbox:
+    - - -0.38
+      - 0.38
+    - - -0.15
+      - 0.13
+    - - 0.04
+      - 0.4
+  - access:
+    - -y
+    bbox:
+    - - -0.38
+      - 0.38
+    - - -0.15
+      - 0.13
+    - - 0.44
+      - 0.8
+  - access:
+    - -y
+    bbox:
+    - - -0.38
+      - 0.38
+    - - -0.15
+      - 0.13
+    - - 0.84
+      - 1.16
+  - access:
+    - -x
+    - +x
+    - -y
+    - +y
+    bbox:
+    - - -0.4
+      - 0.4
+    - - -0.15
+      - 0.15
+    - - 1.2
+      - null
+asa: 0
+bounding_box:
+- - -0.4
+  - 0.4
+- - -0.15
+  - 0.15
+- - 0.0
+  - 1.2
+desc: Bookshelf, 0.8 x 0.3 m, 1.2 m high, three closed boards and an open top.
+face: -y
+name: place_bookshelf
+note: ''
+path: Object/place_bookshelf
+tags:
+- domain::common
+- kind::shelf
+- hoi::place

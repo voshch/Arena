@@ -575,6 +575,14 @@ class Scale(Parseable, Idempotent):
         return geometry_msgs.msg.Point(x=self.x, y=self.y, z=self.z)
 
 
+def scaled(pose: Pose, scale: Scale | None) -> Pose:
+    """A model-frame pose with its translation scaled componentwise."""
+    if scale is None:
+        return pose
+    position = pose.position
+    return Pose(position=Position(position.x * scale.x, position.y * scale.y, position.z * scale.z), orientation=pose.orientation)
+
+
 def sample_point_in_polygon(
     vertices: list[Position],
     rng: np.random.Generator,

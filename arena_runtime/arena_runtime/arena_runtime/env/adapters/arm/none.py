@@ -9,9 +9,9 @@ from arena_robots.clients.reach_pose import ReachPoseClient
 from arena_robots.task_kinds import TaskKind
 from arena_robots_msgs.action import ReachPose
 
-from arena_runtime.env.adapters import Adapter, AdapterMeta
+from arena_runtime.env.adapters import AdapterMeta
 from arena_runtime.env.adapters._reach_sampling import reach_target
-from arena_runtime.env.adapters.arm import park_arms
+from arena_runtime.env.adapters.arm import ArmAdapter
 from arena_runtime.env.request import ReachPhase, TaskPhase
 
 if TYPE_CHECKING:
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     client=ReachPoseClient,
     cap="arm",
 )
-class NoneArmAdapter(Adapter):
+class NoneArmAdapter(ArmAdapter):
     kind: ClassVar[str] = "none"
 
     async def dispatch_phase(
@@ -43,6 +43,3 @@ class NoneArmAdapter(Adapter):
         goal.orientation_tolerance = float(phase.orientation_tolerance or 0.0)
         goal.planning_time = float(phase.planning_time or 0.0)
         await self.client.send_goal(goal)
-
-    async def on_controllers_active(self, robot: RobotManager) -> None:
-        self._park_pubs = await park_arms(robot)

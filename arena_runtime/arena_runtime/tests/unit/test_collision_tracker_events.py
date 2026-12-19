@@ -155,10 +155,10 @@ def world_dir(tmp_path):
 
 @pytest.fixture
 def on_stage(world_dir):
-    def run(body: typing.Callable[[Stage], typing.Awaitable[None]], host: typing.Callable[[], object] | None = None) -> None:
+    def run(body: typing.Callable[[Stage], typing.Awaitable[None]]) -> None:
         import rclpy
         from arena_rclpy_mixins.spin import create_executor
-        from arena_runtime.testing.env_host import env_host
+        from arena_runtime.testing.env_host import env_host, release_node
         from arena_runtime.sim.dummy_simulator import DummySimulator
 
         from arena_runtime.env.constants import Constants
@@ -169,7 +169,7 @@ def on_stage(world_dir):
 
         async def main() -> None:
             executor = create_executor()
-            node = (host or env_host)()
+            node = env_host()
             probe = rclpy.create_node(f"collision_probe_{uuid.uuid4().hex[:8]}")
             executor.add_node(node)
             executor.add_node(probe)
@@ -191,7 +191,7 @@ def on_stage(world_dir):
                 for tracker in stage.trackers if stage is not None else ():
                     tracker.shutdown()
                 probe.destroy_node()
-                node.destroy_node()
+                release_node(node)
 
         asyncio.run(main())
 
@@ -557,28 +557,98 @@ def test_collision_callback_fires_only_on_a_collision(on_stage):
     on_stage(body)
 
 
-def test_collision_fails_the_episode_only_under_fail_on_collision(on_stage, fake_task_layer):
-    from types import SimpleNamespace
-
-    from rclpy.parameter import Parameter
+def test_collision_fails_the_episode_only_under_fail_on_collision(world_dir, fake_task_layer):
+    import rclpy.parameter
+    from arena_runtime_msgs.action import RunEpisode
 
     from arena_runtime.env.episode_node import EpisodeNode
+    from arena_runtime.shared import Position
+    from arena_runtime.testing.env_host import arena_on_dummy, release_node
+
+    async def main() -> None:
+        async with arena_on_dummy(on_taken=pytest.skip) as rig:
+            overrides = [
+                rclpy.parameter.Parameter("env_id", value=rig.env_id),
+                rclpy.parameter.Parameter("world", value="map_empty"),
+                rclpy.parameter.Parameter("sim", value="dummy"),
+                rclpy.parameter.Parameter("human", value="dummy"),
+                rclpy.parameter.Parameter("acoustics", value="none"),
+                rclpy.parameter.Parameter("task.episode.auto_reset", value=False),
+            ]
+            env = EpisodeNode(namespace=f"/{rig.namespace}", parameter_overrides=overrides)
+            rig.executor.add_node(env)
+            stage = None
+            try:
+                await asyncio.wait_for(env.setup(), 60.0)
+                env.trigger_activate()
+                environment = fake_task_layer.ctx.environment_manager
+                stage = Stage(env, environment, rig.probe)
+
+                def realized(point: tuple[float, float]) -> tuple[float, float]:
+                    placed = environment.realize(Position(x=point[0], y=point[1]))
+                    return placed.x, placed.y
+
+                rm, tracker = stage.robot_manager()
+                rm.bind_collision(env._on_collision)
+                tracker._timer.cancel()
+                received = await stage.listen(tracker)
+                episode = asyncio.ensure_future(env._run_episode())
+                await _until(lambda: tracker._valid_after is not None, "the episode to arm the tracker", timeout=60.0)
+                stage.armed_ns = tracker._valid_after.to_nanoseconds()
+                await environment.spawn_world_obstacles(_level(), "", None, _world_map())
+                stage.place(rm, *realized(IN_MAP))
+                assert len(await stage.tick(tracker, received)) == 1
+                assert not episode.done()
+                assert env.set_parameters([rclpy.parameter.Parameter("task.episode.fail_on_collision", value=True)])[0].successful
+                stage.place(rm, *realized(CLEAR), after=2.0)
+                assert await stage.tick(tracker, received) == []
+                assert not episode.done()
+                stage.place(rm, *realized(IN_MAP), after=3.0)
+                assert len(await stage.tick(tracker, received)) == 1
+                result = await asyncio.wait_for(episode, 60.0)
+                assert (result.state, result.info) == (RunEpisode.Result.FAILED, "collision")
+            finally:
+                for tracker in stage.trackers if stage is not None else ():
+                    await env.on_executor(tracker.shutdown)
+                await asyncio.wait_for(env.teardown(), 60.0)
+                rig.executor.remove_node(env)
+                release_node(env)
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("model", "adapters"),
+    [
+        ("jackal", {"mobile": "none"}),
+        ("tiago", {"mobile": "none", "arm": "none", "gripper": "direct", "lift": "direct"}),
+    ],
+)
+def test_a_removed_robot_leaves_nothing_on_the_env_node_or_in_the_graph(on_stage, model, adapters):
+    from arena_rclpy_mixins.shared import Namespace
+    from arena_robots.Robot import RobotIdentifier
+
+    from arena_runtime.env.robot_manager.robot_manager import RobotManager
+    from arena_runtime.shared import Pose, Robot
 
     async def body(stage: Stage):
-        stage.node._task = SimpleNamespace()
-        rm, tracker = stage.robot_manager()
-        rm.bind_collision(stage.node._on_collision)
-        received = await stage.listen(tracker)
-        await stage.arm(tracker)
-        stage.place(rm, *IN_MAP)
-        assert len(await stage.tick(tracker, received)) == 1
-        assert stage.node._abort_reason is None
-        assert stage.node.set_parameters([Parameter("task.episode.fail_on_collision", value=True)])[0].successful
-        stage.place(rm, *CLEAR, after=2.0)
-        assert await stage.tick(tracker, received) == []
-        assert stage.node._abort_reason is None
-        stage.place(rm, *IN_MAP, after=3.0)
-        assert len(await stage.tick(tracker, received)) == 1
-        assert stage.node._abort_reason == "collision"
+        node = stage.node
+        namespace = Namespace(node.get_namespace())(node.get_name())
 
-    on_stage(body, host=EpisodeNode)
+        def held() -> tuple[int, ...]:
+            return tuple(len(list(entities)) for entities in (node.publishers, node.subscriptions, node.clients, node.timers, node.waitables))
+
+        def trackers() -> int:
+            return sum(name == "collision_tracker" for name, _ in stage.probe.get_node_names_and_namespaces())
+
+        before = held()
+        for _ in range(3):
+            rm = RobotManager(node=node, namespace=namespace, environment_manager=stage.env, robot=Robot(name=model, pose=Pose(), model=RobotIdentifier.parse(model), adapters=adapters, extra={}))
+            await rm.set_up_robot()
+            await _until(lambda: trackers() == 1, "the tracker joining the graph")
+            assert held() != before
+            await asyncio.wait_for(rm.destroy(), 30.0)
+            assert held() == before
+            await _until(lambda: trackers() == 0, "the tracker leaving the graph")
+
+    on_stage(body)

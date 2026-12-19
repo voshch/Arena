@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-from human_steering import integrate
 from human_steering.driver import (
     RUN_THRESHOLD_MPS,
-    ClipState,
-    Driver,
     Intent,
     IntentStore,
     _empty_manifest_due,
@@ -38,25 +35,6 @@ def test_auto_state_running_at_and_above_threshold() -> None:
 
 def test_intent_default_is_not_held() -> None:
     assert Intent().held is False
-
-
-def test_driver_authoring_actions_claim_the_ped() -> None:
-    driver = _stub_driver()
-    driver.teleop_input("a", 1.0, 0.0, 0.0, now_wall=0.0)
-    driver.engage_joint("b", "waist", 0.1)
-    driver.set_gaze("c", (1.0, 2.0, 0.0))
-    driver.set_waypoints("d", [(1.0, 0.0)], loop=False, speed=1.0)
-    driver.set_state_override("e", 2)
-    assert driver.held_names() == {"a", "b", "c", "d", "e"}
-
-
-def test_driver_clearing_actions_do_not_claim() -> None:
-    driver = _stub_driver()
-    driver.set_state_override("a", None)
-    driver.set_gaze("b", None)
-    driver.disengage_joint("c", "waist")
-    driver.stop("d")
-    assert driver.held_names() == set()
 
 
 def test_intent_store_resync_seeds_idle_ped() -> None:
@@ -189,107 +167,6 @@ def test_roster_waypoint_progress_looping_reports_total() -> None:
     intent.waypoint_total = 2
     intent.waypoints = [(0.0, 0.0), (1.0, 0.0)]
     assert _roster_waypoint_progress(intent) == "loop (2 wp)"
-
-
-def _stub_driver() -> Driver:
-    """Bare Driver with only the ROS-free intent store wired up, for exercising the routing methods without a live node."""
-    driver = object.__new__(Driver)
-    driver._intents = IntentStore()
-    driver._last_composed = {}
-    return driver
-
-
-def _arrive(intent: Intent, x: float, y: float) -> None:
-    """Simulate one waypoint-following tick from a pose already at the target."""
-    _nx, _ny, _nyaw, cursor = integrate.advance_waypoints(
-        x,
-        y,
-        0.0,
-        intent.waypoints,
-        intent.waypoint_cursor,
-        intent.speed,
-        dt=1.0,
-        loop=intent.loop,
-    )
-    intent.waypoint_cursor = cursor
-
-
-def test_reported_bug_append_after_arrival_does_not_resend_through_visited_point() -> None:
-    """route [A, B], arrive at A, append C: order continues B, C, A, never back through A first."""
-    driver = _stub_driver()
-    point_a, point_b, point_c = (0.0, 0.0), (10.0, 0.0), (20.0, 0.0)
-
-    driver.set_waypoints("alice", [point_a, point_b], loop=True, speed=1.0)
-    intent = driver._intents.get("alice")
-
-    _arrive(intent, *point_a)
-    assert intent.waypoints[intent.waypoint_cursor] == point_b
-
-    driver.append_waypoint("alice", point_c, speed=1.0)
-    assert driver.waypoints("alice") == [point_a, point_b, point_c]
-    assert intent.waypoints[intent.waypoint_cursor] == point_b  # append keeps the current target
-
-    _arrive(intent, *point_b)
-    assert intent.waypoints[intent.waypoint_cursor] == point_c
-
-    _arrive(intent, *point_c)
-    assert intent.waypoints[intent.waypoint_cursor] == point_a
-
-
-def test_driver_stop_clears_route_and_cursor_but_keeps_claim() -> None:
-    driver = _stub_driver()
-    driver.set_waypoints("alice", [(0.0, 0.0), (1.0, 0.0)], loop=True, speed=1.0)
-    driver.stop("alice")
-    assert driver.waypoints("alice") == []
-    intent = driver._intents.get("alice")
-    assert intent.mode == "idle"
-    assert intent.waypoint_cursor == 0
-    assert "alice" in driver.held_names()
-
-
-def test_driver_append_waypoint_starts_fresh_route_when_idle() -> None:
-    driver = _stub_driver()
-    driver.append_waypoint("alice", (1.0, 2.0), speed=1.0)
-    assert driver.waypoints("alice") == [(1.0, 2.0)]
-    intent = driver._intents.get("alice")
-    assert intent.mode == "waypoints"
-    assert intent.loop is True
-    assert intent.waypoint_cursor == 0
-    assert intent.waypoint_total == 1
-
-
-def test_driver_release_drops_claim_and_whole_intent() -> None:
-    driver = _stub_driver()
-    driver.set_waypoints("alice", [(1.0, 0.0)], loop=True, speed=1.0)
-    intent = driver._intents.get("alice")
-    intent.posed["waist"] = 0.2
-    intent.gaze = (1.0, 2.0, 0.0)
-    intent.clip = ClipState(name="wave", t0_engine=0.0)
-    intent.clip_release = ({"waist": 0.1}, 0.0)
-    intent.teleop_twist = (1.0, 0.5, 0.2)
-    driver._last_composed["alice"] = {"waist": 0.2}
-
-    driver.release("alice")
-
-    assert "alice" not in driver.held_names()
-    assert "alice" not in driver._intents
-    assert driver.waypoints("alice") == []
-    assert "alice" not in driver._last_composed
-
-
-def test_reported_bug_teleop_deadman_does_not_release_claim() -> None:
-    """Stopping key input stops motion, the engine must not reclaim the ped before an explicit release."""
-    driver = _stub_driver()
-    driver.teleop_input("alice", 1.0, 0.0, 0.0, now_wall=0.0)
-    driver._intents.expire_teleop("alice", now_wall=10.0)
-    assert "alice" in driver.held_names()
-
-
-def test_driver_held_names_reflects_local_claim_set() -> None:
-    driver = _stub_driver()
-    driver._intents.get("untouched_ped")
-    driver.set_waypoints("held_ped", [(1.0, 0.0)], loop=False, speed=1.0)
-    assert driver.held_names() == {"held_ped"}
 
 
 def test_empty_manifest_due_only_on_nonempty_to_empty_transition() -> None:

@@ -6,11 +6,11 @@ import sys
 from arena_cli import common
 from arena_cli.common import Verb, make_verb
 from arena_cli.complete import LaunchArgs
-from arena_cli.features import Health, _install_virtualgl, fetched, lifecycle_verbs, source_verb
+from arena_cli.features import Health, _install_virtualgl, default_install, fetched, lifecycle_verbs, source_verb
 
 NAME = "mujoco"
 
-DESCRIPTION = "MuJoCo simulator backend (arena_mujoco).\n\nThis enables:\n\n\b\n- sim:=mujoco (CPU physics, ray-cast lidar, offscreen cameras, kinematic pedestrians)"
+DESCRIPTION = "MuJoCo simulator backend (arena_mujoco).\n\nThis enables:\n\n\b\n- sim:=mujoco (CPU physics, ray-cast lidar, offscreen cameras, kinematic pedestrians)\n- sim.physics:=mujoco under sim:=gazebo and sim:=isaac, which install it and keep it from being uninstalled"
 
 _FORMATS_SOURCE = 'for f in sdf obj; do case "$ARENA_MODELS_FORMATS" in *$f*) ;; *) export ARENA_MODELS_FORMATS="${ARENA_MODELS_FORMATS},$f" ;; esac; done'
 
@@ -57,6 +57,11 @@ def _update() -> int:
     return common._resourced("arena build")
 
 
+def install() -> int:
+    """Install MuJoCo, the default physics under sim:=isaac."""
+    return default_install(NAME, _update)
+
+
 def launch(argv: list[str]) -> None:
     """Launch the MuJoCo server (run_mujoco.launch.py args: headless:=, log_level:=)."""
     common._reg_require(NAME)
@@ -70,7 +75,7 @@ def health() -> Health:
 COMMANDS: dict[str, Verb] = {
     v.name: v
     for v in [
-        *lifecycle_verbs(NAME, _update, deinit="arena_mujoco"),
+        *lifecycle_verbs(NAME, _update, deinit="arena_mujoco", required_by=("gazebo", "isaac")),
         make_verb("launch", launch, passthrough=True, complete=LaunchArgs("arena_mujoco", "run_mujoco.launch.py")),
         source_verb(lambda: _FORMATS_SOURCE),
     ]

@@ -1,7 +1,7 @@
 """Shared robot URDF serving for the simulators."""
 
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 
 import arena_robots.Robot
 import arena_robots.Sensor
@@ -18,23 +18,23 @@ def robot_xacro_args(robot: Robot) -> dict[str, object]:
         **attrs.asdict(robot, filter=lambda attribute, _: attribute.name != 'extra'),
     }
     args.pop('resolved_assembly', None)
+    args.pop('policy', None)
     return args
 
 
-RENDERED_SENSOR_TYPES = frozenset({'camera'})
+def rendered_sensors(urdf: str, types: Collection[str]) -> set[str]:
+    """Names of the URDF sensors of the given types, which a renderer draws in place of the physics simulator."""
+    return {name for sensor in ET.fromstring(urdf).iter('sensor') if sensor.attrib.get('type') in types and (name := sensor.attrib.get('name'))}
 
 
-def rendered_sensors(urdf: str) -> set[str]:
-    """Names of the URDF sensors a renderer draws in place of the physics simulator."""
-    return {name for sensor in ET.fromstring(urdf).iter('sensor') if sensor.attrib.get('type') in RENDERED_SENSOR_TYPES and (name := sensor.attrib.get('name'))}
-
-
-def without_rendered_sensors(served: ServedURDF) -> ServedURDF:
-    """`served` without the sensors a renderer draws, written beside it."""
+def without_rendered_sensors(served: ServedURDF, types: Collection[str]) -> ServedURDF:
+    """`served` without the sensors of the given types, written beside it."""
+    if not types:
+        return served
     root = ET.fromstring(served.description)
     for parent in root.iter():
         for child in list(parent):
-            if child.tag == 'sensor' and child.attrib.get('type') in RENDERED_SENSOR_TYPES:
+            if child.tag == 'sensor' and child.attrib.get('type') in types:
                 parent.remove(child)
     description = ET.tostring(root, encoding='unicode')
     path = served.path.with_name(f'{served.path.stem}.physics{served.path.suffix}')
@@ -60,4 +60,5 @@ def render_robot(
         optim=[token for raw in optim.split(',') if (token := raw.strip())],
         sensor_topic_patches=arena_robots.Sensor.topic_elements(view.effective_sensors(robot.resolved_request, frames=robot.frames), sensor_prefix),
         drives=robot.drives_of(view, effort=effort),
+        policy=robot.policy,
     )

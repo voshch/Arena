@@ -28,6 +28,11 @@ def test_box_sdf_is_flat_gray_without_textures(textures: dict[str, str] | None) 
     assert "<diffuse>0.7 0.7 0.7 1</diffuse>" in sdf
 
 
+def test_only_a_box_in_a_wall_names_its_visual_for_the_cutaway() -> None:
+    assert '<visual name="in_wall">' in _generate_box_sdf("door", SIZE, in_wall=True)
+    assert "in_wall" not in _generate_box_sdf("step", SIZE)
+
+
 def test_static_box_is_static_and_a_moving_box_is_driven_without_gravity() -> None:
     still = _generate_box_sdf("step", SIZE)
     moving = _generate_box_sdf("tread", SIZE, velocity=(0.5, 0.0, 0.2))

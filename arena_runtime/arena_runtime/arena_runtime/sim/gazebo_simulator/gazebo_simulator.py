@@ -5,7 +5,9 @@ GazeboSimulator is per-env on arena_env_node and adapts env-namespace state (spa
 
 import asyncio
 import itertools
+import json
 import math
+import os
 import re
 import time
 import traceback
@@ -28,6 +30,7 @@ from arena_rclpy_mixins import ArenaMixinNode
 from arena_rclpy_mixins.Async import ClientWrapper
 from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.Time import Time
+from arena_robots.helpers import Helper
 from arena_robots.served_urdf import ServedURDF
 from arena_simulation_setup.shared import Ceiling, Light, cct_to_rgb
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
@@ -37,13 +40,13 @@ from arena_simulation_setup.utils.geometry import Scale, Vector3
 from arena_simulation_setup.utils.material import MdlUtil
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Quaternion, TransformStamped
 from geometry_msgs.msg import Pose as RosPose
-from gz.msgs10 import boolean_pb2, double_v_pb2, light_pb2, material_color_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
+from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
 from launch import LaunchDescription
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from ros_gz_interfaces.msg import Entity as EntityMsg
 from ros_gz_interfaces.msg import EntityFactory, WorldControl
 from ros_gz_interfaces.srv import ControlWorld, DeleteEntity, SetEntityPose, SpawnEntity
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, String
 from viewport_control_msgs.msg import ViewportView
 from viewport_control_msgs.srv import ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
 
@@ -69,12 +72,13 @@ from arena_runtime.sim._control import (
     effective_control_yaml,
     robot_controllers,
     state_publisher_node,
-    twist_stamper_node,
+    twist_stamper,
 )
 from arena_runtime.sim._interface import resolve_obstacle_box
+from arena_runtime.sim._renderer import Renderer, moving_links
 from arena_runtime.sim._robot import render_robot, rendered_sensors, without_rendered_sensors
 from arena_runtime.sim._walls import realize_renderable, sloped_box
-from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
+from arena_runtime.sim.loop_rates import DEFAULT_ROS, LoopConstraints, LoopRates, resolve
 from arena_runtime.static_tf import StaticTransformBroadcaster
 
 if typing.TYPE_CHECKING:
@@ -97,6 +101,7 @@ _SPAWN_SWEEP_DRAIN_TIMEOUT = 2.0
 _ENTITY_ID_TIMEOUT = 5.0
 _ENTITY_ID_POLL = 0.25
 _RTF_BOOST = 1e6
+_CLOCK_PERIOD_SERVICE = '/world/default/clock_period'
 _SET_PHYSICS_TIMEOUT_MS = 5000
 _SET_PHYSICS_ATTEMPTS = 3
 _CLEANUP_ATTEMPTS = 5
@@ -105,6 +110,7 @@ _BATCH_STALL_S = 5.0
 _BATCH_POLL_S = 0.05
 _UNPAUSE_CONFIRM_S = 2.0
 _UNPAUSE_RESENDS = 3
+_RESET_STEP_CONFIRM_S = 2.0
 _FREE_RUN_GUARD_S = 10.0
 _FREE_RUN_GUARD_WALL_S = 60.0
 
@@ -135,7 +141,7 @@ async def _list_models() -> list[str]:
 
 
 class GazeboHost(SimLifecycle):
-    CONSTRAINTS = LoopConstraints(defaults=LoopRates(physics=0.0333, render=0.0333, ros=0.0333))
+    CONSTRAINTS = LoopConstraints(defaults=LoopRates(physics=0.0333, render=0.0333, ros=DEFAULT_ROS))
 
     def __init__(
         self,
@@ -150,7 +156,7 @@ class GazeboHost(SimLifecycle):
         self._service_control_world = service_control_world
         self._service_delete_entity = service_delete_entity
         self._logger = logger
-        self.rates = self.CONSTRAINTS.defaults
+        self.rates, _ = resolve('gazebo', {}, self.CONSTRAINTS)
         self._rtf = 1.0
         self._rtf_boosted = False
         self._batch_target: Time | None = None
@@ -217,8 +223,11 @@ class GazeboHost(SimLifecycle):
         return self.CONSTRAINTS
 
     async def apply_loop_rates(self, rates: LoopRates) -> None:
-        if not await self._set_physics(self._rtf, rates.physics):
+        if rates.physics != self.rates.physics and not await self._set_physics(self._rtf, rates.physics):
             raise RuntimeError(f"gz max_step_size {rates.physics:g} not accepted by /world/default/set_physics")
+        ok, reply = await asyncio.get_running_loop().run_in_executor(None, self._gz_node.request, _CLOCK_PERIOD_SERVICE, double_pb2.Double(data=rates.ros), double_pb2.Double, boolean_pb2.Boolean, _SET_PHYSICS_TIMEOUT_MS)
+        if not (ok and reply.data):
+            raise RuntimeError(f"gz clock period {rates.ros:g} not accepted by {_CLOCK_PERIOD_SERVICE}")
         self.rates = rates
 
     async def _set_physics_rtf(self, value: float) -> bool:
@@ -444,6 +453,7 @@ class GazeboSimulator(BaseSim):
     SIM_NAME = 'gazebo'
     STACKS_LEVELS = True
     ARTICULATED_PHYSICS = True
+    OBJECT_POSES_TOPIC = '/gazebo/object_poses'
 
     def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
         super().__init__(**kwargs)
@@ -468,6 +478,7 @@ class GazeboSimulator(BaseSim):
         self._entity_ids: dict[str, int] = {}
         self._id_wanted: set[str] = set()
         self._joint_commands: dict[str, gz.transport13.Publisher] = {}
+        self._sensor_periods: dict[str, float] = {}
         self._joint_states: dict[str, list[float]] = {}
 
         # gz leaves a model unactuated after a SetEntityPose issued while the
@@ -496,7 +507,7 @@ class GazeboSimulator(BaseSim):
                     control_prefix=(robot_config.assembly.prefix if robot_config.assembly is not None else 'robot_'),
                 )
         served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix=f"/model/{robot.sim_path}", xacro_args=xacro_args)
-        return without_rendered_sensors(served) if self.RENDERED_CAMERAS else served
+        return without_rendered_sensors(served, self.RENDERED_SENSORS)
 
     def _render_ros2_control_yaml(self, robot: Robot, robot_config: arena_robots.Robot.RobotView, *, frame_prefix: str, control_prefix: str) -> str:
         return effective_control_yaml(
@@ -511,6 +522,7 @@ class GazeboSimulator(BaseSim):
             base_frame=robot.body_of(robot_config).base_frame,
             odom_frame=robot.odom_frame(robot_config),
             drives=robot.drives_of(robot_config),
+            policy=robot.policy,
         )
 
     def _placed_light(self, params: dict[str, typing.Any]) -> dict[str, typing.Any]:
@@ -542,10 +554,16 @@ class GazeboSimulator(BaseSim):
 
     async def _spawn_box_obstacle(self, obstacle: Obstacle, size: tuple[float, float, float], center: tuple[float, float, float]) -> bool:
         sdf = _generate_box_sdf(obstacle.sim_path, size, center)
+        framed = self._carry_objects.get(obstacle.name) is obstacle
+        mass = await self._loose_mass(obstacle) if framed else None
+        if mass is not None:
+            sdf = _with_mass(sdf, None, mass, (size, (0.0, 0.0, 0.0)))
         async with self._semaphore:
             ok = await self._spawn_sdf(obstacle.sim_path, sdf, self._placed(obstacle.pose))
         if ok:
             self.entities[obstacle.name] = obstacle
+        if ok and mass is not None:
+            self._track_physics(obstacle)
         return ok
 
     async def _ghost_sdf(self, obstacle: Obstacle) -> str | None:
@@ -572,6 +590,7 @@ class GazeboSimulator(BaseSim):
             async with self._semaphore:
                 if await self._spawn_sdf(obstacle.sim_path, sdf, self._placed(obstacle.pose)):
                     self._ghosts.add(obstacle.sim_path)
+                    self._physics_poses.pop(obstacle.sim_path, None)
 
     async def _carry_drop(self, obstacles: Sequence[Obstacle]) -> None:
         level = obstacles_optim_level(self.node)
@@ -604,7 +623,10 @@ class GazeboSimulator(BaseSim):
         return tuple(True for _ in pedestrians)
 
     def robot_controllers(self, robot: Robot) -> list[str]:
-        return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly)
+        return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly, policy=robot.policy)
+
+    def robot_helpers(self, robot: Robot) -> list[Helper]:
+        return twist_stamper(robot)
 
     async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
 
@@ -629,6 +651,9 @@ class GazeboSimulator(BaseSim):
             await self._robot_bridge(robot, served.description)
             robot_config = arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync()
             self._register_agent_robot(robot, robot_config)
+            laser = robot.caps_of(robot_config).mobile.laser
+            if laser is not None and laser.update_rate > 0:
+                self._sensor_periods[robot.sim_path] = 1.0 / laser.update_rate
             return True
 
         success = await asyncio.gather(*map(impl, robots))
@@ -648,7 +673,9 @@ class GazeboSimulator(BaseSim):
         # Ped pose is owned by PedSkeletonPlugin (driven from the arena_peds topic).
         return tuple(True for _ in pedestrians)
 
-    async def robot_move(self, robots: Sequence[Robot]) -> Sequence[bool]:
+    async def robot_move(self, robots: Sequence[Robot], *, stand: bool = False) -> Sequence[bool]:
+        del stand
+
         async def impl(robot: Robot) -> bool:
             if not await self._move_entity(robot):
                 return False
@@ -670,6 +697,7 @@ class GazeboSimulator(BaseSim):
     async def obstacle_delete(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
         for obstacle in obstacles:
             self._ghosts.discard(obstacle.sim_path)
+            self._physics_poses.pop(obstacle.sim_path, None)
             if self._joint_commands.pop(obstacle.sim_path, None) is not None:
                 self._gz_node.unsubscribe(_joint_topic(obstacle.sim_path, "state"))
                 self._joint_states.pop(obstacle.sim_path, None)
@@ -712,6 +740,7 @@ class GazeboSimulator(BaseSim):
     async def robot_delete(self, robots: Sequence[Robot]) -> Sequence[bool]:
         for robot in robots:
             self._forget_agent_robot(robot.sim_path)
+            self._sensor_periods.pop(robot.sim_path, None)
         await self._stop_robot_stacks(r.sim_path for r in robots)
         return await asyncio.gather(*(self._delete_entity(robot.sim_path) for robot in robots))
 
@@ -845,11 +874,11 @@ class GazeboSimulator(BaseSim):
             self._logger.warning(f"set_robot_pose({sim_path!r}) failed: {e}")
             return False
 
-    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False) -> bool:
+    async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False, in_wall: bool = False) -> bool:
         textures = await self._resolve_wall_textures(material)
         if velocity is not None:
             self._moving_boxes[name] = pose.orientation
-        sdf = _generate_box_sdf(name, size, textures=textures, velocity=None if velocity is None else _body_frame(pose.orientation, velocity), comb=comb)
+        sdf = _generate_box_sdf(name, size, textures=textures, velocity=None if velocity is None else _body_frame(pose.orientation, velocity), comb=comb, in_wall=in_wall)
         async with self._semaphore:
             return await self._spawn_sdf(name, sdf, self._placed(pose))
 
@@ -1049,11 +1078,22 @@ class GazeboSimulator(BaseSim):
                     self._logger.warning(f"Failed to resolve model for entity {entity.name}: unknown model type {model}")
                     return False
 
-                ok = await self._spawn_model(entity.sim_path, model, self._placed(entity.pose))
+                obstacle = self._carry_objects.get(entity.name)
+                if obstacle is not entity or model.type is not ModelType.SDF:
+                    obstacle = None
+                mass = await self._loose_mass(obstacle) if obstacle is not None else None
+                if obstacle is not None and (mass is not None or not _is_static(model.description)):
+                    box = (await obstacle.model.resolve()).bbox if mass is not None else None
+                    sdf = _with_mass(model.description, _sdf_file(model.path).parent if model.path else None, mass, box)
+                    ok = await self._spawn_sdf(entity.sim_path, sdf, self._placed(entity.pose))
+                else:
+                    ok = await self._spawn_model(entity.sim_path, model, self._placed(entity.pose))
                 if ok and model.path is None:
                     self.entities[entity.name] = entity
                 if ok and model.path:
                     self._bind_glow(entity, _sdf_file(model.path))
+                if ok and obstacle is not None and mass is not None:
+                    self._track_physics(obstacle)
                 return ok
 
             except SimUnavailable:
@@ -1209,6 +1249,23 @@ class GazeboSimulator(BaseSim):
                 traceback.print_exc()
                 return False
 
+    async def after_reset_episode(self) -> bool:
+        """Step the held world one sensor period so every robot sensor publishes for the new episode."""
+        target = self.node.sim_time + Time.from_float(max(self._sensor_periods.values(), default=0.0))
+        half_step = Time()
+        while self.node.sim_time + half_step < target:
+            before = self.node.sim_time
+            tick = self.node.next_clock()
+            if not await self.step():
+                return False
+            try:
+                await asyncio.wait_for(tick, timeout=_RESET_STEP_CONFIRM_S)
+            except TimeoutError:
+                self._logger.warning(f"gz clock did not move within {_RESET_STEP_CONFIRM_S:g}s of a reset step")
+                return False
+            half_step = Time.from_float((self.node.sim_time - before).to_seconds() / 2)
+        return True
+
     async def _resolve_wall_textures(self, material: MaterialIdentifier | None) -> dict[str, str]:
         """Resolve a wall material to absolute PBR texture paths, cached per identifier. Empty for unset/unresolvable materials."""
         if material is None:
@@ -1239,16 +1296,16 @@ class GazeboSimulator(BaseSim):
             boxes = []
             for segment in segments:
                 boxes.append((segment, await self._resolve_wall_textures(segment.material)))
+            wall_name = self._realizer.realize(f"wall_{next(self._wall_counter)}")
             if boxes:
-                wall_name = self._realizer.realize(f"wall_{next(self._wall_counter)}")
                 wall_sdf = _generate_wall_sdf(wall_name, boxes)
                 if wall_sdf:
                     async with self._semaphore:
                         if not await self._spawn_sdf(wall_name, wall_sdf, self._offset((wall.start.x + wall.end.x) / 2.0, (wall.start.y + wall.end.y) / 2.0)):
                             raise RuntimeError(f"spawn_walls: {wall_name} (wall from {wall.start} to {wall.end}) did not spawn")
                     self._walls_entities.append(wall_name)
-            for obstacle, model in obstacles:
-                obstacle.sim_path = self._realizer.realize(f"wall_obj_{next(self._wall_counter)}")
+            for index, (obstacle, model) in enumerate(obstacles):
+                obstacle.sim_path = f"{wall_name}_obj_{index}"
                 async with self._semaphore:
                     ok = await self._spawn_model(obstacle.sim_path, model, self._placed(obstacle.pose))
                 if ok:
@@ -1270,7 +1327,7 @@ class GazeboSimulator(BaseSim):
 
         prefix = f"/model/{robot.sim_path}"
         urdf = robot.caps_of(robot_config).rendered_urdf()
-        rendered = rendered_sensors(urdf) if self.RENDERED_CAMERAS else set()
+        rendered = rendered_sensors(urdf, self.RENDERED_SENSORS)
         rows = [
             *arena_robots.Sensor.plugin_bridge_rows(urdf, prefix),
             *arena_robots.Sensor.bridge_rows([sensor for sensor in robot_config.effective_sensors(robot.resolved_request, frames=robot.frames) if sensor.sensor not in rendered], prefix),
@@ -1319,12 +1376,6 @@ class GazeboSimulator(BaseSim):
             assert ros2_control_spec is not None
             if not ros2_control_spec.controllers:
                 raise ValueError(f"control.mode=ros2_control but no controllers declared for {robot.name}")
-            launch_description.add_action(
-                twist_stamper_node(
-                    body.cmd_vel_topic,
-                    robot.frame.tf(body.base_frame),
-                )
-            )
 
         # launch_description.add_action(
         #     launch_ros.actions.Node(
@@ -1448,6 +1499,117 @@ class GazeboSimulator(BaseSim):
         simulator = cls(**kwargs)
         await simulator._set_up_services()
         return simulator
+
+
+class GazeboRenderer(Renderer, GazeboSimulator):
+    """Gazebo without physics, moved by the pose packets its RenderPoses world plugin applies."""
+
+    SENSORS = frozenset({'camera', 'depth', 'depth_camera', 'rgbd_camera', 'gpu_lidar', 'gpu_ray', 'lidar', 'ray'})
+
+    def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
+        super().__init__(**kwargs)
+        self._cameras: dict[str, list[dict[str, object]]] = {}
+        self._cameras_pub = self.node.create_publisher(String, self.cameras_topic, _LATCHED_QOS)
+
+    async def setup(self) -> None:
+        await self._set_up_services()
+
+    @property
+    def cameras_topic(self) -> str:
+        return f'{self.node.get_fully_qualified_name()}/render/cameras'
+
+    def robot_frames(self, urdf: str, base_frame: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+        root = root_link(urdf)
+        return root, tuple((root, child) for _, child in moving_links(urdf))
+
+    def robot_entity(self, robot: Robot) -> str:
+        return robot.sim_path
+
+    def link_entity(self, link: str) -> str:
+        return link
+
+    def _placement(self, obstacle: Obstacle) -> tuple[str, Pose]:
+        return obstacle.sim_path, obstacle.pose
+
+    def _publish_cameras(self) -> None:
+        self._cameras_pub.publish(String(data=json.dumps(list(itertools.chain.from_iterable(self._cameras.values())))))
+
+    async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
+        async def impl(robot: Robot) -> bool:
+            view = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
+            prefix = f'/model/{robot.sim_path}'
+            served = render_robot(robot, view, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix=prefix)
+            urdf = _visual_urdf(served.description, self.SENSORS)
+            async with self._semaphore:
+                if not await self._spawn_sdf(robot.sim_path, urdf, self._placed(robot.pose)):
+                    return False
+            rates = _sensor_rates(served.description, self.SENSORS)
+            sensors = [sensor for sensor in view.effective_sensors(robot.resolved_request, frames=robot.frames) if sensor.sensor in rates]
+            namespace = str(self.node.service_namespace(robot.name))
+            self._cameras[robot.sim_path] = render_manifest(sensors, rates, namespace)
+            rows = arena_robots.Sensor.bridge_rows(sensors, prefix)
+            if rows:
+                mappings = BridgeConfiguration(_TopicMapping(gz_topic=gz_topic, ros_topic=ros_topic, ros_type=ros_type, gz_type=gz_type, direction=MappingDirection.GZ_TO_ROS) for gz_topic, ros_topic, ros_type, gz_type in dict.fromkeys(rows))
+                await self._track_robot_stack(
+                    robot.sim_path,
+                    launch.LaunchDescription(
+                        [
+                            launch_ros.actions.PushRosNamespace(namespace=namespace),
+                            *_render_bridge(mappings, shared=bool(os.environ.get('ARENA_RENDER_SHARED'))),
+                        ]
+                    ),
+                )
+            self._publish_cameras()
+            return True
+
+        return await asyncio.gather(*map(impl, robots))
+
+    async def robot_delete(self, robots: Sequence[Robot]) -> Sequence[bool]:
+        for robot in robots:
+            self._cameras.pop(robot.sim_path, None)
+        self._publish_cameras()
+        return await super().robot_delete(robots)
+
+
+def _render_bridge(mappings: BridgeConfiguration, shared: bool) -> list[launch_ros.actions.Node]:
+    """The bridge of a render-only Gazebo's sensor outputs, through render_restamp on a shared Gazebo, whose clock may run ahead of this runtime's."""
+    if not shared:
+        return [launch_ros.actions.Node(package='ros_gz_bridge', executable='parameter_bridge', name='render_bridge', output='screen', arguments=mappings.as_args(), remappings=mappings.as_remappings(), parameters=[{'use_sim_time': True}])]
+    relayed, rows = mappings.restamped()
+    return [
+        launch_ros.actions.Node(package='ros_gz_bridge', executable='parameter_bridge', name='render_bridge', output='screen', arguments=relayed.as_args(), remappings=relayed.as_remappings(), parameters=[{'use_sim_time': True}]),
+        launch_ros.actions.Node(package='arena_gz_plugins', executable='render_restamp', name='render_restamp', output='screen', parameters=[{'topics': rows}]),
+    ]
+
+
+def root_link(urdf: str) -> str:
+    """The URDF link that is no joint's child."""
+    root = xml.etree.ElementTree.fromstring(urdf)
+    children = {child.attrib['link'] for child in root.iterfind('joint/child')}
+    return next(link.attrib['name'] for link in root.iterfind('link') if link.attrib['name'] not in children)
+
+
+_GATED_OUTPUTS = {'image': 'sensor_msgs/msg/Image', 'laserscan': 'sensor_msgs/msg/LaserScan'}
+
+
+def render_manifest(sensors: Sequence[arena_robots.Sensor.SensorSpec], rates: Mapping[str, float], namespace: str) -> list[dict[str, object]]:
+    """The image and laser scan outputs a render-only Gazebo draws, one lockstep channel row each."""
+    return [{'topic': arena_robots.Sensor.resolve_topic(sensor, namespace), 'type': _GATED_OUTPUTS[str(sensor.type)], 'period': 1.0 / rates[sensor.sensor] if rates[sensor.sensor] else 0.0, 'depth': 3} for sensor in sensors if sensor.sensor is not None and str(sensor.type) in _GATED_OUTPUTS]
+
+
+def _sensor_rates(urdf: str, sensors: Collection[str]) -> dict[str, float]:
+    """Update rate of every URDF sensor of the given types."""
+    return {sensor.attrib['name']: float(sensor.findtext('update_rate') or 30.0) for sensor in xml.etree.ElementTree.fromstring(urdf).iter('sensor') if sensor.attrib.get('type') in sensors}
+
+
+def _visual_urdf(urdf: str, sensors: Collection[str]) -> str:
+    """A URDF without plugins and without the sensors of other types."""
+    root = xml.etree.ElementTree.fromstring(urdf)
+    for parent in list(root.iter()):
+        for child in list(parent):
+            if child.tag == 'plugin' or (child.tag == 'sensor' and child.attrib.get('type') not in sensors):
+                parent.remove(child)
+    return xml.etree.ElementTree.tostring(root, encoding='unicode')
 
 
 def _wall_material_sdf(textures: dict[str, str] | None) -> str:
@@ -1832,19 +1994,58 @@ def _articulated_sdf(name: str, runtime: ArticulatedObject, links: Sequence[tupl
     return f'<?xml version="1.0"?><sdf version="1.9"><model name="{name}">{"".join(body)}{plugin}</model></sdf>'
 
 
+def _is_static(sdf: str) -> bool:
+    """Whether physics leaves the model of an SDF where it is."""
+    model = xml.etree.ElementTree.fromstring(sdf).find('.//model')
+    return model is None or (model.findtext('static') or '').strip() in ('true', '1')
+
+
 def without_collisions(sdf: str, base: Path | None) -> str:
-    """The SDF with every collision removed and, given the directory it was read from, its relative URIs made absolute."""
+    """The SDF as a static model with every collision removed and, given the directory it was read from, its relative URIs made absolute."""
     root = xml.etree.ElementTree.fromstring(sdf)
+    if (model := root.find('.//model')) is not None:
+        _set_static(model, True)
     for parent in list(root.iter()):
         for child in list(parent):
             if child.tag == "collision":
                 parent.remove(child)
-    if base is not None:
-        for uri in root.iter("uri"):
-            text = (uri.text or "").strip()
-            if text and "://" not in text and not text.startswith("/"):
-                uri.text = (base / text).resolve().as_uri()
+    _absolute_uris(root, base)
     return xml.etree.ElementTree.tostring(root, encoding="unicode")
+
+
+def _with_mass(sdf: str, base: Path | None, mass: float | None, box: tuple[tuple[float, float, float], tuple[float, float, float]] | None) -> str:
+    """The SDF as a static model without `mass`, else a free one whose links share `mass` kg with the inertia of `box` (size, center in the link frame), its relative URIs made absolute given the directory it was read from."""
+    root = xml.etree.ElementTree.fromstring(sdf)
+    if (model := root.find('.//model')) is not None:
+        _set_static(model, mass is None)
+        if mass is not None:
+            links = model.findall('link')
+            for link in links:
+                for inertial in link.findall('inertial'):
+                    link.remove(inertial)
+                link.append(_box_inertial(mass / len(links), box))
+    _absolute_uris(root, base)
+    return xml.etree.ElementTree.tostring(root, encoding="unicode")
+
+
+def _set_static(model: xml.etree.ElementTree.Element, static: bool) -> None:
+    element = model.find('static')
+    (xml.etree.ElementTree.SubElement(model, 'static') if element is None else element).text = 'true' if static else 'false'
+
+
+def _absolute_uris(root: xml.etree.ElementTree.Element, base: Path | None) -> None:
+    if base is None:
+        return
+    for uri in root.iter("uri"):
+        text = (uri.text or "").strip()
+        if text and "://" not in text and not text.startswith("/"):
+            uri.text = (base / text).resolve().as_uri()
+
+
+def _box_inertial(mass: float, box: tuple[tuple[float, float, float], tuple[float, float, float]] | None) -> xml.etree.ElementTree.Element:
+    """An `<inertial>` of a solid box of `mass` kg, a 0.1 m cube at the link origin without `box`."""
+    (sx, sy, sz), (cx, cy, cz) = box if box is not None else ((0.1, 0.1, 0.1), (0.0, 0.0, 0.0))
+    return xml.etree.ElementTree.fromstring(f"<inertial><pose>{cx} {cy} {cz} 0 0 0</pose><mass>{mass}</mass><inertia><ixx>{mass * (sy * sy + sz * sz) / 12.0}</ixx><iyy>{mass * (sx * sx + sz * sz) / 12.0}</iyy><izz>{mass * (sx * sx + sy * sy) / 12.0}</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia></inertial>")
 
 
 def _free_position_joints(urdf: str) -> str:
@@ -1910,7 +2111,7 @@ _BOX_SDF_TEMPLATE = """
         <static>{static}</static>
         <link name="link">
             <pose>{cx} {cy} {cz} 0 0 0</pose>{body}
-            <visual name="visual">
+            <visual name="{visual}">
                 <geometry><box><size>{sx} {sy} {sz}</size></box></geometry>
                 {material}
             </visual>
@@ -1950,8 +2151,9 @@ def _generate_box_sdf(
     textures: dict[str, str] | None = None,
     velocity: tuple[float, float, float] | None = None,
     comb: bool = False,
+    in_wall: bool = False,
 ) -> str:
-    """A static box, or with `velocity` (model frame) a heavy gravity-free one that VelocityControl drives, which passes through `comb` boxes."""
+    """A static box, or with `velocity` (model frame) a heavy gravity-free one that VelocityControl drives, which passes through `comb` boxes. `in_wall` names the visual for the viewport cutaway to find."""
     sx, sy, sz = size
     cx, cy, cz = center
     body = plugin = surface = ''
@@ -1963,7 +2165,7 @@ def _generate_box_sdf(
         body = _MOVING_BOX_BODY_SDF.format(mass=m, ixx=m * (sy * sy + sz * sz) / 12.0, iyy=m * (sx * sx + sz * sz) / 12.0, izz=m * (sx * sx + sy * sy) / 12.0)
         plugin = _MOVING_BOX_PLUGIN_SDF.format(vx=velocity[0], vy=velocity[1], vz=velocity[2])
     static = 'true' if velocity is None else 'false'
-    return _BOX_SDF_TEMPLATE.format(name=name, static=static, sx=sx, sy=sy, sz=sz, cx=cx, cy=cy, cz=cz, material=_wall_material_sdf(textures), body=body, plugin=plugin, surface=surface)
+    return _BOX_SDF_TEMPLATE.format(name=name, visual="in_wall" if in_wall else "visual", static=static, sx=sx, sy=sy, sz=sz, cx=cx, cy=cy, cz=cz, material=_wall_material_sdf(textures), body=body, plugin=plugin, surface=surface)
 
 
 def _body_frame(orientation: Orientation, velocity: tuple[float, float, float]) -> tuple[float, float, float]:
