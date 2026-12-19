@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import signal
+import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -134,3 +135,39 @@ def test_env_down_names_its_form_on_a_bad_argument(args: list[str]) -> None:
 def test_runtime_down_refuses_arguments() -> None:
     with pytest.raises(CLIError, match="takes no arguments"):
         cli.runtime(["down", "now"])
+
+
+REGISTER_ENV_PEER = """
+import sys, threading
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.signals import SignalHandlerOptions
+from std_srvs.srv import Trigger
+rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+node = rclpy.create_node("register_env_peer")
+node.create_service(Trigger, "/arena/register_env", lambda request, response: response)
+threading.Thread(target=lambda: (sys.stdin.read(), rclpy.shutdown()), daemon=True).start()
+print("READY", flush=True)
+try:
+    rclpy.spin(node)
+except ExternalShutdownException:
+    pass
+"""
+
+
+@pytest.mark.parametrize("args", [["--bg", "sim:=dummy"], ["sim:=dummy"]])
+def test_runtime_refuses_while_a_runtime_serves_register_env(args: list[str], tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("std_srvs.srv")
+    pytest.importorskip("arena_bringup.supervisor")
+    monkeypatch.setenv("ARENA_WS_DIR", str(tmp_path))
+    monkeypatch.setenv("PATHS", str(tmp_path))
+    peer = subprocess.Popen([sys.executable, "-c", REGISTER_ENV_PEER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert peer.stdout is not None
+        assert peer.stdout.readline().strip() == "READY"
+        with pytest.raises(CLIError, match="already up"):
+            cli.runtime(args)
+    finally:
+        assert peer.stdin is not None
+        peer.stdin.close()
+        peer.wait(timeout=30)
