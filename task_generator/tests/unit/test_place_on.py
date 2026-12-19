@@ -284,6 +284,12 @@ def test_place_gallery_scenario_places_every_item_on_its_surface_for_any_seed():
             assert placed["shelf_book_low"].pose.position.z >= 0.045 - 1e-9
             assert 11.6 <= placed["shelf_cube_any"].pose.position.x <= 12.4
             assert placed["cabinet_crate"].pose.position.z == pytest.approx(0.755)
+            crate, yaw = placed["cabinet_crate"].pose.position, placed["cabinet_crate"].pose.orientation.to_yaw()
+            corners = [(crate.x + x * math.cos(yaw) - y * math.sin(yaw), crate.y + x * math.sin(yaw) + y * math.cos(yaw)) for x in (-0.1, 0.1) for y in (-0.07, 0.07)]
+            assert all(math.hypot(x - 20.0, y - 12.0) <= 0.24 - 0.01 + 1e-9 for x, y in corners)
+            for name in ("counter_cube", "counter_book", "counter_crate"):
+                position = placed[name].pose.position
+                assert not (position.x > 16.3 and position.y > 12.0)
             for name in ("drawer_cube", "drawer_book"):
                 position = placed[name].pose.position
                 assert 19.75 <= position.x <= 20.25 and 11.4 <= position.y <= 11.84 and 0.47 - 1e-9 <= position.z <= 0.62

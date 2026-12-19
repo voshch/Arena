@@ -9,12 +9,96 @@ from collections.abc import Iterable, Mapping, Sequence
 
 import attrs
 import numpy as np
+import shapely
+import shapely.affinity
 
 from arena_simulation_setup.utils.geometry import Facing, Orientation, Pose, Position, Scale, scaled
 
 Side = tuple[float, float]
 Footprint = tuple[Side, Side]
 Box = tuple[Side, Side, Side]
+Point = tuple[float, float]
+Polygon = tuple[Point, ...]
+
+CIRCLE_SIDES = 24
+_EPS = 1e-9
+
+
+def _cross(o: Point, a: Point, b: Point) -> float:
+    return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+
+def polygon_area(polygon: Sequence[Point]) -> float:
+    """Signed area, positive for counterclockwise vertices."""
+    return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(polygon, [*polygon[1:], polygon[0]], strict=True)) / 2
+
+
+def rectangle(footprint: Footprint) -> Polygon:
+    """Counterclockwise corners of a ((x_min, x_max), (y_min, y_max)) footprint."""
+    (x_min, x_max), (y_min, y_max) = footprint
+    return ((x_min, y_min), (x_max, y_min), (x_max, y_max), (x_min, y_max))
+
+
+def polygon_bounds(polygon: Sequence[Point]) -> Footprint:
+    xs, ys = [x for x, _ in polygon], [y for _, y in polygon]
+    return (min(xs), max(xs)), (min(ys), max(ys))
+
+
+def circle_polygon(center: Sequence[float], radius: float) -> Polygon:
+    """The counterclockwise 24-gon inscribed in a circle."""
+    x, y = (float(value) for value in center)
+    return tuple((x + radius * math.cos(2 * math.pi * k / CIRCLE_SIDES), y + radius * math.sin(2 * math.pi * k / CIRCLE_SIDES)) for k in range(CIRCLE_SIDES))
+
+
+def _ring(value: Iterable[Iterable[float]]) -> Polygon:
+    """Vertices without repeated or collinear ones."""
+    points = [typing.cast(Point, tuple(float(coordinate) for coordinate in point)) for point in value]
+    if any(len(point) != 2 for point in points):
+        raise ValueError(f"polygon vertices are [x, y], got {[list(point) for point in points]}")
+    ring = [point for index, point in enumerate(points) if math.dist(point, points[index - 1]) > _EPS]
+    changed = True
+    while changed and len(ring) > 3:
+        changed = False
+        for index in range(len(ring)):
+            if abs(_cross(ring[index - 1], ring[index], ring[(index + 1) % len(ring)])) <= _EPS:
+                ring.pop(index)
+                changed = True
+                break
+    if len(ring) < 3:
+        raise ValueError(f"polygon needs three or more vertices enclosing an area, got {[list(point) for point in points]}")
+    return tuple(ring)
+
+
+def _oriented(ring: Polygon, counterclockwise: bool) -> Polygon:
+    return ring if (polygon_area(ring) >= 0) == counterclockwise else ring[::-1]
+
+
+def _outline(value: Iterable[Iterable[float]] | None) -> Polygon | None:
+    return None if value is None else _oriented(_ring(value), True)
+
+
+def _outlines(value: Iterable[Iterable[Iterable[float]]]) -> tuple[Polygon, ...]:
+    return tuple(_oriented(_ring(hole), False) for hole in value)
+
+
+def _checked(shape: shapely.Geometry) -> shapely.Polygon:
+    if not isinstance(shape, shapely.Polygon):
+        raise ValueError(f"volume footprint must be one polygon, got {type(shape).__name__}")
+    if shape.is_empty or shape.convex_hull.area <= _EPS:
+        raise ValueError(f"polygon needs three or more vertices enclosing an area, got {shapely.to_wkt(shape, rounding_precision=6)}")
+    if not shape.is_valid:
+        raise ValueError(f"polygon edges cross each other or a hole leaves it ({shapely.is_valid_reason(shape)}), got {shapely.to_wkt(shape, rounding_precision=6)}")
+    return shape
+
+
+def _shape(polygon: Iterable[Iterable[float]], holes: Iterable[Iterable[Iterable[float]]] = ()) -> shapely.Polygon:
+    shell = [typing.cast(Point, tuple(float(coordinate) for coordinate in point)) for point in polygon]
+    rings = [[typing.cast(Point, tuple(float(coordinate) for coordinate in point)) for point in hole] for hole in holes]
+    if any(len(point) != 2 for ring in (shell, *rings) for point in ring):
+        raise ValueError(f"polygon vertices are [x, y], got {[list(point) for point in shell]}")
+    if any(len(ring) < 3 for ring in (shell, *rings)):
+        raise ValueError(f"polygon needs three or more vertices enclosing an area, got {[list(point) for point in shell]}")
+    return shapely.Polygon(shell, rings)
 
 
 class AffordanceKind(enum.StrEnum):
@@ -96,7 +180,9 @@ SIDES = ("-x", "+x", "-y", "+y")
 
 
 def volume_box(value: Iterable[Iterable[float | None]]) -> Box:
-    """A volume bbox from [[x_min, x_max], [y_min, y_max]] with an optional [floor, ceiling], a null ceiling open to infinity, zero-height without heights."""
+    """A volume bbox from [[x_min, x_max], [y_min, y_max]] with an optional [floor, ceiling], a null ceiling open to infinity, zero-height without heights, as a built Box of an unbuilt volume carries them."""
+    if isinstance(value, tuple) and len(value) == 3 and tuple(value[2]) == (0.0, 0.0):
+        value = value[:2]
     sides = [list(side) for side in value]
     open_top = len(sides) == 3 and len(sides[2]) == 2 and sides[2][0] is not None and sides[2][1] is None
     if open_top:
@@ -116,14 +202,72 @@ def _access(value: Iterable[str] | None) -> tuple[str, ...]:
     return tuple(side for side in SIDES if side in sides)
 
 
+def _heights(value: Iterable[float | None] | None) -> Side:
+    if value is None:
+        return (0.0, 0.0)
+    floor, ceiling = (*value,) if isinstance(value, Sequence) and len(value) == 2 else (None, None)
+    if floor is None:
+        raise ValueError(f"volume z must be [floor, ceiling] with a null ceiling for an open top, got {value}")
+    top = math.inf if ceiling is None else float(ceiling)
+    if not top > float(floor):
+        raise ValueError(f"volume z needs ceiling > floor or a null ceiling, got {value}")
+    return (float(floor), top)
+
+
+VOLUME_KEYS = ("bbox", "polygon", "holes", "circle", "z", "yaw", "link", "access")
+
+
 @attrs.define
 class Volume:
-    """Free cuboid in the object frame or a link's frame that items rest in, open-top when its ceiling is infinite, unbuilt without heights."""
+    """Free prism in the object frame or a link's frame that items rest in: a possibly concave footprint with holes over its bbox's z range, open-top when the ceiling is infinite, unbuilt without heights. polygon is None for the bbox rectangle, circle (x, y, r) names the circle a 24-gon polygon is inscribed in."""
 
     bbox: Box = attrs.field(converter=volume_box)
     facing: Facing | None = attrs.field(default=None, converter=_optional_facing)
     link: str | None = None
     access: tuple[str, ...] = attrs.field(default=(), converter=_access)
+    polygon: Polygon | None = attrs.field(default=None, converter=_outline)
+    holes: tuple[Polygon, ...] = attrs.field(default=(), converter=_outlines)
+    circle: tuple[float, float, float] | None = None
+
+    def __attrs_post_init__(self) -> None:
+        if self.polygon is None:
+            if self.holes:
+                raise ValueError(f"volume holes need a polygon, got {[list(hole) for hole in self.holes]}")
+            return
+        bounds = _checked(self.footprint).bounds
+        if not all(math.isclose(a, b, abs_tol=1e-6) for a, b in zip(bounds, (self.bbox[0][0], self.bbox[1][0], self.bbox[0][1], self.bbox[1][1]), strict=True)):
+            raise ValueError(f"volume bbox {self.bbox[:2]} must bound its polygon {self.polygon}")
+
+    @classmethod
+    def region(cls, footprint: shapely.Polygon, heights: Side | None = None, **fields: typing.Any) -> Volume:
+        """A volume over a shapely polygon, concave and with holes, unbuilt without heights."""
+        _checked(footprint)
+        exterior = _oriented(_ring(footprint.exterior.coords[:-1]), True)
+        holes = tuple(_oriented(_ring(hole.coords[:-1]), False) for hole in footprint.interiors)
+        bounds = polygon_bounds(exterior)
+        plain = not holes and len(exterior) == 4 and set(exterior) == set(rectangle(bounds))
+        z = (0.0, 0.0) if heights is None else heights
+        return cls(bbox=(*bounds, z), polygon=None if plain else exterior, holes=holes, **fields)
+
+    @classmethod
+    def cylinder(cls, center: Sequence[float], radius: float, heights: Side | None = None, **fields: typing.Any) -> Volume:
+        """A volume over the 24-gon inscribed in a circle, written back as the circle."""
+        x, y = (float(value) for value in center)
+        volume = cls.region(shapely.Polygon(circle_polygon((x, y), radius)), heights, **fields)
+        return attrs.evolve(volume, circle=(x, y, float(radius)))
+
+    def expanded(self) -> Volume:
+        """This volume with a circle written as its 24-gon."""
+        return attrs.evolve(self, circle=None)
+
+    @property
+    def corners(self) -> Polygon:
+        """Counterclockwise corners of the footprint exterior."""
+        return self.polygon if self.polygon is not None else rectangle(self.bbox[:2])
+
+    @property
+    def footprint(self) -> shapely.Polygon:
+        return shapely.Polygon(self.corners, self.holes)
 
     @property
     def built(self) -> bool:
@@ -135,23 +279,49 @@ class Volume:
 
     @classmethod
     def parse(cls, value: Volume | Mapping[str, typing.Any]) -> Volume:
-        """A volume from its annotation entry, {bbox, yaw, link, access} with all but bbox optional."""
+        """The volume of an annotation entry: one bbox, polygon (concave, with holes) or circle, with optional z, yaw, link and access."""
         if isinstance(value, Volume):
             return value
         if not isinstance(value, Mapping):
-            raise ValueError(f"volume must be a mapping with a bbox, got {value!r}")
-        if unknown := sorted(set(value) - {"bbox", "yaw", "link", "access"}):
-            raise ValueError(f"volume keys are bbox, yaw, link and access, got unknown {', '.join(unknown)}")
-        if "bbox" not in value:
-            raise ValueError(f"volume needs a bbox, got {value!r}")
-        return cls(bbox=value["bbox"], facing=value.get("yaw"), link=value.get("link"), access=value.get("access"))
+            raise ValueError(f"volume must be a mapping with a bbox, polygon or circle, got {value!r}")
+        if unknown := sorted(set(value) - set(VOLUME_KEYS)):
+            raise ValueError(f"volume keys are {', '.join(VOLUME_KEYS)}, got unknown {', '.join(unknown)}")
+        shapes = [key for key in ("bbox", "polygon", "circle") if key in value]
+        if len(shapes) != 1:
+            raise ValueError(f"volume needs exactly one of bbox, polygon or circle, got {value!r}")
+        if "holes" in value and shapes != ["polygon"]:
+            raise ValueError(f"volume holes go with polygon, got {value!r}")
+        fields: dict[str, typing.Any] = {"facing": value.get("yaw"), "link": value.get("link"), "access": value.get("access")}
+        if shapes == ["bbox"]:
+            if "z" in value:
+                raise ValueError(f"a bbox volume gives its heights as the third bbox side, z goes with polygon and circle, got {value!r}")
+            return cls(bbox=value["bbox"], **fields)
+        heights = None if value.get("z") is None else _heights(value["z"])
+        if shapes == ["circle"]:
+            circle = value["circle"]
+            if not isinstance(circle, Mapping) or set(circle) != {"center", "r"} or len(circle["center"]) != 2 or not float(circle["r"]) > 0:
+                raise ValueError(f"volume circle is {{center: [x, y], r: radius > 0}}, got {circle!r}")
+            return cls.cylinder(circle["center"], float(circle["r"]), heights, **fields)
+        return cls.region(_shape(value["polygon"], value.get("holes") or ()), heights, **fields)
 
     def unstructure(self) -> dict[str, object]:
         (x_min, x_max), (y_min, y_max), (floor, ceiling) = self.bbox
-        bbox: list[list[float | None]] = [[x_min, x_max], [y_min, y_max]]
-        if self.built:
-            bbox.append([floor, None if self.open_top else ceiling])
-        result: dict[str, object] = {"bbox": bbox}
+        heights: list[float | None] = [floor, None if self.open_top else ceiling]
+        result: dict[str, object]
+        if self.polygon is None:
+            bbox: list[list[float | None]] = [[x_min, x_max], [y_min, y_max]]
+            if self.built:
+                bbox.append(heights)
+            result = {"bbox": bbox}
+        else:
+            if self.circle is not None:
+                result = {"circle": {"center": [self.circle[0], self.circle[1]], "r": self.circle[2]}}
+            else:
+                result = {"polygon": [list(corner) for corner in self.polygon]}
+                if self.holes:
+                    result["holes"] = [[list(corner) for corner in hole] for hole in self.holes]
+            if self.built:
+                result["z"] = heights
         if self.facing is not None:
             result["yaw"] = self.facing.serialize()
         if self.link is not None:
@@ -172,8 +342,8 @@ class Affordances:
         return bool(self.sit or self.place)
 
 
-def _footprints_overlap(a: Footprint, b: Footprint) -> bool:
-    return all(low < other_high and other_low < high for (low, high), (other_low, other_high) in zip(a, b, strict=True))
+def _overlap(footprint: shapely.Polygon, other: Polygon) -> bool:
+    return footprint.intersection(shapely.Polygon(other)).area > _EPS
 
 
 def structure_affordances(value: Affordances | Mapping[str, Iterable[typing.Any] | None] | None) -> Affordances:
@@ -190,7 +360,7 @@ def structure_affordances(value: Affordances | Mapping[str, Iterable[typing.Any]
     if sum(slot.bbox is None for slot in affordances.sit) > 1:
         raise ValueError("at most one sit slot may leave its bbox to the build, give the others a bbox")
     for index, volume in enumerate(affordances.place):
-        seat = next((i for i, slot in enumerate(affordances.sit) if volume.link is None and slot.bbox is not None and _footprints_overlap(volume.bbox[:2], slot.bbox[:2])), None)
+        seat = next((i for i, slot in enumerate(affordances.sit) if volume.link is None and slot.bbox is not None and _overlap(volume.footprint, rectangle(slot.bbox[:2]))), None)
         if seat is not None:
             raise ValueError(f"place volume {index} overlaps sit slot {seat}, seats take no items")
     return affordances
@@ -225,8 +395,9 @@ class AffordanceSlot:
 
     def overlaps(self, other: AffordanceSlot) -> bool:
         """Boxes overlap with positive volume, a box without a z range overlaps through all heights."""
-        sides = 3 if has_z(self.bbox) and has_z(other.bbox) else 2
-        return all(low < other_high and other_low < high for (low, high), (other_low, other_high) in zip(self.bbox[:sides], other.bbox[:sides], strict=True))
+        if has_z(self.bbox) and has_z(other.bbox) and not (self.bbox[2][0] < other.bbox[2][1] and other.bbox[2][0] < self.bbox[2][1]):
+            return False
+        return _overlap(shapely.Polygon(rectangle(self.bbox[:2])), rectangle(other.bbox[:2]))
 
     def distance(self, xy: tuple[float, float]) -> float:
         """Distance in the object frame from a point to the box footprint, 0 inside."""
@@ -306,13 +477,23 @@ TRIES = 32
 
 @attrs.frozen
 class PlacedVolume:
-    """A built volume posed in the map frame: its bbox in the frame of pose, scaled with its object."""
+    """A built volume posed in the map frame: its bbox, exterior corners and holes in the frame of pose, scaled with its object, polygon None for the bbox rectangle."""
 
     owner: str
     index: int
     pose: Pose
     bbox: Box
     facing: Facing | None = None
+    polygon: Polygon | None = None
+    holes: tuple[Polygon, ...] = ()
+
+    @property
+    def corners(self) -> Polygon:
+        return self.polygon if self.polygon is not None else rectangle(self.bbox[:2])
+
+    @property
+    def footprint(self) -> shapely.Polygon:
+        return shapely.Polygon(self.corners, self.holes)
 
     def local(self, point: Position) -> Position:
         return self.pose.inverse() * point
@@ -320,8 +501,7 @@ class PlacedVolume:
     def distance(self, point: Position) -> float:
         """Map-frame distance in the volume plane from a point to the volume footprint, 0 inside."""
         local = self.local(point)
-        (x_min, x_max), (y_min, y_max), _ = self.bbox
-        return math.hypot(max(x_min - local.x, 0.0, local.x - x_max), max(y_min - local.y, 0.0, local.y - y_max))
+        return self.footprint.distance(shapely.Point(local.x, local.y))
 
 
 def _scaled_box(box: Box, scale: Scale | None) -> Box:
@@ -329,6 +509,17 @@ def _scaled_box(box: Box, scale: Scale | None) -> Box:
         return box
     (x_min, x_max), (y_min, y_max), (z_min, z_max) = box
     return ((x_min * scale.x, x_max * scale.x), (y_min * scale.y, y_max * scale.y), (z_min * scale.z, z_max * scale.z))
+
+
+def _scaled_ring(ring: Polygon, scale: Scale) -> Polygon:
+    corners = tuple((x * scale.x, y * scale.y) for x, y in ring)
+    return corners if scale.x * scale.y > 0 else corners[::-1]
+
+
+def _scaled_polygon(polygon: Polygon | None, holes: tuple[Polygon, ...], scale: Scale | None) -> tuple[Polygon | None, tuple[Polygon, ...]]:
+    if polygon is None or scale is None:
+        return polygon, holes
+    return _scaled_ring(polygon, scale), tuple(_scaled_ring(hole, scale) for hole in holes)
 
 
 def posed_volumes(owner: str, volumes: Sequence[Volume], pose: Pose, scale: Scale | None = None, link_poses: Mapping[str, Pose] | None = None) -> list[PlacedVolume]:
@@ -342,16 +533,14 @@ def posed_volumes(owner: str, volumes: Sequence[Volume], pose: Pose, scale: Scal
             if link_poses is None or volume.link not in link_poses:
                 raise ValueError(f"{owner} place volume {index} names link {volume.link!r}, the object has links {sorted(link_poses or ())}")
             frame = pose * scaled(link_poses[volume.link], scale)
-        placed.append(PlacedVolume(owner=owner, index=index, pose=frame, bbox=_scaled_box(volume.bbox, scale), facing=volume.facing))
+        polygon, holes = _scaled_polygon(volume.polygon, volume.holes, scale)
+        placed.append(PlacedVolume(owner=owner, index=index, pose=frame, bbox=_scaled_box(volume.bbox, scale), facing=volume.facing, polygon=polygon, holes=holes))
     return placed
 
 
-def _rotated(item: Box, yaw: float) -> Footprint:
-    (x_min, x_max), (y_min, y_max), _ = item
+def _turned(item: Box, yaw: float) -> Polygon:
     c, s = math.cos(yaw), math.sin(yaw)
-    xs = [x * c - y * s for x in (x_min, x_max) for y in (y_min, y_max)]
-    ys = [x * s + y * c for x in (x_min, x_max) for y in (y_min, y_max)]
-    return (min(xs), max(xs)), (min(ys), max(ys))
+    return tuple((x * c - y * s, x * s + y * c) for x, y in rectangle(item[:2]))
 
 
 @attrs.frozen
@@ -370,10 +559,14 @@ class Resting:
         return self.floor + self.item[2][1] - self.item[2][0]
 
     @property
+    def corners(self) -> Polygon:
+        """Corners of the turned item in the volume frame."""
+        return tuple((self.x + x, self.y + y) for x, y in _turned(self.item, self.yaw))
+
+    @property
     def footprint(self) -> Footprint:
         """Axis-aligned bounds of the turned item in the volume frame."""
-        (x_min, x_max), (y_min, y_max) = _rotated(self.item, self.yaw)
-        return (self.x + x_min, self.x + x_max), (self.y + y_min, self.y + y_max)
+        return polygon_bounds(self.corners)
 
     @property
     def center(self) -> tuple[float, float]:
@@ -389,18 +582,47 @@ class Resting:
         return inside and (self.below is None or self.below.carries(xy))
 
 
+def _triangles(region: shapely.Geometry) -> list[tuple[Point, Point, Point]]:
+    parts = [part for part in shapely.get_parts(region) if isinstance(part, shapely.Polygon) and part.area > _EPS]
+    triangles = [triangle for part in parts for triangle in shapely.get_parts(shapely.constrained_delaunay_triangles(part))]
+    return [typing.cast(tuple[Point, Point, Point], tuple(triangle.exterior.coords[:3])) for triangle in triangles]
+
+
+def _origins(inner: shapely.Polygon, turned: Polygon) -> list[tuple[Point, Point, Point]]:
+    region: shapely.Geometry = inner
+    for x, y in turned:
+        region = region.intersection(shapely.affinity.translate(inner, -x, -y))
+        if region.is_empty or region.area <= _EPS:
+            return []
+    return _triangles(region)
+
+
+def _sample(triangles: Sequence[tuple[Point, Point, Point]], rng: np.random.Generator) -> Point:
+    areas = np.array([abs(_cross(*triangle)) for triangle in triangles])
+    a, b, c = triangles[int(rng.choice(len(triangles), p=areas / areas.sum()))]
+    u, v = (float(value) for value in rng.random(2))
+    if u + v > 1:
+        u, v = 1 - u, 1 - v
+    return (a[0] + u * (b[0] - a[0]) + v * (c[0] - a[0]), a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]))
+
+
 def place(volume: PlacedVolume, item: Box, occupied: Sequence[Resting], rng: np.random.Generator, tries: int = TRIES) -> tuple[Pose, Resting] | None:
-    """Map-frame pose of an item with object-frame bbox item resting in the volume, and the item at rest, None when it does not fit."""
-    (x_min, x_max), (y_min, y_max), (floor, ceiling) = volume.bbox
+    """Map-frame pose of an item with object-frame bbox item resting in the volume, and the item at rest, None when it does not fit: per try a yaw and an origin drawn uniformly over the origins that keep the turned item MARGIN inside the footprint."""
+    floor, ceiling = volume.bbox[2]
+    inner = volume.footprint.buffer(-MARGIN, join_style="mitre")
+    if inner.is_empty:
+        return None
+    limit = inner.buffer(_EPS, join_style="mitre")
     for _ in range(tries):
         yaw = volume.facing.sample(rng).to_yaw() if volume.facing is not None else float(rng.uniform(-math.pi, math.pi))
-        (rx_min, rx_max), (ry_min, ry_max) = _rotated(item, yaw)
-        low_x, high_x = x_min - rx_min + MARGIN, x_max - rx_max - MARGIN
-        low_y, high_y = y_min - ry_min + MARGIN, y_max - ry_max - MARGIN
-        if low_x > high_x or low_y > high_y:
+        triangles = _origins(inner, _turned(item, yaw))
+        if not triangles:
             continue
-        resting = Resting(item, float(rng.uniform(low_x, high_x)), float(rng.uniform(low_y, high_y)), yaw, floor)
-        under = [other for other in occupied if _footprints_overlap(resting.footprint, other.footprint)]
+        x, y = _sample(triangles, rng)
+        resting = Resting(item, x, y, yaw, floor)
+        if not limit.covers(shapely.Polygon(resting.corners)):
+            continue
+        under = [other for other in occupied if shapely.Polygon(resting.corners).intersection(shapely.Polygon(other.corners)).area > _EPS]
         if under:
             below = max(under, key=lambda other: other.top)
             if not below.carries(resting.center):

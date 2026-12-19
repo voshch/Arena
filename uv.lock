@@ -436,7 +436,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "requests" },
     { name = "scipy" },
-    { name = "shapely", specifier = ">=2.0.6" },
+    { name = "shapely", specifier = ">=2.1" },
     { name = "torch" },
     { name = "typing-extensions" },
     { name = "usd-core" },
