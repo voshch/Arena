@@ -25,12 +25,13 @@ The full argument surface for `arena_runtime.launch.py` and
 
 | Verb | Launch file | What it starts |
 |---|---|---|
-| `arena runtime [args]` | `arena_runtime.launch.py` | Sim + `arena_runtime_node`, no envs |
+| `arena runtime [args]` | `arena_runtime.launch.py` | Sim + `arena_runtime_node`, no envs, refused while a runtime is up on the ROS domain |
 | `arena env [args]` | `env.launch.py` | One env; waits for `/arena/register_env` (10s warning cadence if runtime is absent) |
 | `arena viz [target]` | (ros2 run) | Attaches rviz to a running env; see [arena viz](#arena-viz) |
 
 `arena launch` orchestrates all three (skipping the runtime step if one is
-already up) and is the canonical entry point for most sessions. When an env
+already up, and refusing `env.n:=0` then) and is the canonical entry point
+for most sessions. When an env
 it started fails (its `arena_env_node` exits non-zero, a configure error for
 example), it stops everything it started and exits with that env's exit code.
 An env that shuts down cleanly (`arena env <id> down`, an eviction) does not

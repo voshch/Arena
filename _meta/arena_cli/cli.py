@@ -255,6 +255,10 @@ def runtime(args: list[str]) -> int | None:
             raise CLIError(f"arena runtime down takes no arguments, got {extra[0]!r}")
         return _bg.stop(_bg.state_dir(), include_foreground=all_flag)
     require_built_interfaces()
+    from arena_bringup.supervisor import REGISTER_ENV_SERVICE, runtime_up
+
+    if runtime_up():
+        raise CLIError(f"a runtime is already up on ROS domain {os.environ.get('ROS_DOMAIN_ID', '0')} ({REGISTER_ENV_SERVICE} answers), attach envs with 'arena env' or stop it first ('arena runtime down --all')")
     clean_fastdds_shm()
     detached, rest = _bg.take_flag(args)
     if not detached:
