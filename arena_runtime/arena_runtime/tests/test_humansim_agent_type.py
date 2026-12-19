@@ -8,7 +8,7 @@ import numpy as np
 
 from arena_humansim.core.agents import sample_agent_type
 
-from arena_runtime.humans.arena_humansim.agent import ArenaHumanDynamicObstacle, agent_type_def, flow_agent_template
+from arena_runtime.humans.arena_humansim.agent import ArenaHumanDynamicObstacle, agent_type_def, flow_agent_template, known_agent_types, resolve_agent_type_path
 
 
 def test_agent_type_def_resolves_builtin_names_and_yaml_paths(tmp_path: Path) -> None:
@@ -91,3 +91,26 @@ def test_flow_agent_template_leaves_speed_and_radius_to_the_type_unless_set() ->
     assert (pinned.desired_velocity_min, pinned.desired_velocity_max, pinned.agent_radius) == (0.9, 1.2, 0.3)
     scalar = flow_agent_template({"desired_velocity": 1.1}, None)
     assert (scalar.desired_velocity_min, scalar.desired_velocity_max, scalar.agent_type) == (1.1, 1.1, "adult")
+
+
+def test_bare_type_name_resolves_to_the_yaml_beside_the_scenario_for_humans_and_flows(tmp_path: Path) -> None:
+    from arena_runtime.shared import DynamicObstacle
+
+    (tmp_path / "walker.yaml").write_text("extends: adult\nname: redteam_walker\nlocomotion:\n  recovery:\n    stall_after_s: 3.0\n    reverse_m: 0.3\n")
+    (tmp_path / "scenario.yaml").write_text("format: arena-scenario/2\nname: ghost\nhumans: []\n")
+    walker = str((tmp_path / "walker.yaml").resolve())
+
+    human = DynamicObstacle.parse({"name": "adversary_1", "model": "arenian", "pose": [0.0, 0.0, 0.0], "agent": {"agent_type": "redteam_walker"}})
+    human.included_from = tmp_path
+    parsed = ArenaHumanDynamicObstacle.from_dynamic_obstacle(human)
+    assert parsed is not None and parsed.agent_type == walker
+    params = parsed.sample_params(np.random.default_rng(3))
+    assert params is not None
+    assert (params.name, params.locomotion.recovery_stall_after_s, params.locomotion.recovery_reverse_m) == ("redteam_walker", 3.0, 0.3)
+
+    assert flow_agent_template({"agent_type": "redteam_walker"}, tmp_path).agent_type == walker
+    assert resolve_agent_type_path("adult", tmp_path) == "adult"
+    assert resolve_agent_type_path("ghost", tmp_path) == "ghost"
+    assert resolve_agent_type_path("redteam_walker", None) == "redteam_walker"
+    known = known_agent_types(tmp_path)
+    assert "redteam_walker" in known and "adult" in known and "ghost" not in known

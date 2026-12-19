@@ -316,7 +316,7 @@ humans:
 
 | Key | Meaning |
 | --- | --- |
-| `agent_type` | Built-in arena_humansim type name (`adult`, `elder`, `robot`, shipped under `arena_humansim/config/agent_types/`) or a scenario-local YAML path resolved relative to the scenario (`./doctor.yaml`). Default `adult`. See [config/agent_types/README.md](../../../../humansim/arena_humansim/config/agent_types/README.md) for the file schema. |
+| `agent_type` | Built-in arena_humansim type name (`adult`, `elder`, `robot`, shipped under `arena_humansim/config/agent_types/`) or a scenario-local type, given as a YAML path resolved relative to the scenario (`./doctor.yaml`) or as the `name` of a type that a YAML file beside the scenario defines. A name that resolves to neither is logged as an error with the known types and spawns as `adult`. Default `adult`. See [config/agent_types/README.md](../../../../humansim/arena_humansim/config/agent_types/README.md) for the file schema. |
 | `desired_velocity` | Either a scalar (m/s), or `{min, max}`: a uniform range this instance's velocity is drawn from. Overrides (does not compose with) the sampled `AgentType.desired_velocity`, and a value above the sampled `max_velocity` raises it to match. Unset, the sampled value stays. |
 | `radius` | Agent collision radius (m), overrides the sampled `AgentType.agent_radius`. Unset, the sampled value stays. |
 

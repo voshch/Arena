@@ -2,6 +2,7 @@ from pathlib import Path
 
 import attrs
 import numpy as np
+import yaml
 from arena_humansim.core.agents import BUILTIN_AGENTS, AgentType, SampledParams, StepDef, sample_agent_type
 from arena_humansim.core.agents.loader import load_agent_type_from_file
 from arena_humansim_msgs.msg import AgentTemplate as AgentTemplateMsg
@@ -15,10 +16,34 @@ def _is_path_agent_type(name: str) -> bool:
     return "/" in name or name.endswith(".yaml")
 
 
+def scenario_agent_type_paths(included_from: Path | None) -> dict[str, str]:
+    """Yaml path per agent type name defined beside a scenario."""
+    paths: dict[str, str] = {}
+    if included_from is None:
+        return paths
+    for path in sorted(Path(included_from).glob("*.yaml")):
+        try:
+            raw = yaml.safe_load(path.read_text())
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(raw, dict) and "format" not in raw:
+            paths.setdefault(str(raw.get("name", path.stem)), str(path.resolve()))
+    return paths
+
+
 def resolve_agent_type_path(agent_type: str, included_from: Path | None) -> str:
-    if included_from is not None and _is_path_agent_type(agent_type) and not Path(agent_type).is_absolute():
-        return str((Path(included_from) / agent_type).resolve())
-    return agent_type
+    if included_from is None:
+        return agent_type
+    if _is_path_agent_type(agent_type):
+        return agent_type if Path(agent_type).is_absolute() else str((Path(included_from) / agent_type).resolve())
+    if agent_type in BUILTIN_AGENTS:
+        return agent_type
+    return scenario_agent_type_paths(included_from).get(agent_type, agent_type)
+
+
+def known_agent_types(included_from: Path | None) -> list[str]:
+    """Agent type names a scenario can use: the builtin ones and those defined beside it."""
+    return sorted(set(BUILTIN_AGENTS) | set(scenario_agent_type_paths(included_from)))
 
 
 def agent_type_def(agent_type: str) -> AgentType | None:
