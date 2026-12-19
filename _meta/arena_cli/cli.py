@@ -236,34 +236,35 @@ RUNTIME_HELP = """Start the runtime only (sim + arena_runtime_node, no envs), or
 
 Usage:
   arena runtime [--bg] [KEY:=VALUE ...]   Start the sim and the runtime node without envs. Fails if a runtime is already up on this ROS domain.
-  arena runtime down                      Stop the running runtime and every launch and viz of this ROS domain.
+  arena runtime down [--all]              Stop the background runtime and every launch and viz of this ROS domain.
 
 `--bg` detaches the runtime, logging to the ROS log dir, and returns. Attach
-envs afterwards with `arena env`. `down` sends SIGINT to each recorded process
+envs afterwards with `arena env`. `down` sends SIGINT to each `--bg` process
 (`arena runtime`, `arena launch` and `arena viz`), again up to three times
-while one survives, and refuses when none runs. A foreground runtime also
-stops with Ctrl-C in its terminal."""
+while one survives, and refuses when none runs. Pass `--all` to also stop
+untracked foreground runtimes on this ROS domain. A foreground runtime stops
+with Ctrl-C in its terminal."""
 
 
-@verb("runtime", passthrough=True, title="Start Runtime", subtitles={"down": "Stop Runtime"}, help_text=RUNTIME_HELP, complete=Union(BG_FLAG, Static({"down": "stop the background launches and viz"}), RUNTIME_ARGS))
+@verb("runtime", passthrough=True, title="Start Runtime", subtitles={"down": "Stop Runtime"}, help_text=RUNTIME_HELP, complete=Union(BG_FLAG, Sub({"down": Flags({"--all": "also stop untracked foreground runtimes"})}), RUNTIME_ARGS))
 def runtime(args: list[str]) -> int | None:
     if args and args[0] == "down":
-        if args[1:]:
-            raise CLIError(f"arena runtime down takes no arguments, got {args[1]!r}")
-        return _bg.stop(_bg.state_dir())
+        all_flag = "--all" in args[1:]
+        extra = [a for a in args[1:] if a != "--all"]
+        if extra:
+            raise CLIError(f"arena runtime down takes no arguments, got {extra[0]!r}")
+        return _bg.stop(_bg.state_dir(), include_foreground=all_flag)
     require_built_interfaces()
     clean_fastdds_shm()
     detached, rest = _bg.take_flag(args)
+    if not detached:
+        _exec("ros2", "launch", "arena_bringup", "arena_runtime.launch.py", *args)
     state = _bg.state_dir()
     live = _bg.running(state, "launch")
     if live:
         raise CLIError(f"a background launch is running (pid {live[0]['pid']}), stop it with 'arena runtime down' first")
-    supervisor_args = [*rest, "env.n:=0", "viz:=false", "human.steering:=false"]
-    if detached:
-        _bg.launch_supervisor(supervisor_args, state, _bg.log_dir())
-        return None
-    _bg.record(state, "launch", os.getpid(), supervisor_args, "")
-    _exec(sys.executable, "-m", _bg.SUPERVISOR, *supervisor_args)
+    _bg.launch_supervisor([*rest, "env.n:=0", "viz:=false", "human.steering:=false"], state, _bg.log_dir())
+    return None
 
 
 ENV_HELP = f"""Attach one task-generator env, or act on a running one.
