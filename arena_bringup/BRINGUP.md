@@ -234,7 +234,9 @@ arena runtime down                                # stop every --bg launch and v
 env lives until `arena env <id> down` or until the runtime stops.
 `arena runtime down` sends SIGINT to each background launch and viz (recorded
 under `/tmp/arena-bg/<ROS_DOMAIN_ID>/`), again up to three times while one
-survives, and refuses when none runs. A foreground runtime stops with Ctrl-C.
+survives, and refuses when none runs. A foreground runtime stops with Ctrl-C,
+or with `arena runtime down --all`, which also stops the untracked foreground
+runtimes and supervisors of this ROS domain.
 
 To remove an env's sim entities by id, call the cleanup service (or use
 `arena cleanup <env_id>`, see [CLI verbs](#cli-verbs)).
@@ -620,7 +622,7 @@ common entry points. Verbs relevant to bringup:
 |---|---|---|
 | `arena launch [--bg] [args]` | bash composite | All-in-one: `arena runtime` + N × `arena env` + optional `arena viz --all`. `--bg` detaches it. |
 | `arena runtime [--bg] [args]` | `arena_runtime.launch.py` | Runtime-only launch (sim + `arena_runtime_node`, no envs). `--bg` detaches it. |
-| `arena runtime down` | SIGINT to the recorded supervisors | Stop every `--bg` launch and viz of this ROS domain, see [section 6](#6-runtime--client-mode-dynamic-envs). |
+| `arena runtime down [--all]` | SIGINT to the recorded supervisors | Stop every `--bg` launch and viz of this ROS domain, with `--all` also its foreground runtimes, see [section 6](#6-runtime--client-mode-dynamic-envs). |
 | `arena env [args]` | `env.launch.py` | Attach one env to a running runtime. |
 | `arena env --bg [args]` | `/arena/spawn_env` | Have the runtime spawn and own one env, print its id and log path once it is ACTIVE. |
 | `arena env <env_id> down` | `/arena/despawn_env` | Shut one env down through its lifecycle, attached or spawned. |

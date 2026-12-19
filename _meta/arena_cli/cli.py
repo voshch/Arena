@@ -236,21 +236,24 @@ RUNTIME_HELP = """Start the runtime only (sim + arena_runtime_node, no envs), or
 
 Usage:
   arena runtime [--bg] [KEY:=VALUE ...]   Start the sim and the runtime node without envs. Fails if a runtime is already up on this ROS domain.
-  arena runtime down                      Stop the background runtime and every launch and viz of this ROS domain.
+  arena runtime down [--all]              Stop the background runtime and every launch and viz of this ROS domain.
 
 `--bg` detaches the runtime, logging to the ROS log dir, and returns. Attach
 envs afterwards with `arena env`. `down` sends SIGINT to each `--bg` process
 (`arena runtime`, `arena launch` and `arena viz`), again up to three times
-while one survives, and refuses when none runs. A foreground runtime stops with
-Ctrl-C in its terminal."""
+while one survives, and refuses when none runs. Pass `--all` to also stop
+untracked foreground runtimes on this ROS domain. A foreground runtime stops
+with Ctrl-C in its terminal."""
 
 
-@verb("runtime", passthrough=True, title="Start Runtime", subtitles={"down": "Stop Runtime"}, help_text=RUNTIME_HELP, complete=Union(BG_FLAG, Static({"down": "stop the background launches and viz"}), RUNTIME_ARGS))
+@verb("runtime", passthrough=True, title="Start Runtime", subtitles={"down": "Stop Runtime"}, help_text=RUNTIME_HELP, complete=Union(BG_FLAG, Sub({"down": Flags({"--all": "also stop untracked foreground runtimes"})}), RUNTIME_ARGS))
 def runtime(args: list[str]) -> int | None:
     if args and args[0] == "down":
-        if args[1:]:
-            raise CLIError(f"arena runtime down takes no arguments, got {args[1]!r}")
-        return _bg.stop(_bg.state_dir())
+        all_flag = "--all" in args[1:]
+        extra = [a for a in args[1:] if a != "--all"]
+        if extra:
+            raise CLIError(f"arena runtime down takes no arguments, got {extra[0]!r}")
+        return _bg.stop(_bg.state_dir(), include_foreground=all_flag)
     require_built_interfaces()
     clean_fastdds_shm()
     detached, rest = _bg.take_flag(args)
