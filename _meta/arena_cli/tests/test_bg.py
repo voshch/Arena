@@ -131,6 +131,49 @@ def test_env_down_names_its_form_on_a_bad_argument(args: list[str]) -> None:
         cli.env_(args)
 
 
+def _fg_standin(tmp_path: pathlib.Path, started: list[int], domain: str) -> tuple[int, str]:
+    ros2 = tmp_path / "ros2"
+    ros2.write_text(STANDIN.replace("int(sys.argv[1])", "1"))
+    env = {**os.environ, "ROS_DOMAIN_ID": domain}
+    logs = tmp_path / "logs"
+    logs.mkdir(exist_ok=True)
+    log = logs / f"fg_{domain}.log"
+    import subprocess
+
+    with open(log, "ab") as out:
+        proc = subprocess.Popen(
+            [sys.executable, str(ros2), "launch", "arena_bringup", "arena_runtime.launch.py"],
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            env=env,
+        )
+    started.append(proc.pid)
+    deadline = time.monotonic() + 10
+    while "up" not in log.read_text() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return proc.pid, str(log)
+
+
+def test_stop_leaves_foreground_runtime_alone_without_all(tmp_path: pathlib.Path, started: list[int]) -> None:
+    domain = str(190 + (os.getpid() % 50))
+    pid, _ = _fg_standin(tmp_path, started, domain)
+    with pytest.raises(CLIError, match="no background launch is running"):
+        bg.stop(str(tmp_path / "state"), domain=domain)
+    assert bg._stat(pid) is not None
+
+
+def test_stop_all_ends_untracked_foreground_runtime(tmp_path: pathlib.Path, started: list[int], capsys: pytest.CaptureFixture[str]) -> None:
+    domain = str(191 + (os.getpid() % 50))
+    pid, log = _fg_standin(tmp_path, started, domain)
+    assert [r["pid"] for r in bg.foreground_runtimes(domain)] == [pid]
+    assert bg.foreground_runtimes(str(int(domain) + 1)) == []
+    assert bg.stop(str(tmp_path / "state"), windows=(5.0,), include_foreground=True, domain=domain) == 0
+    assert "stopped" in capsys.readouterr().out
+    assert "sigint 1" in pathlib.Path(log).read_text()
+
+
 def test_runtime_down_refuses_arguments() -> None:
     with pytest.raises(CLIError, match="takes no arguments"):
         cli.runtime(["down", "now"])
