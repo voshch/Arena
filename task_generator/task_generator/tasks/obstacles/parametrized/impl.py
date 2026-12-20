@@ -74,6 +74,7 @@ class TM_Parametrized(TM_Obstacles):
                     model=config.model,
                     pose=self._get_pose(rng, polygon=poly),
                     waypoints=self._get_points(2, polygon=poly),
+                    agent={"agent_type": config.type} if config.type else None,
                     hunav={"type": config.type},
                 )
                 dynamic_obstacles.append(obstacle)
