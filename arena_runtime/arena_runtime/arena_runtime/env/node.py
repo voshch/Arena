@@ -70,6 +70,9 @@ _LATCHED = rclpy.qos.QoSProfile(
 
 # Node tick cadence, matching the mechanism-shim sim-time tick.
 _SIM_TICK_RATE = 30.0
+_TICK_NS = round(1e9 / _SIM_TICK_RATE)
+_TICK_CATCH_UP_NS = 1_000_000_000
+_TICK_TF_LAG_NS = 500_000_000
 _CLOCK_POLL_S = 0.002
 _ONE_TICK = 1e-6
 _STEP_TIMEOUT = 10.0
@@ -139,6 +142,8 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._occluded_walls: tuple[tuple[str, float], WallGrid] | None = None
         self._known_subjects: set[str] = set()
         self._sample = Sample(t=0.0)
+        self._judged_ns: int | None = None
+        self._tick_ns = 0
         self._base_heights: dict[str, float] = {}
         self._tick_loop_task: asyncio.Task | None = None
         self._semantics_dirty = False
@@ -762,8 +767,10 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                 try:
                     poses = self._environment_manager.object_poses()
                     self._object_frames.tick({**poses, **self._environment_manager.link_poses(poses)}, self.sim_time)
-                    self._sample = self._build_sample()
-                    await self._on_tick(await self._tick_robots())
+                    for at_ns in self._due_ticks():
+                        self._tick_ns = at_ns
+                        self._sample = self._build_sample(at_ns)
+                        await self._on_tick(await self._tick_robots())
                     if self._semantics_dirty:
                         self._publish_semantics_snapshot()
                 except asyncio.CancelledError:
@@ -771,14 +778,41 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                 except Exception as exc:
                     self.get_logger().warning(f"sim tick failed: {exc!r}")
 
-    def _build_sample(self) -> Sample:
+    def _due_ticks(self) -> list[int]:
+        """Sim times of the ticks due on the `_TICK_NS` grid since the last one, up to the newest TF of every placed robot and the newest pedestrian frame, just now during a reset."""
+        now = self.sim_time.to_nanoseconds()
+        if self._reset_lock.locked() or self._judged_ns is None or now < self._judged_ns:
+            self._judged_ns = now - now % _TICK_NS
+            return [now]
+        limit = now
+        placed = False
+        if self._robots_manager is not None:
+            for manager in self._robots_manager.managers.values():
+                stamped = manager.pose_stamped if manager.placed else None
+                placed = placed or manager.placed
+                if stamped is not None and stamped[1].nanoseconds >= now - _TICK_TF_LAG_NS:
+                    limit = min(limit, stamped[1].nanoseconds)
+        peds_ns = self._human_simulator.newest_pedestrians_ns()
+        if peds_ns is not None and peds_ns >= now - _TICK_TF_LAG_NS:
+            limit = min(limit, peds_ns)
+        first = (self._judged_ns // _TICK_NS + 1) * _TICK_NS
+        if limit - first > _TICK_CATCH_UP_NS:
+            if placed:
+                self.get_logger().warning(f"sim tick {(limit - first) / 1e9:.2f} s behind the sim, skipping ahead", throttle_duration_sec=5.0)
+            first = limit - limit % _TICK_NS - _TICK_CATCH_UP_NS
+        ticks = list(range(first, limit + 1, _TICK_NS))
+        if ticks:
+            self._judged_ns = ticks[-1]
+        return ticks
+
+    def _build_sample(self, at_ns: int) -> Sample:
         """World state of this tick in the flattened abstract frame the judge and the compacted world share."""
         robots: dict[str, tuple[float, float, float]] = {}
         self._base_heights = {}
         clearance: dict[str, float] = {}
         if self._robots_manager is not None:
             for manager in self._robots_manager.managers.values():
-                pose = manager.pose
+                pose = manager.pose_at(at_ns)
                 if pose is None or not manager.placed:
                     continue
                 local = self._environment_manager.ezilear(pose)
@@ -788,17 +822,18 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                     self._base_heights[manager.name] = height
                     clearance[manager.name] = floor_clearance(self._judge_stairs, local.position.x, local.position.y, height)
         peds: dict[str, tuple[float, float]] = {}
-        for name, (x, y), _radius in self._human_simulator.pedestrian_discs():
+        discs, playing_clips = self._human_simulator.pedestrians_at(at_ns)
+        for name, (x, y), _radius in discs:
             local = self._environment_manager.ezilear(Pose(Position(x, y), Orientation.identity()))
             peds[self._human_simulator.authored_name(name)] = (local.position.x, local.position.y)
-        clips = {self._human_simulator.authored_name(name): playing for name, playing in self._human_simulator.pedestrian_clips().items()}
+        clips = {self._human_simulator.authored_name(name): playing for name, playing in playing_clips.items()}
         self._known_subjects.update(peds)
         self._known_subjects.update(robots)
         holding = self._environment_manager.held_objects()
         if holding != self._holding:
             self._holding = holding
             self._semantics_dirty = True
-        return Sample(t=self.sim_time.to_seconds(), robots=robots, peds=peds, field=self._semantic_value, known=frozenset(self._known_subjects), clips=clips, walls=self._judge_walls, family=self._semantic_family, holding=holding, clearance=clearance)
+        return Sample(t=at_ns / 1e9, robots=robots, peds=peds, field=self._semantic_value, known=frozenset(self._known_subjects), clips=clips, walls=self._judge_walls, family=self._semantic_family, holding=holding, clearance=clearance)
 
     def _wall_grid(self, compacted: Level) -> WallGrid:
         """The loaded world's sight blockers rasterized the way the replay judge rasterizes them."""
@@ -816,7 +851,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         for manager in managers:
             judged = self._sample.robots.get(manager.name)
             if judged is not None and manager.runner.active is not None:
-                manager.publish_task_pose(Pose(Position(judged[0], judged[1], self._base_heights.get(manager.name, 0.0)), Orientation.from_yaw(judged[2])))
+                manager.publish_task_pose(Pose(Position(judged[0], judged[1], self._base_heights.get(manager.name, 0.0)), Orientation.from_yaw(judged[2])), self._tick_ns)
         transitions = await asyncio.gather(*(manager.tick(self._sample, self._judge_zones) for manager in managers))
         if any(manager.runner.changed for manager in managers):
             for manager in managers:

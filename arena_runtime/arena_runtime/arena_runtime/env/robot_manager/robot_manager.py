@@ -238,6 +238,16 @@ class RobotManager(NodeInterface):
         )
         return pose, rclpy.time.Time.from_msg(t.header.stamp)
 
+    def pose_at(self, at_ns: int) -> Pose | None:
+        """Map-frame pose TF holds for the sim time `at_ns`, the latest one when TF has none that late."""
+        try:
+            t = self.node.tf_buffer.lookup_transform('map', self.base_frame, rclpy.time.Time(nanoseconds=at_ns)).transform
+        except tf2_ros.ExtrapolationException:
+            return self.pose
+        except (tf2_ros.LookupException, tf2_ros.ConnectivityException):
+            return None
+        return Pose(Position(t.translation.x, t.translation.y), Orientation.from_msg(t.rotation))
+
     @property
     def pose(self) -> Pose | None:
         """Current robot pose in the map frame (None during reset/respawn windows)."""
@@ -553,11 +563,11 @@ class RobotManager(NodeInterface):
         self._goal_pos = goal
         self._goal_pub.publish(self.map_pose_stamped(goal))
 
-    def publish_task_pose(self, pose: Pose) -> None:
-        """Pose the judge sees this tick, in the env-local `<prefix>/map` frame, recorded so replay judges the same pose."""
+    def publish_task_pose(self, pose: Pose, at_ns: int) -> None:
+        """Pose the judge sees on its tick of sim time `at_ns`, in the env-local `<prefix>/map` frame, recorded so replay judges the same pose."""
         msg = geometry_msgs.msg.PoseStamped()
         msg.header.frame_id = self._environment_manager.realize("map")
-        msg.header.stamp = self.node.sim_time.to_msg()
+        msg.header.stamp = Time.from_nanoseconds(at_ns).to_msg()
         msg.pose = pose.to_msg()
         self._task_pose_pub.publish(msg)
 

@@ -69,6 +69,7 @@ if typing.TYPE_CHECKING:
     from arena_runtime.acoustics import BaseAcousticsSimulator, PedestrianHearing
 
 PED_RADIUS = 0.3
+_PED_FRAMES = 64
 
 Segment = tuple[tuple[float, float], tuple[float, float]]
 
@@ -247,6 +248,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         self._incident_callback: typing.Callable[[str], None] | None = None
         self._ped_orientations: dict[str, QuaternionMsg] = {}
         self._ped_clips: dict[str, frozenset[str]] = {}
+        self._ped_frames: collections.deque[tuple[int, dict[str, tuple[float, float]], dict[str, frozenset[str]]]] = collections.deque(maxlen=_PED_FRAMES)
         self._gait = AnimationManager(logger=self._logger, fps=20.0)
         self._gait_prev_stamp: dict[int, float] = {}
         self._ped_types: dict[int, str] = {}  # agent type of each ped id at the last publish
@@ -680,9 +682,23 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         self._ped_positions_xy = {p.name: (p.pose.position.x, p.pose.position.y) for p in msg.pedestrians}
         self._ped_orientations = {p.name: QuaternionMsg(x=p.pose.orientation.x, y=p.pose.orientation.y, z=p.pose.orientation.z, w=p.pose.orientation.w) for p in msg.pedestrians}
         self._ped_clips = {p.name: frozenset(g.clip for g in p.gestures) for p in msg.pedestrians}
+        stamp_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+        if stamp_ns and (not self._ped_frames or stamp_ns > self._ped_frames[-1][0]):
+            self._ped_frames.append((stamp_ns, self._ped_positions_xy, self._ped_clips))
 
     def pedestrian_discs(self) -> Iterable[tuple[str, tuple[float, float], float]]:
         return [(name, xy, PED_RADIUS) for name, xy in self._ped_positions_xy.items()]
+
+    def newest_pedestrians_ns(self) -> int | None:
+        """Stamp of the newest pedestrian frame, None before the first."""
+        return self._ped_frames[-1][0] if self._ped_frames else None
+
+    def pedestrians_at(self, at_ns: int) -> tuple[list[tuple[str, tuple[float, float], float]], Mapping[str, frozenset[str]]]:
+        """Discs and gesture clips of the newest pedestrian frame stamped up to `at_ns`, the latest ones when none is."""
+        for stamp_ns, positions, clips in reversed(self._ped_frames):
+            if stamp_ns <= at_ns:
+                return [(name, xy, PED_RADIUS) for name, xy in positions.items()], clips
+        return list(self.pedestrian_discs()), self._ped_clips
 
     def pedestrian_clips(self) -> Mapping[str, frozenset[str]]:
         """Gesture clips each tracked pedestrian is playing, under the name it is published with."""

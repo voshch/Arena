@@ -77,6 +77,14 @@ hands off one assigned from outside. The node keeps that set, hands it over at
 each task tick and clears it at every reset. A task error in the tick is logged
 and does not stop the loop.
 
+The sim ticks sit on a fixed grid of 1/30 s of sim time. When the node falls
+behind, it runs the missed ticks in order, each with the robot poses TF holds
+for its own time and the newest pedestrian frame stamped up to it, up to the
+newest pose of every placed robot and the newest pedestrian frame, at most 1 s
+back. The `Robot.TIMEOUT` limit is checked on these ticks too. The episode ends
+at the sim time of the tick that found the task done or timed out, and the
+termination watcher wakes on that tick.
+
 The next episode is one function of `EpisodeRuntime.pending` (a
 `TaskModeOverrides`, merged into by `queue_episode` and `reset_episode`) and an
 explicit world or seed: its id is the current one plus one, its world the

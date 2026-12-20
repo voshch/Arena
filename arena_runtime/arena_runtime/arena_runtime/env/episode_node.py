@@ -1,5 +1,6 @@
 import array
 import asyncio
+import contextlib
 import hashlib
 import json
 import random
@@ -24,6 +25,7 @@ import rclpy.lifecycle
 import rclpy.qos
 import yaml
 from arena_rclpy_mixins.params import Param, declare
+from arena_rclpy_mixins.Time import Time
 from arena_robots.request import InstanceRequest
 from arena_robots.Robot import RobotIdentifier
 from arena_robots.SetupFile import Config as RobotSetupConfig
@@ -180,6 +182,8 @@ class EpisodeNode(EnvNode):
 
         self.markers = MarkerHub(self, self.service_namespace("markers"), self._reset_lock)
         self._start_time = self.sim_time
+        self._ended_at: Time | None = None
+        self._tick_ended = asyncio.Event()
         self._committed_time = self.sim_time
         self._task: EpisodeTask | None = None
         self._force_reset = False
@@ -322,6 +326,13 @@ class EpisodeNode(EnvNode):
         if self._task is not None and running:
             assigned, self._assigned = self._assigned, set()
             await self._task.tick(ended, assigned)
+            if self._ended_at is None:
+                timed_out = int(self._sample.t) - self._reset_sim_time > self.conf.Robot.TIMEOUT.value
+                if timed_out:
+                    self.abort_episode("timeout")
+                if timed_out or await self._task.done:
+                    self._ended_at = Time.from_nanoseconds(self._tick_ns)
+                    self._tick_ended.set()
 
     def _extra_semantic_states(self) -> list[arena_runtime_msgs.msg.SemanticEntityState]:
         return [self._timeline_semantic_state()]
@@ -742,6 +753,7 @@ class EpisodeNode(EnvNode):
             self.markers.clear()
             self._entities.clear()
             self._start_time = self.sim_time
+            self._ended_at = None
             self.get_logger().info("resetting")
             self._pub_state_resetting.publish(Bool(data=True))
 
@@ -835,7 +847,9 @@ class EpisodeNode(EnvNode):
         assert self._task is not None
         try:
             while True:
-                await asyncio.sleep(0.5)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._tick_ended.wait(), 0.5)
+                self._tick_ended.clear()
                 episode_id = self._episodes.current.episode_id
                 fut = self._episodes.pending_outcomes.get(episode_id)
                 if fut is None or fut.done():
@@ -1560,8 +1574,9 @@ class EpisodeNode(EnvNode):
                     outcome_state = arena_runtime_msgs.action.RunEpisode.Result.SKIPPED
                     outcome_info = "cancelled"
 
+            ended_at = self.sim_time if self._ended_at is None else self._ended_at
             if not outcome_info:
-                elapsed = (self.sim_time - self._start_time).to_seconds()
+                elapsed = (ended_at - self._start_time).to_seconds()
                 verb = {
                     arena_runtime_msgs.action.RunEpisode.Result.SUCCESS: "finished",
                     arena_runtime_msgs.action.RunEpisode.Result.FAILED: "failed",
@@ -1582,7 +1597,7 @@ class EpisodeNode(EnvNode):
                     arena_runtime_msgs.action.RunEpisode.Result.SKIPPED: "SKIPPED",
                     arena_runtime_msgs.action.RunEpisode.Result.FATAL: "FATAL",
                 }.get(outcome_state, str(outcome_state))
-                duration = self.sim_time.to_seconds() - self._start_time.to_seconds()
+                duration = ended_at.to_seconds() - self._start_time.to_seconds()
                 log = self.get_logger()
                 log.info(f"  state:    {state_label}")
                 if outcome_info:
