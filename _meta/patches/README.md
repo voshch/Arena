@@ -10,4 +10,4 @@
 - A dotfile is a parked patch, written ahead of the change it cleans up. Rename it to `YYYY-MM-DD-<slug>` in the commit that makes it due.
 - Delete a patch once no checkout can still need it.
 
-Upstream overlays are no post-update patches: `arena update` merges `_meta/repos/overlays/<clone>.patch` onto the apt release of each clone listed in `_meta/repos/overlays.repos` (the `deps/nav2/navigation2` clone) after the `.repos` imports, and shows the result in the `overlays` row of its summary. The overlay paragraph of the top-level README.md describes the step.
+Upstream overlays are no post-update patches: `arena update` merges `_meta/repos/overlays/<clone>.patch` onto the apt release of each clone listed in `_meta/repos/overlays.repos` (`deps/nav2/navigation2` and `deps/gz_ros2_control`) after the `.repos` imports, and shows the result in the `overlays` row of its summary. The overlay paragraph of the top-level README.md describes the step.
