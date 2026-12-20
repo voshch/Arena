@@ -88,3 +88,17 @@ def test_tick_before_the_edge_node_exists_does_nothing(tmp_path: object, rclpy_c
             assert rig.events == [("goal", pytest.approx(rig.events[0][1]))]
 
     asyncio.run(scenario())
+
+
+def test_an_input_the_planner_gave_up_on_faults_the_episode(tmp_path: object, rclpy_context: object, fake_task_layer: object) -> None:
+    from arena_runtime.env.stream_watch import Now
+
+    async def scenario() -> None:
+        async with _holding_goto(tmp_path) as rig:
+            edge = rig.adapter._edge_node
+            assert edge is not None
+            assert rig.adapter.fault(Now.of(rig.env), 10.0) is None
+            edge.lost_inputs = frozenset({"odom", "scan"})
+            assert rig.adapter.fault(Now.of(rig.env), 10.0) == "its planner gets no odom, scan samples any more"
+
+    asyncio.run(scenario())

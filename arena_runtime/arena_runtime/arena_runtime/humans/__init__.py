@@ -180,6 +180,7 @@ class _Rest:
 class BaseHumanSimulator(NodeInterface, abc.ABC):
     PARAM_NAMESPACE: typing.ClassVar[str | None] = None
     TAKES_STIMULI: typing.ClassVar[bool] = False
+    roster_lag_s: float | None = None  # sim seconds arena_peds is stamped behind the clock, None = varies
 
     _arena_peds_publisher: rclpy.publisher.Publisher
     _marker_publisher: LazyPublisher[MarkerArray]

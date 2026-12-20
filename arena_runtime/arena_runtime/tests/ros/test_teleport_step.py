@@ -127,6 +127,8 @@ def test_held_teleport_steps_until_landed() -> None:
     from arena_runtime.env.robot_manager import robot_manager
 
     async def scenario(arena: typing.Any, body: typing.Any, env: typing.Any, robot: typing.Any) -> None:
+        rested = env.sim_time.to_seconds() + 2 * robot_manager._REST_TIME
+        await _until(lambda: env.sim_time.to_seconds() > rested, 30.0, "TF history over the rest time")
         await env.hold("reset")
         before = await _frozen(env, 0.2)
         await robot.move(_target())
@@ -145,6 +147,8 @@ def test_held_teleport_that_never_lands_stops_at_the_cap() -> None:
     from arena_runtime.env.robot_manager import robot_manager
 
     async def scenario(arena: typing.Any, body: typing.Any, env: typing.Any, robot: typing.Any) -> None:
+        rested = env.sim_time.to_seconds() + 2 * robot_manager._REST_TIME
+        await _until(lambda: env.sim_time.to_seconds() > rested, 30.0, "TF history over the rest time")
         await env.hold("reset")
         before = await _frozen(env, 0.2)
         with pytest.raises(RuntimeError, match="never landed"):

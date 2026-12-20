@@ -859,6 +859,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         # engine's true coverage, so the clock cannot outrun the ped simulation
         engine_dt = await self._engine_dt()
         self._engine_dt_ns = round(engine_dt * 1e9)
+        self.roster_lag_s = RENDER_LAG_FRAMES * engine_dt
         await self._register_lockstep_channels(
             [
                 LockstepChannel(

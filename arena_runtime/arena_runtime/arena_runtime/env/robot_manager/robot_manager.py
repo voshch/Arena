@@ -100,6 +100,10 @@ _TELEPORT_POLL = 0.02
 _TELEPORT_ATTEMPTS = 3
 _TELEPORT_TICK_CAP = 5
 _TELEPORT_TICK_WAIT = 0.5
+_REST_SPEED = 0.01
+_REST_TIME = 0.35
+_REST_TIMEOUT = 1.0
+_REST_SAMPLES = 8
 
 
 def reject_cap_field_overlay(cap: str, keys: Iterable[str], fields: Collection[str]) -> None:
@@ -1102,6 +1106,55 @@ class RobotManager(NodeInterface):
                 since = self._pose_stamp()
             raise self._teleport_never_landed(target, last_error)
 
+    async def _await_rest(self) -> None:
+        """Run the sim until the robot has stood still for `_REST_TIME`, at most `_REST_TIMEOUT` sim seconds."""
+        if self._rested():
+            return
+        last = self.pose_stamped
+        deadline = self.node.sim_time + Time.from_float(_REST_TIMEOUT)
+        rest = 0.0
+        while last is not None and self.node.sim_time < deadline:
+            since = self._pose_stamp()
+            if not await self.node.step_seen(_TELEPORT_TICK_WAIT):
+                return
+            seen = await self._pose_after(since)
+            if seen is None or seen[1] <= last[1]:
+                continue
+            elapsed = (seen[1] - last[1]).nanoseconds * 1e-9
+            moved = math.hypot(seen[0].position.x - last[0].position.x, seen[0].position.y - last[0].position.y)
+            turned = abs(math.remainder(seen[0].orientation.to_yaw() - last[0].orientation.to_yaw(), math.tau))
+            rest = rest + elapsed if max(moved, turned) <= _REST_SPEED * elapsed else 0.0
+            if rest >= _REST_TIME:
+                return
+            last = seen
+
+    def _rested(self) -> bool:
+        """Whether TF shows the robot standing still over the last `_REST_TIME` before its latest pose."""
+        last = self.pose_stamped
+        if last is None:
+            return False
+        latest = last[1].nanoseconds
+        for i in range(1, _REST_SAMPLES + 1):
+            at = rclpy.time.Time(nanoseconds=latest - round(i * _REST_TIME * 1e9 / _REST_SAMPLES))
+            try:
+                t = self.node.tf_buffer.lookup_transform('map', self.base_frame, at).transform
+            except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException):
+                return False
+            turned = abs(math.remainder(Orientation.from_msg(t.rotation).to_yaw() - last[0].orientation.to_yaw(), math.tau))
+            if max(math.hypot(t.translation.x - last[0].position.x, t.translation.y - last[0].position.y), turned) > _REST_SPEED * _REST_TIME:
+                return False
+        return True
+
+    async def _pose_after(self, since: rclpy.time.Time | None) -> tuple[Pose, rclpy.time.Time] | None:
+        """The first pose stamped after `since`, None when none comes within `_TELEPORT_TICK_WAIT`."""
+        deadline = self.node.event_loop.time() + _TELEPORT_TICK_WAIT
+        while self.node.event_loop.time() < deadline:
+            seen = self.pose_stamped
+            if seen is not None and (since is None or seen[1] > since):
+                return seen
+            await asyncio.sleep(_TELEPORT_POLL / 4)
+        return None
+
     async def _apply_pose(self, pose: Pose, *, stand: bool = False):
         self.floor_z = self._environment_manager.footing(pose.position)
         pose.position.z += self._config.model_params.z_offset + self.floor_z
@@ -1111,6 +1164,7 @@ class RobotManager(NodeInterface):
         target = self._environment_manager.realize(pose)
         await asyncio.gather(*(a.before_move(pose, self) for a in self._adapter_instances))
         self._stop_pub.publish(geometry_msgs.msg.Twist())
+        await self._await_rest()
         if not await self._teleport_stepped(target, stand=stand):
             await self._teleport_windowed(target, stand=stand)
 

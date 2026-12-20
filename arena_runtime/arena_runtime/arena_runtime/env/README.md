@@ -488,6 +488,9 @@ per-instance syntax, `robot:=<model>[<cap>.<path>=<value>]` or the setup-file ke
 `robot.<cap>.<kind>.<key>` reaches only an adapter of that kind, over the flat key, and logs a
 warning for a robot whose adapter is another kind.
 
+Before a teleport the robot gets a stop command. Under a hold the sim then steps
+until TF shows the robot standing still for 0.35 s, at most 1 s of sim time, and
+skips that when TF already shows this much rest.
 A teleport under a hold (every reset) advances the held sim one physics step at
 a time through arena_runtime_node's `sim_lifecycle/step` until a TF sample newer than
 the step puts the robot within 0.3 m of the target, at most 5 steps per

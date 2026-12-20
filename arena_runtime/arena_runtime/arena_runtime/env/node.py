@@ -70,6 +70,7 @@ _LATCHED = rclpy.qos.QoSProfile(
 
 # Node tick cadence, matching the mechanism-shim sim-time tick.
 _SIM_TICK_RATE = 30.0
+_CLOCK_POLL_S = 0.002
 _ONE_TICK = 1e-6
 _STEP_TIMEOUT = 10.0
 
@@ -405,6 +406,18 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         if res is None or not res.success:
             return None
         return res.advanced
+
+    async def step_seen(self, timeout: float) -> bool:
+        """Advance the held sim by one physics step and wait until this node's clock shows it, False when it does not."""
+        before = self.sim_time
+        if await self.step_tick() is None:
+            return False
+        deadline = self.event_loop.time() + timeout
+        while self.sim_time <= before:
+            if self.event_loop.time() >= deadline:
+                return False
+            await asyncio.sleep(_CLOCK_POLL_S)
+        return True
 
     async def _set_up_acoustics(self):
         self._logger.info("Setting up acoustics simulator")
