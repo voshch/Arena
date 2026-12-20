@@ -34,3 +34,12 @@ def test_the_type_of_a_dynamic_entry_is_the_agent_type_of_its_people(tmp_path: P
     pytest.importorskip("rclpy")
     _, humans = _reset(tmp_path, _entry("dynamic", 2, human_type="elder"), _entry("dynamic", 1))
     assert [human.agent for human in humans] == [{"agent_type": "elder"}] * 2 + [None]
+
+
+def test_entries_of_one_model_get_distinct_names(tmp_path: Path) -> None:
+    pytest.importorskip("rclpy")
+    objects, humans = _reset(tmp_path, _entry("static", 2), _entry("static", 1), _entry("interactive", 1), _entry("dynamic", 2), _entry("dynamic", 1))
+    names = [entity.name for entity in (*objects, *humans)]
+    assert len(names) == 7
+    assert len(set(names)) == 7
+    assert names[:2] == ["S_arenian_1", "S_arenian_2"]

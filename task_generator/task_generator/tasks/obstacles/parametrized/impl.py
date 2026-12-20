@@ -1,5 +1,7 @@
+import itertools
 import math
 import typing
+from collections import defaultdict
 
 import numpy as np
 import shapely
@@ -40,13 +42,14 @@ class TM_Parametrized(TM_Obstacles):
         rng = self._ctx.conf.RNG.stream("obstacles", "parametrized")
         dynamic_obstacles: list[DynamicObstacle] = []
         obstacles: list[Obstacle] = []
+        index: defaultdict[str, typing.Iterator[int]] = defaultdict(lambda: itertools.count(1))
 
         # Create static obstacles
         for config in self._config.value.STATIC:
             poly = self._zone_polygon(config.zone)
-            for i in range(rng.integers(config.min, config.max, endpoint=True)):
+            for _ in range(rng.integers(config.min, config.max, endpoint=True)):
                 obstacle = Obstacle(
-                    name=f"S_{config.model}_{i + 1}",
+                    name=f"S_{config.model}_{next(index[config.model])}",
                     model=config.model,
                     pose=self._get_pose(rng, polygon=poly),
                     humansim={"type": config.type},
@@ -56,9 +59,9 @@ class TM_Parametrized(TM_Obstacles):
         # Create interactive obstacles
         for config in self._config.value.INTERACTIVE:
             poly = self._zone_polygon(config.zone)
-            for i in range(rng.integers(config.min, config.max, endpoint=True)):
+            for _ in range(rng.integers(config.min, config.max, endpoint=True)):
                 obstacle = Obstacle(
-                    name=f"S_{config.model}_{i + 1}",
+                    name=f"S_{config.model}_{next(index[config.model])}",
                     model=config.model,
                     pose=self._get_pose(rng, polygon=poly),
                     humansim={"type": config.type},
@@ -68,9 +71,9 @@ class TM_Parametrized(TM_Obstacles):
         # Create dynamic obstacles
         for config in self._config.value.DYNAMIC:
             poly = self._zone_polygon(config.zone)
-            for i in range(rng.integers(config.min, config.max, endpoint=True)):
+            for _ in range(rng.integers(config.min, config.max, endpoint=True)):
                 obstacle = DynamicObstacle(
-                    name=f"S_{config.model}_{i + 1}",
+                    name=f"S_{config.model}_{next(index[config.model])}",
                     model=config.model,
                     pose=self._get_pose(rng, polygon=poly),
                     waypoints=self._get_points(2, polygon=poly),
