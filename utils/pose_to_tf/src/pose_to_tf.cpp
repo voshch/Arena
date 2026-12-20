@@ -89,6 +89,10 @@ private:
         delta = tf2::Quaternion(-delta.getX(), -delta.getY(), -delta.getZ(), -delta.getW());
       }
       tf2::Vector3 angular = delta.getAxis() * (delta.getAngle() / dt);
+      if (velocity.length() > kTeleportSpeed || angular.length() > kTeleportSpeed) {
+        velocity.setZero();
+        angular.setZero();
+      }
       odom.twist.twist.linear.x = velocity.x();
       odom.twist.twist.linear.y = velocity.y();
       odom.twist.twist.linear.z = velocity.z();
@@ -132,6 +136,7 @@ private:
   }
 
   static constexpr std::size_t kHistory = 50;
+  static constexpr double kTeleportSpeed = 20.0;
 
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr subscription_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_subscription_;
