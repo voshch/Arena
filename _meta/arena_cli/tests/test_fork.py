@@ -485,6 +485,10 @@ def test_host_scan_reports_claim_files_and_process_domains(tmp_path: pathlib.Pat
     taken = fork._scan_holders(scan())
     domain = next(d for d in range(143, 233) if d not in taken)
     with subprocess.Popen(["sleep", "30"], env={**os.environ, "ROS_DOMAIN_ID": str(domain)}) as proc:
+        environ = pathlib.Path(f"/proc/{proc.pid}/environ")
+        deadline = time.monotonic() + 10.0
+        while not environ.read_bytes() and time.monotonic() < deadline:
+            time.sleep(0.01)
         out = scan()
         proc.kill()
     held = fork._scan_holders(out)
