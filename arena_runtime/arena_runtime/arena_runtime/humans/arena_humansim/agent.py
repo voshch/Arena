@@ -107,7 +107,7 @@ class ArenaHumanDynamicObstacle:
     def from_dynamic_obstacle(cls, obs: DynamicObstacle) -> "ArenaHumanDynamicObstacle | None":
         raw = obs.agent
         if raw is None:
-            return None
+            raw = "adult" if obs.velocity is None else {"agent_type": "adult", "desired_velocity": obs.velocity}
         if isinstance(raw, str):
             return cls(
                 agent_type=cls._resolve_agent_type_path(raw, obs),

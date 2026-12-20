@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from arena_humansim.core.agents import sample_agent_type
 
@@ -77,11 +78,31 @@ def test_scenario_human_agent_block_and_waypoint_mode_drive_the_spawn(tmp_path: 
     assert [(waypoint.x, waypoint.y) for waypoint in parsed._waypoints] == [(3.0, 4.0)]
 
 
-def test_scenario_human_without_agent_block_is_not_an_arena_humansim_agent() -> None:
+def test_scenario_human_without_agent_block_walks_as_an_adult() -> None:
     from arena_runtime.shared import DynamicObstacle
 
-    human = DynamicObstacle.parse({"name": "ghost", "model": "arenian", "pose": [0.0, 0.0, 0.0]})
-    assert ArenaHumanDynamicObstacle.from_dynamic_obstacle(human) is None
+    human = DynamicObstacle.parse({"name": "walker", "model": "arenian", "pose": [0.0, 0.0, 0.0]})
+    parsed = ArenaHumanDynamicObstacle.from_dynamic_obstacle(human)
+    assert parsed is not None
+    assert parsed.agent_type == resolve_agent_type_path("adult", human.included_from)
+    adult = agent_type_def("adult")
+    assert adult is not None
+    expected = sample_agent_type(adult, np.random.default_rng(3))
+    params = parsed.sample_params(np.random.default_rng(3))
+    assert params is not None
+    assert (params.desired_velocity, params.agent_radius) == (expected.desired_velocity, expected.agent_radius)
+
+
+def test_scenario_human_without_agent_block_keeps_the_velocity_it_states() -> None:
+    from arena_runtime.shared import DynamicObstacle
+
+    human = DynamicObstacle.parse({"name": "walker", "model": "arenian", "pose": [0.0, 0.0, 0.0], "velocity": 1.0})
+    parsed = ArenaHumanDynamicObstacle.from_dynamic_obstacle(human)
+    assert parsed is not None
+    assert parsed.agent_type == resolve_agent_type_path("adult", human.included_from)
+    params = parsed.sample_params(np.random.default_rng(3))
+    assert params is not None
+    assert params.desired_velocity == 1.0
 
 
 def test_flow_agent_template_leaves_speed_and_radius_to_the_type_unless_set() -> None:
@@ -114,3 +135,23 @@ def test_bare_type_name_resolves_to_the_yaml_beside_the_scenario_for_humans_and_
     assert resolve_agent_type_path("redteam_walker", None) == "redteam_walker"
     known = known_agent_types(tmp_path)
     assert "redteam_walker" in known and "adult" in known and "ghost" not in known
+
+
+def test_unknown_agent_type_spawns_as_the_adult_it_logs() -> None:
+    pytest.importorskip("rclpy")
+    from humansim_bridge_rig import BridgeRig
+
+    from arena_runtime.humans.arena_humansim.arena_humansim import ArenaHumanSimulator
+    from arena_runtime.shared import DynamicObstacle
+
+    def spawned(agent: str) -> object:
+        human = DynamicObstacle.parse({"name": "walker", "model": "arenian", "pose": [0.0, 0.0, 0.0], "agent": agent})
+        human.sim_path = "env_0/walker"
+        with BridgeRig() as rig:
+            rig.node.conf.General.RNG.reseed(7)
+            assert rig.run(rig.bridge._spawn_dynamic_obstacles_impl([human]))
+            return rig.engine[ArenaHumanSimulator.SERVICE_SPAWN_AGENTS][-1].agents[0]
+
+    ghost, adult = spawned("ghost"), spawned("adult")
+    assert ghost.agent_type == adult.agent_type
+    assert (ghost.radius, ghost.desired_velocity, ghost.repulsion_strength) == (adult.radius, adult.desired_velocity, adult.repulsion_strength)
