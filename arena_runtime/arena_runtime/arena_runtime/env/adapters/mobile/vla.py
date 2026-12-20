@@ -95,10 +95,10 @@ class VlaAdapter(DrlAdapter):
         x, y, theta = phase.pose.to_2d()
         return goal.initial_state({"x": x, "y": y, "theta": theta}, self._instruction["text"] if self._instruction else "", self._revealed)
 
-    def _bind_sensor_topics(self, sensors: list, namespace: str, logger: RcutilsLogger, *, scan_period: float = 0.0) -> dict:
+    def _bind_sensor_topics(self, sensors: list, namespace: str, logger: RcutilsLogger, *, urdf: Callable[[], str], base_frame: str, scan_period: float = 0.0) -> dict:
         if not any(spec.type == SensorType.IMAGE for spec in sensors):
             raise RuntimeError(f"VlaAdapter: planner {self._planner_name!r} needs an image sensor, robot sensors are {sorted({str(s.type) for s in sensors})}")
-        return super()._bind_sensor_topics(sensors, namespace, logger, scan_period=scan_period)
+        return super()._bind_sensor_topics(sensors, namespace, logger, urdf=urdf, base_frame=base_frame, scan_period=scan_period)
 
 
 __all__ = ["VlaAdapter", "localized_instruction"]
