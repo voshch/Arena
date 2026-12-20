@@ -354,6 +354,7 @@ class DrlAdapter(MobileAdapter):
             await self._edge_node.request_reset(
                 episode_id=str(id(phase)),
                 initial_state=self._reset_payload(phase),
+                seed=robot.node.episode_seed,
             )
 
         if self.client.is_done() is False:
@@ -376,7 +377,7 @@ class DrlAdapter(MobileAdapter):
         if task is not None and task.done() and not task.cancelled():
             raise RuntimeError(f"DRL run_loop for {self.rm.robot.name!r} is dead: {task.exception()!r}")
         if self._edge_node is not None:
-            await self._edge_node.request_reset(episode_id=str(id(phase)), initial_state=self._follow_initial_state(phase))
+            await self._edge_node.request_reset(episode_id=str(id(phase)), initial_state=self._follow_initial_state(phase), seed=self.rm.node.episode_seed)
 
     async def update_follow_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> None:
         goal = self.standoff_goal(phase, target, robot)
@@ -443,10 +444,10 @@ class DrlAdapter(MobileAdapter):
             await self.dispatch_phase(phase, robot)
             return
         if isinstance(phase, FollowPhase):
-            await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=self._follow_initial_state(phase))
+            await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=self._follow_initial_state(phase), seed=self.rm.node.episode_seed)
             self._standoff.force()
             return
-        await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=None)
+        await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=None, seed=self.rm.node.episode_seed)
 
     async def before_move(
         self,

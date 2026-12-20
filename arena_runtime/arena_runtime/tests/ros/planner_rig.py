@@ -41,7 +41,7 @@ class EdgeDouble(rclpy.node.Node):
         super().__init__("planner_edge_double")
         self.events = events
 
-    async def request_reset(self, episode_id: str, initial_state: dict | None) -> None:
+    async def request_reset(self, episode_id: str, initial_state: dict | None, seed: int | None = None) -> None:
         self.events.append(("reset", initial_state))
 
     async def request_cancel(self) -> None:

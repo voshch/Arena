@@ -680,6 +680,11 @@ class EpisodeNode(EnvNode):
         self._publish_episode_state()
 
     @property
+    def episode_seed(self) -> int:
+        """Seed of the current episode."""
+        return self._episodes.current.seed
+
+    @property
     def _loaded_world(self) -> str:
         return "" if self._robots_manager is None else self._world_manager.loaded_world
 
