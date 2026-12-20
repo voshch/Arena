@@ -249,7 +249,10 @@ modes, with the staged values over them on a QUEUED record.
 `RobotManager.submit_task` drops the robot's unfinished phases and appends the
 new ones, `RobotManager.stop_task` drops them and cancels the adapter goals:
 that pair is the reassign operation, from a task's `tick` as much as from the
-services. The runner state stays reachable as `ctx.robots[name].runner`
+services. `RobotManager.supports(phase)` tells whether a bound adapter accepts a phase's kind (a
+hold needs none), `RobotManager.supported(request)` is the request without the other phases, None
+when none is left, which is how a task layer gives a robot only what it can do. A phase submitted
+anyway fails as `UNSUPPORTED_CAP` on its first tick. The runner state stays reachable as `ctx.robots[name].runner`
 (`TaskRunner.active_state`, `outcomes(outcome)`).
 
 The node serves it two ways through one private method that parses the YAML,

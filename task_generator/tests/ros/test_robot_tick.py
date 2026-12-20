@@ -27,7 +27,10 @@ class _Manager:
     async def is_done(self) -> bool:
         return self.done
 
-    async def submit_task(self, request: object) -> None:
+    def supported(self, request: object) -> object:
+        return request
+
+    async def submit_task(self, request: object, start: object = None) -> None:
         self.submitted.append(request)
         self.done = False
 

@@ -1,13 +1,19 @@
 import asyncio
 from collections.abc import Collection, Mapping, Sequence
 
-from arena_runtime.env.task_api import GoToPhase, PhaseState, TaskRequest
+from arena_runtime.env.task_api import GoToPhase, PhaseState, RobotManager, TaskRequest
 from arena_runtime.env.task_layer import FleetEntry, ResetPlan, TaskContext
 from arena_runtime.shared import Pose
 
 from task_generator.tasks.mode import TaskMode
 
 from . import characterization, demo, explore, guided, random, scenario, search, stationary
+
+
+async def submit_supported(robot: RobotManager, request: TaskRequest, start: Pose | None = None) -> None:
+    """Submit the phases of the request the robot supports, nothing when it supports none of them."""
+    if (supported := robot.supported(request)) is not None:
+        await robot.submit_task(supported, start)
 
 
 class TM_Robots(TaskMode):
@@ -50,7 +56,7 @@ class TM_Robots(TaskMode):
     async def set_goal(self, pose: Pose):
         """Dispatch a single-phase GOTO request targeting ``pose`` on every robot."""
         for robot_manager in self._ctx.robots.values():
-            await robot_manager.submit_task(TaskRequest(phases=[GoToPhase(pose=pose)]))
+            await submit_supported(robot_manager, TaskRequest(phases=[GoToPhase(pose=pose)]))
 
     @property
     async def done(self) -> bool:

@@ -8,6 +8,7 @@ from arena_runtime.env.task_layer import ResetPlan
 from arena_runtime.shared import Orientation, Pose
 
 from task_generator.tasks.mode import TaskModeKwargs
+from task_generator.tasks.robots import submit_supported
 from task_generator.tasks.robots.random.impl import TM_RandomBase
 
 
@@ -59,4 +60,4 @@ class TM_Explore(TM_RandomBase):
 
     async def _set_goal(self, name: str, pose: Pose):
         self._reset_timeout(name)
-        await self._ctx.robots[name].submit_task(TaskRequest(phases=[GoToPhase(pose=pose)]))
+        await submit_supported(self._ctx.robots[name], TaskRequest(phases=[GoToPhase(pose=pose)]))

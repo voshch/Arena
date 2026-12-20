@@ -161,6 +161,7 @@ class RobotManager(NodeInterface):
     _cap_adapters: dict[str, str]
     _runner: TaskRunner
     _unsupported_kinds_logged: set[TaskKind]
+    _dropped_kinds_logged: set[str]
     _abort_episode: Callable[[str], None] | None
     _on_collision: Callable[[], None] | None
     _on_fall: Callable[[], None] | None
@@ -355,6 +356,7 @@ class RobotManager(NodeInterface):
         self._runner = TaskRunner(self._robot.name)
         self._placed = False
         self._unsupported_kinds_logged = set()
+        self._dropped_kinds_logged = set()
         self._abort_episode = None
         self._on_collision = None
         self._on_fall = None
@@ -871,6 +873,32 @@ class RobotManager(NodeInterface):
             position = world.point_resolver(self.node.conf.General.RNG.stream("robots", "target", self.name)).resolve(phase.target)
         return attrs.evolve(phase, pose=Pose(position=position, orientation=Orientation.identity()))
 
+    def supports(self, phase: TaskPhase) -> bool:
+        """Whether one of the robot's bound adapters accepts the phase's kind, or the phase is a hold the judge ends without one."""
+        from arena_runtime.env.request import GoToPhase, kind_of
+
+        return kind_of(phase) in self._adapters or (isinstance(phase, GoToPhase) and phase.hold)
+
+    def supported(self, request: TaskRequest) -> TaskRequest | None:
+        """The request without the phases the robot does not support, loops keeping their supported phases, None when no phase is left."""
+        from arena_runtime.env.request import LoopPhase
+
+        def keep(phases: Iterable[TaskPhase]) -> list[TaskPhase]:
+            kept: list[TaskPhase] = []
+            for phase in phases:
+                if isinstance(phase, LoopPhase):
+                    if inner := keep(phase.phases):
+                        kept.append(attrs.evolve(phase, phases=inner))
+                elif self.supports(phase):
+                    kept.append(phase)
+                elif phase.kind not in self._dropped_kinds_logged:
+                    self._dropped_kinds_logged.add(phase.kind)
+                    self._logger.info(f"robot {self.name!r} has no adapter for phase kind {phase.kind!r}, its task modes leave those phases out")
+            return kept
+
+        phases = keep(request.phases)
+        return attrs.evolve(request, phases=phases) if phases else None
+
     async def submit_task(self, request: TaskRequest, start: Pose | None = None, pedestrians: Iterable[str] = ()) -> None:
         """Resolve a typed TaskRequest and append it to this episode's phases, dropping the unfinished ones of the previous request: with `stop_task` the way to reassign the robot. Phase poses are abstract until dispatch. `start` is the abstract pose the robot begins from, its current pose when omitted, `pedestrians` names the episode's declared pedestrians that are not spawned yet."""
         from arena_runtime.env.request import FollowPhase, GoToPhase, LoopPhase, TaskKind, kind_of, leaf_phases
@@ -920,7 +948,7 @@ class RobotManager(NodeInterface):
             if isinstance(phase, FollowPhase):
                 if phase.target not in known_pedestrians:
                     raise ValueError(f"robot {self.name!r}: follow target {phase.target!r} is not a known pedestrian")
-            if kind_of(phase) not in self._adapters and kind_of(phase) not in self._unsupported_kinds_logged and not (isinstance(phase, GoToPhase) and phase.hold):
+            if not self.supports(phase) and kind_of(phase) not in self._unsupported_kinds_logged:
                 self._logger.warning(f"robot {self.name!r} has no adapter for phase kind {phase.kind!r}, the phase will fail as UNSUPPORTED_CAP")
 
         states = self._runner.submit(phases, request.conditions, request.task)
