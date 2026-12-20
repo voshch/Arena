@@ -101,8 +101,8 @@ async def drop_channels(node: AsyncNode, namespace: str, *, timeout: float = 3.0
     return True
 
 
-def spec_from_msg(msg: arena_runtime_msgs.msg.LockstepChannel) -> ChannelSpec:
-    return ChannelSpec(name=msg.name, topic_template=msg.topic, type_name=msg.type, period_s=msg.period_s, hard=msg.hard)
+def spec_from_msg(msg: arena_runtime_msgs.msg.LockstepChannel, *, exact_ticks: bool = True) -> ChannelSpec:
+    return ChannelSpec(name=msg.name, topic_template=msg.topic, type_name=msg.type, period_s=msg.period_s, hard=msg.hard, exact=msg.exact and exact_ticks)
 
 
 def spec_to_msg(spec: ChannelSpec) -> arena_runtime_msgs.msg.LockstepChannel:
@@ -112,6 +112,7 @@ def spec_to_msg(spec: ChannelSpec) -> arena_runtime_msgs.msg.LockstepChannel:
         type=spec.type_name,
         period_s=spec.period_s,
         hard=spec.hard,
+        exact=spec.exact,
     )
 
 

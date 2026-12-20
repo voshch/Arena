@@ -17,6 +17,7 @@ class ChannelSpec:
     type_name: str
     period_s: float
     hard: bool
+    exact: bool = False
 
     def __post_init__(self) -> None:
         if not (self.period_s > 0.0 and math.isfinite(self.period_s)):
@@ -178,10 +179,16 @@ class GateLedger:
             return 0.0
         self.now += drift
         for ch in self.channels.values():
-            ch.next_due = self.now + ch.period
             if drift < 0.0:
                 ch.latest_stamp = None
+            self._restart(ch)
         return drift
+
+    def _restart(self, ch: Channel) -> None:
+        """Due one period from now, an exact channel one period from a stamp still within it."""
+        ch.next_due = self.now + ch.period
+        if ch.spec.exact and ch.latest_stamp is not None and self.now < ch.latest_stamp + ch.period < ch.next_due:
+            ch.next_due = ch.latest_stamp + ch.period
 
     def refresh(self, desired: Mapping[str, tuple[ChannelSpec, str]]) -> tuple[list[Channel], list[Channel]]:
         """Reconcile against the desired set, returning (removed, added) for the subscription owner."""
@@ -199,7 +206,7 @@ class GateLedger:
         return removed, added
 
     def next_delta(self) -> float:
-        """Sim seconds to the next tick in whole steps, at least one: the earliest due channel's step, moved on to each later due while every channel it passes is still within its period past the fastest active period."""
+        """Sim seconds to the next tick in whole steps, at least one: the earliest due channel's step, moved on to each later due while every channel it passes is still within its period past the fastest active period and not exact."""
         channels = sorted(self.active(), key=lambda ch: ch.next_due)
         fastest = min(ch.period for ch in channels)
         steps = 0
@@ -210,7 +217,7 @@ class GateLedger:
                 break
             steps = due
             slack = math.floor(round((ch.next_due + ch.period - fastest - self.now) / self.dt, 9))
-            deadline = min(deadline, max(due, slack))
+            deadline = min(deadline, due if ch.spec.exact else max(due, slack))
         return steps * self.dt
 
     def advance(self, seconds: float) -> None:
@@ -231,7 +238,7 @@ class GateLedger:
         for topic, ch in self.channels.items():
             skipped = topic in topics
             if ch.skipped and not skipped:
-                ch.next_due = self.now + ch.period
+                self._restart(ch)
             ch.skipped = skipped
 
     def covers(self, channel: Channel) -> bool:
@@ -242,6 +249,8 @@ class GateLedger:
 
     def observe(self, channel: Channel, stamp: float) -> None:
         channel.latest_stamp = stamp - self.base
+        if channel.spec.exact:
+            self._restart(channel)
         self.counts[channel.topic].received += 1
 
     def waiting(self, channels: Iterable[Channel]) -> list[Channel]:

@@ -784,7 +784,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
             self._lockstep.register(
                 registration.caller,
                 registration.env,
-                [spec_from_msg(ch) for ch in registration.channels],
+                [spec_from_msg(ch, exact_ticks=self._params.LOCKSTEP_EXACT_TICKS.value) for ch in registration.channels],
             )
         except ValueError as e:
             response.success = False

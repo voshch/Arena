@@ -35,6 +35,7 @@ _RUNTIME_OWNED = frozenset(
         'lockstep.channels',
         'lockstep.rtf',
         'lockstep.paused',
+        'lockstep.exact.ticks',
         'env.bootstrap_timeout',
         'env.heartbeat_timeout',
     }
@@ -146,6 +147,12 @@ def generate_launch_description():
     )
 
     LaunchArgument(
+        name='lockstep.exact.ticks',
+        default_value='true',
+        description='true = no step runs past a due tick of a channel registered as exact (learned planner ticks), false = steps may pass one.',
+    )
+
+    LaunchArgument(
         name='env.bootstrap_timeout',
         default_value='',
         description='Seconds an env may take to become ready before eviction. Empty = node default.',
@@ -217,6 +224,7 @@ def generate_launch_description():
         if rtf := context.launch_configurations.get('lockstep.rtf', ''):
             params['lockstep.target_rtf'] = float(rtf)
         params['lockstep.paused'] = context.launch_configurations.get('lockstep.paused', 'true').lower() in ('true', '1')
+        params['lockstep.exact.ticks'] = context.launch_configurations.get('lockstep.exact.ticks', 'true').lower() in ('true', '1')
         if bootstrap_timeout := context.launch_configurations.get('env.bootstrap_timeout', ''):
             params['bootstrap_timeout_sec'] = float(bootstrap_timeout)
         if heartbeat_timeout := context.launch_configurations.get('env.heartbeat_timeout', ''):

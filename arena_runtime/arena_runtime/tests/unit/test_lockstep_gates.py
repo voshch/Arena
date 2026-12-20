@@ -623,3 +623,39 @@ def test_the_fastest_channel_is_never_checked_late() -> None:
         for ch in due:
             ledger.observe(ch, ledger.tick)
         ledger.complete(due)
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_only_an_exact_channel_is_always_checked_on_its_due_step(exact: bool) -> None:
+    dt = 1.0 / 30.0
+    ledger = GateLedger(dt=dt, base=0.0)
+    planner = ChannelSpec(name="planner", topic_template="/planner", type_name=HEARTBEAT, period_s=8 * dt, hard=True, exact=exact)
+    ledger.refresh(_desired(planner, _spec("engine", 3 * dt)))
+    channel = ledger.channels["/planner"]
+    late = 0
+    while ledger.now < 60.0:
+        ledger.advance(ledger.next_delta())
+        due = ledger.due()
+        late += channel in due and ledger.now - channel.next_due >= 0.5 * dt
+        for ch in due:
+            ledger.observe(ch, ledger.tick)
+        ledger.complete(due)
+    assert (late == 0) is exact
+
+
+def test_an_exact_channel_is_due_one_period_after_the_stamp_it_restarts_from() -> None:
+    dt = 1.0 / 30.0
+    ledger = GateLedger(dt=dt, base=0.0)
+    planner = ChannelSpec(name="planner", topic_template="/planner", type_name=HEARTBEAT, period_s=3 * dt, hard=True, exact=True)
+    ledger.refresh(_desired(planner))
+    channel = ledger.channels["/planner"]
+    ledger.skip(["/planner"])
+    ledger.observe(channel, 10 * dt)
+    ledger.rebase(12 * dt)
+    ledger.skip([])
+    assert channel.next_due == pytest.approx(13 * dt)
+    ledger.advance(dt)
+    ledger.observe(channel, 13 * dt)
+    ledger.complete([channel])
+    ledger.observe(channel, 12 * dt)
+    assert channel.next_due == pytest.approx(15 * dt)

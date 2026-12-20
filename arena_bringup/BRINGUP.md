@@ -93,6 +93,7 @@ arena launch \
 | `headless` | Omitted → `false` (sim GUI visible, rviz shown). Pass `headless:=true` to hide the sim GUI (viz also suppressed unless `viz:=true` is set explicitly) |
 | `lockstep:=false` | Free-run the sim instead of the default lockstep scheduler, which advances it tick by tick, gated on every registered hard channel, from bringup on. `arena train` brings the runtime up without it. Toggle later with `arena lockstep on\|off` |
 | `lockstep.paused:=true` | The autostarted lockstep comes up paused (frozen at tick zero) until `arena lockstep resume` |
+| `lockstep.exact.ticks:=false` | Let a step run past a due tick of an exact channel (learned planner ticks). The default `true` stops the sim at every one of them |
 | `lockstep.channels:="a;b"` | Semicolon-separated `name\|topic\|type\|period_s\|hard-or-soft` entries registered under caller `launch`, extra channels, producers self-register their own. `{env}` expands per env |
 | `lockstep.rtf:=N` | Target real-time factor for the lockstep scheduler, default 1, 0 or empty = unpaced (wall rate while no channel is registered) |
 | `env.bootstrap_timeout:=N` | Seconds an env may spend never-ACTIVE before eviction, measured from reservation, empty = node default (never) |

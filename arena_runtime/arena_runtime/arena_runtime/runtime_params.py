@@ -32,4 +32,5 @@ class RuntimeParams(ParamGroup):
     LOCKSTEP_CHANNELS = Param[list[str]]('lockstep.channels', [], 'Lockstep channel specs name|topic|type|period_s|hard registered at startup.', type_=rclpy.Parameter.Type.STRING_ARRAY)
     LOCKSTEP_AUTOSTART = Param[bool]('lockstep.autostart', False, 'true = start the lockstep scheduler at startup.')
     LOCKSTEP_TARGET_RTF = Param[float]('lockstep.target_rtf', 0.0, 'Real-time factor the autostarted lockstep aims for (0 = as fast as the gates allow).')
+    LOCKSTEP_EXACT_TICKS = Param[bool]('lockstep.exact.ticks', True, 'true = no step runs past a due tick of a channel registered as exact.')
     LOCKSTEP_PAUSED = Param[bool]('lockstep.paused', True, 'true = the autostarted lockstep begins paused.')
