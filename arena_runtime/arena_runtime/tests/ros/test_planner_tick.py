@@ -48,3 +48,34 @@ async def _late_step(rig: Rig) -> None:
 
 def test_planner_tick_waits_for_the_runtime_step(arena_rig):
     arena_rig(_late_step)
+
+
+async def _standing_twist(rig: Rig) -> None:
+    import geometry_msgs.msg
+    import rclpy.parameter
+    from arena_planners.bridge.edge_node import PlannerEdgeNode
+
+    edge = PlannerEdgeNode("planner_edge", {}, [], "cmd_vel", parameter_overrides=[rclpy.parameter.Parameter("planner_rate_hz", value=1.0)])
+    edge._cmd_vel_pub = edge.create_publisher(geometry_msgs.msg.Twist, "cmd_vel", 10)
+    speeds: list[float] = []
+    edge.create_subscription(geometry_msgs.msg.Twist, "cmd_vel", lambda msg: speeds.append(msg.linear.x), 10)
+    rig.add_node(edge)
+    await rig.until(lambda: edge._cmd_vel_pub.get_subscription_count() == 1 and edge.sim_time.to_seconds() > 0.0, 10.0, "the command topic and the clock")
+
+    edge._publish_twist(0.5, 0.0)
+    edge._repeat_standing()
+    await rig.until(lambda: speeds == [0.5, 0.5], 5.0, "the repeated twist")
+
+    due = edge.sim_time.to_seconds() + 1.0
+    await rig.until(lambda: edge.sim_time.to_seconds() >= due, 30.0, "the next tick")
+    edge._repeat_standing()
+    edge._publish_twist(0.4, 0.0)
+    edge._stop_execution()
+    edge._repeat_standing()
+    await rig.until(lambda: len(speeds) >= 4, 5.0, "the stop")
+    await asyncio.sleep(0.3)
+    assert speeds == [0.5, 0.5, 0.4, 0.0]
+
+
+def test_a_twist_is_repeated_until_the_next_tick_is_due_or_the_robot_is_stopped(arena_rig):
+    arena_rig(_standing_twist)
