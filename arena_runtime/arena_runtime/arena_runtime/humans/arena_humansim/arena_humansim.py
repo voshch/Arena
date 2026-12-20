@@ -90,6 +90,7 @@ from arena_people_msgs.msg import Pedestrian, Pedestrians
 from arena_rclpy_mixins.Async import ClientWrapper
 from arena_rclpy_mixins.lazy import LazySubscription
 from arena_rclpy_mixins.shared import FrameNamespace
+from arena_rclpy_mixins.Time import Time
 from arena_runtime_msgs.msg import LockstepChannel
 from arena_simulation_setup.shared.world import CABIN_DOOR_INSET, CABIN_DOOR_THRESHOLD, CABIN_DOOR_WIDTH, Stairs
 from arena_simulation_setup.tree.assets.Human import HumanIdentifier
@@ -116,6 +117,7 @@ from rclpy.qos import (
     QoSProfile,
     QoSReliabilityPolicy,
 )
+from rosgraph_msgs.msg import Clock
 from visualization_msgs.msg import MarkerArray
 
 from arena_runtime.env.constants import Constants
@@ -130,6 +132,9 @@ from arena_runtime.shared import Door, DynamicObstacle, Elevator, Obstacle, Orie
 from .agent import ArenaHumanDynamicObstacle, agent_type_def, agent_type_stimuli, flow_agent_template, known_agent_types, path_agent_type_name
 
 _DEFERRED_ID_BASE = 1 << 24
+_POSE_TIMEOUT_S = 5.0
+_POSE_POLL_S = 0.002
+_CLOCK_DEPTH = 100
 _START_CLOCK_TRIES = 2
 _START_CLOCK_TIMEOUT_S = 10.0
 _NO_CLOCK_HELD = "no clock is held"
@@ -490,6 +495,8 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         self._tick_loop_task: asyncio.Task | None = None
         self._update_loop_task: asyncio.Task | None = None
         self._feedback_loop_task: asyncio.Task | None = None
+        self._world_state_loop_task: asyncio.Task | None = None
+        self._poses_missing: set[str] = set()
 
         # world mechanisms
         self._deferred_spawns: list[tuple[float, AgentStateMsg, dict[str, str]]] = []
@@ -921,6 +928,9 @@ class ArenaHumanSimulator(BaseHumanSimulator):
 
     async def unpause(self):
         await self.pause()
+        self._publish_world_state(self.node.sim_time)
+        if self._world_state_loop_task is None:
+            self._world_state_loop_task = asyncio.create_task(self._world_state_loop())
         await self._start_clock()
         self._tick_loop_task = asyncio.create_task(self._interpolation_loop())
         self._update_loop_task = asyncio.create_task(self._pedestrian_update_loop())
@@ -1117,12 +1127,11 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         return out
 
     async def _feedback_loop(self):
-        """Publish dirty robot and possessed pedestrian poses on world_state topic, step delayed spawns and itineraries."""
+        """Step delayed spawns and itineraries."""
         try:
             with self.node.sim_time_rate(self.FEEDBACK_RATE) as (done, rate):
                 while not done.is_set():
                     await rate.get()
-                    self._publish_world_state()
                     try:
                         await self._step_peds(self._now_s())
                     except Exception as e:
@@ -1132,15 +1141,50 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         except Exception as e:
             self._logger.error(f"Error in feedback loop: {e}\n{traceback.format_exc()}")
 
-    def _publish_world_state(self):
+    async def _world_state_loop(self) -> None:
+        """Publish the robot poses of every sim time the clock reaches, once TF has them."""
+        clocks: asyncio.Queue[Time] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        subscription = self.node.create_subscription(
+            Clock,
+            "/clock",
+            lambda msg: loop.call_soon_threadsafe(clocks.put_nowait, Time.from_rosgraph_msg(msg)),
+            QoSProfile(depth=_CLOCK_DEPTH, reliability=QoSReliabilityPolicy.BEST_EFFORT),
+        )
+        published = self.node.sim_time
+        try:
+            while True:
+                now = await clocks.get()
+                if now > published:
+                    await self._await_poses(now)
+                    self._publish_world_state(now)
+                    published = now
+        finally:
+            self.node.destroy_subscription(subscription)
+
+    async def _await_poses(self, at: Time) -> None:
+        """Wait until TF has every robot at `at`, not for a robot that was missing last time."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _POSE_TIMEOUT_S
+        for name, tracked in list(self._robots.items()):
+            while not (known := tracked.known_at(self.node.tf_buffer, at)) and name not in self._poses_missing and loop.time() < deadline:
+                await asyncio.sleep(_POSE_POLL_S)
+            if known:
+                self._poses_missing.discard(name)
+            elif name not in self._poses_missing:
+                self._poses_missing.add(name)
+                self._logger.warning(f"TF has no pose of {name!r} at {at.to_seconds():.3f} s, pedestrians see its last one")
+
+    def _publish_world_state(self, at: Time | None = None):
         """Publish robot and possessed pedestrian poses and velocities as AgentStates on world_state topic, each robot also as `robot_<i>` by spawn order, no robots when they are not visible."""
         robots = self.tracked_robots() if self._robots_visible else []
         possessed = self.possessed_peds()
         if not robots and not possessed:
             return
         msg = AgentStatesMsg()
-        msg.header.stamp = self.node.sim_time.to_msg()
+        msg.header.stamp = (self.node.sim_time if at is None else at).to_msg()
         msg.header.frame_id = FrameNamespace(self._realizer.get_config().prefix).tf("map")
+        samples = {tracked.robot.name: (tracked.pose, tracked.velocity) if at is None else tracked.sample(self.node.tf_buffer, at) for tracked in robots}
         named = [(tracked.robot.name, tracked) for tracked in robots]
         own_names = {name for name, _ in named}
         named += [(alias, tracked) for i, tracked in enumerate(robots) if (alias := f"robot_{i}") not in own_names]
@@ -1148,8 +1192,8 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             a = AgentStateMsg()
             a.agent_id = stable_int(tracked.robot.name) & 0x7FFFFFFF
             a.name = name
-            a.pose = self._engine_pose(tracked.pose)
-            a.velocity.x, a.velocity.y = tracked.velocity
+            pose, (a.velocity.x, a.velocity.y) = samples[tracked.robot.name]
+            a.pose = self._engine_pose(pose)
             a.radius = tracked.radius
             msg.agents.append(a)  # pyright: ignore[reportAttributeAccessIssue]
         ids = self._agent_ids()

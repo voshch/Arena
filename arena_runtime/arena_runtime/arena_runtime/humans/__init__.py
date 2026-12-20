@@ -25,6 +25,7 @@ from arena_people_msgs.srv import MovePedestrians
 from arena_rclpy_mixins.lazy import LazyPublisher
 from arena_rclpy_mixins.registry import AsyncFactoryRegistry as Registry
 from arena_rclpy_mixins.shared import FrameNamespace, Namespace
+from arena_rclpy_mixins.Time import Time
 from arena_runtime_msgs.msg import LockstepChannel
 from arena_simulation_setup.shared import Placement, Stairs, stair_height
 from arena_simulation_setup.shared.body import DEFAULT_COMPILED_STANCE, CompiledStance, compile_stance, load_stance
@@ -113,6 +114,8 @@ def stair_running(stair: Stairs, stairs: Iterable[Stairs], running: Mapping[str,
 
 
 DEFAULT_ROBOT_RADIUS = 0.3
+MAX_ROBOT_SPEED = 10.0
+SAMPLE_GAP_S = 0.2
 DEVICE_RANGE = 2.0
 
 
@@ -126,12 +129,14 @@ class TrackedRobot:
     velocity: tuple[float, float] = (0.0, 0.0)
     stamp: float | None = None
     radius: float = DEFAULT_ROBOT_RADIUS
+    sampled: tuple[Time, Pose] | None = None
 
     def place(self, pose: Pose) -> None:
         """Teleport to pose, at rest until TF reports the next one."""
         self.pose = copy.deepcopy(pose)
         self.velocity = (0.0, 0.0)
         self.stamp = None
+        self.sampled = None
 
     def refresh(self, tf_buffer: tf2_ros.Buffer) -> None:
         """Update pose and finite-difference velocity from the map->base TF."""
@@ -153,6 +158,22 @@ class TrackedRobot:
             )
         self.pose = Pose(position, Orientation.from_msg(t.transform.rotation))
         self.stamp = stamp
+
+    def known_at(self, tf_buffer: tf2_ros.Buffer, at: Time) -> bool:
+        return self.tf_frame is None or tf_buffer.can_transform('map', self.tf_frame, at.to_rclpy())
+
+    def sample(self, tf_buffer: tf2_ros.Buffer, at: Time) -> tuple[Pose, tuple[float, float]]:
+        """Pose at the sim time `at` and velocity since the sample before it, the tracked ones while TF does not reach `at`."""
+        if self.tf_frame is None or not self.known_at(tf_buffer, at):
+            return self.pose, self.velocity
+        t = tf_buffer.lookup_transform('map', self.tf_frame, at.to_rclpy()).transform
+        pose = Pose(Position(x=t.translation.x, y=t.translation.y), Orientation.from_msg(t.rotation))
+        velocity = (0.0, 0.0)
+        if self.sampled is not None and 0.0 < (dt := (at - self.sampled[0]).to_seconds()) <= SAMPLE_GAP_S:
+            before = self.sampled[1].position
+            velocity = ((pose.position.x - before.x) / dt, (pose.position.y - before.y) / dt)
+        self.sampled = (at, pose)
+        return pose, velocity if math.hypot(*velocity) <= MAX_ROBOT_SPEED else (0.0, 0.0)
 
 
 class HumanSimulatorOptions(typing.TypedDict):
