@@ -506,7 +506,7 @@ class GazeboSimulator(BaseSim):
                     frame_prefix=robot.frame.tf(),
                     control_prefix=(robot_config.assembly.prefix if robot_config.assembly is not None else 'robot_'),
                 )
-        served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix=f"/model/{robot.sim_path}", xacro_args=xacro_args)
+        served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix=f"/model/{robot.sim_path}", xacro_args=xacro_args)
         return without_rendered_sensors(served, self.RENDERED_SENSORS)
 
     def _render_ros2_control_yaml(self, robot: Robot, robot_config: arena_robots.Robot.RobotView, *, frame_prefix: str, control_prefix: str) -> str:
@@ -1329,7 +1329,7 @@ class GazeboSimulator(BaseSim):
         urdf = robot.caps_of(robot_config).rendered_urdf()
         rendered = rendered_sensors(urdf, self.RENDERED_SENSORS)
         rows = [
-            *arena_robots.Sensor.plugin_bridge_rows(urdf, prefix),
+            *(row for row in arena_robots.Sensor.plugin_bridge_rows(urdf, prefix) if row[1] != 'odom' or not self.ideal.odom),
             *arena_robots.Sensor.bridge_rows([sensor for sensor in robot_config.effective_sensors(robot.resolved_request, frames=robot.frames) if sensor.sensor not in rendered], prefix),
         ]
         mappings = BridgeConfiguration(_TopicMapping(gz_topic=gz_topic, ros_topic=ros_topic, ros_type=ros_type, gz_type=gz_type, direction=MappingDirection.GZ_TO_ROS) for gz_topic, ros_topic, ros_type, gz_type in dict.fromkeys(rows))
@@ -1366,7 +1366,7 @@ class GazeboSimulator(BaseSim):
                         "parent_frame": robot.frame.tf(robot.odom_frame(robot_config)),
                         "child_frame": robot.frame.tf(body.base_frame),
                         "pose_topic": "pose",
-                        "odom_in_topic": (body.odom_topic if ros2_control_spec is not None and body.odom_topic != "odom" else ""),
+                        "odom_in_topic": (body.odom_topic if ros2_control_spec is not None and body.odom_topic != "odom" and not self.ideal.odom else ""),
                     }
                 ],
             )
@@ -1538,7 +1538,7 @@ class GazeboRenderer(Renderer, GazeboSimulator):
         async def impl(robot: Robot) -> bool:
             view = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
             prefix = f'/model/{robot.sim_path}'
-            served = render_robot(robot, view, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix=prefix)
+            served = render_robot(robot, view, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix=prefix)
             urdf = _visual_urdf(served.description, self.SENSORS)
             async with self._semaphore:
                 if not await self._spawn_sdf(robot.sim_path, urdf, self._placed(robot.pose)):

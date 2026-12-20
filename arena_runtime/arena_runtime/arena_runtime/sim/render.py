@@ -262,7 +262,7 @@ class Rendered(_Physics):
     async def _render_spawn(self, robot: Robot) -> None:
         try:
             robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
-            served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix='')
+            served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='')
             if not all(await self._render.robot_spawn([robot])):
                 self._logger.error(f'render: {self._render.SIM_NAME} refused robot {robot.name!r}')
                 return

@@ -355,7 +355,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
         async def impl(robot: Robot) -> bool:
             try:
                 robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
-                served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix='')
+                served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='')
                 rendered = rendered_sensors(served.description, self.RENDERED_SENSORS)
 
                 robot_params = robot_config.model_params
@@ -366,7 +366,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
 
                 control_spec = robot_params.control
                 is_ros2_control = control_spec is not None and control_spec.is_ros2_control
-                controller_odom = control_spec is not None and is_ros2_control and body.odom_topic != "odom"
+                controller_odom = control_spec is not None and is_ros2_control and body.odom_topic != "odom" and not self.ideal.odom
 
                 bridge_urdf_path = os.path.join('/tmp', f"arena_bridge_{robot.frame.sanitize()}.urdf")
                 transform_urdf_for_bridge(
@@ -479,7 +479,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
                 name='controller_manager',
                 output='screen',
                 parameters=cm_params,
-                remappings=[] if body.odom_topic == "odom" else [(body.odom_topic, "odom")],
+                remappings=[] if body.odom_topic == "odom" or self.ideal.odom else [(body.odom_topic, "odom")],
             )
             ld.add_action(cm_node)
             urdf_pub_node = launch_ros.actions.Node(
@@ -1029,7 +1029,7 @@ class MujocoRenderer(Renderer, MujocoSimulator):
     async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
         async def impl(robot: Robot) -> bool:
             robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
-            served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix='')
+            served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='')
             rendered = rendered_sensors(served.description, self.SENSORS)
             response = await self._clients.SpawnUrdf.call_timeout(
                 SpawnUrdf.Request(

@@ -20,5 +20,5 @@ GO1 = RobotIdentifier('go1')
     ],
 )
 def test_render_robot_strips_the_sensors_of_each_optim_token(optim: str, types: set[str]):
-    served = render_robot(Robot(name='go1', pose=Pose(), model=GO1, extra={}), GO1.resolve_sync(), optim=optim, sensor_prefix='')
+    served = render_robot(Robot(name='go1', pose=Pose(), model=GO1, extra={}), GO1.resolve_sync(), optim=optim, noiseless=(), sensor_prefix='')
     assert {sensor.get('type') for sensor in ET.fromstring(served.description).iter('sensor')} == types

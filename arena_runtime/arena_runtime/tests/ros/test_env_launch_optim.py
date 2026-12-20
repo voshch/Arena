@@ -97,3 +97,24 @@ def test_an_explicit_driver_narrows_the_cap_level() -> None:
 def test_a_driver_without_names_keeps_the_cap_level_setting() -> None:
     params = _env_node_parameters(**{"robot.mobile": "external", "robot.mobile.planner": "anything"})
     assert params["robot.mobile.planner"] == "anything"
+
+
+def _ideal(**configs: str) -> set[str]:
+    return {name for name, value in _env_node_parameters(**configs).items() if name.startswith("ideal.") and value is True}
+
+
+_IDEAL_PARTS = {"ideal.sensors.lidar", "ideal.sensors.imu", "ideal.sensors.camera", "ideal.sensors.gps", "ideal.odom"}
+
+
+@pytest.mark.parametrize(
+    ("configs", "active"),
+    [
+        ({}, set()),
+        ({"ideal": "true"}, _IDEAL_PARTS),
+        ({"ideal": "true", "ideal.odom": "false"}, _IDEAL_PARTS - {"ideal.odom"}),
+        ({"ideal.sensors.imu": "true"}, {"ideal.sensors.imu"}),
+        ({"ideal": "false", "ideal.odom": "true"}, {"ideal.odom"}),
+    ],
+)
+def test_ideal_turns_on_every_part_not_set_itself(configs: dict[str, str], active: set[str]) -> None:
+    assert _ideal(**configs) == active

@@ -485,6 +485,25 @@ The viewport keys act on the GUI viewport only, so they have no effect under
 `headless:=true`. Robot camera sensors render through their own products and
 are unaffected.
 
+### ideal:=
+
+Each `ideal.*` arg removes one imperfection of the simulation, for every robot
+of the env. All are off by default. `ideal:=true` turns on every part that is
+not set itself. A robot takes them when it spawns, and the parts that are on
+are in its `params` on `state/robots`, which a recording keeps.
+
+| Arg | Gazebo | Isaac | MuJoCo, flatsim |
+|---|---|---|---|
+| `ideal.sensors.lidar` | no noise | no effect yet, the RTX preset keeps its range and azimuth error | no effect, they have no noise |
+| `ideal.sensors.imu` | no noise, bias or drift | no effect, it has no noise | no effect, they have no noise |
+| `ideal.sensors.camera` | no noise (color, depth, infrared) | no effect, it has no noise | no effect, they have no noise |
+| `ideal.sensors.gps` | no noise or drift, in a world that loads the NavSat system (`empty.sdf` does not, so no GPS publishes there) | no effect, it has no GPS | no effect, they have no GPS |
+| `ideal.odom` | `odom` from the model pose | `odom` from the base pose | `odom` from the body |
+
+With `ideal.odom` the pose, speed and stamp on `odom` and the `odom -> base`
+transform come from the same source. The wheel controller keeps publishing on
+its own topic. `dummy` ignores all of them.
+
 ### debug:= and optim:=
 
 Two open, dev-oriented flag namespaces. `debug:=a,b` is shorthand for
