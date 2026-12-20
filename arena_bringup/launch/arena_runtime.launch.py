@@ -149,7 +149,7 @@ def generate_launch_description():
     LaunchArgument(
         name='lockstep.exact.ticks',
         default_value='true',
-        description='true = no step runs past a due tick of a channel registered as exact (learned planner ticks), false = steps may pass one.',
+        description='true = no step runs past a due tick of a channel registered as exact (learned planner ticks, plan requests), false = steps may pass one.',
     )
 
     LaunchArgument(

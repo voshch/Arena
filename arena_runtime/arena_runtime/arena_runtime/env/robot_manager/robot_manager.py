@@ -29,6 +29,7 @@ import tf2_ros
 from arena_rclpy_mixins.Async import LaunchHandle
 from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.shared import FrameNamespace, Namespace
+from arena_rclpy_mixins.Time import Time
 from arena_robots.bringup import task_server
 from arena_robots.caps import BodySpec, MobileSpec, typed_fields
 from arena_robots.champ import served_champ_files
@@ -533,10 +534,11 @@ class RobotManager(NodeInterface):
         return self._placed
 
     def map_pose_stamped(self, pose: Pose) -> geometry_msgs.msg.PoseStamped:
-        """`pose` in the map frame, stamped with the current sim time."""
+        """`pose` in the map frame, stamped with the current sim time, at least that of the robot pose seen last."""
         msg = geometry_msgs.msg.PoseStamped()
         msg.header.frame_id = "map"
-        msg.header.stamp = self.node.sim_time.to_msg()
+        seen = self.pose_stamped
+        msg.header.stamp = (self.node.sim_time if seen is None else max(self.node.sim_time, Time.from_rclpy(seen[1]))).to_msg()
         msg.pose = pose.to_msg()
         return msg
 

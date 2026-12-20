@@ -446,7 +446,7 @@ only pick the step sizes the scheduler takes: each step is a whole number of
 due while no channel it passes would be left due for longer than its own
 period minus the fastest active period, so every channel due inside that
 span, across all envs, shares one tick. No step runs past a due tick of a channel
-registered `exact` (the learned planners' `planner/<robot>`), and its next tick
+registered `exact` (the learned planners' `planner/<robot>` and the replan beat `plan`), and its next tick
 falls one period after its latest stamp. The launch arg
 `lockstep.exact.ticks:=false` registers exact channels like the others. A covered hard channel's next check
 falls at its latest stamp plus `period_s`, so one beat never covers more

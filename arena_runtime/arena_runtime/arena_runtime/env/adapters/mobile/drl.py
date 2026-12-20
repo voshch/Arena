@@ -254,6 +254,8 @@ class DrlAdapter(MobileAdapter):
             if _need not in _available:
                 robot.node.get_logger().warn(f"arena: planner={self._planner_name!r} needs sensor {_need!r} but robot={robot.robot.name!r} sensors={sorted(_available)}; planner will receive empty data")
         _manifest = self._bind_sensor_topics(_sensors, ns, robot.node.get_logger())
+        if self._needs_global_plan():
+            _bind_plan(_manifest)
 
         robot.node.get_logger().info(f"DRL edge for robot={robot.robot.name!r} planner={self._planner_name!r} ns={ns} holonomic={is_holonomic}")
 
@@ -411,14 +413,8 @@ class DrlAdapter(MobileAdapter):
         phase: GoToPhase,
         robot: RobotManager,
     ) -> geometry_msgs.msg.PoseStamped:
-        import geometry_msgs.msg
-
-        msg = geometry_msgs.msg.PoseStamped()
-        msg.header.frame_id = "map"
-        msg.header.stamp = robot.node.sim_time.to_msg()
         assert phase.pose is not None
-        msg.pose = phase.pose.to_msg()
-        return msg
+        return robot.map_pose_stamped(phase.pose)
 
     @property
     def signals(self) -> frozenset[str]:
@@ -472,6 +468,14 @@ class DrlAdapter(MobileAdapter):
 # ------------------------------------------------------------------
 # Helpers
 # ------------------------------------------------------------------
+
+
+def _bind_plan(manifest: dict) -> None:
+    """Take the costmap each plan was made on instead of the live one."""
+    for source in ((manifest.get("observations") or {}).get("datasources") or {}).values():
+        params = source.get("params") or {}
+        if source["type"] == "nav_msgs/OccupancyGrid" and str(params.get("topic", "")).endswith("global_costmap/costmap"):
+            source["params"] = {**params, "topic": params["topic"].replace("global_costmap/costmap", "plan_costmap")}
 
 
 def _leave_graph(node: PlannerEdgeNode) -> None:

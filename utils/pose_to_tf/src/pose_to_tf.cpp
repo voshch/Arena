@@ -1,3 +1,5 @@
+#include <deque>
+
 #include <rclcpp/rclcpp.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -55,6 +57,13 @@ private:
       publish_pose_odom(*msg);
     }
     pose_ = msg;
+    if (odom_subscription_) {
+      poses_.push_back(msg);
+      if (poses_.size() > kHistory) {
+        poses_.pop_front();
+      }
+      publish_controller_odom();
+    }
   }
 
   void publish_pose_odom(const geometry_msgs::msg::PoseStamped & msg)
@@ -92,20 +101,45 @@ private:
 
   void odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg)
   {
-    if (!pose_) {
-      return;
+    odoms_.push_back(msg);
+    if (odoms_.size() > kHistory) {
+      odoms_.pop_front();
     }
-    msg->header.frame_id = parent_frame_;
-    msg->child_frame_id = child_frame_;
-    msg->pose.pose = pose_->pose;
-    odom_publisher_->publish(*msg);
+    publish_controller_odom();
   }
+
+  // Publishes each odometry message once the pose of its own stamp is known
+  void publish_controller_odom()
+  {
+    while (!odoms_.empty() && !poses_.empty()) {
+      const rclcpp::Time stamp(odoms_.front()->header.stamp);
+      if (rclcpp::Time(poses_.back()->header.stamp) < stamp) {
+        return;
+      }
+      auto pose = poses_.front();
+      for (const auto & candidate : poses_) {
+        if (rclcpp::Time(candidate->header.stamp) <= stamp) {
+          pose = candidate;
+        }
+      }
+      auto odom = odoms_.front();
+      odoms_.pop_front();
+      odom->header.frame_id = parent_frame_;
+      odom->child_frame_id = child_frame_;
+      odom->pose.pose = pose->pose;
+      odom_publisher_->publish(*odom);
+    }
+  }
+
+  static constexpr std::size_t kHistory = 50;
 
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr subscription_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_subscription_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_publisher_;
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
   geometry_msgs::msg::PoseStamped::SharedPtr pose_;
+  std::deque<geometry_msgs::msg::PoseStamped::SharedPtr> poses_;
+  std::deque<nav_msgs::msg::Odometry::SharedPtr> odoms_;
   std::string parent_frame_;
   std::string child_frame_;
 };
