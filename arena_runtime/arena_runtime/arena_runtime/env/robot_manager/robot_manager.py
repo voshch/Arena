@@ -46,6 +46,7 @@ from arena_runtime.env.robot_manager.controller_manager_client import Controller
 from arena_runtime.env.robot_manager.controller_transitions import next_transition
 from arena_runtime.env.robot_manager.follow_goal import GOAL_ROTATION_RAD, FollowObserver
 from arena_runtime.env.robot_manager.task_runner import PhaseState, TaskRunner, Transition, phase_object_names, standoff_pose
+from arena_runtime.env.stream_watch import EnvFault, Now, PoseWatch
 from arena_runtime.lockstep import drop_channels
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Orientation, Pose, Position, PositionRadius, Robot, footprint_radius
@@ -317,6 +318,7 @@ class RobotManager(NodeInterface):
 
         self._adapters = {}
         self._adapter_instances = []
+        self._pose_watch = PoseWatch()
         self._cap_adapters = {}
 
         for cap, kind in caps_to_kind.items():
@@ -1019,9 +1021,13 @@ class RobotManager(NodeInterface):
             raise RuntimeError(f"simulator rejected teleport of robot {self.name!r} (move_robot -> {tuple(results)})")
 
     def _teleport_unverifiable(self, wait: str) -> None:
+        """Warn that no pose followed the teleport, raise when a caller drives the episodes."""
         base = self.base_frame
         detail = f"no map -> {base} transform" if self.pose_stamped is None else f"no map -> {base} sample newer than the teleport"
-        self._logger.warning(f"teleport of robot {self.name!r} is unverifiable within {wait}: {detail}")
+        reason = f"teleport of robot {self.name!r} is unverifiable within {wait}: {detail}"
+        if self._environment_manager.moves_robots and not self.node.runs_own_episodes:
+            raise EnvFault(reason)
+        self._logger.warning(reason)
 
     def _teleport_never_landed(self, target: Pose, last_error: float | None) -> RuntimeError:
         observed = "unknown" if last_error is None else f"{last_error:.2f}m"
@@ -1089,6 +1095,25 @@ class RobotManager(NodeInterface):
     def watch(self, fn: Callable[[RobotManager], None]) -> None:
         """Calls fn after every teleport and every dispatched task."""
         self._watchers.append(fn)
+
+    def restart_watch(self) -> None:
+        """Start `fault` over at the start of an episode."""
+        now = Now.of(self.node)
+        self._pose_watch.restart(now)
+        for adapter in self._adapter_instances:
+            adapter.restart_watch(now)
+
+    def fault(self, limit: float, *, ended: bool = False) -> str | None:
+        """What cuts the robot off from its env for over `limit` sim seconds, None while nothing does."""
+        if not self._environment_manager.moves_robots:
+            return None
+        now = Now.of(self.node)
+        if 'mobile' in self._caps.available:
+            stamped = self.pose_stamped
+            stamp = None if stamped is None else stamped[1].nanoseconds
+            if stamp != 0 and (stale := self._pose_watch.fault(stamp, now, limit)) is not None:
+                return stale
+        return next((fault for adapter in self._adapter_instances if (fault := adapter.fault(now, limit, ended=ended)) is not None), None)
 
     def _notify(self) -> None:
         for fn in self._watchers:

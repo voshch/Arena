@@ -43,6 +43,10 @@ class RosnavRlAdapter(MobileAdapter):
     kind: ClassVar[str] = "rosnav_rl"
     bringup: RosnavRlBringup
 
+    @property
+    def streams_commands(self) -> bool:
+        return not self._bringup_kwargs.get("train_mode", False)
+
     async def dispatch_phase(
         self,
         phase: TaskPhase,

@@ -279,6 +279,16 @@ class CollisionTrackerNode(TimeNode):
     def _hits_pedestrian(self, poly: shapely.Polygon) -> bool:
         return any((body is not None and poly.intersects(body)) or (device is not None and poly.intersects(device)) for _, body, device in self._pedestrian_shapes())
 
+    def crowded(self, margin: float) -> bool:
+        """Whether an obstacle or a pedestrian is within `margin` metres of the footprint, or that is unknown."""
+        pose = self._rm.pose
+        grid = self._env.collision_grid
+        if pose is None or grid is None or self._footprint_base is None:
+            return True
+        x, y, yaw = pose.to_2d()
+        zone = shapely.affinity.translate(shapely.affinity.rotate(self._footprint_base, yaw, origin=(0, 0), use_radians=True), xoff=x, yoff=y).buffer(margin)
+        return grid.hit(zone) is not None or self._hits_pedestrian(zone)
+
     def shutdown(self):
         """Leave the executor and the graph, on the executor's thread."""
         if self.executor is not None:

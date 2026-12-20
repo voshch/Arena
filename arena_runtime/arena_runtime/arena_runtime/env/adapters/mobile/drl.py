@@ -107,6 +107,8 @@ class DrlAdapter(MobileAdapter):
             family, _kind = parsed
             _launch_path, self._handler_metadata = resolve_global_planner(family)
 
+        if self._needs_global_plan():
+            self._watch_plans(replans=True)
         self._edge_node: PlannerEdgeNode | None = None
         self._run_loop_task: asyncio.Task | None = None
         self._current_phase: TaskPhase | None = None
@@ -321,6 +323,10 @@ class DrlAdapter(MobileAdapter):
                     await self.rm.node.on_executor(lambda: _leave_graph(edge_node))
         finally:
             await super().teardown()
+
+    @property
+    def streams_commands(self) -> bool:
+        return True
 
     # ------------------------------------------------------------------
     # Phase dispatch

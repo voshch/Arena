@@ -85,6 +85,7 @@ class RobotParams(ParamGroup):
     GOAL_SIGNAL = Param[str]('task.episode.goto_pose.signal', '', 'Signal the robot must send to end a goto_pose phase, such as arrived (empty = Arena judges arrival).')
     NODE_PING_PERIOD = Param[float]('task.episode.node_ping.period', 10.0, 'Wall seconds between pings of the nodes of this env, also the time a node has to answer.')
     NODE_PING_MISSES = Param[int]('task.episode.node_ping.misses', 3, 'Pings in a row a node may miss before it counts as hung, 0 turns the check off.')
+    SILENCE_TIMEOUT = Param[float]('task.episode.silence_timeout', 10.0, 'Sim seconds a robot may go without its pose, a global plan to its goal or any motion under commands before its env counts as broken (-1 = off).', parse=_positive_or_inf)
     SPAWN_ROBOT_SAFE_DIST = Param[float]('task.episode.spawn.robot_clearance', 0.25, 'Clearance in metres added to the robot radius when placing robot spawns and goals.')
     TIMEOUT = Param[float]('task.episode.timeout', -1.0, 'Episode time limit in sim seconds (-1 = none).', parse=_positive_or_inf)
     NO_PROGRESS_TIMEOUT = Param[float]('task.episode.goto_pose.timeout.no_progress', -1.0, 'Fail a goto_pose episode after this many sim seconds without goal progress (-1 = off).', parse=_positive_or_inf)

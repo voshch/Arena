@@ -195,6 +195,11 @@ class EnvironmentManager(NodeInterface):
         return self._simulator.STACKS_LEVELS
 
     @property
+    def moves_robots(self) -> bool:
+        """Whether the simulator drives its robots and publishes their poses."""
+        return self._simulator.MOVES_ROBOTS
+
+    @property
     def simulator_name(self) -> str:
         return self._simulator.SIM_NAME
 

@@ -207,6 +207,11 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
     def _after_setup(self) -> None:
         """Runs once the env is initialized, before it configures."""
 
+    @property
+    def runs_own_episodes(self) -> bool:
+        """Whether the env starts its episodes itself instead of a caller such as the benchmark runner."""
+        return True
+
     def _on_watchdog(self) -> None:
         """Runs on the executor at every 1 s wall tick of the arena watchdog until the env shuts down."""
 

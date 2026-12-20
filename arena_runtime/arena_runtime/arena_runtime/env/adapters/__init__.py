@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
     from arena_runtime.env.request import TaskPhase
     from arena_runtime.env.robot_manager.robot_manager import RobotManager
+    from arena_runtime.env.stream_watch import Now
     from arena_runtime.shared import Pose
 
 _log = logging.getLogger(__name__)
@@ -357,6 +358,14 @@ class Adapter(ABC):
     async def teardown(self) -> None:
         """Release any out-of-band resources this adapter owns (subprocesses, threads). Called on robot destroy and env shutdown."""
         await self.rm.node.on_executor(self.release)
+
+    def restart_watch(self, now: Now) -> None:
+        """Start `fault` over at the start of an episode."""
+        return None
+
+    def fault(self, now: Now, limit: float, *, ended: bool = False) -> str | None:
+        """What cuts the robot off from its env for over `limit` sim seconds, None while nothing does, checked twice a wall second and once when the episode has `ended`."""
+        return None
 
     def release(self) -> None:
         """Destroy the nodes and the env node's entities this adapter created, on the executor's thread."""

@@ -368,6 +368,30 @@ systemic step failure and retries. A round most nodes miss counts for nobody, so
 stalled box or event loop does not fault one node. With `task.episode.auto_reset`
 on (standalone) a hung node is only logged.
 
+### Cut-off robots
+
+While an episode runs, the node checks twice a wall second that each robot is still connected
+to its env ([`stream_watch.py`](stream_watch.py)). A robot is cut off when for more than
+`task.episode.silence_timeout` sim seconds (default 10, `-1` = off) and 5 wall seconds
+
+- the stamp of its `map -> base` pose stands still (robots with a `mobile` cap),
+- no global plan ends within 1 m of its current goal (`drl` planners with `depends.global_plan`, and
+  `nav2` until the first plan to that goal, as not every behavior tree plans again). A plan to
+  another goal does not count, a request the planner server aborts does, so an unreachable goal is
+  not a fault,
+- its planner sends no command while it has a goal (`drl`, and `rosnav_rl` outside training, whose
+  planners command every tick, a standstill included), or
+- it stays within 5 cm and 0.1 rad under commands of at least 0.1 m/s on average. A robot with an
+  obstacle or a pedestrian within 0.3 m of its footprint, or without a known footprint, is not
+  judged, and neither is one whose planner commands a standstill.
+
+An episode that ends by itself is also checked for a goal no plan request ever answered, for
+runs too fast for the 5 wall seconds. A cut-off robot ends the episode FATAL with a reason that
+starts with `env fault`, which the benchmark runner counts as the systemic step failure
+`env_fault`. An episode does not start when no pose follows the reset teleport. With
+`task.episode.auto_reset` on (standalone) both are only logged, and under `sim:=dummy`, where robots
+never move, there is no check.
+
 ## Map generator
 
 [`map_generator.py`](map_generator.py) is the standalone `generate_map` console

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import math
 from typing import TYPE_CHECKING, ClassVar
 
+import action_msgs.msg
 import geometry_msgs.msg
 import nav_msgs.msg
 import rclpy.qos
@@ -15,12 +17,14 @@ from arena_viz.style import StyleSpec
 from arena_runtime.env.adapters import ADAPTERS, Adapter, AdapterDisplayHint
 from arena_runtime.env.robot_manager.collision_tracker import CollisionTrackerNode
 from arena_runtime.env.robot_manager.follow_goal import StandoffGoals
+from arena_runtime.env.stream_watch import DriveWatch, Now, PlanWatch, Silence
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from arena_robots.task_kinds import TaskKind
     from arena_simulation_setup.utils.geometry import Pose, Position
+    from rclpy.subscription import Subscription
 
     from arena_runtime.env.adapters import ResetContext
     from arena_runtime.env.request import FollowPhase, GoToPhase
@@ -28,6 +32,8 @@ if TYPE_CHECKING:
 
 _FOLLOW_IDLE_RESEND_S = 1.0
 _FOLLOW_RESEND_MIN_S = 0.5
+_CROWDED_M = 0.3
+_PLAN_ACTIONS = ("compute_path_to_pose", "compute_path_through_poses")
 _TRAIL_STEP = 0.05
 _TRAIL_POINTS = 2000
 _TRAIL_QOS = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
@@ -48,6 +54,12 @@ class MobileAdapter(Adapter):
         self._trail_pub = self.rm.node.create_publisher(nav_msgs.msg.Path, str(self.rm.namespace("trail")), _TRAIL_QOS)
         self._trail_sub = self.rm.node.create_subscription(nav_msgs.msg.Odometry, str(self.rm.namespace("odom")), self._extend_trail, best_effort(1))
         self.rm.watch(self._restart_trail)
+        self._command_silence = Silence()
+        self._drive_watch = DriveWatch()
+        self._plan_watch: PlanWatch | None = None
+        self._plan_subs: list[Subscription] = []
+        self._refused: dict[str, set[bytes]] = {}
+        self._command_sub = self.rm.node.create_subscription(geometry_msgs.msg.Twist, str(self.rm.namespace("cmd_vel")), self._on_command, best_effort(10))
         self._standoff = StandoffGoals()
         self._idle_forced = -math.inf
         self._follow_send: asyncio.Task | None = None
@@ -203,8 +215,65 @@ class MobileAdapter(Adapter):
         self._trail.header.stamp = self.rm.node.sim_time.to_msg()
         self._trail_pub.publish(self._trail)
 
+    def _on_command(self, msg: geometry_msgs.msg.Twist) -> None:
+        lateral = msg.linear.y if self.rm.caps.mobile.is_holonomic else 0.0
+        now = Now.of(self.rm.node)
+        self._command_silence.heard(now)
+        self._drive_watch.command((msg.linear.x, lateral), now.sim)
+
+    def _watch_plans(self, *, replans: bool) -> None:
+        """Expect a global plan to each goal, and with `replans` a stream of them."""
+        node, namespace = self.rm.node, self.rm.namespace
+        self._plan_watch = PlanWatch(replans=replans)
+        self._plan_subs.append(node.create_subscription(nav_msgs.msg.Path, str(namespace("plan")), self._on_plan, 1))
+        for action in _PLAN_ACTIONS:
+            topic = str(namespace(action, "_action", "status"))
+            self._plan_subs.append(node.create_subscription(action_msgs.msg.GoalStatusArray, topic, functools.partial(self._on_plan_status, action), rclpy.qos.qos_profile_action_status_default))
+
+    def _on_plan(self, msg: nav_msgs.msg.Path) -> None:
+        if msg.poses and self._plan_watch is not None:
+            end = list(msg.poses)[-1].pose.position
+            self._plan_watch.plan((end.x, end.y), Now.of(self.rm.node))
+
+    def _on_plan_status(self, action: str, msg: action_msgs.msg.GoalStatusArray) -> None:
+        refused = {bytes(status.goal_info.goal_id.uuid) for status in msg.status_list if status.status == status.STATUS_ABORTED}
+        if self._plan_watch is not None and refused - self._refused.get(action, set()):
+            self._plan_watch.refused(Now.of(self.rm.node))
+        self._refused[action] = refused
+
+    @property
+    def streams_commands(self) -> bool:
+        """Whether the planner sends a command every tick while it has a goal, a standstill included."""
+        return False
+
+    def restart_watch(self, now: Now) -> None:
+        super().restart_watch(now)
+        self._command_silence.heard(now)
+        self._drive_watch.restart(now)
+        if self._plan_watch is not None:
+            self._plan_watch.restart(now)
+
+    def fault(self, now: Now, limit: float, *, ended: bool = False) -> str | None:
+        goal = self.rm.goal
+        if self._plan_watch is not None:
+            if not ended:
+                self._plan_watch.aim(None if goal is None else (goal.position.x, goal.position.y), now)
+            if (silent := self._plan_watch.fault(now, limit, ended=ended)) is not None:
+                return silent
+        if goal is None or self.rm.waiting:
+            self._command_silence.heard(now)
+        elif self.streams_commands and self._command_silence.over(now, limit):
+            return f"its planner has sent no command for {limit:.0f} sim s"
+        pose = self.rm.pose
+        if pose is None:
+            return None
+        return self._drive_watch.fault(pose.to_2d(), now, limit, blocked=self._collision is None or self._collision.crowded(_CROWDED_M))
+
     def release(self) -> None:
         super().release()
+        self.rm.node.destroy_subscription(self._command_sub)
+        while self._plan_subs:
+            self.rm.node.destroy_subscription(self._plan_subs.pop())
         self.rm.node.destroy_subscription(self._trail_sub)
         self.rm.node.destroy_publisher(self._trail_pub)
         if self._collision is not None:

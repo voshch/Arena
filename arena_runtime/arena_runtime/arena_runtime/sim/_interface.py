@@ -364,6 +364,7 @@ class MechanismITF:
     SIM_NAME: typing.ClassVar[str]
     STACKS_LEVELS: typing.ClassVar[bool] = False
     ARTICULATED_PHYSICS: typing.ClassVar[bool] = False
+    MOVES_ROBOTS: typing.ClassVar[bool] = True
     OBJECT_POSES_TOPIC: typing.ClassVar[str | None] = None
 
     def __init__(self, *args: object, **kwargs: object) -> None:

@@ -17,6 +17,7 @@ EXPECTED = {
     "task.episode.goto_pose.signal",
     "task.episode.node_ping.period",
     "task.episode.node_ping.misses",
+    "task.episode.silence_timeout",
 }
 
 

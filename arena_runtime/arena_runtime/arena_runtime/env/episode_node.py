@@ -59,6 +59,7 @@ from arena_runtime.env.node_watch import NodePinger
 from arena_runtime.env.phase_clock import PhaseClock
 from arena_runtime.env.placement import random_obstacle_pose, random_robot_pose
 from arena_runtime.env.run_task import RunningTask
+from arena_runtime.env.stream_watch import ENV_FAULT
 from arena_runtime.env.task_board import TaskBoard
 from arena_runtime.env.task_layer import (
     EpisodeContext,
@@ -376,6 +377,10 @@ class EpisodeNode(EnvNode):
             await self._task.teardown()
 
     # RUNTIME
+
+    @property
+    def runs_own_episodes(self) -> bool:
+        return self.rosparam[bool].get_unsafe("task.episode.auto_reset")
 
     def _compromise(self, reason: str) -> None:
         """Record why the current episode is compromised and republish state."""
@@ -770,6 +775,8 @@ class EpisodeNode(EnvNode):
             # pedestrians are all committed. Dataset export clips audio to it.
             record.start_time = self._committed_time
             record.outcome_state = arena_runtime_msgs.action.RunEpisode.Result.RUNNING
+            for manager in self._robots_manager.managers.values():
+                manager.restart_watch()
             self._publish_episode_state()
             if self._cam_setup.value:
                 self._cam_task = asyncio.ensure_future(self._play_camera(self._cam_setup.value, episode_take=True))
@@ -829,11 +836,15 @@ class EpisodeNode(EnvNode):
                 if fut is None or fut.done():
                     continue
                 self._sample_goal_progress()
+                if self._fault_cut_off_robot():
+                    continue
                 stall_limit = self.conf.Robot.NO_PROGRESS_TIMEOUT.value
                 if self._goal_progress.longest_stall(self.sim_time.to_seconds()) > stall_limit:
                     self.fail_episode("no progress")
                     continue
                 if not await self._episode_done() or fut.done():
+                    continue
+                if self._abort_reason is None and self._fault_cut_off_robot(ended=True):
                     continue
                 self._close_condition_scopes()
                 if self._abort_reason is not None:
@@ -845,6 +856,22 @@ class EpisodeNode(EnvNode):
         except Exception as e:
             self.get_logger().error(f"Error in termination watcher: {e}\n{traceback.format_exc()}")
             raise
+
+    def _fault_cut_off_robot(self, *, ended: bool = False) -> bool:
+        """End the episode FATAL when a robot is cut off from its env, only log it while the env runs its own episodes."""
+        assert self._robots_manager is not None
+        limit = self.conf.Robot.SILENCE_TIMEOUT.value
+        for manager in self._robots_manager.managers.values():
+            fault = manager.fault(limit, ended=ended)
+            if fault is None:
+                continue
+            reason = f"{ENV_FAULT}: robot {manager.name!r}: {fault}"
+            if not self.runs_own_episodes:
+                self.fail_episode(reason, fatal=True)
+                return True
+            self.get_logger().error(reason)
+            manager.restart_watch()
+        return False
 
     def _on_watchdog(self) -> None:
         self.event_loop.call_soon_threadsafe(self._watch_nodes)
@@ -874,7 +901,7 @@ class EpisodeNode(EnvNode):
 
     def _on_hung_node(self, name: str) -> None:
         reason = f"node {name} stopped answering or left its active state"
-        if self.rosparam[bool].get_unsafe("task.episode.auto_reset"):
+        if self.runs_own_episodes:
             self.get_logger().error(reason)
         else:
             self.fail_episode(reason, fatal=True)
