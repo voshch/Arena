@@ -48,6 +48,12 @@ class EdgeDouble(rclpy.node.Node):
     async def request_cancel(self) -> None:
         self.events.append(("cancel", None))
 
+    async def on_beat(self, t: object) -> bool:
+        return True
+
+    async def restart_ticks(self, t: object) -> None:
+        self.events.append(("restart_ticks", t))
+
     async def teardown(self) -> None:
         return None
 

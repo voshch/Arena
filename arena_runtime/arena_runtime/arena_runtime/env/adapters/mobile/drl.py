@@ -391,6 +391,11 @@ class DrlAdapter(MobileAdapter):
         goal.pose_tolerance, goal.yaw_tolerance = self._resolve_tolerances(phase, robot)
         await self.client.send_goal(goal)
 
+    async def before_start(self) -> None:
+        if self._edge_node is not None and self._current_phase is not None:
+            await self._await_beat(self._edge_node)
+            await self._edge_node.restart_ticks(self.rm.node.sim_time)
+
     async def _await_beat(self, edge: PlannerEdgeNode) -> None:
         """Run the sim to the next sample of the sensor the planner ticks with, at most `_BEAT_STEPS` steps."""
         node = self.rm.node

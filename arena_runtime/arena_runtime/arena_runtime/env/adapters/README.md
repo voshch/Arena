@@ -40,6 +40,10 @@ stationary base) there itself before the adapter hooks run. Subclass overrides c
 any post-teleport work. The episode's first phase is dispatched before `on_reset`
 runs, so an override that cancels the in-flight action sends `robot.active_dispatch_phase()`
 again after the teleport (rosnav_rl, external, drl) or redispatches it on a later tick (Nav2).
+`before_start()` runs last in the reset, the sim still held, before the episode's
+start time is taken. `DrlAdapter` steps the sim there to the next sample of the
+sensor its planner ticks with and has the planner count its ticks from it, so
+the episode starts on that beat whatever number of steps the reset took.
 `cancel_goals()` cancels every client's in-flight goal, `RobotManager.stop_task` calls it on
 each bound adapter. `await cancel_and_wait(kinds)` cancels the in-flight goals of the clients
 of those task kinds (all by default) and waits for the servers to answer, at most 5 s.

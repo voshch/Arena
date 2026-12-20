@@ -843,6 +843,11 @@ class RobotManager(NodeInterface):
         if self.node._set_semantic(phase.target, 'target', value):
             self._logger.debug(f"robot {self.name!r}: elevator {phase.target!r} target -> {value!r}")
 
+    async def before_start(self) -> None:
+        """Let each adapter act last in the reset, before the episode's start time is taken."""
+        for adapter in dict.fromkeys(self._adapters.values()):
+            await adapter.before_start()
+
     @property
     async def is_done(self) -> bool:
         """Whether every submitted phase has ended."""

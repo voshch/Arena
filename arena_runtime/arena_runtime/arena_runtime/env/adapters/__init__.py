@@ -343,6 +343,10 @@ class Adapter(ABC):
     async def on_reset(self, robot: RobotManager, ctx: ResetContext) -> None:
         return None
 
+    async def before_start(self) -> None:
+        """Called last in a reset, the sim still held, before the episode's start time is taken."""
+        return None
+
     async def on_cabin_open(self, robot: RobotManager) -> None:
         """Called once per elevator ride, when the cabin that delivered the robot reports its door open."""
         return None

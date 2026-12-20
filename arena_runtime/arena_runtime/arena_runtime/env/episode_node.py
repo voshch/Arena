@@ -1048,6 +1048,8 @@ class EpisodeNode(EnvNode):
                     self._consecutive_reset_failures = 0
 
                 self._task.after_reset()
+                for manager in self._robots_manager.managers.values():
+                    await manager.before_start()
                 self._committed_time = self.sim_time
             finally:
                 await environment.after_reset_episode()
