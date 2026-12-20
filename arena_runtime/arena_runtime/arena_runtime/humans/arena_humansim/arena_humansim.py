@@ -109,7 +109,7 @@ from geometry_msgs.msg import (
 )
 from rcl_interfaces.msg import Parameter as ParameterMsg
 from rcl_interfaces.msg import ParameterType
-from rcl_interfaces.srv import GetParameters, SetParameters, SetParametersAtomically
+from rcl_interfaces.srv import GetParameters, ListParameters, SetParameters, SetParametersAtomically
 from rclpy.parameter import Parameter
 from rclpy.qos import (
     QoSDurabilityPolicy,
@@ -138,6 +138,7 @@ _CLOCK_DEPTH = 100
 _START_CLOCK_TRIES = 2
 _START_CLOCK_TIMEOUT_S = 10.0
 _NO_CLOCK_HELD = "no clock is held"
+_LOCAL_PLANNER_PREFIX = "local_planner."
 
 _QUEUE_FRONT_OFFSET = 0.7
 TELEPORT_JUMP_M = 2.0
@@ -434,6 +435,14 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             SetParametersAtomically,
             self.node.service_namespace("arena_humansim", "set_parameters_atomically"),
         )
+        self._list_params_client: ClientWrapper = self.node.create_client_wrapper(
+            ListParameters,
+            self.node.service_namespace("arena_humansim", "list_parameters"),
+        )
+        self._get_params_client: ClientWrapper = self.node.create_client_wrapper(
+            GetParameters,
+            self.node.service_namespace("arena_humansim", "get_parameters"),
+        )
         self._start_clock_client: ClientWrapper = self.node.create_client_wrapper(
             StartClock,
             self.node.service_namespace(self.SERVICE_START_CLOCK),
@@ -467,6 +476,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         self._spawns_in_flight: int = 0
         self._contact_config: tuple[str, float] = ("enabled", 1.2)
         self._gesture_config: str = "enabled"
+        self._local_planner_means: dict[str, float] = {}
 
         self._agents_lock: asyncio.Lock = asyncio.Lock()
         self._older_agent_states: AgentFrameMsg | None = None
@@ -774,12 +784,8 @@ class ArenaHumanSimulator(BaseHumanSimulator):
 
     async def _engine_dt(self) -> float:
         """Read the engine's tick length from its dt param."""
-        client = self.node.create_client_wrapper(
-            GetParameters,
-            self.node.service_namespace("arena_humansim", "get_parameters"),
-        )
         try:
-            response = await client.call_timeout(GetParameters.Request(names=["dt"]))
+            response = await self._get_params_client.call_timeout(GetParameters.Request(names=["dt"]))
         except Exception as e:
             self._logger.warning(f"engine dt read failed ({e}), assuming {self._ENGINE_DT_DEFAULT}")
             return self._ENGINE_DT_DEFAULT
@@ -788,6 +794,17 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             return values[0].double_value
         self._logger.warning(f"engine dt param unavailable, assuming {self._ENGINE_DT_DEFAULT}")
         return self._ENGINE_DT_DEFAULT
+
+    async def _read_local_planner_means(self) -> dict[str, float]:
+        """The engine's `local_planner.<key>` params that replace the mean of the agent types."""
+        listed = await self._list_params_client.call_timeout(ListParameters.Request(prefixes=[_LOCAL_PLANNER_PREFIX.removesuffix(".")]))
+        names = [name for name in listed.result.names if name.startswith(_LOCAL_PLANNER_PREFIX)] if listed is not None else []
+        response = await self._get_params_client.call_timeout(GetParameters.Request(names=names)) if names else None
+        if listed is None or (names and response is None):
+            self._logger.warning("local planner params of the engine unreadable, scenario pedestrians keep the means they had")
+            return self._local_planner_means
+        values = response.values if response is not None else []
+        return {name.removeprefix(_LOCAL_PLANNER_PREFIX): value.double_value for name, value in zip(names, values, strict=True) if value.double_value > 0.0}
 
     async def configure_contact(self, mode: str, standing_distance: float) -> None:
         if self._contact_config == (mode, standing_distance):
@@ -825,6 +842,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             elif response is not None:
                 self._logger.error(f"engine rejected human params {[p.name for p in params]}: {response.result.reason}")
         await self._reset_client.call_timeout(ResetSimulation.Request(soft=True))
+        self._local_planner_means = await self._read_local_planner_means()
         return accepted
 
     async def setup(self):
@@ -1534,7 +1552,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             agent_msg.velocity = Vector3(x=0.0, y=0.0, z=0.0)
 
             parsed = ArenaHumanDynamicObstacle.from_dynamic_obstacle(obstacle)
-            params = parsed.sample_params(self.node.conf.General.RNG.stream("humansim", obstacle.sim_path)) if parsed is not None else None
+            params = parsed.sample_params(self.node.conf.General.RNG.stream("humansim", obstacle.sim_path), self._local_planner_means) if parsed is not None else None
 
             if parsed is not None and params is not None:
                 agent_msg.desired_velocity = params.desired_velocity

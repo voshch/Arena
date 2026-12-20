@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from pathlib import Path
 
 import attrs
@@ -146,12 +147,12 @@ class ArenaHumanDynamicObstacle:
     def _parse_waypoint_mode(raw: str) -> int:
         return _WAYPOINT_MODE_MAP.get(str(raw).lower(), WaypointsMsg.MODE_REPEAT)
 
-    def sample_params(self, rng: np.random.Generator) -> SampledParams | None:
+    def sample_params(self, rng: np.random.Generator, local_planner_means: Mapping[str, float] | None = None) -> SampledParams | None:
         definition = agent_type_def(self.agent_type)
         if definition is None:
             return None
 
-        params = sample_agent_type(definition, rng)
+        params = sample_agent_type(definition, rng, local_planner_means=local_planner_means)
 
         # Apply velocity/radius overrides
         if self.desired_velocity_min is not None and self.desired_velocity_max is not None:
