@@ -22,6 +22,8 @@ from arena_runtime.env.constants.runtime import EPISODE_PARAMS, ArenaParams, Epi
 from arena_runtime.env.task_layer import TASK_PARAM_PREFIX, mode_param
 from arena_runtime.flags import expand_flag_namespace, truthy
 from arena_runtime.hearing import nav2_overlay
+from arena_runtime.ideal import IDEAL, IdealParams
+from arena_runtime.ideal import resolve as resolve_ideal
 from arena_runtime.node_params import TASK_LAYER, NodeParams
 from arena_runtime.planner_selection import select_planner
 from arena_runtime.sim.loop_rates import DEFAULT_ROS
@@ -245,6 +247,9 @@ def generate_launch_description() -> launch.LaunchDescription:
         default_value="",
         description="Comma-separated debug tokens.",
     )
+    LaunchArgument.from_param(IDEAL, keep_default=True)
+    for param in IdealParams.params():
+        LaunchArgument.from_param(param)
     train_mode = LaunchArgument.from_param(NodeParams.ROBOT_TRAIN, keep_default=True)
     parameter_file = LaunchArgument(
         name="task.params",
@@ -440,6 +445,10 @@ def generate_launch_description() -> launch.LaunchDescription:
             fh.close()
             overrides_files.append(fh.name)
 
+        ideal_parts = resolve_ideal(context)
+        if active := [part for part, on in ideal_parts.items() if on]:
+            launch.logging.get_logger("arena_runtime.env.launch").info(f"env_{allocated_id} is ideal in: {', '.join(active)}")
+
         arena_env_node = launch_ros.actions.Node(
             package="arena_runtime",
             executable="arena_env_node",
@@ -471,6 +480,7 @@ def generate_launch_description() -> launch.LaunchDescription:
                     "kg.derive": kg_derive.param_value(str),
                     "auditory.static_sounds": auditory_static_sounds.param_value(str),
                     "robot.train": train_mode.param_value(bool),
+                    **ideal_parts,
                     "env_id": allocated_id,
                     "prefix": prefix_val,
                     "tf_namespace": tf_namespace,

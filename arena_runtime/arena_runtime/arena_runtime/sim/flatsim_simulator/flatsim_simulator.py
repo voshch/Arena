@@ -382,7 +382,7 @@ class FlatsimSimulator(BaseSim):
             await self._release(robot.sim_path)
 
             robot_config = arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync()
-            served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix='', effort=False)
+            served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='', effort=False)
             description = mock_arm_hardware(served.path.read_text())
 
             caps = robot.caps_of(robot_config)
@@ -403,6 +403,7 @@ class FlatsimSimulator(BaseSim):
                 footprint=body_ring(caps, robot.name, self._logger),
                 radius=robot_footprint_radius(caps),
                 drive=drive_model(mobile.planar, holonomic=mobile.is_holonomic, min_turning_radius=mobile.min_turning_radius),
+                true_odom=self.ideal.odom,
                 urdf=description,
                 sensors=self._sensors(robot, robot_config, rendered_sensors(description, self.RENDERED_SENSORS)),
             )

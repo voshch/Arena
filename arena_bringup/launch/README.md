@@ -96,6 +96,12 @@ Old flat names (`tm_robots`, `mobile`, `env_n`, ...) still work with a warning, 
 | `env_d` | float string | `50` | Spacing (metres) between environments on the snail grid |
 | `debug` | bool string | `False` | Enable debug features |
 | `task.episode.auto_reset` | bool expression | `true` | `true` = standalone: node auto-advances episodes; `false` = managed: external controller drives resets via `lifecycle/reset_episode` |
+| `ideal` | bool string | `false` | `true` turns on every `ideal.*` part below that is not set itself, so `ideal:=true ideal.odom:=false` leaves odometry as it is. See [BRINGUP.md](../BRINGUP.md#ideal). |
+| `ideal.sensors.lidar` | bool string | `ideal` | No noise on the lidars of every robot. |
+| `ideal.sensors.imu` | bool string | `ideal` | No noise, bias or drift on the IMUs of every robot. |
+| `ideal.sensors.camera` | bool string | `ideal` | No noise on the color, depth and infrared cameras of every robot. |
+| `ideal.sensors.gps` | bool string | `ideal` | No noise or drift on the GPS of every robot. |
+| `ideal.odom` | bool string | `ideal` | `<robot>/odom` gives the true pose and speed of the robot instead of the wheel controller's reading. |
 | `optim` | comma-separated tokens | `$ARENA_OPTIM` or `` (empty) | Strip matching `<sensor>` blocks from each robot's URDF after xacro expansion (affects both Gazebo and Isaac via [`served_urdf.py`](../../arena_robots/arena_robots/arena_robots/served_urdf.py)). Tokens: `no_camera` (strips `camera`/`depth`/`rgbd_camera`), `no_lidar` (strips `ray`/`gpu_lidar`). Unknown tokens warn and are ignored. Default reads `$ARENA_OPTIM` so you can set `export ARENA_OPTIM=no_camera,no_lidar` once per shell; CLI `optim:=...` overrides. |
 
 ## Log level
