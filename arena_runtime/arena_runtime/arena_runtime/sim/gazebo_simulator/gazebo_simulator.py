@@ -23,6 +23,7 @@ import gz.transport13
 import launch
 import launch_ros
 import rclpy.impl.rcutils_logger
+import rclpy.publisher
 import rclpy.time
 from arena_bringup.constants import SimSimulator
 from arena_people_msgs.msg import PedestrianFrame
@@ -492,6 +493,7 @@ class GazeboSimulator(BaseSim):
         self._odom_frames: dict[str, str] = {}
         self._odom_broadcaster = StaticTransformBroadcaster(self.node)
         self._velocity_publishers: dict[str, gz.transport13.Publisher] = {}
+        self._initialpose_publishers: dict[str, rclpy.publisher.Publisher] = {}
 
     def _robot_urdf(self, robot: Robot) -> ServedURDF:
         robot_config = arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync()
@@ -741,6 +743,9 @@ class GazeboSimulator(BaseSim):
         for robot in robots:
             self._forget_agent_robot(robot.sim_path)
             self._sensor_periods.pop(robot.sim_path, None)
+            publisher = self._initialpose_publishers.pop(robot.sim_path, None)
+            if publisher is not None:
+                self.node.destroy_publisher(publisher)
         await self._stop_robot_stacks(r.sim_path for r in robots)
         return await asyncio.gather(*(self._delete_entity(robot.sim_path) for robot in robots))
 
@@ -1396,11 +1401,14 @@ class GazeboSimulator(BaseSim):
         pose.pose.pose = robot.pose.to_msg()
         pose.header.frame_id = "map"
 
-        self.node.create_publisher(
-            PoseWithCovarianceStamped,
-            self.node.service_namespace(robot.name, "initialpose"),
-            qos_profile=1,
-        ).publish(pose)
+        publisher = self._initialpose_publishers.get(robot.sim_path)
+        if publisher is None:
+            publisher = self._initialpose_publishers[robot.sim_path] = self.node.create_publisher(
+                PoseWithCovarianceStamped,
+                self.node.service_namespace(robot.name, "initialpose"),
+                qos_profile=1,
+            )
+        publisher.publish(pose)
 
     async def _robot_move(self, robot: Robot) -> bool:
         name = robot.name
