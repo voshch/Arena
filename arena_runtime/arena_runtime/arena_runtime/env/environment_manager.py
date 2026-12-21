@@ -682,10 +682,11 @@ class EnvironmentManager(NodeInterface):
         self._human_simulator.check_stimuli(scenario, humans, timeline)
 
     async def spawn_robot(self, robots: Sequence[Robot]) -> Sequence[Robot]:
-        """
-        Loads given robot into the simulator
-        """
-        await self._human_simulator.spawn_robot(robots=tuple(map(self.realize, robots)))
+        """Loads the robots into the simulator, raising when any of them does not spawn."""
+        spawned = await self._human_simulator.spawn_robot(robots=tuple(map(self.realize, robots)))
+        failed = [robot.name for robot, ok in zip(robots, spawned, strict=True) if not ok]
+        if failed:
+            raise RuntimeError(f"robots {failed} did not spawn in the simulator")
         return robots
 
     def robot_controllers(self, robot: Robot) -> list[str]:

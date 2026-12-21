@@ -578,7 +578,7 @@ All obstacle/robot operations go through here.
 | `collision_grid` | per-world static geometry ([collision_grid.py](collision_grid.py)): the solid wall bodies as WALL and every spawned static footprint as STATIC, both with their exact plan outline, and the remaining occupied cells of the map's walls layer as MAP, doors/elevators cleared; the robot collision tracker reads it, with the current door leaves from `door_leaves(floor_z)` ranked as WALL |
 | `spawn_obstacles(setups)` | spawn episode-scoped static obstacles (`INUSE`) |
 | `spawn_dynamic_obstacles(setups)` | spawn episode-scoped dynamic obstacles (`INUSE`) |
-| `spawn_robot(robots)` | spawn robots in both sim and human-sim layers |
+| `spawn_robot(robots)` | spawn robots in both sim and human-sim layers, raising when the simulator fails to spawn any of them |
 | `move_robot(robots, stand=False)` | teleport robots, with `stand` also to their initial joint positions |
 | `remove_robot(robots)` | remove robots from both layers |
 | `respawn(callback)` | `unuse_obstacles()` → `callback()` → `remove_obstacles(UNUSED)` |
