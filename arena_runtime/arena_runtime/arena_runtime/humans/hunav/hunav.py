@@ -607,6 +607,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
                     async with self._agents_lock:
                         self._logger.debug(f"arena_peds_callback: publishing {len(self._arena_pedestrians_container.pedestrians)} pedestrians")
                         if not self._arena_pedestrians_container.pedestrians:
+                            self._send_roster()
                             continue
 
                         # Use last updated agents as current agents
@@ -683,8 +684,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
                         for ped in self._arena_pedestrians_container.pedestrians:
                             self._logger.debug(f"Publishing pedestrian {ped.name} at ({ped.pose.position.x}, {ped.pose.position.y}) with velocity ({ped.twist.linear.x}, {ped.twist.linear.y})")
 
-                        self._arena_pedestrians_container.header.stamp = self.node.sim_time.to_msg()
-                        self.publish_arena_peds(self._arena_pedestrians_container)
+                        self._send_roster()
                         self._publish_wall_markers()
 
         except asyncio.CancelledError:
@@ -692,6 +692,11 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
 
         except Exception as e:
             self._logger.error(f"Error in arena_peds loop: {e}\n{traceback.format_exc()}")
+
+    def _send_roster(self) -> None:
+        """Publish the crowd as it stands at the current sim time."""
+        self._arena_pedestrians_container.header.stamp = self.node.sim_time.to_msg()
+        self.publish_arena_peds(self._arena_pedestrians_container)
 
     def _publish_wall_markers(self):
         """Publish wall segments as visualization markers"""

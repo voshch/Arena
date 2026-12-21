@@ -10,6 +10,7 @@ import pytest
 pytest.importorskip("rclpy")
 pytest.importorskip("hunav_msgs")
 
+from arena_people_msgs.msg import PedestrianFrame
 from hunav_msgs.srv import ComputeAgents
 from humansim_bridge_rig import BridgeRig
 from std_srvs.srv import Trigger
@@ -61,3 +62,19 @@ def test_a_slow_walker_moves_by_every_step_hunav_takes() -> None:
         rig.wait_for(lambda: not bridge._agents_lock.locked(), "the roster")
         position = bridge._arena_pedestrians_container.pedestrians[0].pose.position
         assert (position.x, position.y) == pytest.approx((1.0 + hunav.steps * STEP[0], 2.0 + hunav.steps * STEP[1]), abs=1.5 * STEP[0])
+
+
+def test_an_empty_crowd_is_sent_on_every_tick_of_the_loop() -> None:
+    with BridgeRig(x=0.0, y=0.0) as rig:
+        bridge = rig.build(HunavHumanSimulator)
+        frames: list[tuple[float, int]] = []
+        rig.node.create_subscription(PedestrianFrame, str(bridge._namespace("arena_peds")), lambda msg: frames.append((msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, len(msg.id))), 10)
+
+        async def start() -> asyncio.Task:
+            return asyncio.create_task(bridge._publish_arena_peds_loop())
+
+        rig.run(start())
+        for tick in range(1, 4):
+            rig.set_clock(tick / 10)
+            rig.wait_for(lambda tick=tick: any(stamp == pytest.approx(tick / 10) for stamp, _ in frames), "the frame of this tick")
+        assert {people for _, people in frames} == {0}
