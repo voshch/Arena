@@ -10,6 +10,8 @@ from collections.abc import Sequence
 
 import attrs
 import rclpy.impl.rcutils_logger
+import shapely
+import shapely.affinity
 from arena_simulation_setup.shared.world import CABIN_DOOR_INSET as DOOR_INSET
 from arena_simulation_setup.shared.world import CABIN_DOOR_THRESHOLD, CABIN_DOOR_WIDTH, ActivationDistance, Stairs, StairsBox
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
@@ -393,6 +395,24 @@ def _leaf_poses(name: str, runtime: _DoorRuntime) -> dict[str, Pose]:
         return {name: pose}
     first, second = _leaf_names(name, runtime.effective_kind)
     return {first: pose, second: _mirrored(runtime.door, pose)}
+
+
+_LIFTING_KINDS = ('sliding_top', 'teleport')
+_LEVEL_TOLERANCE_M = 0.5
+
+
+def door_leaf_footprints(mech: MechanismITF, floor_z: float) -> dict[str, shapely.Geometry]:
+    """Plan outline of every door leaf that blocks the level at `floor_z` right now, by door name."""
+    leaves: dict[str, shapely.Geometry] = {}
+    for name, runtime in mech._door_runtime.items():
+        if abs(runtime.door.start.z - floor_z) > _LEVEL_TOLERANCE_M:
+            continue
+        if runtime.effective_kind in _LIFTING_KINDS and runtime.progress >= 1.0:
+            continue
+        (length, width, _), _ = _leaf_geometry(runtime.door, runtime.effective_kind)
+        outlines = [shapely.affinity.translate(shapely.affinity.rotate(shapely.box(-length / 2.0, -width / 2.0, length / 2.0, width / 2.0), pose.orientation.to_yaw(), origin=(0, 0), use_radians=True), pose.position.x, pose.position.y) for pose in _leaf_poses(name, runtime).values()]
+        leaves[name] = shapely.union_all(outlines)
+    return leaves
 
 
 def _hinge_angle(door: Door, progress: float) -> float:

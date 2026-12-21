@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import enum
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 import numpy as np
 import shapely
@@ -76,13 +76,16 @@ class CollisionGrid:
         keep = set(names)
         self._statics = {n: p for n, p in self._statics.items() if n in keep}
 
-    def hit(self, poly: shapely.Polygon) -> tuple[Cell, str] | None:
-        """Highest-ranked geometry `poly` touches and its obstacle id, None when clear."""
+    def hit(self, poly: shapely.Polygon, doors: Mapping[str, shapely.Geometry] | None = None) -> tuple[Cell, str] | None:
+        """Highest-ranked geometry `poly` touches and its obstacle id, None when clear, a door leaf in `doors` ranking as a wall."""
         touched = np.flatnonzero(shapely.intersects(np.array(list(self._statics.values()), dtype=object), poly))
         if touched.size:
             return Cell.STATIC, list(self._statics)[touched[0]]
         if self._walls.query(poly, predicate='intersects').size:
             return Cell.WALL, WALL_ID
+        for name, leaf in (doors or {}).items():
+            if shapely.intersects(leaf, poly):
+                return Cell.WALL, name
         window = self._frame.poly_window(poly)
         if window is None:
             return None

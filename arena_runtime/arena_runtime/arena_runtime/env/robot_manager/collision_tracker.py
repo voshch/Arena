@@ -193,7 +193,7 @@ class CollisionTrackerNode(TimeNode):
         )
         events: list[arena_robots_msgs.msg.CollisionEvent] = []
 
-        hit = self._static_contact(grid, footprint)
+        hit = self._static_contact(grid, footprint, self._env.door_leaves(self._rm.floor_z))
         if hit is not None:
             cell, obstacle_id = hit
             static = statics.get(obstacle_id)
@@ -222,11 +222,11 @@ class CollisionTrackerNode(TimeNode):
         if events:
             self._rm.report_collision()
 
-    def _static_contact(self, grid: CollisionGrid | None, footprint: shapely.Polygon) -> tuple[Cell, str] | None:
-        """The static geometry in contact, held until the footprint is `_RELEASE_GAP_M` clear of it."""
-        hit = grid.hit(footprint) if grid is not None else None
+    def _static_contact(self, grid: CollisionGrid | None, footprint: shapely.Polygon, doors: dict[str, shapely.Geometry]) -> tuple[Cell, str] | None:
+        """The static geometry or door leaf in contact, held until the footprint is `_RELEASE_GAP_M` clear of it."""
+        hit = grid.hit(footprint, doors) if grid is not None else None
         if hit is None and grid is not None and self._contact is not None:
-            near = grid.hit(footprint.buffer(_RELEASE_GAP_M))
+            near = grid.hit(footprint.buffer(_RELEASE_GAP_M), doors)
             hit = near if near == self._contact else None
         self._contact = hit
         return hit

@@ -90,6 +90,16 @@ def test_static_footprint_is_hit_at_its_edge(dx: int, dy: int):
     assert grid.hit(_box(2.0 + dx * 0.81, 2.0 + dy * 0.81)) is None
 
 
+def test_door_leaf_hits_as_a_wall_named_after_its_door():
+    grid = CollisionGrid.build(_world_map(["...."] * 4), origin=Position(x=0.0, y=0.0), walls=(), bodies=())
+    grid.stamp("crate", shapely.box(0.1, 0.1, 0.5, 0.5))
+    doors = {"door_a": shapely.box(1.95, 0.0, 2.05, 2.0)}
+    assert grid.hit(_box(1.6, 1.0, 0.36), doors) == (Cell.WALL, "door_a")
+    assert grid.hit(_box(1.6, 1.0, 0.36)) is None
+    assert grid.hit(_box(1.5, 1.0, 0.4), doors) is None
+    assert grid.hit(shapely.box(0.3, 0.3, 2.0, 1.0), doors) == (Cell.STATIC, "crate")
+
+
 def test_cutout_clears_map_cells():
     grid = CollisionGrid.build(_world_map(_ROWS), origin=Position(x=0.0, y=0.0), walls=(), bodies=(), cutouts=[shapely.box(2.0, 2.0, 3.0, 3.0)])
     assert grid.hit(_box(2.5, 2.5)) is None
