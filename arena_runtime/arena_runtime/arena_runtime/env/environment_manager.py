@@ -274,6 +274,10 @@ class EnvironmentManager(NodeInterface):
         """Floors, blocking walls, stair halves and doors under their authored names of every level of the spawned world, in the simulator frame."""
         return self._nav_levels
 
+    def door_leaves(self, floor_z: float) -> dict[str, shapely.Geometry]:
+        """Plan outline of every door leaf that blocks the level at `floor_z` right now, by door name."""
+        return self._simulator.door_leaves(floor_z)
+
     @property
     def collision_grid(self) -> CollisionGrid | None:
         """Map-frame walls and occupied cells of the loaded world plus every spawned static, None until a world is loaded."""

@@ -312,11 +312,15 @@ tick (sim-time gated):
 | Topic | Type | Content |
 |---|---|---|
 | `<robot_ns>/collision_monitor_state` | `nav2_msgs/CollisionMonitorState` | Scalar `polygon_name` + `action_type` for the most severe active polygon. Drop-in for the same observation nav2's `collision_monitor` emits, training consumers don't care which produced it. |
-| `<robot_ns>/collision_events` | `arena_robots_msgs/CollisionEvents` | Footprint contacts, the single definition of a collision: at most one `CollisionEvent` for the top-ranked static geometry the footprint touches (held until the footprint is 1 cm clear of it, so a slide along a wall is one contact) plus one per pedestrian disc it intersects. `kind` is one of the `KIND_*` constants; `obstacle_id` is the static name, `<wall>` for an authored wall, `<map>` for map occupancy with nothing authored behind it, or the pedestrian name. `distance` is reserved for future signed-clearance reporting; v1 is intersect-only and always emits `0.0`. Under `fail_on_collision` a non-empty message ends the episode with outcome `collision`, so that outcome implies a non-empty message in the bag. Without a `footprint` the topic is not published. |
+| `<robot_ns>/collision_events` | `arena_robots_msgs/CollisionEvents` | Footprint contacts, the single definition of a collision: at most one `CollisionEvent` for the top-ranked static geometry the footprint touches (held until the footprint is 1 cm clear of it, so a slide along a wall is one contact) plus one per pedestrian disc it intersects. `kind` is one of the `KIND_*` constants; `obstacle_id` is the static name, `<wall>` for an authored wall, the door's name for a door leaf (kind `wall`), `<map>` for map occupancy with nothing authored behind it, or the pedestrian name. `distance` is reserved for future signed-clearance reporting; v1 is intersect-only and always emits `0.0`. Under `fail_on_collision` a non-empty message ends the episode with outcome `collision`, so that outcome implies a non-empty message in the bag. Without a `footprint` the topic is not published. |
 
 Static geometry is one query of `EnvironmentManager.collision_grid`
 (see [env/README.md](../README.md)), kept in sync by the
 spawn/respawn pipeline, so the tracker needs no per-episode refresh hook.
+Door leaves join that query on every tick from `EnvironmentManager.door_leaves`,
+each at its current plan position (closed, part open or open) and ranked as a
+wall. A lifting or teleporting leaf counts until it is fully open, and only
+doors on the robot's floor count.
 `EnvironmentManager.static_polygons` only supplies the reported centroid.
 Pedestrians are read from the `arena_peds` topic (`PedestrianFrame`).
 

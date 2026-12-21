@@ -1,6 +1,7 @@
 """Tests for fork releases, pruning, domain allocation and lane arguments against real trees and git repos."""
 
 import fcntl
+import hashlib
 import json
 import os
 import pathlib
@@ -815,3 +816,18 @@ def test_lane_command_runs_an_exported_shell_function_on_its_cpus() -> None:
 
 def test_lane_command_without_cpus_runs_argv_as_is() -> None:
     assert fork.lane_command(["arena", "evaluation", "benchmark", "--suite", "a b"], None) == "arena evaluation benchmark --suite 'a b'"
+
+
+def test_missing_weights_names_the_absent_files_of_each_checked_out_planner(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("arena_planners.weights")
+    monkeypatch.setenv("ARENA_WEIGHTS_CACHE", str(tmp_path / "cache"))
+    planners = tmp_path / "src" / "Arena" / "arena_planners" / "planners"
+    blob = b"weights\n"
+    manifest = f"files:\n  - url: https://example.org/w.bin\n    dest: model/w.bin\n    sha256: {hashlib.sha256(blob).hexdigest()}\n"
+    for name, text in (("held", manifest), ("lacking", manifest), ("broken", "weights: []\n")):
+        write(planners / name / "planner.py", "")
+        write(planners / name / "weights.yaml", text)
+    write(planners / "classical" / "planner.py", "")
+    (planners / "held" / "model").mkdir()
+    (planners / "held" / "model" / "w.bin").write_bytes(blob)
+    assert fork._missing_weights(str(tmp_path)) == {"broken": ["weights.yaml"], "lacking": ["model/w.bin"]}

@@ -262,7 +262,7 @@ via `/arena/spawn_env`.
 
 | Arg | Default | Meaning |
 |---|---|---|
-| `headless` | `false` | `true` = hide the sim GUI (server-only mode for Gazebo). Implicitly sets `viz:=false` unless `viz:=true` is explicit. |
+| `headless` | `false` | `true` = hide the sim GUI (server-only mode for Gazebo) and the steering window of `robot.mobile:=manual`. Implicitly sets `viz:=false` unless `viz:=true` is explicit. |
 | `viz` | `true` | Controls whether `arena viz --all` is called after envs come up. Ignored when `headless:=true` unless overridden. |
 | `human.steering` | `auto` | Per-env `human_steering` panel. `auto` = attach when the resolved `human` backend is `dummy` (and not headless). `true` = always attach, wins over `headless`. `false` = never. |
 | `human.robots.visible` | `true` | `false` = pedestrians of the `arena` human backend are not told where the robots are and walk as if none were there. Possessed pedestrians stay visible to the crowd. |
@@ -667,8 +667,10 @@ manually or call `arena cleanup` on its envs first.
 `arena evaluation benchmark` and a benchmark the web dashboard starts refuse to start while an interface package they
 depend on is stale: never built, last build failed, or built from other message
 definitions than the sources hold now (comments and file times do not count).
-The message names the packages and the `arena build <package>` that
-rebuilds them and their dependents. `ARENA_ALLOW_STALE=1` turns the refusal
+The message names the packages and the `arena rebuild <package>` that
+cleans and rebuilds them and their dependents, since a definition older than
+its generated code does not regenerate under `arena build`. `arena fork new`
+rebuilds them the same way. `ARENA_ALLOW_STALE=1` turns the refusal
 into a warning. Python sources follow the symlink install, generated message
 code does not.
 

@@ -9,6 +9,7 @@ class NodeParams(ParamGroup):
     PREFIX = Param[str]('prefix', '', 'Entity name prefix of the env (empty = none).')
     RENDER_DT = Param[float]('sim.dt.render', 0.0, 'Render frame period in seconds of a simulator that shows another one\'s physics (0 = the fastest camera of the env, at most the render period of the simulator).', constraint=Range(lo=0.0))
     ROBOT_TRAIN = Param[bool]('robot.train', False, 'true = a training agent drives the robot.')
+    HEADLESS = Param[bool]('headless', False, 'true = the robots of the env open no windows.')
     ROBOT = Param[str]('robot', '', 'Fleet robot specs the env spawns at startup.')
     SIM_DT_PHYSICS = Param[float]('sim.dt.physics', DEFAULT_PHYSICS_DT_S, 'Physics step of the simulator in seconds, as the runtime resolved it.')
     SIM_DT_ROS = Param[float]('sim.dt.ros', DEFAULT_ROS, 'ROS exchange period of the simulator in seconds, as the runtime resolved it.')

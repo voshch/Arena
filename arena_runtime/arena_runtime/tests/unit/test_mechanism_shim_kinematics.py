@@ -50,6 +50,31 @@ def test_sliding_door_opens_by_its_full_length_along_a_diagonal(shim):
     assert opened.orientation == closed.orientation
 
 
+def test_door_leaf_footprints_follow_the_leaf_and_skip_open_lifting_doors_and_other_levels(shim):
+    import types
+
+    sliding = _runtime(shim, _door((0.0, 0.0, 0.0), (2.0, 0.0, 0.0)))
+    hinged = _runtime(shim, _door((0.0, 5.0, 0.0), (2.0, 5.0, 0.0), kind="hinged"), kind="hinged")
+    lifting = _runtime(shim, _door((0.0, 10.0, 0.0), (2.0, 10.0, 0.0), kind="sliding_top"), kind="sliding_top")
+    upstairs = _runtime(shim, _door((0.0, 15.0, 3.0), (2.0, 15.0, 3.0)))
+    mech = types.SimpleNamespace(_door_runtime={"sliding": sliding, "hinged": hinged, "lifting": lifting, "upstairs": upstairs})
+
+    leaves = shim.door_leaf_footprints(mech, 0.0)
+    assert sorted(leaves) == ["hinged", "lifting", "sliding"]
+    assert leaves["sliding"].bounds == pytest.approx((0.0, -0.05, 2.0, 0.05))
+
+    sliding.progress = hinged.progress = 1.0
+    lifting.progress = 0.5
+    leaves = shim.door_leaf_footprints(mech, 0.0)
+    assert leaves["sliding"].bounds == pytest.approx((2.0, -0.05, 4.0, 0.05))
+    assert leaves["hinged"].bounds == pytest.approx((-0.05, 5.0, 0.05, 7.0))
+    assert "lifting" in leaves
+
+    lifting.progress = 1.0
+    assert "lifting" not in shim.door_leaf_footprints(mech, 0.0)
+    assert sorted(shim.door_leaf_footprints(mech, 3.0)) == ["upstairs"]
+
+
 def test_split_door_leaves_are_the_span_halves_and_part_by_half_a_span_each(shim):
     door = _door((0.0, 0.0, 0.0), (4.0, 0.0, 0.0), kind="sliding_split", width=0.2, height=2.4)
     size, _ = shim._leaf_geometry(door, "sliding_split")

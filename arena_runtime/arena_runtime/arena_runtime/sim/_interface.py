@@ -7,6 +7,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 
 import rclpy.subscription
 import rclpy.time
+import shapely
 import tf2_ros
 from arena_people_msgs.msg import PedestrianFrame
 from arena_rclpy_mixins.Time import Time
@@ -420,6 +421,12 @@ class MechanismITF:
     def attach_human_simulator(self, hs: HumanSimulator) -> None:
         """Attach a human simulator for ped position reads and teleport dispatch."""
         self._human_simulator = hs
+
+    def door_leaves(self, floor_z: float) -> dict[str, shapely.Geometry]:
+        """Plan outline of every door leaf that blocks the level at `floor_z` right now, by door name."""
+        from ._mechanism_shim import door_leaf_footprints
+
+        return door_leaf_footprints(self, floor_z)
 
     def stair_travel(self) -> dict[str, float]:
         """How far the treads of each spawned stair half have moved, by stair name."""

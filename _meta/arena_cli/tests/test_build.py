@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from arena_cli.build import Workspace, _changed_build_type, _selects_packages, _stale, prune_dangling_links, stale_interfaces
+from arena_cli.build import Workspace, _changed_build_type, _selects_packages, _stale, prune_dangling_links, stale_interfaces, stale_launch_interfaces, tree_workspace
 from arena_cli.cli import _select_args
 
 
@@ -291,6 +291,31 @@ def test_check_interfaces_refuses_with_the_package_then_passes_once_it_is_built(
     message, hint = refused.stderr.strip().split("\n")
     assert refused.returncode == 1
     assert message.startswith("stale interface packages: demo_msgs. ")
-    assert hint.startswith("Stop any running launch and run 'arena build demo_msgs'")
+    assert hint.startswith("Stop any running launch and run 'arena rebuild demo_msgs'")
     _generate(tmp_path, msgs)
     assert (check("arena_evaluation").returncode, check("--help").returncode, check("--all").returncode) == (0, 0, 2)
+
+
+def test_stale_launch_interfaces_reads_a_tree_at_its_own_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if shutil.which("colcon") is None:
+        pytest.skip("colcon is not installed")
+    pytest.importorskip("rosidl_adapter")
+    tree = tmp_path / "release"
+    runtime, msgs = tree / "src" / "Arena" / "arena_runtime", tree / "src" / "Arena" / "demo_msgs"
+    for src in (runtime, msgs):
+        src.mkdir(parents=True)
+        (tree / "build" / src.name).mkdir(parents=True)
+        (tree / "build" / src.name / "colcon_build.rc").write_text("0")
+        (tree / "install" / src.name / "share" / src.name).mkdir(parents=True)
+        (tree / "install" / src.name / "share" / src.name / "package.xml").write_text("")
+    _manifest(runtime, "arena_runtime", ["demo_msgs"], interfaces=False)
+    _manifest(msgs, "demo_msgs", [], interfaces=True)
+    (msgs / "srv").mkdir()
+    (msgs / "srv" / "Spawn.srv").write_text("string name\n---\nbool success\n")
+    _generate(tree, msgs)
+    monkeypatch.setenv("BUILD_BASE", str(tmp_path / "elsewhere" / "build"))
+    monkeypatch.setenv("INSTALL_BASE", str(tmp_path / "elsewhere" / "install"))
+    ws = tree_workspace(str(tree))
+    assert stale_launch_interfaces(ws) == []
+    (msgs / "srv" / "Spawn.srv").write_text("string name\nbool true_odom\n---\nbool success\n")
+    assert stale_launch_interfaces(ws) == ["demo_msgs"]
