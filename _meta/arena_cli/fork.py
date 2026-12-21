@@ -20,7 +20,7 @@ import threading
 import time
 from collections.abc import Collection, Iterable, Iterator
 
-from arena_cli import features, venv_store
+from arena_cli import build, features, venv_store
 from arena_cli.common import CLIError, Verb, _env, make_verb
 
 DESCRIPTION = """Isolated containers on snapshots of the dev tree or of another fork, each on its own ROS domain.
@@ -224,6 +224,12 @@ def _release() -> str:
     print("release: arena build (stale packages only)", flush=True)
     if subprocess.run([sys.executable, "-m", "arena_cli", "build"], cwd=ws, check=False).returncode:
         raise CLIError(f"arena build failed, a fork needs {f'fork {source}' if source else 'a dev tree'} to build")
+    stale = build.stale_launch_interfaces(build.workspace())
+    if stale:
+        names = " ".join(stale)
+        print(f"release: arena rebuild {names} (interface packages not built from their definitions)", flush=True)
+        if subprocess.run([sys.executable, "-m", "arena_cli", "rebuild", *stale], cwd=ws, check=False).returncode:
+            raise CLIError(f"arena rebuild {names} failed, a fork needs {f'fork {source}' if source else 'a dev tree'} to build its interface packages")
     print(f"release: build {time.monotonic() - t0:.0f}s", flush=True)
     roots = {
         "src": os.path.join(ws, "src"),
@@ -583,8 +589,12 @@ def new(argv: list[str]) -> None:
     the dev container, the fork itself inside a fork. `--from <source>` in the
     dev container snapshots that fork as it stands, on any release, read-only
     and without building it, inside a fork it may name only the fork itself,
-    and it only creates. A fork is the dev image over an overlay of a
-    hardlinked snapshot of the built source tree, so it starts with the
+    and it only creates. `arena rebuild` rebuilds the interface packages of
+    the launch whose built code does not match their definitions, in the
+    release before a fork starts on it, or after `--from` in the new fork
+    once it is up, which then also names the planner weights the source
+    lacks. A fork is the dev image over an overlay of a hardlinked
+    snapshot of the built source tree, so it starts with the
     source's robots, features, builds, commits and uncommitted edits, and its
     own edits, builds and commits land in build/.forks/<fork> without touching
     the source. It has its own hostname, gz partition and the lowest ROS domain
@@ -618,9 +628,49 @@ def new(argv: list[str]) -> None:
             return
         _start(fork, forks[fork]["release"])
         return
-    release = _snapshot_fork(source, forks[source]["release"], fork) if source not in (None, here) else _release()
+    if source in (None, here):
+        release = _release()
+        _create(fork, release, "kept")
+        _start(fork, release)
+        return
+    release = _snapshot_fork(source, forks[source]["release"], fork)
+    tree = os.path.join(_releases(), release)
+    stale = build.stale_launch_interfaces(build.tree_workspace(tree))
     _create(fork, release, "kept")
     _start(fork, release)
+    if stale:
+        names = " ".join(stale)
+        print(f"{fork}: arena rebuild {names} (interface packages of {source} not built from their definitions)", flush=True)
+        if features.compose(["exec", "-T", "arena", "/entrypoint.sh", "bash", "--norc", "-c", _SOURCED, "bash", f"arena rebuild {names}"], env=_fork_env(fork)):
+            raise CLIError(f"{fork} is up, but 'arena rebuild {names}' failed in it, so its interface packages {names} do not match their definitions. Fix the build and run 'arena fork exec {fork} arena rebuild {names}'")
+    missing = _missing_weights(tree)
+    if missing:
+        gaps = ", ".join(f"{planner} ({' '.join(files)})" for planner, files in missing.items())
+        print(f"warning: {fork} lacks the weights {source} lacks: {gaps}. 'arena fork exec {fork} python3 -m arena_planners fetch {' '.join(missing)}' fetches them", flush=True)
+
+
+def _missing_weights(tree: str) -> dict[str, list[str]]:
+    """The declared weight files the tree lacks, by planner, for each planner it checks out."""
+    try:
+        from arena_planners import registry, weights
+    except ImportError:
+        print("warning: arena_planners is not importable, the planner weights of the new fork are unchecked", flush=True)
+        return {}
+    arena = pathlib.Path(tree, "src", "Arena")
+    status = registry.submodule_status(arena)
+    ready = [name for name, paths in registry.submodule_paths(arena).items() if all(status.get(path) == "init" for path in paths)]
+    missing: dict[str, list[str]] = {}
+    for name in sorted([*ready, *registry.local_planners(arena)]):
+        planner = registry.planner_dir(name, arena)
+        if planner is None:
+            continue
+        try:
+            gaps = weights.missing(planner)
+        except weights.ManifestError:
+            gaps = [weights.manifest_path(planner).name]
+        if gaps:
+            missing[name] = gaps
+    return missing
 
 
 def ls(argv: list[str]) -> None:

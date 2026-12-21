@@ -667,8 +667,10 @@ manually or call `arena cleanup` on its envs first.
 `arena evaluation benchmark` and a benchmark the web dashboard starts refuse to start while an interface package they
 depend on is stale: never built, last build failed, or built from other message
 definitions than the sources hold now (comments and file times do not count).
-The message names the packages and the `arena build <package>` that
-rebuilds them and their dependents. `ARENA_ALLOW_STALE=1` turns the refusal
+The message names the packages and the `arena rebuild <package>` that
+cleans and rebuilds them and their dependents, since a definition older than
+its generated code does not regenerate under `arena build`. `arena fork new`
+rebuilds them the same way. `ARENA_ALLOW_STALE=1` turns the refusal
 into a warning. Python sources follow the symlink install, generated message
 code does not.
 

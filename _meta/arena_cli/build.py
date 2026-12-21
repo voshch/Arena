@@ -41,12 +41,7 @@ def workspace() -> Workspace:
     elif os.environ.get("BUILD_ALL") == "1":
         paths = [os.path.join(arena_ws_dir, "src", "*")]
     else:
-        paths = []
-        for entry in sorted(glob.glob(os.path.join(arena_ws_dir, "src", "*") + "/")):
-            name = os.path.basename(entry.rstrip("/"))
-            if name in ("ros2", "tools"):
-                continue
-            paths.append(entry + "*")
+        paths = _source_paths(arena_ws_dir)
 
     return Workspace(
         base_paths,
@@ -54,6 +49,15 @@ def workspace() -> Workspace:
         os.environ.get("BUILD_BASE") or os.path.join(arena_ws_dir, "build"),
         os.environ.get("INSTALL_BASE") or os.path.join(arena_ws_dir, "install"),
     )
+
+
+def _source_paths(arena_ws_dir: str) -> list[str]:
+    return [entry + "*" for entry in sorted(glob.glob(os.path.join(arena_ws_dir, "src", "*") + "/")) if os.path.basename(entry.rstrip("/")) not in ("ros2", "tools")]
+
+
+def tree_workspace(root: str) -> Workspace:
+    """Build layout of the workspace tree at root, such as a fork release, whatever the environment says."""
+    return Workspace([os.path.join(root, "src")], _source_paths(root), os.path.join(root, "build"), os.path.join(root, "install"))
 
 
 def build_python() -> str:
@@ -271,6 +275,15 @@ def stale_interfaces(ws: Workspace, listing: str, roots: Iterable[str]) -> list[
         return [package for package in packages if not current(package, Path(out))]
 
 
+def stale_launch_interfaces(ws: Workspace) -> list[str]:
+    """The interface packages a launch needs that the workspace does not hold built from their definitions."""
+    try:
+        listing = _list_packages(ws)
+    except OSError:
+        return []
+    return stale_interfaces(ws, listing, LAUNCH_ROOTS) if listing else []
+
+
 def require_built_interfaces(*roots: str) -> None:
     """Refuse to start while an interface package the launch or the extra roots need is stale."""
     from arena_cli.common import CLIError
@@ -291,7 +304,7 @@ def require_built_interfaces(*roots: str) -> None:
         print(f"warning: launching with stale interface packages: {names}", file=sys.stderr)
         return
     raise CLIError(
-        f"stale interface packages: {names}. Their built message code is missing or does not match their definitions, so nodes can fail on import or exchange wrong messages.\nStop any running launch and run 'arena build {names}' to rebuild them and their dependents, or set {ALLOW_STALE_ENV}=1 to launch anyway."
+        f"stale interface packages: {names}. Their built message code is missing or does not match their definitions, so nodes can fail on import or exchange wrong messages.\nStop any running launch and run 'arena rebuild {names}' to rebuild them and their dependents, or set {ALLOW_STALE_ENV}=1 to launch anyway."
     )
 
 
