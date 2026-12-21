@@ -272,3 +272,25 @@ def test_benchmark_refuses_a_stale_interface_package_and_starts_once_it_is_built
     _generate(tmp_path, msgs)
     built = benchmark()
     assert (built.returncode, built.stdout) == (0, "started run arena_evaluation benchmark --suite s\n")
+
+
+def test_check_interfaces_refuses_with_the_package_then_passes_once_it_is_built(tmp_path: Path) -> None:
+    if shutil.which("colcon") is None:
+        pytest.skip("colcon is not installed")
+    _, _, msgs = _runtime(tmp_path)
+    _, runner = _package(tmp_path, "arena_evaluation")
+    _manifest(runner, "arena_evaluation", ["demo_msgs"], interfaces=False)
+    env = {key: value for key, value in os.environ.items() if key not in ("BUILD_BASE", "INSTALL_BASE", "PATHS", "BUILD_ALL", "ARENA_ALLOW_STALE")}
+    env |= {"ARENA_WS_DIR": str(tmp_path), "BASE_PATHS": str(tmp_path / "src"), "PYTHONPATH": f"{Path(__file__).resolve().parents[2]}:{env.get('PYTHONPATH', '')}"}
+
+    def check(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, "-m", "arena_cli.check_interfaces", *args], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False)
+
+    (msgs / "msg" / "Lane.msg").write_text("float64 width\n")
+    refused = check("arena_evaluation")
+    message, hint = refused.stderr.strip().split("\n")
+    assert refused.returncode == 1
+    assert message.startswith("stale interface packages: demo_msgs. ")
+    assert hint.startswith("Stop any running launch and run 'arena build demo_msgs'")
+    _generate(tmp_path, msgs)
+    assert (check("arena_evaluation").returncode, check("--help").returncode, check("--all").returncode) == (0, 0, 2)

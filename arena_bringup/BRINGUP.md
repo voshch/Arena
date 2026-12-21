@@ -663,8 +663,8 @@ parameter. `arena runtime` will fail if another `/arena` node is already
 registered (ROS doesn't allow duplicate node names); kill the prior one
 manually or call `arena cleanup` on its envs first.
 
-`arena launch`, `arena demo`, `arena runtime`, `arena env`, `arena train` and
-`arena evaluation benchmark` refuse to start while an interface package they
+`arena launch`, `arena demo`, `arena runtime`, `arena env`, `arena train`,
+`arena evaluation benchmark` and a benchmark the web dashboard starts refuse to start while an interface package they
 depend on is stale: never built, last build failed, or built from other message
 definitions than the sources hold now (comments and file times do not count).
 The message names the packages and the `arena build <package>` that
