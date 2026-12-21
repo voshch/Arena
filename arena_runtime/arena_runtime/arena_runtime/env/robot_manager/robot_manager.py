@@ -443,6 +443,7 @@ class RobotManager(NodeInterface):
         kwargs.update(own)
         if cap == 'mobile':
             kwargs.setdefault('train_mode', declare(self.node, NodeParams.ROBOT_TRAIN).value)
+            kwargs.setdefault('headless', declare(self.node, NodeParams.HEADLESS).value)
         return kwargs
 
     async def set_up_robot(self):

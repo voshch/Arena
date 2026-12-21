@@ -262,7 +262,7 @@ via `/arena/spawn_env`.
 
 | Arg | Default | Meaning |
 |---|---|---|
-| `headless` | `false` | `true` = hide the sim GUI (server-only mode for Gazebo). Implicitly sets `viz:=false` unless `viz:=true` is explicit. |
+| `headless` | `false` | `true` = hide the sim GUI (server-only mode for Gazebo) and the steering window of `robot.mobile:=manual`. Implicitly sets `viz:=false` unless `viz:=true` is explicit. |
 | `viz` | `true` | Controls whether `arena viz --all` is called after envs come up. Ignored when `headless:=true` unless overridden. |
 | `human.steering` | `auto` | Per-env `human_steering` panel. `auto` = attach when the resolved `human` backend is `dummy` (and not headless). `true` = always attach, wins over `headless`. `false` = never. |
 | `human.robots.visible` | `true` | `false` = pedestrians of the `arena` human backend are not told where the robots are and walk as if none were there. Possessed pedestrians stay visible to the crowd. |

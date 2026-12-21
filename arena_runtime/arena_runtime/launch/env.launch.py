@@ -251,6 +251,7 @@ def generate_launch_description() -> launch.LaunchDescription:
     for param in IdealParams.params():
         LaunchArgument.from_param(param)
     train_mode = LaunchArgument.from_param(NodeParams.ROBOT_TRAIN, keep_default=True)
+    headless = LaunchArgument.from_param(NodeParams.HEADLESS, keep_default=True)
     parameter_file = LaunchArgument(
         name="task.params",
         default_value="",
@@ -480,6 +481,7 @@ def generate_launch_description() -> launch.LaunchDescription:
                     "kg.derive": kg_derive.param_value(str),
                     "auditory.static_sounds": auditory_static_sounds.param_value(str),
                     "robot.train": train_mode.param_value(bool),
+                    "headless": headless.param_value(bool),
                     **ideal_parts,
                     "env_id": allocated_id,
                     "prefix": prefix_val,
