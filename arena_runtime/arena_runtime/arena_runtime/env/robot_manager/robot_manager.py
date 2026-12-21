@@ -48,6 +48,7 @@ from arena_runtime.env.robot_manager.controller_transitions import next_transiti
 from arena_runtime.env.robot_manager.follow_goal import GOAL_ROTATION_RAD, FollowObserver
 from arena_runtime.env.robot_manager.task_runner import PhaseState, TaskRunner, Transition, phase_object_names, standoff_pose
 from arena_runtime.env.stream_watch import EnvFault, Now, PoseWatch
+from arena_runtime.humans import MAX_ROBOT_SPEED
 from arena_runtime.lockstep import drop_channels
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Orientation, Pose, Position, PositionRadius, Robot, footprint_radius
@@ -93,6 +94,8 @@ _CM_REFUSAL_GRACE_S = 20.0
 _CM_SWITCH_TIMEOUT = 60.0
 _CM_SWITCH_TIMED_OUT = "timed out"
 _ZONE_TARGET_MARGINS = (0.3, 0.15, 0.0)
+
+_JUMP_WINDOW_NS = 1_000_000
 
 _TELEPORT_TOLERANCE = 0.3
 _TELEPORT_SETTLE_TIMEOUT = 2.0
@@ -176,6 +179,8 @@ class RobotManager(NodeInterface):
     _launch_handle: LaunchHandle | None
     _follow_observer: FollowObserver | None = None
     _judge_epoch: int = 0
+    _stopping: bool = False
+    _judged_pose: Pose | None = None
 
     @property
     def robot(self) -> Robot:
@@ -237,6 +242,30 @@ class RobotManager(NodeInterface):
             Orientation.from_msg(t.transform.rotation),
         )
         return pose, rclpy.time.Time.from_msg(t.header.stamp)
+
+    def pose_at(self, at_ns: int) -> Pose | None:
+        """Map-frame pose TF holds for the sim time `at_ns`, the latest one when TF has none that late, the one returned last while the robot jumps between two samples."""
+        stamped = self.pose_stamped
+        if stamped is None:
+            return None
+        newest, newest_ns = stamped[0], stamped[1].nanoseconds
+        after_ns = min(at_ns + _JUMP_WINDOW_NS, newest_ns)
+        if at_ns >= after_ns:
+            self._judged_pose = newest
+            return newest
+        try:
+            pose, after = self._interpolated_pose(at_ns), self._interpolated_pose(after_ns)
+        except tf2_ros.TransformException:
+            return newest
+        step = math.hypot(after.position.x - pose.position.x, after.position.y - pose.position.y)
+        if step > MAX_ROBOT_SPEED * (after_ns - at_ns) / 1e9:
+            return newest if self._judged_pose is None else self._judged_pose
+        self._judged_pose = pose
+        return pose
+
+    def _interpolated_pose(self, at_ns: int) -> Pose:
+        t = self.node.tf_buffer.lookup_transform('map', self.base_frame, rclpy.time.Time(nanoseconds=at_ns)).transform
+        return Pose(Position(t.translation.x, t.translation.y), Orientation.from_msg(t.rotation))
 
     @property
     def pose(self) -> Pose | None:
@@ -525,6 +554,8 @@ class RobotManager(NodeInterface):
 
     def begin_episode(self) -> None:
         self._judge_epoch += 1
+        self._stopping = False
+        self._judged_pose = None
         self._runner.begin_episode()
         self._follow_observer = None
         self._task_phase_key = None
@@ -553,11 +584,11 @@ class RobotManager(NodeInterface):
         self._goal_pos = goal
         self._goal_pub.publish(self.map_pose_stamped(goal))
 
-    def publish_task_pose(self, pose: Pose) -> None:
-        """Pose the judge sees this tick, in the env-local `<prefix>/map` frame, recorded so replay judges the same pose."""
+    def publish_task_pose(self, pose: Pose, at_ns: int) -> None:
+        """Pose the judge sees on its tick of sim time `at_ns`, in the env-local `<prefix>/map` frame, recorded so replay judges the same pose."""
         msg = geometry_msgs.msg.PoseStamped()
         msg.header.frame_id = self._environment_manager.realize("map")
-        msg.header.stamp = self.node.sim_time.to_msg()
+        msg.header.stamp = Time.from_nanoseconds(at_ns).to_msg()
         msg.pose = pose.to_msg()
         self._task_pose_pub.publish(msg)
 
@@ -566,8 +597,8 @@ class RobotManager(NodeInterface):
         self._runner.set_episode_conditions(conditions)
         self._environment_manager.frame_objects({name for condition in conditions for name in condition_entities(condition)})
 
-    def finish_episode(self) -> None:
-        self._runner.finish_episode()
+    def finish_episode(self) -> str | None:
+        return self._runner.finish_episode()
 
     def _dispatch_pose(self, phase: GoToPhase) -> Pose | None:
         """Pose a goto without one dispatches to: the robot's own for a hold, a standoff next to the pedestrian for a ped target, None while either is unknown or the reset has not landed the robot."""
@@ -780,9 +811,14 @@ class RobotManager(NodeInterface):
             self._logger.info(f"robot {self.name!r} condition {scoped.id} violated: {render_until(scoped.condition.p_node)}")
         if transition.stop:
             self._stop_current_task()
-            await asyncio.gather(*(adapter.cancel_and_wait() for adapter in self._adapter_instances))
-            if transition.abort is not None and self._abort_episode is not None:
-                self._abort_episode(transition.abort)
+            self._stopping = True
+            try:
+                await asyncio.gather(*(adapter.cancel_and_wait() for adapter in self._adapter_instances))
+            finally:
+                if self._stopping:
+                    self._stopping = False
+                    if transition.abort is not None and self._abort_episode is not None:
+                        self._abort_episode(transition.abort)
             return transition
         if ended is not None:
             await self._cancel_ended(ended)
@@ -833,10 +869,15 @@ class RobotManager(NodeInterface):
         if self.node._set_semantic(phase.target, 'target', value):
             self._logger.debug(f"robot {self.name!r}: elevator {phase.target!r} target -> {value!r}")
 
+    async def before_start(self) -> None:
+        """Let each adapter act last in the reset, before the episode's start time is taken."""
+        for adapter in dict.fromkeys(self._adapters.values()):
+            await adapter.before_start()
+
     @property
     async def is_done(self) -> bool:
-        """Whether every submitted phase has ended."""
-        return self._runner.done
+        """Whether every submitted phase has ended and a stopped task has cancelled its goals."""
+        return self._runner.done and not self._stopping
 
     def active_dispatch_phase(self) -> TaskPhase | None:
         """The active phase as its adapter received it, goto poses in the map frame, None for a judge-only goto."""

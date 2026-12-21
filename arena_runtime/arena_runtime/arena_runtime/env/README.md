@@ -77,6 +77,16 @@ hands off one assigned from outside. The node keeps that set, hands it over at
 each task tick and clears it at every reset. A task error in the tick is logged
 and does not stop the loop.
 
+The sim ticks sit on a fixed grid of 1/30 s of sim time. When the node falls
+behind, it runs the missed ticks in order, each with the robot poses TF holds
+for its own time and the newest pedestrian frame stamped up to it, up to the
+newest pose of every placed robot and the newest pedestrian frame, at most 1 s
+back. Ticks before the start of the running episode are dropped. A robot
+that jumps, as on an elevator arrival, is judged where it was until TF has it at
+the other end. The `Robot.TIMEOUT` limit is checked on these ticks too. The episode ends
+at the sim time of the tick that found the task done or timed out, and the
+termination watcher wakes on that tick.
+
 The next episode is one function of `EpisodeRuntime.pending` (a
 `TaskModeOverrides`, merged into by `queue_episode` and `reset_episode`) and an
 explicit world or seed: its id is the current one plus one, its world the
@@ -339,7 +349,8 @@ in-flight adapter goals.
 
 A phase that ends while its action still runs (a reach `stop` holding, a loop `until`
 exit, a failure policy or an episode abort) has that action canceled and the cancel answered
-before the next phase dispatches. A reach the judge met by `stop` reads no status from its
+before the next phase dispatches. A robot whose task stopped is done only once that cancel is
+answered and an abort has given its reason. A reach the judge met by `stop` reads no status from its
 client while the action runs, so the canceled status that follows does not fail it.
 
 ### Goal progress

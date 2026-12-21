@@ -44,10 +44,9 @@ def _jackal_radius() -> float:
 
 def _with_human(scenario: Callable[..., Awaitable[None]], backend: str = "noop", offset: tuple[float, float] = (0.0, 0.0), robots_visible: bool = True) -> None:
     import tf2_ros
-    from arena_rclpy_mixins.Async import AsyncNode
-    from arena_rclpy_mixins.ServiceNamespace import ServiceNamespace
     from arena_rclpy_mixins.shared import Namespace
     from arena_runtime.sim.dummy_simulator import DummySimulator
+    from arena_runtime.testing.env_host import env_host, release_node
     from arena_runtime.env.realizer import Realizer
     from arena_runtime.acoustics.noop import NoopAcousticsSimulator
     from arena_runtime.humans.noop import NoopHumanSimulator
@@ -59,14 +58,11 @@ def _with_human(scenario: Callable[..., Awaitable[None]], backend: str = "noop",
     else:
         Human = NoopHumanSimulator
 
-    class _Node(ServiceNamespace, AsyncNode):
-        pass
-
     suffix = f"t_{uuid.uuid4().hex[:8]}"
     ns = Namespace(f"/test/{suffix}")
 
     async def main() -> None:
-        node = _Node(f"robot_tracking_{suffix}", namespace=str(ns))
+        node = env_host(f"robot_tracking_{suffix}", str(ns))
         try:
             node.tf_buffer = tf2_ros.Buffer()
             realizer = Realizer(Realizer._Configuration(x=offset[0], y=offset[1], prefix=""))
@@ -75,7 +71,7 @@ def _with_human(scenario: Callable[..., Awaitable[None]], backend: str = "noop",
             human = Human(node=node, namespace=ns, simulator=simulator, realizer=realizer, acoustics=acoustics, robots_visible=robots_visible)
             await scenario(human, node.tf_buffer)
         finally:
-            node.destroy_node()
+            release_node(node)
 
     asyncio.run(main())
 
@@ -101,6 +97,27 @@ def test_spawned_robot_follows_its_base_frame(rclpy_context):
 
         (tracked,) = human.tracked_robots()
         assert tracked.velocity == pytest.approx((1.0, -0.4))
+
+    _with_human(scenario)
+
+
+def test_a_sample_is_the_pose_at_its_time_whatever_tf_knows_by_then(rclpy_context):
+    from arena_rclpy_mixins.Time import Time
+
+    async def scenario(human, tf_buffer) -> None:
+        await human.spawn_robot((_robot(0.0, 0.0),))
+        tracked = human.tracked_robots()[0]
+        for ms in (1000, 1050, 1100):
+            tf_buffer.set_transform(_base_at(tracked.tf_frame, (ms - 1000) / 1000, 0.0, ms), "test")
+        human.tracked_robots()
+
+        at = [Time.from_nanoseconds(ms * 1_000_000) for ms in (1000, 1050, 1150)]
+        assert [tracked.known_at(tf_buffer, t) for t in at] == [True, True, False]
+        pose, velocity = tracked.sample(tf_buffer, at[0])
+        assert (pose.position.x, velocity) == (0.0, (0.0, 0.0))
+        pose, velocity = tracked.sample(tf_buffer, at[1])
+        assert pose.position.x == pytest.approx(0.05)
+        assert velocity == pytest.approx((1.0, 0.0))
 
     _with_human(scenario)
 
@@ -191,6 +208,49 @@ def test_arena_adapter_streams_robot_pose_and_velocity_in_the_engine_frame(rclpy
         assert published() is None
 
     _with_human(scenario, backend="arena", offset=(10.0, -5.0))
+
+
+def test_arena_adapter_sends_the_poses_of_every_sim_step_when_steps_arrive_in_a_burst(rclpy_context):
+    async def scenario(human, tf_buffer) -> None:
+        import rclpy
+        from arena_humansim_msgs.msg import AgentStates
+        from arena_rclpy_mixins.Time import Time
+        from rosgraph_msgs.msg import Clock
+
+        await human.spawn_robot((_robot(0.0, 0.0),))
+        tracked = human.tracked_robots()[0]
+        steps = [1000 + 50 * i for i in range(8)]
+        for ms in steps:
+            tf_buffer.set_transform(_base_at(tracked.tf_frame, ms / 1000, 0.0, ms), "test")
+
+        received: list[tuple[int, float]] = []
+        human.node.create_subscription(
+            AgentStates,
+            str(human.node.service_namespace("world_state")),
+            lambda msg: received.append((Time.from_msg(msg.header.stamp).to_nanoseconds() // 1_000_000, msg.agents[0].pose.x)),
+            10,
+        )
+        publisher = human.node.create_publisher(Clock, "/clock", 10)
+        poses = asyncio.create_task(human._world_state_loop())
+        try:
+            await asyncio.sleep(0)
+            for _ in range(50):
+                rclpy.spin_once(human.node, timeout_sec=0.02)
+                if publisher.get_subscription_count() == human.node.count_subscribers("/clock") >= 2:
+                    break
+            for ms in steps:
+                publisher.publish(Clock(clock=Time.from_nanoseconds(ms * 1_000_000).to_msg()))
+            for _ in range(200):
+                rclpy.spin_once(human.node, timeout_sec=0.01)
+                await asyncio.sleep(0.001)
+                if len(received) == len(steps):
+                    break
+        finally:
+            poses.cancel()
+            await asyncio.gather(poses, return_exceptions=True)
+        assert received == [(ms, pytest.approx(ms / 1000)) for ms in steps]
+
+    _with_human(scenario, backend="arena")
 
 
 def test_arena_adapter_skips_an_index_alias_that_is_a_robot_name(rclpy_context):
@@ -303,7 +363,7 @@ def test_engine_binds_the_index_alias_to_the_robot(rclpy_context):
             for _ in range(200):
                 human._publish_world_state()
                 executor.spin_once(timeout_sec=0.02)
-                if engine._latest_world_state is not None:
+                if engine._world_states:
                     engine.tick()
                     return
             raise AssertionError("engine never received world_state")
@@ -353,7 +413,7 @@ def test_pedestrian_spawned_after_the_robot_gets_its_own_engine_agent(rclpy_cont
             for _ in range(200):
                 human._publish_world_state()
                 executor.spin_once(timeout_sec=0.02)
-                if engine._latest_world_state is not None:
+                if engine._world_states:
                     engine.tick()
                     return
             raise AssertionError("engine never received world_state")
@@ -390,3 +450,17 @@ def test_pedestrian_spawned_after_the_robot_gets_its_own_engine_agent(rclpy_cont
             engine.destroy_node()
 
     _with_human(scenario, backend="arena")
+
+
+def test_a_judged_pose_between_two_samples_is_interpolated_but_never_inside_a_jump(rclpy_context):
+    from judging_rig import judged_robot
+
+    async def scenario() -> None:
+        async with judged_robot(serve=False) as rig:
+            manager = rig.manager
+            for y, ms in ((0.0, 1000), (0.01, 1020), (17.0, 1040), (17.0, 1060)):
+                manager.node.tf_buffer.set_transform(_base_at(manager.frame("base_link").raw(), 3.0, y, ms), "test")
+            judged = [manager.pose_at(round(ms * 1_000_000)).position.y for ms in (1010, 1025, 1039, 1040, 1050, 1060, 1070)]
+            assert judged == pytest.approx([0.005, 0.005, 0.005, 17.0, 17.0, 17.0, 17.0])
+
+    asyncio.run(scenario())

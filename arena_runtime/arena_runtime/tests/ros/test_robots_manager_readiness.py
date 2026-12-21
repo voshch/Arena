@@ -20,7 +20,7 @@ def _fleet(layer: FakeTaskLayer, monkeypatch: pytest.MonkeyPatch, spec: str, uni
     run = subprocess.run
 
     def git(command: Sequence[str], *args: object, **kwargs: object) -> subprocess.CompletedProcess:
-        if list(command) == ["git", "submodule", "status", "--recursive"]:
+        if list(command) == ["git", "--no-optional-locks", "submodule", "status", "--recursive"]:
             return subprocess.CompletedProcess(command, 0, stdout="".join(f"-0000000000000000000000000000000000000000 {path}\n" for path in uninitialized), stderr="")
         return run(command, *args, **kwargs)  # pyright: ignore[reportCallIssue]
 

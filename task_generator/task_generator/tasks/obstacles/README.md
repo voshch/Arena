@@ -30,7 +30,7 @@ behave exactly as before.
 | Kind | Class | File | Behavior |
 | --- | --- | --- | --- |
 | `random` | `TM_Random` | [`random/`](random/) | samples N static and dynamic obstacles from model pools; counts and model lists are ROS params |
-| `parametrized` | `TM_Parametrized` | [`parametrized/`](parametrized/) | loads a `ParametrizedConfig` by name from `arena_simulation_setup`; min/max counts per entry |
+| `parametrized` | `TM_Parametrized` | [`parametrized/`](parametrized/) | loads a `ParametrizedConfig` by name from `arena_simulation_setup`; min/max counts per entry, the `type` of a `dynamic` entry is the agent type of its pedestrians |
 | `scenario` | `TM_Scenario` | [`scenario/`](scenario/) | reads `static` and `dynamic` lists from a world scenario YAML |
 | `environment` | `TM_Environment` | [`environment/`](environment/) | places obstacle groups from an environment config into detected or declared rooms |
 | `prompt` | `TM_Prompt` | [`prompt/`](prompt/) | LLM-driven obstacle generation; PROMPT registered per `human` value |

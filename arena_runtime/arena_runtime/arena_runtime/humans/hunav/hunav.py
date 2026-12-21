@@ -7,7 +7,6 @@ import typing
 from collections.abc import Sequence
 
 import attrs
-import geometry_msgs.msg
 import numpy as np
 import rclpy.client
 import rclpy.node
@@ -647,7 +646,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
                                     if updated_agent.id == arena_ped.id:
                                         calculated_vel_x, calculated_vel_y = self._calculate_velocity_from_position_change(updated_agent, arena_ped)
 
-                                        arena_ped.pose = self._round_coordinates(updated_agent.position, 2)
+                                        arena_ped.pose = updated_agent.position
 
                                         arena_ped.twist.linear.x = updated_agent.velocity.linear.x
                                         arena_ped.twist.linear.y = updated_agent.velocity.linear.y
@@ -740,13 +739,6 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
                 agent.yaw = self._smooth_yaw(agent.yaw, self._last_smooth_yaws[agent.id])
             self._last_smooth_yaws[agent.id] = agent.yaw
         return agents
-
-    def _round_coordinates(self, pose: geometry_msgs.msg.Pose, decimals: int = 2) -> geometry_msgs.msg.Pose:
-        """Round coordinates to avoid floating point errors"""
-        pose.position.x = round(pose.position.x, decimals)
-        pose.position.y = round(pose.position.y, decimals)
-        pose.position.z = round(pose.position.z, decimals)
-        return pose
 
     def _calculate_movement_yaw(self, agent: Agent) -> float | None:
         import math

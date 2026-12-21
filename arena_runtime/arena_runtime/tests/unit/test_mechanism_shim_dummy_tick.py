@@ -357,6 +357,32 @@ def test_pedestrian_rides_to_the_same_offset_in_the_destination_cabin(shim, on_d
     on_dummy_sim(body, jackal=True)
 
 
+def test_pedestrians_at_a_tick_come_from_the_newest_frame_stamped_up_to_it(shim, on_dummy_sim):
+    from arena_people_msgs.msg import Pedestrian, Pedestrians
+    from builtin_interfaces.msg import Time
+    from arena_runtime.env.constants import Constants
+    from arena_runtime.acoustics import AcousticsSimulatorRegistry
+    from arena_runtime.humans.noop import NoopHumanSimulator
+
+    async def body(sim):
+        acoustics = await AcousticsSimulatorRegistry.get(Constants.AcousticsSimulator.NONE, node=sim.node, namespace=sim._namespace)
+        human = NoopHumanSimulator(node=sim.node, namespace=sim._namespace, simulator=sim, realizer=sim._realizer, acoustics=acoustics)
+        for sec, x in ((1, 1.0), (2, 2.0), (3, 3.0)):
+            walker = Pedestrian(name="walker")
+            walker.pose.position.x = x
+            walker.pose.orientation.w = 1.0
+            frame = Pedestrians(pedestrians=[walker])
+            frame.header.stamp = Time(sec=sec)
+            human._on_arena_peds(frame)
+        assert human.newest_pedestrians_ns() == 3_000_000_000
+        discs, _ = human.pedestrians_at(2_500_000_000)
+        assert [(name, xy) for name, xy, _ in discs] == [("walker", (2.0, 0.0))]
+        discs, _ = human.pedestrians_at(500_000_000)
+        assert [(name, xy) for name, xy, _ in discs] == [("walker", (3.0, 0.0))]
+
+    on_dummy_sim(body)
+
+
 def test_cabin_door_reports_to_the_human_simulator_only_when_it_turns_open_or_stops_being_open(shim, on_dummy_sim):
     from arena_people_msgs.msg import Pedestrian, Pedestrians
     from arena_runtime.env.constants import Constants

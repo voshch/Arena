@@ -461,7 +461,10 @@ sim to the producer's true coverage. An elapsed-based rate loop registers
 a period strictly above its interval. The arena_humansim engine ticks off
 `/clock` itself rather than an rcl timer, so a clock the gate is holding
 still owes it the tick the gate is waiting for, and it answers a repeated
-clock, which the gate sends while it waits, with its last frame. A producer
+clock, which the gate sends while it waits, with its last frame. The env sends
+it every robot's pose once per sim step, as soon as TF holds it, and a tick
+takes the newest one up to its own time. Both wait at most 5 s of wall time,
+and the sim waits with them through the engine channel. A producer
 that beats from an rcl timer on the sim clock (the hearing belief and policy
 nodes) gets it from `TimeNode.create_timer`, which drops the `EventsExecutor`'s
 repeated dispatch of a ready timer, so the timer never runs a period past the

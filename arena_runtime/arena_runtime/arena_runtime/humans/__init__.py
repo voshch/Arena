@@ -25,6 +25,7 @@ from arena_people_msgs.srv import MovePedestrians
 from arena_rclpy_mixins.lazy import LazyPublisher
 from arena_rclpy_mixins.registry import AsyncFactoryRegistry as Registry
 from arena_rclpy_mixins.shared import FrameNamespace, Namespace
+from arena_rclpy_mixins.Time import Time
 from arena_runtime_msgs.msg import LockstepChannel
 from arena_simulation_setup.shared import Placement, Stairs, stair_height
 from arena_simulation_setup.shared.body import DEFAULT_COMPILED_STANCE, CompiledStance, compile_stance, load_stance
@@ -69,6 +70,7 @@ if typing.TYPE_CHECKING:
     from arena_runtime.acoustics import BaseAcousticsSimulator, PedestrianHearing
 
 PED_RADIUS = 0.3
+_PED_FRAMES = 64
 
 Segment = tuple[tuple[float, float], tuple[float, float]]
 
@@ -112,6 +114,8 @@ def stair_running(stair: Stairs, stairs: Iterable[Stairs], running: Mapping[str,
 
 
 DEFAULT_ROBOT_RADIUS = 0.3
+MAX_ROBOT_SPEED = 10.0
+SAMPLE_GAP_S = 0.2
 DEVICE_RANGE = 2.0
 
 
@@ -125,12 +129,14 @@ class TrackedRobot:
     velocity: tuple[float, float] = (0.0, 0.0)
     stamp: float | None = None
     radius: float = DEFAULT_ROBOT_RADIUS
+    sampled: tuple[Time, Pose] | None = None
 
     def place(self, pose: Pose) -> None:
         """Teleport to pose, at rest until TF reports the next one."""
         self.pose = copy.deepcopy(pose)
         self.velocity = (0.0, 0.0)
         self.stamp = None
+        self.sampled = None
 
     def refresh(self, tf_buffer: tf2_ros.Buffer) -> None:
         """Update pose and finite-difference velocity from the map->base TF."""
@@ -152,6 +158,22 @@ class TrackedRobot:
             )
         self.pose = Pose(position, Orientation.from_msg(t.transform.rotation))
         self.stamp = stamp
+
+    def known_at(self, tf_buffer: tf2_ros.Buffer, at: Time) -> bool:
+        return self.tf_frame is None or tf_buffer.can_transform('map', self.tf_frame, at.to_rclpy())
+
+    def sample(self, tf_buffer: tf2_ros.Buffer, at: Time) -> tuple[Pose, tuple[float, float]]:
+        """Pose at the sim time `at` and velocity since the sample before it, the tracked ones while TF does not reach `at`."""
+        if self.tf_frame is None or not self.known_at(tf_buffer, at):
+            return self.pose, self.velocity
+        t = tf_buffer.lookup_transform('map', self.tf_frame, at.to_rclpy()).transform
+        pose = Pose(Position(x=t.translation.x, y=t.translation.y), Orientation.from_msg(t.rotation))
+        velocity = (0.0, 0.0)
+        if self.sampled is not None and 0.0 < (dt := (at - self.sampled[0]).to_seconds()) <= SAMPLE_GAP_S:
+            before = self.sampled[1].position
+            velocity = ((pose.position.x - before.x) / dt, (pose.position.y - before.y) / dt)
+        self.sampled = (at, pose)
+        return pose, velocity if math.hypot(*velocity) <= MAX_ROBOT_SPEED else (0.0, 0.0)
 
 
 class HumanSimulatorOptions(typing.TypedDict):
@@ -247,6 +269,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         self._incident_callback: typing.Callable[[str], None] | None = None
         self._ped_orientations: dict[str, QuaternionMsg] = {}
         self._ped_clips: dict[str, frozenset[str]] = {}
+        self._ped_frames: collections.deque[tuple[int, dict[str, tuple[float, float]], dict[str, frozenset[str]]]] = collections.deque(maxlen=_PED_FRAMES)
         self._gait = AnimationManager(logger=self._logger, fps=20.0)
         self._gait_prev_stamp: dict[int, float] = {}
         self._ped_types: dict[int, str] = {}  # agent type of each ped id at the last publish
@@ -680,9 +703,23 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         self._ped_positions_xy = {p.name: (p.pose.position.x, p.pose.position.y) for p in msg.pedestrians}
         self._ped_orientations = {p.name: QuaternionMsg(x=p.pose.orientation.x, y=p.pose.orientation.y, z=p.pose.orientation.z, w=p.pose.orientation.w) for p in msg.pedestrians}
         self._ped_clips = {p.name: frozenset(g.clip for g in p.gestures) for p in msg.pedestrians}
+        stamp_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+        if stamp_ns and (not self._ped_frames or stamp_ns > self._ped_frames[-1][0]):
+            self._ped_frames.append((stamp_ns, self._ped_positions_xy, self._ped_clips))
 
     def pedestrian_discs(self) -> Iterable[tuple[str, tuple[float, float], float]]:
         return [(name, xy, PED_RADIUS) for name, xy in self._ped_positions_xy.items()]
+
+    def newest_pedestrians_ns(self) -> int | None:
+        """Stamp of the newest pedestrian frame, None before the first."""
+        return self._ped_frames[-1][0] if self._ped_frames else None
+
+    def pedestrians_at(self, at_ns: int) -> tuple[list[tuple[str, tuple[float, float], float]], Mapping[str, frozenset[str]]]:
+        """Discs and gesture clips of the newest pedestrian frame stamped up to `at_ns`, the latest ones when none is."""
+        for stamp_ns, positions, clips in reversed(self._ped_frames):
+            if stamp_ns <= at_ns:
+                return [(name, xy, PED_RADIUS) for name, xy in positions.items()], clips
+        return list(self.pedestrian_discs()), self._ped_clips
 
     def pedestrian_clips(self) -> Mapping[str, frozenset[str]]:
         """Gesture clips each tracked pedestrian is playing, under the name it is published with."""

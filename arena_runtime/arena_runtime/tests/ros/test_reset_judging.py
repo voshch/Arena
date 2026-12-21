@@ -8,8 +8,8 @@ try:
     import shapely
     from arena_simulation_setup.shared.conditions import EpisodeCondition
     from arena_simulation_setup.shared.judge import Sample
-    from judging_rig import FRAME, judged_robot, reset_context, until
-    from semantics_rig import on_running_env
+    from judging_rig import FRAME, Planners, judged_robot, reset_context, until
+    from semantics_rig import Placer, on_running_env, start_episode
 except ImportError:
     pytestmark = pytest.mark.skip(reason="ROS2 not available")
 
@@ -81,5 +81,39 @@ def test_no_robot_is_judged_while_the_reset_holds_its_lock(rclpy_context: object
             assert not manager.runner.scoped[0].monitor.decided
         await until(lambda: manager.runner.scoped[0].monitor.decided, "the robot to be judged once the lock is free")
         rig.probe.destroy_timer(timer)
+
+    asyncio.run(on_running_env(body))
+
+
+def test_an_episode_is_judged_on_no_tick_from_before_its_start(rclpy_context: object, fake_task_layer: object) -> None:
+    import arena_runtime_msgs.srv
+    import geometry_msgs.msg
+    from arena_runtime_msgs.msg import EpisodeRecord
+    from arena_simulation_setup.shared.task import GoToPhase
+    from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
+
+    def far(*, dispatch: bool) -> GoToPhase:
+        return GoToPhase(pose=Pose(Position(1000.0, 1000.0), Orientation.identity()), tolerance_radius=0.5, tolerance_angle=0.0, dispatch=dispatch)
+
+    async def body(env: object, rig: object) -> None:
+        placer = Placer(env, rig)
+        episode = await start_episode(env)
+        await placer.place("jackal", FRAME, 1.0, 1.0)
+        manager = env.robots_manager.managers[FRAME]
+        manager.runner.submit([far(dispatch=True)])
+        await until(lambda: manager.runner.phases[0].dispatched, "a tick to wait in the dispatch")
+        await asyncio.sleep(0.5)
+        response = await env._cb_reset_episode(arena_runtime_msgs.srv.ResetEpisode.Request(), arena_runtime_msgs.srv.ResetEpisode.Response())
+        assert response.success
+        await asyncio.wait_for(episode, TIMEOUT)
+        await until(lambda: env._episodes.current.episode_id == 2 and env._episodes.current.outcome_state == EpisodeRecord.RUNNING, "the next episode to run", TIMEOUT)
+        judged: list[float] = []
+        rig.probe.create_subscription(geometry_msgs.msg.PoseStamped, str(manager.namespace("task_pose")), lambda msg: judged.append(msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9), 100)
+        await until(lambda: env.count_subscribers(str(manager.namespace("task_pose"))) > 0, "the pose subscription")
+        manager.runner.submit([far(dispatch=False)])
+        Planners(rig.probe, str(manager.namespace))
+        await until(lambda: len(judged) > 5, "the robot to be judged")
+        placer.stop()
+        assert min(judged) >= env._episodes.current.start_time.to_seconds()
 
     asyncio.run(on_running_env(body))

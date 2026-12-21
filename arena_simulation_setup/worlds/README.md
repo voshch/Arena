@@ -607,7 +607,9 @@ robots:
 ```
 
 Clauses take an optional `on_failure` (`continue` by default, `stop_task`,
-`abort_episode`). Conditions are judged online at the node tick and replayed
+`abort_episode`). An episode condition decided only when the episode ends, such as an
+`eventually` that never held, fails the episode under `abort_episode` unless the episode
+already failed for another reason. Conditions are judged online at the node tick and replayed
 offline by arena_evaluation with the same code.
 Schema: [shared/conditions.py](../src/arena_simulation_setup/shared/conditions.py).
 

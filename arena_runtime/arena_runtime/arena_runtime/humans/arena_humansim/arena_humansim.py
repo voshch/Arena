@@ -90,6 +90,7 @@ from arena_people_msgs.msg import Pedestrian, Pedestrians
 from arena_rclpy_mixins.Async import ClientWrapper
 from arena_rclpy_mixins.lazy import LazySubscription
 from arena_rclpy_mixins.shared import FrameNamespace
+from arena_rclpy_mixins.Time import Time
 from arena_runtime_msgs.msg import LockstepChannel
 from arena_simulation_setup.shared.world import CABIN_DOOR_INSET, CABIN_DOOR_THRESHOLD, CABIN_DOOR_WIDTH, Stairs
 from arena_simulation_setup.tree.assets.Human import HumanIdentifier
@@ -108,7 +109,7 @@ from geometry_msgs.msg import (
 )
 from rcl_interfaces.msg import Parameter as ParameterMsg
 from rcl_interfaces.msg import ParameterType
-from rcl_interfaces.srv import GetParameters, SetParameters, SetParametersAtomically
+from rcl_interfaces.srv import GetParameters, ListParameters, SetParameters, SetParametersAtomically
 from rclpy.parameter import Parameter
 from rclpy.qos import (
     QoSDurabilityPolicy,
@@ -116,6 +117,7 @@ from rclpy.qos import (
     QoSProfile,
     QoSReliabilityPolicy,
 )
+from rosgraph_msgs.msg import Clock
 from visualization_msgs.msg import MarkerArray
 
 from arena_runtime.env.constants import Constants
@@ -127,12 +129,16 @@ from arena_runtime.humans.itinerary import STIMULUS_TELEPORTED, ItineraryDriver,
 from arena_runtime.humans.support import Support, front_angle, seat_stand
 from arena_runtime.shared import Door, DynamicObstacle, Elevator, Obstacle, Orientation, Pose, Position, Region, Robot, Wall
 
-from .agent import ArenaHumanDynamicObstacle, agent_type_def, agent_type_stimuli, flow_agent_template, known_agent_types, path_agent_type_name
+from .agent import ArenaHumanDynamicObstacle, agent_type_def, agent_type_stimuli, flow_agent_template, known_agent_types, path_agent_type_name, resolve_agent_type_path
 
 _DEFERRED_ID_BASE = 1 << 24
+_POSE_TIMEOUT_S = 5.0
+_POSE_POLL_S = 0.002
+_CLOCK_DEPTH = 100
 _START_CLOCK_TRIES = 2
 _START_CLOCK_TIMEOUT_S = 10.0
 _NO_CLOCK_HELD = "no clock is held"
+_LOCAL_PLANNER_PREFIX = "local_planner."
 
 _QUEUE_FRONT_OFFSET = 0.7
 TELEPORT_JUMP_M = 2.0
@@ -429,6 +435,14 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             SetParametersAtomically,
             self.node.service_namespace("arena_humansim", "set_parameters_atomically"),
         )
+        self._list_params_client: ClientWrapper = self.node.create_client_wrapper(
+            ListParameters,
+            self.node.service_namespace("arena_humansim", "list_parameters"),
+        )
+        self._get_params_client: ClientWrapper = self.node.create_client_wrapper(
+            GetParameters,
+            self.node.service_namespace("arena_humansim", "get_parameters"),
+        )
         self._start_clock_client: ClientWrapper = self.node.create_client_wrapper(
             StartClock,
             self.node.service_namespace(self.SERVICE_START_CLOCK),
@@ -462,6 +476,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         self._spawns_in_flight: int = 0
         self._contact_config: tuple[str, float] = ("enabled", 1.2)
         self._gesture_config: str = "enabled"
+        self._local_planner_means: dict[str, float] = {}
 
         self._agents_lock: asyncio.Lock = asyncio.Lock()
         self._older_agent_states: AgentFrameMsg | None = None
@@ -490,6 +505,8 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         self._tick_loop_task: asyncio.Task | None = None
         self._update_loop_task: asyncio.Task | None = None
         self._feedback_loop_task: asyncio.Task | None = None
+        self._world_state_loop_task: asyncio.Task | None = None
+        self._poses_missing: set[str] = set()
 
         # world mechanisms
         self._deferred_spawns: list[tuple[float, AgentStateMsg, dict[str, str]]] = []
@@ -767,12 +784,8 @@ class ArenaHumanSimulator(BaseHumanSimulator):
 
     async def _engine_dt(self) -> float:
         """Read the engine's tick length from its dt param."""
-        client = self.node.create_client_wrapper(
-            GetParameters,
-            self.node.service_namespace("arena_humansim", "get_parameters"),
-        )
         try:
-            response = await client.call_timeout(GetParameters.Request(names=["dt"]))
+            response = await self._get_params_client.call_timeout(GetParameters.Request(names=["dt"]))
         except Exception as e:
             self._logger.warning(f"engine dt read failed ({e}), assuming {self._ENGINE_DT_DEFAULT}")
             return self._ENGINE_DT_DEFAULT
@@ -781,6 +794,17 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             return values[0].double_value
         self._logger.warning(f"engine dt param unavailable, assuming {self._ENGINE_DT_DEFAULT}")
         return self._ENGINE_DT_DEFAULT
+
+    async def _read_local_planner_means(self) -> dict[str, float]:
+        """The engine's `local_planner.<key>` params that replace the mean of the agent types."""
+        listed = await self._list_params_client.call_timeout(ListParameters.Request(prefixes=[_LOCAL_PLANNER_PREFIX.removesuffix(".")]))
+        names = [name for name in listed.result.names if name.startswith(_LOCAL_PLANNER_PREFIX)] if listed is not None else []
+        response = await self._get_params_client.call_timeout(GetParameters.Request(names=names)) if names else None
+        if listed is None or (names and response is None):
+            self._logger.warning("local planner params of the engine unreadable, scenario pedestrians keep the means they had")
+            return self._local_planner_means
+        values = response.values if response is not None else []
+        return {name.removeprefix(_LOCAL_PLANNER_PREFIX): value.double_value for name, value in zip(names, values, strict=True) if value.double_value > 0.0}
 
     async def configure_contact(self, mode: str, standing_distance: float) -> None:
         if self._contact_config == (mode, standing_distance):
@@ -818,6 +842,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             elif response is not None:
                 self._logger.error(f"engine rejected human params {[p.name for p in params]}: {response.result.reason}")
         await self._reset_client.call_timeout(ResetSimulation.Request(soft=True))
+        self._local_planner_means = await self._read_local_planner_means()
         return accepted
 
     async def setup(self):
@@ -921,6 +946,9 @@ class ArenaHumanSimulator(BaseHumanSimulator):
 
     async def unpause(self):
         await self.pause()
+        self._publish_world_state(self.node.sim_time)
+        if self._world_state_loop_task is None:
+            self._world_state_loop_task = asyncio.create_task(self._world_state_loop())
         await self._start_clock()
         self._tick_loop_task = asyncio.create_task(self._interpolation_loop())
         self._update_loop_task = asyncio.create_task(self._pedestrian_update_loop())
@@ -1117,12 +1145,11 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         return out
 
     async def _feedback_loop(self):
-        """Publish dirty robot and possessed pedestrian poses on world_state topic, step delayed spawns and itineraries."""
+        """Step delayed spawns and itineraries."""
         try:
             with self.node.sim_time_rate(self.FEEDBACK_RATE) as (done, rate):
                 while not done.is_set():
                     await rate.get()
-                    self._publish_world_state()
                     try:
                         await self._step_peds(self._now_s())
                     except Exception as e:
@@ -1132,15 +1159,50 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         except Exception as e:
             self._logger.error(f"Error in feedback loop: {e}\n{traceback.format_exc()}")
 
-    def _publish_world_state(self):
+    async def _world_state_loop(self) -> None:
+        """Publish the robot poses of every sim time the clock reaches, once TF has them."""
+        clocks: asyncio.Queue[Time] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        subscription = self.node.create_subscription(
+            Clock,
+            "/clock",
+            lambda msg: loop.call_soon_threadsafe(clocks.put_nowait, Time.from_rosgraph_msg(msg)),
+            QoSProfile(depth=_CLOCK_DEPTH, reliability=QoSReliabilityPolicy.BEST_EFFORT),
+        )
+        published = self.node.sim_time
+        try:
+            while True:
+                now = await clocks.get()
+                if now > published:
+                    await self._await_poses(now)
+                    self._publish_world_state(now)
+                    published = now
+        finally:
+            self.node.destroy_subscription(subscription)
+
+    async def _await_poses(self, at: Time) -> None:
+        """Wait until TF has every robot at `at`, not for a robot that was missing last time."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _POSE_TIMEOUT_S
+        for name, tracked in list(self._robots.items()):
+            while not (known := tracked.known_at(self.node.tf_buffer, at)) and name not in self._poses_missing and loop.time() < deadline:
+                await asyncio.sleep(_POSE_POLL_S)
+            if known:
+                self._poses_missing.discard(name)
+            elif name not in self._poses_missing:
+                self._poses_missing.add(name)
+                self._logger.warning(f"TF has no pose of {name!r} at {at.to_seconds():.3f} s, pedestrians see its last one")
+
+    def _publish_world_state(self, at: Time | None = None):
         """Publish robot and possessed pedestrian poses and velocities as AgentStates on world_state topic, each robot also as `robot_<i>` by spawn order, no robots when they are not visible."""
         robots = self.tracked_robots() if self._robots_visible else []
         possessed = self.possessed_peds()
         if not robots and not possessed:
             return
         msg = AgentStatesMsg()
-        msg.header.stamp = self.node.sim_time.to_msg()
+        msg.header.stamp = (self.node.sim_time if at is None else at).to_msg()
         msg.header.frame_id = FrameNamespace(self._realizer.get_config().prefix).tf("map")
+        samples = {tracked.robot.name: (tracked.pose, tracked.velocity) if at is None else tracked.sample(self.node.tf_buffer, at) for tracked in robots}
         named = [(tracked.robot.name, tracked) for tracked in robots]
         own_names = {name for name, _ in named}
         named += [(alias, tracked) for i, tracked in enumerate(robots) if (alias := f"robot_{i}") not in own_names]
@@ -1148,8 +1210,8 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             a = AgentStateMsg()
             a.agent_id = stable_int(tracked.robot.name) & 0x7FFFFFFF
             a.name = name
-            a.pose = self._engine_pose(tracked.pose)
-            a.velocity.x, a.velocity.y = tracked.velocity
+            pose, (a.velocity.x, a.velocity.y) = samples[tracked.robot.name]
+            a.pose = self._engine_pose(pose)
             a.radius = tracked.radius
             msg.agents.append(a)  # pyright: ignore[reportAttributeAccessIssue]
         ids = self._agent_ids()
@@ -1490,7 +1552,11 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             agent_msg.velocity = Vector3(x=0.0, y=0.0, z=0.0)
 
             parsed = ArenaHumanDynamicObstacle.from_dynamic_obstacle(obstacle)
-            params = parsed.sample_params(self.node.conf.General.RNG.stream("humansim", obstacle.sim_path)) if parsed is not None else None
+            params = parsed.sample_params(self.node.conf.General.RNG.stream("humansim", obstacle.sim_path), self._local_planner_means) if parsed is not None else None
+            if parsed is not None and params is None:
+                self._logger.error(f"{obstacle.name}: unknown agent type {parsed.agent_type!r}, spawning it as adult, known types: {', '.join(known_agent_types(obstacle.included_from))}")
+                parsed = attrs.evolve(parsed, agent_type=resolve_agent_type_path("adult", obstacle.included_from))
+                params = parsed.sample_params(self.node.conf.General.RNG.stream("humansim", obstacle.sim_path), self._local_planner_means)
 
             if parsed is not None and params is not None:
                 agent_msg.desired_velocity = params.desired_velocity
@@ -1505,9 +1571,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                 agent_msg.handedness = params.handedness
                 self._remember_agent_type_path(parsed.agent_type)
             else:
-                if parsed is not None:
-                    self._logger.error(f"{obstacle.name}: unknown agent type {parsed.agent_type!r}, spawning it as adult, known types: {', '.join(known_agent_types(obstacle.included_from))}")
-                agent_msg.desired_velocity = float(obstacle.velocity)
+                agent_msg.desired_velocity = 1.0 if obstacle.velocity is None else obstacle.velocity
                 agent_msg.radius = 0.35
                 agent_msg.vision_range = 0.0
                 agent_msg.vision_fov = 0.0
