@@ -41,7 +41,7 @@ from arena_simulation_setup.utils.geometry import Scale, Vector3
 from arena_simulation_setup.utils.material import MdlUtil
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Quaternion, TransformStamped
 from geometry_msgs.msg import Pose as RosPose
-from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
+from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, odometry_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
 from launch import LaunchDescription
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from ros_gz_interfaces.msg import Entity as EntityMsg
@@ -485,6 +485,7 @@ class GazeboSimulator(BaseSim):
         # gz leaves a model unactuated after a SetEntityPose issued while the
         # world is paused; re-issuing the same pose once it runs wakes it.
         self._repin: dict[str, Robot] = {}
+        self._rests_teleports = False
         self._paused: bool | None = None
 
         self._viewport_camera_pose: Pose | None = None
@@ -679,7 +680,7 @@ class GazeboSimulator(BaseSim):
         del stand
 
         async def impl(robot: Robot) -> bool:
-            if not await self._move_entity(robot):
+            if not await self._teleport_robot(robot.sim_path, robot.pose):
                 return False
             self._track_level(robot.sim_path, robot.pose)
             if self._paused:
@@ -867,17 +868,10 @@ class GazeboSimulator(BaseSim):
     async def set_robot_pose(self, sim_path: str, pose: Pose) -> bool:
         if sim_path not in self._agent_robots:
             return False
-        req = SetEntityPose.Request()
-        req.entity = EntityMsg(name=sim_path, type=EntityMsg.MODEL)
-        req.pose = self._placed(pose).to_msg()
-        try:
-            res = await self._service_set_entity_pose.call_timeout(req)
-            if res and res.success:
-                self._track_level(sim_path, pose)
-            return bool(res and res.success)
-        except Exception as e:
-            self._logger.warning(f"set_robot_pose({sim_path!r}) failed: {e}")
-            return False
+        moved = await self._teleport_robot(sim_path, pose)
+        if moved:
+            self._track_level(sim_path, pose)
+        return moved
 
     async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False, in_wall: bool = False) -> bool:
         textures = await self._resolve_wall_textures(material)
@@ -1025,35 +1019,59 @@ class GazeboSimulator(BaseSim):
 
     # IMPL
 
-    async def _move_entity(self, entity: Entity, entity_type: int = EntityMsg.MODEL) -> bool:
+    async def _teleport_robot(self, sim_path: str, pose: Pose) -> bool:
+        """Place a robot with its base and joints at rest, keeping its velocity when the world has no RobotTeleport plugin."""
+        if not self._rests_teleports:
+            return await self._set_pose(sim_path, pose)
         async with self._semaphore:
-            if entity.sim_path in self._id_wanted and entity.sim_path not in self._entity_ids:
-                await self._resolve_entity_id(entity.sim_path, timeout=0.0)
-            self._logger.debug(f"Attempting to move entity: {entity.sim_path}")
-            self._logger.debug(f"Moving entity {entity.sim_path} to position: {entity.pose}")
+            entity_id = await self._entity_id(sim_path)
+            request = _teleport_request(sim_path, entity_id, self._placed(pose), time.time())
+            ok, reply = await asyncio.get_running_loop().run_in_executor(None, self._gz_node.request, _ROBOT_TELEPORT_SERVICE, request, odometry_pb2.Odometry, boolean_pb2.Boolean, _ROBOT_TELEPORT_TIMEOUT_MS)
+        if not ok:
+            self._logger.error(f"robot teleport of {sim_path} got no answer from {_ROBOT_TELEPORT_SERVICE}")
+        return ok and reply.data
+
+    async def _serves(self, service: str) -> bool:
+        """Whether gz lists `service` within `_GZ_SERVICE_TIMEOUT` wall seconds."""
+        deadline = time.monotonic() + _GZ_SERVICE_TIMEOUT
+        while service not in await asyncio.get_running_loop().run_in_executor(None, self._gz_node.service_list):
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(_GZ_SERVICE_POLL)
+        return True
+
+    async def _entity_id(self, sim_path: str) -> int:
+        """The gz entity id of a model spawned under `sim_path`, 0 when unknown."""
+        if sim_path in self._id_wanted and sim_path not in self._entity_ids:
+            await self._resolve_entity_id(sim_path, timeout=0.0)
+        return self._entity_ids.get(sim_path, 0)
+
+    async def _move_entity(self, entity: Entity, entity_type: int = EntityMsg.MODEL) -> bool:
+        return await self._set_pose(entity.sim_path, entity.pose, entity_type)
+
+    async def _set_pose(self, sim_path: str, pose: Pose, entity_type: int = EntityMsg.MODEL) -> bool:
+        async with self._semaphore:
+            entity_id = await self._entity_id(sim_path)
+            self._logger.debug(f"Moving entity {sim_path} to position: {pose}")
 
             request = SetEntityPose.Request()
-            request.entity = EntityMsg(
-                id=self._entity_ids.get(entity.sim_path, 0),
-                name=entity.sim_path,
-                type=entity_type,
-            )
-            request.pose = self._placed(entity.pose).to_msg()
+            request.entity = EntityMsg(id=entity_id, name=sim_path, type=entity_type)
+            request.pose = self._placed(pose).to_msg()
 
             try:
                 await self._service_set_entity_pose.ensure()
                 result = await self._service_set_entity_pose.call_timeout(request)
 
                 if result is None:
-                    self._logger.error(f"Move service call failed for {entity.sim_path}")
+                    self._logger.error(f"Move service call failed for {sim_path}")
                     return False
 
-                self._logger.debug(f"Move result for {entity.sim_path}: {result.success}")
+                self._logger.debug(f"Move result for {sim_path}: {result.success}")
 
                 return result.success
 
             except Exception as e:
-                self._logger.error(f"Error moving entity {entity.sim_path}: {str(e)}")
+                self._logger.error(f"Error moving entity {sim_path}: {str(e)}")
                 traceback.print_exc()
                 return False
 
@@ -1506,6 +1524,9 @@ class GazeboSimulator(BaseSim):
     async def create(cls, **kwargs: typing.Unpack[SimKwargs]) -> "GazeboSimulator":
         simulator = cls(**kwargs)
         await simulator._set_up_services()
+        simulator._rests_teleports = await simulator._serves(_ROBOT_TELEPORT_SERVICE)
+        if not simulator._rests_teleports:
+            simulator._logger.warning("this arena_gz_plugins build has no RobotTeleport, robots keep their velocity across a teleport until it is rebuilt")
         return simulator
 
 
@@ -1798,6 +1819,10 @@ _SET_POSE_VECTOR_SERVICE = '/world/default/set_pose_vector'
 _POSE_BATCH_TIMEOUT_MS = 1000
 _CARRY_WELD_SERVICE = '/world/default/carry_weld'
 _CARRY_WELD_TIMEOUT_MS = 2000
+_ROBOT_TELEPORT_SERVICE = '/world/default/robot_teleport'
+_ROBOT_TELEPORT_TIMEOUT_MS = 6000
+_GZ_SERVICE_TIMEOUT = 5.0
+_GZ_SERVICE_POLL = 0.25
 _GLOW_VISUAL_PREFIX = 'glow_'
 _GZ_GLOW_RESPONSE = 0.65
 _LIGHT_LINK_TIMEOUT = 5.0
@@ -2180,6 +2205,19 @@ def _body_frame(orientation: Orientation, velocity: tuple[float, float, float]) 
     """A world-frame vector in the frame of a body with `orientation`."""
     local = Orientation(orientation.w, -orientation.x, -orientation.y, -orientation.z) * Vector3(*velocity)
     return local.x, local.y, local.z
+
+
+def _teleport_request(name: str, entity_id: int, pose: Pose, sent: float) -> odometry_pb2.Odometry:
+    """One robot_teleport request to rest at `pose`, by name when `entity_id` is 0, stamped with the wall time `sent`."""
+    request = odometry_pb2.Odometry()
+    request.header.stamp.sec, request.header.stamp.nsec = int(sent), int((sent % 1) * 1e9)
+    request.header.data.add(key='name', value=[name])
+    if entity_id:
+        request.header.data.add(key='id', value=[str(entity_id)])
+    position, orientation = request.pose.position, request.pose.orientation
+    position.x, position.y, position.z = pose.position.x, pose.position.y, pose.position.z
+    orientation.w, orientation.x, orientation.y, orientation.z = pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z
+    return request
 
 
 def _pose_vector(poses: Mapping[str, Pose]) -> pose_v_pb2.Pose_V:

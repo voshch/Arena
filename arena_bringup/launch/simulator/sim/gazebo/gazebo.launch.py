@@ -36,7 +36,7 @@ _VIEWPORT_GUI_PLUGIN = """\
 """
 
 
-_PHYSICS_SYSTEMS = ('CarryWeld', 'ClockPublisher', 'ObjectPoses', 'gz-sim-physics-system', 'gz-sim-contact-system', 'gz-sim-imu-system')
+_PHYSICS_SYSTEMS = ('CarryWeld', 'ClockPublisher', 'ObjectPoses', 'RobotTeleport', 'gz-sim-physics-system', 'gz-sim-contact-system', 'gz-sim-imu-system')
 
 
 def _prune_dead_ament_prefixes() -> None:
@@ -240,7 +240,7 @@ def generate_launch_description():
         tree.write(world_sdf_path, xml_declaration=True, encoding='utf-8')
 
     def _inject_world_plugins(world_sdf_path: str, enabled: bool) -> str:
-        """Path of a temp copy of the world SDF with ClockPublisher, CarryWeld, ObjectPoses and, when enabled, PedSkeletonPlugin in its <world>."""
+        """Path of a temp copy of the world SDF with ClockPublisher, CarryWeld, ObjectPoses, RobotTeleport and, when enabled, PedSkeletonPlugin in its <world>."""
         tree = ET.parse(world_sdf_path)
         root = tree.getroot()
         world_el = root.find('world')
@@ -254,6 +254,7 @@ def generate_launch_description():
         carry_el.set('filename', 'CarryWeld')
         carry_el.set('name', 'arena_gz_plugins::CarryWeld')
         ET.SubElement(world_el, 'plugin', filename='ObjectPoses', name='arena_gz_plugins::ObjectPoses')
+        ET.SubElement(world_el, 'plugin', filename='RobotTeleport', name='arena_gz_plugins::RobotTeleport')
         if enabled:
             plugin_el = ET.SubElement(world_el, 'plugin')
             plugin_el.set('filename', 'PedSkeletonPlugin')
