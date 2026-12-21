@@ -117,7 +117,6 @@ from rclpy.qos import (
     QoSProfile,
     QoSReliabilityPolicy,
 )
-from rosgraph_msgs.msg import Clock
 from visualization_msgs.msg import MarkerArray
 
 from arena_runtime.env.constants import Constants
@@ -134,7 +133,7 @@ from .agent import ArenaHumanDynamicObstacle, agent_type_def, agent_type_stimuli
 _DEFERRED_ID_BASE = 1 << 24
 _POSE_TIMEOUT_S = 5.0
 _POSE_POLL_S = 0.002
-_CLOCK_DEPTH = 100
+_TICK_EPS_S = 1e-6
 _START_CLOCK_TRIES = 2
 _START_CLOCK_TIMEOUT_S = 10.0
 _NO_CLOCK_HELD = "no clock is held"
@@ -716,9 +715,9 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             return now_ns
         return now_ns - RENDER_LAG_FRAMES * self._engine_dt_ns
 
-    async def _publish_interpolated(self) -> None:
-        """Interpolate the buffered engine frames at the render time and publish the roster."""
-        now = self.node.sim_time
+    async def _publish_interpolated(self, at: Time | None = None) -> None:
+        """Interpolate the buffered engine frames at the render time of `at`, by default now, and publish the roster."""
+        now = self.node.sim_time if at is None else at
         states = self._interpolate_agent_states(self._render_ns(now.sec * int(1e9) + now.nanosec))
         if states is None:
             return
@@ -965,15 +964,24 @@ class ArenaHumanSimulator(BaseHumanSimulator):
 
     async def _interpolation_loop(self):
         """Interpolate agent states locally at TICK_RATE and publish pedestrians."""
+        clocks: asyncio.Queue[Time] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        remove = self.node.on_step(lambda now: loop.call_soon_threadsafe(clocks.put_nowait, now))
+        published = self.node.sim_time
         try:
-            with self.node.sim_time_rate(self.TICK_RATE) as (done, rate):
-                while not done.is_set():
-                    await rate.get()
-                    await self._publish_interpolated()
+            await self._publish_interpolated(published)
+            while True:
+                now = await clocks.get()
+                if 0.0 <= (now - published).to_seconds() < 1.0 / self.TICK_RATE - _TICK_EPS_S:
+                    continue
+                published = now
+                await self._publish_interpolated(now)
         except asyncio.CancelledError:
             pass
         except Exception as e:
             self._logger.error(f"Error in interpolation loop: {e}\n{traceback.format_exc()}")
+        finally:
+            remove()
 
     def _runtime_obstacle(
         self,
@@ -1163,12 +1171,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         """Publish the robot poses of every sim time the clock reaches, once TF has them."""
         clocks: asyncio.Queue[Time] = asyncio.Queue()
         loop = asyncio.get_running_loop()
-        subscription = self.node.create_subscription(
-            Clock,
-            "/clock",
-            lambda msg: loop.call_soon_threadsafe(clocks.put_nowait, Time.from_rosgraph_msg(msg)),
-            QoSProfile(depth=_CLOCK_DEPTH, reliability=QoSReliabilityPolicy.BEST_EFFORT),
-        )
+        remove = self.node.on_step(lambda now: loop.call_soon_threadsafe(clocks.put_nowait, now))
         published = self.node.sim_time
         try:
             while True:
@@ -1178,7 +1181,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                     self._publish_world_state(now)
                     published = now
         finally:
-            self.node.destroy_subscription(subscription)
+            remove()
 
     async def _await_poses(self, at: Time) -> None:
         """Wait until TF has every robot at `at`, not for a robot that was missing last time."""

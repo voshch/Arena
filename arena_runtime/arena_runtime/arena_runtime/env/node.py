@@ -765,6 +765,8 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                     await rate.get()
                 except asyncio.CancelledError:
                     raise
+                while not rate.empty():
+                    rate.get_nowait()
                 try:
                     poses = self._environment_manager.object_poses()
                     self._object_frames.tick({**poses, **self._environment_manager.link_poses(poses)}, self.sim_time)
