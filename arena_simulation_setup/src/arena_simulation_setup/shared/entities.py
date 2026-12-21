@@ -333,7 +333,7 @@ class DynamicObstacle(Entity):
     model: HumanIdentifier = attrs.field(converter=HumanIdentifier.converter)
     waypoints: list[Waypoint] = attrs.field(factory=list, converter=_waypoints_converter)
     waypoint_mode: str = attrs.field(default='repeat', validator=attrs.validators.in_(WAYPOINT_MODES))
-    velocity: float = attrs.field(converter=float, default=1.0)  # m/s
+    velocity: float | None = attrs.field(converter=attrs.converters.optional(float), default=None)  # m/s, None = its agent type's
     agent: dict | str | None = None
     hunav: dict = attrs.field(factory=dict)
     spawn_delay: float = attrs.field(default=0.0, converter=float, validator=attrs.validators.ge(0.0))

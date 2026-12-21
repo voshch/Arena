@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import threading
 import time
@@ -11,6 +12,7 @@ import uuid
 from collections.abc import Coroutine
 
 import rclpy.executors
+import rclpy.node
 from arena_humansim_msgs.srv import (
     AddObstacles,
     AddWalls,
@@ -20,6 +22,7 @@ from arena_humansim_msgs.srv import (
     RemoveObstacles,
     RemoveWalls,
     RemoveWorldObjects,
+    ResetSimulation,
     SetTeleportZones,
     SetWaypoints,
     SetZoneAccess,
@@ -56,6 +59,7 @@ SERVICES: dict[str, type] = {
     ArenaHumanSimulator.SERVICE_SET_TELEPORT_ZONES: SetTeleportZones,
     ArenaHumanSimulator.SERVICE_SET_ZONE_ACCESS: SetZoneAccess,
     ArenaHumanSimulator.SERVICE_TELEPORT_AGENTS: TeleportAgents,
+    ArenaHumanSimulator.SERVICE_RESET: ResetSimulation,
 }
 
 
@@ -215,6 +219,20 @@ class BridgeRig:
         while not predicate():
             assert time.monotonic() < deadline, f"timed out waiting for {what}"
             time.sleep(0.02)
+
+    @contextlib.contextmanager
+    def engine_params(self, **params: float) -> typing.Iterator[None]:
+        """The engine node's own parameters, dots written as double underscores."""
+        namespace, _, name = str(self.node.service_namespace("arena_humansim")).rpartition("/")
+        node = rclpy.node.Node(name, namespace=namespace)
+        for key, value in params.items():
+            node.declare_parameter(key.replace("__", "."), value)
+        self._executor.add_node(node)
+        try:
+            yield
+        finally:
+            self._executor.remove_node(node)
+            node.destroy_node()
 
 
 def run_on[T](bridge: ArenaHumanSimulator, coro: Coroutine[typing.Any, typing.Any, T], timeout: float = 30.0) -> T:

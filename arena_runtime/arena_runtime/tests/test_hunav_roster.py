@@ -1,0 +1,63 @@
+"""Pedestrians on their way from HuNav to arena_peds and back into HuNav's next step."""
+
+from __future__ import annotations
+
+import asyncio
+import typing
+
+import pytest
+
+pytest.importorskip("rclpy")
+pytest.importorskip("hunav_msgs")
+
+from hunav_msgs.srv import ComputeAgents
+from humansim_bridge_rig import BridgeRig
+from std_srvs.srv import Trigger
+
+from arena_runtime.humans.hunav.hunav import HunavHumanSimulator
+from arena_runtime.shared import DynamicObstacle
+
+STEP = (0.004, 0.0031)
+
+
+class HuNav:
+    """The HuNav agent manager's two services, moving every agent it is given by STEP."""
+
+    def __init__(self, node: typing.Any) -> None:
+        self.steps = 0
+        node.create_service(ComputeAgents, str(node.service_namespace(HunavHumanSimulator.SERVICE_COMPUTE_AGENTS)), self._compute)
+        node.create_service(Trigger, str(node.service_namespace(HunavHumanSimulator.SERVICE_CLEAR_AGENTS)), self._clear)
+
+    def _compute(self, request: ComputeAgents.Request, response: ComputeAgents.Response) -> ComputeAgents.Response:
+        response.updated_agents = request.current_agents
+        for agent in response.updated_agents.agents:
+            agent.position.position.x += STEP[0]
+            agent.position.position.y += STEP[1]
+        self.steps += 1
+        return response
+
+    @staticmethod
+    def _clear(request: Trigger.Request, response: Trigger.Response) -> Trigger.Response:
+        del request
+        response.success = True
+        return response
+
+
+def test_a_slow_walker_moves_by_every_step_hunav_takes() -> None:
+    with BridgeRig(x=0.0, y=0.0) as rig:
+        bridge = rig.build(HunavHumanSimulator)
+        hunav = HuNav(rig.node)
+        walker = DynamicObstacle.parse({"name": "walker", "model": "arenian", "pose": [1.0, 2.0, 0.0], "waypoints": [[5.0, 2.0]]})
+        walker.sim_path = "env_0/walker"
+        rig.run(bridge._spawn_dynamic_obstacles_impl([walker]))
+
+        async def start() -> asyncio.Task:
+            return asyncio.create_task(bridge._publish_arena_peds_loop())
+
+        rig.run(start())
+        for tick in range(1, 13):
+            rig.set_clock(tick / 10)
+            rig.wait_for(lambda tick=tick: hunav.steps >= tick, "HuNav's step")
+        rig.wait_for(lambda: not bridge._agents_lock.locked(), "the roster")
+        position = bridge._arena_pedestrians_container.pedestrians[0].pose.position
+        assert (position.x, position.y) == pytest.approx((1.0 + hunav.steps * STEP[0], 2.0 + hunav.steps * STEP[1]), abs=1.5 * STEP[0])

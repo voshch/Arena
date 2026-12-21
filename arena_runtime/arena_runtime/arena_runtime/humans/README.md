@@ -299,7 +299,9 @@ unregistered.
 `ArenaHumanSimulator` derives pedestrian parameters from the `agent:` block of
 each `humans:` scenario entry (`ArenaHumanDynamicObstacle`,
 [`arena_humansim/agent.py`](arena_humansim/agent.py)). `agent:` accepts
-either a bare string or a dict:
+either a bare string or a dict. An entry without `agent:`, and every
+pedestrian of the random and environment modes and of a parametrized entry
+without `type`, walks as `adult`:
 
 ```yaml
 humans:
