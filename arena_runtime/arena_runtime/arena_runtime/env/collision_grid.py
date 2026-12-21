@@ -1,4 +1,4 @@
-"""Per-world labelled occupancy driving robot static-collision detection."""
+"""Per-world static geometry driving robot static-collision detection."""
 
 from __future__ import annotations
 
@@ -14,37 +14,38 @@ from arena_runtime.shared import Position, Wall
 MAP_ID = '<map>'
 WALL_ID = '<wall>'
 
-Window = tuple[slice, slice, np.ndarray]
+_WALL_BAND_CELLS = 1.5
 
 
 class Cell(enum.IntEnum):
-    """Cell provenance, higher wins when a footprint covers several."""
+    """Contact provenance, higher wins when a footprint touches several."""
 
     FREE = 0
     MAP = 1  # occupied in the world map, nothing authored behind it
-    WALL = 2  # authored wall segment
+    WALL = 2  # authored wall body
     STATIC = 3  # stamped static-obstacle footprint
 
 
-def _overlap(a: Window, b: Window) -> bool:
-    (ar, ac, am), (br, bc, bm) = a, b
-    r0, r1 = max(ar.start, br.start), min(ar.stop, br.stop)
-    c0, c1 = max(ac.start, bc.start), min(ac.stop, bc.stop)
-    if r0 >= r1 or c0 >= c1:
-        return False
-    sa = am[r0 - ar.start : r1 - ar.start, c0 - ac.start : c1 - ac.start]
-    sb = bm[r0 - br.start : r1 - br.start, c0 - bc.start : c1 - bc.start]
-    return bool(np.any(sa & sb))
+async def wall_bodies(walls: Iterable[Wall]) -> list[shapely.Polygon]:
+    """Plan outline of every solid segment the walls are built from."""
+    bodies = []
+    for wall in walls:
+        segments, _ = await wall.assets()
+        for segment in segments:
+            line = shapely.LineString([(segment.start.x, segment.start.y), (segment.end.x, segment.end.y)])
+            if segment.solid and line.length > 0.0:
+                bodies.append(line.buffer(segment.width / 2.0, cap_style='flat'))
+    return bodies
 
 
 class CollisionGrid:
-    """`base` holds MAP/WALL cells for the loaded world, `live` adds the STATIC stamps of the current episode."""
+    """Occupied map cells, wall bodies of the loaded world and static footprints of the current episode."""
 
-    def __init__(self, base: np.ndarray, frame: GridFrame):
-        self._base = base
-        self._live = base.copy()
+    def __init__(self, occupied: np.ndarray, frame: GridFrame, bodies: Iterable[shapely.Polygon] = ()):
+        self._occupied = occupied
         self._frame = frame
-        self._statics: dict[str, Window] = {}
+        self._walls = shapely.STRtree(list(bodies))
+        self._statics: dict[str, shapely.Polygon] = {}
 
     @classmethod
     def build(
@@ -53,53 +54,37 @@ class CollisionGrid:
         *,
         origin: Position,
         walls: Iterable[Wall],
+        bodies: Iterable[shapely.Polygon],
         cutouts: Iterable[shapely.Polygon] = (),
     ) -> CollisionGrid:
-        """Label the map's walls layer as MAP, clear `cutouts` (doors, elevators), then rasterize authored `walls` on top."""
-        occupied = WorldOccupancy.full(world_map.occupancy.walls)
+        """Occupied cells of the map's walls layer without `cutouts` (doors, elevators) and the cells drawn for `walls`, whose `bodies` replace them."""
+        occupied = np.array(WorldOccupancy.full(world_map.occupancy.walls), dtype=bool)
         frame = GridFrame(shape=occupied.shape, origin=origin, resolution=world_map.resolution)
-        base = np.where(occupied, np.uint8(Cell.MAP), np.uint8(Cell.FREE))
-        for poly in cutouts:
+        bands = (shapely.LineString([(w.start.x, w.start.y), (w.end.x, w.end.y)]).buffer(_WALL_BAND_CELLS * world_map.resolution) for w in walls)
+        for poly in (*cutouts, *bands):
             window = frame.poly_window(poly)
             if window is not None:
                 rows, cols, inside = window
-                base[rows, cols][inside] = Cell.FREE
-        base[frame.lines_mask(((w.start.x, w.start.y), (w.end.x, w.end.y)) for w in walls)] = Cell.WALL
-        return cls(base, frame)
+                occupied[rows, cols][inside] = False
+        return cls(occupied, frame, bodies)
 
     def stamp(self, name: str, poly: shapely.Polygon) -> None:
-        window = self._frame.poly_window(poly)
-        if window is None:
-            return
-        self._statics[name] = window
-        rows, cols, inside = window
-        self._live[rows, cols][inside] = Cell.STATIC
+        self._statics[name] = poly
 
     def sync(self, names: Iterable[str]) -> None:
-        """Keep only the stamps in `names`, rebuilding `live` from `base`."""
+        """Keep only the footprints in `names`."""
         keep = set(names)
-        self._statics = {n: w for n, w in self._statics.items() if n in keep}
-        self._live = self._base.copy()
-        for rows, cols, inside in self._statics.values():
-            self._live[rows, cols][inside] = Cell.STATIC
+        self._statics = {n: p for n, p in self._statics.items() if n in keep}
 
     def hit(self, poly: shapely.Polygon) -> tuple[Cell, str] | None:
-        """Highest-ranked cell under `poly` and its obstacle id, None when clear or off-grid."""
+        """Highest-ranked geometry `poly` touches and its obstacle id, None when clear."""
+        touched = np.flatnonzero(shapely.intersects(np.array(list(self._statics.values()), dtype=object), poly))
+        if touched.size:
+            return Cell.STATIC, list(self._statics)[touched[0]]
+        if self._walls.query(poly, predicate='intersects').size:
+            return Cell.WALL, WALL_ID
         window = self._frame.poly_window(poly)
         if window is None:
             return None
         rows, cols, inside = window
-        codes = self._live[rows, cols][inside]
-        if codes.size == 0:
-            return None
-        top = Cell(int(codes.max()))
-        if top is Cell.FREE:
-            return None
-        if top is Cell.WALL:
-            return top, WALL_ID
-        if top is Cell.MAP:
-            return top, MAP_ID
-        for name, stamped in self._statics.items():
-            if _overlap(window, stamped):
-                return top, name
-        return top, MAP_ID
+        return (Cell.MAP, MAP_ID) if np.any(self._occupied[rows, cols] & inside) else None
