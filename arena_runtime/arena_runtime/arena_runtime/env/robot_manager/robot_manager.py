@@ -176,6 +176,7 @@ class RobotManager(NodeInterface):
     _launch_handle: LaunchHandle | None
     _follow_observer: FollowObserver | None = None
     _judge_epoch: int = 0
+    _stopping: bool = False
 
     @property
     def robot(self) -> Robot:
@@ -535,6 +536,7 @@ class RobotManager(NodeInterface):
 
     def begin_episode(self) -> None:
         self._judge_epoch += 1
+        self._stopping = False
         self._runner.begin_episode()
         self._follow_observer = None
         self._task_phase_key = None
@@ -790,9 +792,14 @@ class RobotManager(NodeInterface):
             self._logger.info(f"robot {self.name!r} condition {scoped.id} violated: {render_until(scoped.condition.p_node)}")
         if transition.stop:
             self._stop_current_task()
-            await asyncio.gather(*(adapter.cancel_and_wait() for adapter in self._adapter_instances))
-            if transition.abort is not None and self._abort_episode is not None:
-                self._abort_episode(transition.abort)
+            self._stopping = True
+            try:
+                await asyncio.gather(*(adapter.cancel_and_wait() for adapter in self._adapter_instances))
+            finally:
+                if self._stopping:
+                    self._stopping = False
+                    if transition.abort is not None and self._abort_episode is not None:
+                        self._abort_episode(transition.abort)
             return transition
         if ended is not None:
             await self._cancel_ended(ended)
@@ -850,8 +857,8 @@ class RobotManager(NodeInterface):
 
     @property
     async def is_done(self) -> bool:
-        """Whether every submitted phase has ended."""
-        return self._runner.done
+        """Whether every submitted phase has ended and a stopped task has cancelled its goals."""
+        return self._runner.done and not self._stopping
 
     def active_dispatch_phase(self) -> TaskPhase | None:
         """The active phase as its adapter received it, goto poses in the map frame, None for a judge-only goto."""

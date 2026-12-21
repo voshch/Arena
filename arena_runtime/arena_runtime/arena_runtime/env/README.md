@@ -347,7 +347,8 @@ in-flight adapter goals.
 
 A phase that ends while its action still runs (a reach `stop` holding, a loop `until`
 exit, a failure policy or an episode abort) has that action canceled and the cancel answered
-before the next phase dispatches. A reach the judge met by `stop` reads no status from its
+before the next phase dispatches. A robot whose task stopped is done only once that cancel is
+answered and an abort has given its reason. A reach the judge met by `stop` reads no status from its
 client while the action runs, so the canceled status that follows does not fail it.
 
 ### Goal progress
