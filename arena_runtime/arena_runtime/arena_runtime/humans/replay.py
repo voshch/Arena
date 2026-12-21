@@ -53,7 +53,7 @@ class ReplayHumanSimulator(DummyHumanSimulator):
     async def _replay_loop(self) -> None:
         last_error = ""
         try:
-            with self.node.sim_time_rate(RATE_HZ) as (done, rate):
+            with self.node.sim_time_rate(RATE_HZ, catch_up=False) as (done, rate):
                 while not done.is_set():
                     await rate.get()
                     try:

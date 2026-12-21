@@ -304,7 +304,7 @@ class MobileAdapter(Adapter):
             rm._goal_pub.publish(msg)  # noqa: SLF001
 
         publish()
-        with rm.node.sim_time_rate(1.0, 60) as (done, rate):
+        with rm.node.sim_time_rate(1.0, 60, catch_up=False) as (done, rate):
             while not done.is_set():
                 await rate.get()
                 if rm._goal_pos is not target:  # noqa: SLF001

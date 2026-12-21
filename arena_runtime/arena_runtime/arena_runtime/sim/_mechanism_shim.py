@@ -853,11 +853,11 @@ async def _loop(mech: MechanismITF) -> None:
     with mech.node.sim_time_rate(MECHANISM_TICK_RATE) as (done, rate):
         while not done.is_set():
             try:
-                dt = await rate.get()
+                tick = await rate.get()
             except asyncio.CancelledError:
                 raise
             try:
-                await _tick(mech, dt)
+                await _tick(mech, tick, tick.at.to_seconds())
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -870,8 +870,8 @@ def _report_incident(mech: MechanismITF, reason: str) -> None:
         mech._incident_callback(reason)
 
 
-async def _tick(mech: MechanismITF, dt: float) -> None:
-    """Single tick: update triggers, advance state machines, dispatch move_box, articulated link moves and teleports."""
+async def _tick(mech: MechanismITF, dt: float, now: float | None = None) -> None:
+    """Single tick at sim time `now`, by default the current one: update triggers, advance state machines, dispatch move_box, articulated link moves and teleports."""
     from ._carry import follow
 
     await follow(mech)
@@ -880,7 +880,8 @@ async def _tick(mech: MechanismITF, dt: float) -> None:
     discs = robot_discs + ped_discs
     named_positions = [(name, xy) for name, xy, _radius in discs]
     ped_names: set[str] = {name for name, _xy, _radius in ped_discs}
-    now = mech.node.sim_time.to_seconds()
+    if now is None:
+        now = mech.node.sim_time.to_seconds()
 
     elev_occupant_idx: dict[str, set[int]] = {}
     all_occupant_idx: set[int] = set()

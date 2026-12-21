@@ -759,7 +759,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
 
     async def _run_tick_loop(self) -> None:
         """Sim-paced node tick: robot judging, the episode loop's tick and the semantics flush at the mechanism rate."""
-        with self.sim_time_rate(_SIM_TICK_RATE) as (done, rate):
+        with self.sim_time_rate(_SIM_TICK_RATE, catch_up=False) as (done, rate):
             while not done.is_set():
                 try:
                     await rate.get()

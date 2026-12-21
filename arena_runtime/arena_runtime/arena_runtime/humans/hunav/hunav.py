@@ -15,6 +15,7 @@ import rclpy.time
 from arena_bringup.constants import SimSimulator
 from arena_people_msgs.msg import Pedestrian, Pedestrians
 from arena_rclpy_mixins.Async import ClientWrapper
+from arena_rclpy_mixins.Time import Time
 from arena_runtime_msgs.msg import LockstepChannel, RobotFleet
 from geometry_msgs.msg import Point
 from hunav_msgs.msg import Agent, AgentBehavior, Agents, WallSegment
@@ -283,7 +284,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
         """Pedestrian Move Entity Callback for non gazebo simulators"""
 
         try:
-            with self.node.sim_time_rate(10.0) as (done, rate):
+            with self.node.sim_time_rate(10.0, catch_up=False) as (done, rate):
                 while not done.is_set():
                     await rate.get()
                     async with self._agents_lock:
@@ -603,11 +604,11 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
         try:
             with self.node.sim_time_rate(10.0) as (done, rate):  # 10 Hz
                 while not done.is_set():
-                    await rate.get()
+                    at = (await rate.get()).at
                     async with self._agents_lock:
                         self._logger.debug(f"arena_peds_callback: publishing {len(self._arena_pedestrians_container.pedestrians)} pedestrians")
                         if not self._arena_pedestrians_container.pedestrians:
-                            self._send_roster()
+                            self._send_roster(at)
                             continue
 
                         # Use last updated agents as current agents
@@ -618,7 +619,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
 
                         # Ensure frame_id is set
                         current_agents.header.frame_id = "map"
-                        current_agents.header.stamp = self.node.sim_time.to_msg()
+                        current_agents.header.stamp = at.to_msg()
 
                         # Update obstacles BEFORE sending to HuNav
                         current_agents = self._update_agent_obstacles(current_agents)
@@ -635,7 +636,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
                         if response and response.updated_agents:
                             # Fix frame_id
                             response.updated_agents.header.frame_id = "map"
-                            response.updated_agents.header.stamp = self.node.sim_time.to_msg()
+                            response.updated_agents.header.stamp = at.to_msg()
 
                             self._last_updated_agents = response.updated_agents
 
@@ -684,7 +685,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
                         for ped in self._arena_pedestrians_container.pedestrians:
                             self._logger.debug(f"Publishing pedestrian {ped.name} at ({ped.pose.position.x}, {ped.pose.position.y}) with velocity ({ped.twist.linear.x}, {ped.twist.linear.y})")
 
-                        self._send_roster()
+                        self._send_roster(at)
                         self._publish_wall_markers()
 
         except asyncio.CancelledError:
@@ -693,9 +694,9 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
         except Exception as e:
             self._logger.error(f"Error in arena_peds loop: {e}\n{traceback.format_exc()}")
 
-    def _send_roster(self) -> None:
-        """Publish the crowd as it stands at the current sim time."""
-        self._arena_pedestrians_container.header.stamp = self.node.sim_time.to_msg()
+    def _send_roster(self, at: Time) -> None:
+        """Publish the crowd as it stands at sim time `at`."""
+        self._arena_pedestrians_container.header.stamp = at.to_msg()
         self.publish_arena_peds(self._arena_pedestrians_container)
 
     def _publish_wall_markers(self):

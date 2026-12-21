@@ -89,7 +89,7 @@ class DummyHumanSimulator(NoopHumanSimulator):
 
     async def _keepalive_loop(self) -> None:
         try:
-            with self.node.sim_time_rate(_KEEPALIVE_HZ) as (done, rate):
+            with self.node.sim_time_rate(_KEEPALIVE_HZ, catch_up=False) as (done, rate):
                 while not done.is_set():
                     await rate.get()
                     self._publish_roster()

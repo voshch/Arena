@@ -1091,7 +1091,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         sink removes the agent, and push the latest pedestrian set to the simulator.
         """
         try:
-            with self.node.sim_time_rate(self.TICK_RATE) as (done, rate):
+            with self.node.sim_time_rate(self.TICK_RATE, catch_up=False) as (done, rate):
                 while not done.is_set():
                     await rate.get()
                     async with self._agents_lock:
@@ -1155,7 +1155,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
     async def _feedback_loop(self):
         """Step delayed spawns and itineraries."""
         try:
-            with self.node.sim_time_rate(self.FEEDBACK_RATE) as (done, rate):
+            with self.node.sim_time_rate(self.FEEDBACK_RATE, catch_up=False) as (done, rate):
                 while not done.is_set():
                     await rate.get()
                     try:
