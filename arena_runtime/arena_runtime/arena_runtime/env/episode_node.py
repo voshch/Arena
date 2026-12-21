@@ -181,7 +181,6 @@ class EpisodeNode(EnvNode):
         self._goal_progress = GoalProgressTracker()
 
         self.markers = MarkerHub(self, self.service_namespace("markers"), self._reset_lock)
-        self._start_time = self.sim_time
         self._ended_at: Time | None = None
         self._tick_ended = asyncio.Event()
         self._committed_time = self.sim_time
@@ -752,7 +751,6 @@ class EpisodeNode(EnvNode):
             self._assigned.clear()
             self.markers.clear()
             self._entities.clear()
-            self._start_time = self.sim_time
             self._ended_at = None
             self.get_logger().info("resetting")
             self._pub_state_resetting.publish(Bool(data=True))
@@ -1578,7 +1576,7 @@ class EpisodeNode(EnvNode):
 
             ended_at = self.sim_time if self._ended_at is None else self._ended_at
             if not outcome_info:
-                elapsed = (ended_at - self._start_time).to_seconds()
+                elapsed = (ended_at - self._committed_time).to_seconds()
                 verb = {
                     arena_runtime_msgs.action.RunEpisode.Result.SUCCESS: "finished",
                     arena_runtime_msgs.action.RunEpisode.Result.FAILED: "failed",
@@ -1599,7 +1597,7 @@ class EpisodeNode(EnvNode):
                     arena_runtime_msgs.action.RunEpisode.Result.SKIPPED: "SKIPPED",
                     arena_runtime_msgs.action.RunEpisode.Result.FATAL: "FATAL",
                 }.get(outcome_state, str(outcome_state))
-                duration = ended_at.to_seconds() - self._start_time.to_seconds()
+                duration = ended_at.to_seconds() - self._committed_time.to_seconds()
                 log = self.get_logger()
                 log.info(f"  state:    {state_label}")
                 if outcome_info:
