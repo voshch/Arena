@@ -44,10 +44,9 @@ def _jackal_radius() -> float:
 
 def _with_human(scenario: Callable[..., Awaitable[None]], backend: str = "noop", offset: tuple[float, float] = (0.0, 0.0), robots_visible: bool = True) -> None:
     import tf2_ros
-    from arena_rclpy_mixins.Async import AsyncNode
-    from arena_rclpy_mixins.ServiceNamespace import ServiceNamespace
     from arena_rclpy_mixins.shared import Namespace
     from arena_runtime.sim.dummy_simulator import DummySimulator
+    from arena_runtime.testing.env_host import env_host, release_node
     from arena_runtime.env.realizer import Realizer
     from arena_runtime.acoustics.noop import NoopAcousticsSimulator
     from arena_runtime.humans.noop import NoopHumanSimulator
@@ -59,14 +58,11 @@ def _with_human(scenario: Callable[..., Awaitable[None]], backend: str = "noop",
     else:
         Human = NoopHumanSimulator
 
-    class _Node(ServiceNamespace, AsyncNode):
-        pass
-
     suffix = f"t_{uuid.uuid4().hex[:8]}"
     ns = Namespace(f"/test/{suffix}")
 
     async def main() -> None:
-        node = _Node(f"robot_tracking_{suffix}", namespace=str(ns))
+        node = env_host(f"robot_tracking_{suffix}", str(ns))
         try:
             node.tf_buffer = tf2_ros.Buffer()
             realizer = Realizer(Realizer._Configuration(x=offset[0], y=offset[1], prefix=""))
@@ -75,7 +71,7 @@ def _with_human(scenario: Callable[..., Awaitable[None]], backend: str = "noop",
             human = Human(node=node, namespace=ns, simulator=simulator, realizer=realizer, acoustics=acoustics, robots_visible=robots_visible)
             await scenario(human, node.tf_buffer)
         finally:
-            node.destroy_node()
+            release_node(node)
 
     asyncio.run(main())
 
