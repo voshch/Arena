@@ -869,10 +869,20 @@ class RobotManager(NodeInterface):
         if self.node._set_semantic(phase.target, 'target', value):
             self._logger.debug(f"robot {self.name!r}: elevator {phase.target!r} target -> {value!r}")
 
+    async def hold_start(self) -> None:
+        """Keep each adapter from moving the robot until `on_start`."""
+        for adapter in dict.fromkeys(self._adapters.values()):
+            await adapter.hold_start()
+
     async def before_start(self) -> None:
         """Let each adapter act last in the reset, before the episode's start time is taken."""
         for adapter in dict.fromkeys(self._adapters.values()):
             await adapter.before_start()
+
+    async def on_start(self) -> None:
+        """Let each adapter move the robot from the episode's start time on."""
+        for adapter in dict.fromkeys(self._adapters.values()):
+            await adapter.on_start()
 
     @property
     async def is_done(self) -> bool:

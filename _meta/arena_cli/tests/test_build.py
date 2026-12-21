@@ -1,9 +1,13 @@
 """Tests for the staleness test and the package selection of arena build and rebuild."""
 
+import json
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 from arena_cli.build import Workspace, _changed_build_type, _selects_packages, _stale, prune_dangling_links, stale_interfaces
 from arena_cli.cli import _select_args
 
@@ -119,10 +123,23 @@ def test_prune_dangling_links_removes_links_to_deleted_sources_and_the_dirs_they
 
 def _manifest(src: Path, name: str, depends: list[str], interfaces: bool) -> None:
     group = "<member_of_group>rosidl_interface_packages</member_of_group>" if interfaces else ""
-    (src / "package.xml").write_text(f"<package><name>{name}</name>{''.join(f'<exec_depend>{d}</exec_depend>' for d in depends)}{group}</package>")
+    (src / "package.xml").write_text(
+        f'<package format="3"><name>{name}</name><version>0.0.0</version><description>{name}</description><maintainer email="a@example.org">a</maintainer><license>MIT</license>{"".join(f"<exec_depend>{d}</exec_depend>" for d in depends)}{group}<export><build_type>ament_cmake</build_type></export></package>'
+    )
+
+
+def _generate(tmp_path: Path, src: Path) -> None:
+    build = tmp_path / "build" / src.name
+    files = sorted(str(path.relative_to(src)) for kind in ("msg", "srv") for path in src.glob(f"{kind}/*.{kind}"))
+    (src / "CMakeLists.txt").write_text(f"rosidl_generate_interfaces(${{PROJECT_NAME}} {' '.join(files)})\n")
+    arguments = build / f"rosidl_adapter__arguments__{src.name}.json"
+    arguments.write_text(json.dumps({"package_name": src.name, "non_idl_tuples": [f"{src}:{file}" for file in files]}))
+    out = build / "rosidl_adapter"
+    subprocess.run([sys.executable, "-m", "rosidl_adapter", "--package-name", src.name, "--arguments-file", str(arguments), "--output-dir", str(out / src.name), "--output-file", str(out / f"{src.name}.idls")], stdout=subprocess.DEVNULL, check=True)
 
 
 def _runtime(tmp_path: Path) -> tuple[Workspace, str, Path]:
+    pytest.importorskip("rosidl_adapter")
     ws, runtime = _package(tmp_path, "runtime")
     _, msgs = _package(tmp_path, "demo_msgs")
     _, other = _package(tmp_path, "other_msgs")
@@ -130,21 +147,45 @@ def _runtime(tmp_path: Path) -> tuple[Workspace, str, Path]:
     _manifest(msgs, "demo_msgs", [], interfaces=True)
     _manifest(other, "other_msgs", [], interfaces=True)
     (msgs / "msg").mkdir()
-    (msgs / "msg" / "Lane.msg").write_text("float64 width\n")
-    _touch_tree(tmp_path / "src", 1_000)
-    _touch_tree(tmp_path / "install", 2_000)
+    (msgs / "msg" / "Lane.msg").write_text("uint8 LEFT=0\nfloat64 width  # wall to wall [m]\n")
+    (msgs / "srv").mkdir()
+    (msgs / "srv" / "Widen.srv").write_text("float64 by\n---\nbool success\n")
+    (other / "msg").mkdir()
+    (other / "msg" / "Door.msg").write_text("bool open\n")
+    _generate(tmp_path, msgs)
+    _generate(tmp_path, other)
     return ws, "".join(f"{d.name}\t{d}\t(ros.ament_cmake)\n" for d in (runtime, msgs, other)), msgs
 
 
-def test_stale_interfaces_passes_a_built_workspace(tmp_path: Path) -> None:
+def test_stale_interfaces_passes_built_packages_whose_sources_carry_newer_times(tmp_path: Path) -> None:
     ws, listing, _ = _runtime(tmp_path)
+    _touch_tree(tmp_path / "install", 1_000)
+    _touch_tree(tmp_path / "build", 1_000)
+    _touch_tree(tmp_path / "src", 2_000)
     assert stale_interfaces(ws, listing, ["runtime"]) == []
 
 
-def test_stale_interfaces_flags_an_edited_field(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("file", "text"),
+    [
+        ("msg/Lane.msg", "uint8 LEFT=0\nfloat64 width\nfloat64 length\n"),
+        ("msg/Lane.msg", "uint8 LEFT=1\nfloat64 width\n"),
+        ("msg/Lane.msg", "uint8 LEFT=0\nfloat64 width 2.0\n"),
+        ("msg/Lane.msg", "uint8 LEFT=0\nnot a field\n"),
+        ("srv/Widen.srv", "float64 by\n---\nbool success\nstring error_msg\n"),
+    ],
+)
+def test_stale_interfaces_flags_a_changed_definition_whatever_its_time(tmp_path: Path, file: str, text: str) -> None:
     ws, listing, msgs = _runtime(tmp_path)
-    (msgs / "msg" / "Lane.msg").write_text("float64 width\nfloat64 length\n")
+    (msgs / file).write_text(text)
+    _touch_tree(tmp_path / "src", 1_000)
     assert stale_interfaces(ws, listing, ["runtime"]) == ["demo_msgs"]
+
+
+def test_stale_interfaces_passes_a_changed_comment(tmp_path: Path) -> None:
+    ws, listing, msgs = _runtime(tmp_path)
+    (msgs / "msg" / "Lane.msg").write_text('# one lane\nuint8 LEFT=0  # the "left" side\nfloat64 width\n')
+    assert stale_interfaces(ws, listing, ["runtime"]) == []
 
 
 def test_stale_interfaces_flags_a_removed_message(tmp_path: Path) -> None:
@@ -153,22 +194,103 @@ def test_stale_interfaces_flags_a_removed_message(tmp_path: Path) -> None:
     assert stale_interfaces(ws, listing, ["runtime"]) == ["demo_msgs"]
 
 
+@pytest.mark.parametrize(("cmake", "stale"), [("# msg/Turn.msg\n", []), ("msg/Turn.msg\n", ["demo_msgs"]), ("file(GLOB files msg/*.msg)\n", ["demo_msgs"])])
+def test_stale_interfaces_flags_a_new_message_the_package_declares(tmp_path: Path, cmake: str, stale: list[str]) -> None:
+    ws, listing, msgs = _runtime(tmp_path)
+    (msgs / "msg" / "Turn.msg").write_text("float64 angle\n")
+    with (msgs / "CMakeLists.txt").open("a") as f:
+        f.write(cmake)
+    assert stale_interfaces(ws, listing, ["runtime"]) == stale
+
+
 def test_stale_interfaces_flags_a_never_installed_package(tmp_path: Path) -> None:
     ws, listing, _ = _runtime(tmp_path)
     shutil.rmtree(tmp_path / "install" / "demo_msgs")
     assert stale_interfaces(ws, listing, ["runtime"]) == ["demo_msgs"]
 
 
-def test_stale_interfaces_ignores_python_edits_and_packages_outside_the_roots(tmp_path: Path) -> None:
+def test_stale_interfaces_passes_a_package_of_the_interface_group_without_interfaces(tmp_path: Path) -> None:
     ws, listing, _ = _runtime(tmp_path)
-    _touch_tree(tmp_path / "src" / "runtime", 3_000)
-    _touch_tree(tmp_path / "src" / "other_msgs", 3_000)
+    _, library = _package(tmp_path, "library")
+    _manifest(library, "library", [], interfaces=True)
+    (library / "CMakeLists.txt").write_text("project(library)\n")
+    listing += f"library\t{library}\t(ros.ament_cmake)\n"
+    assert stale_interfaces(ws, listing, ["library"]) == []
+    (library / "srv").mkdir()
+    (library / "srv" / "Load.srv").write_text("---\n")
+    (library / "CMakeLists.txt").write_text("rosidl_generate_interfaces(library srv/Load.srv)\n")
+    assert stale_interfaces(ws, listing, ["library"]) == ["library"]
+
+
+def test_stale_interfaces_flags_a_failed_build(tmp_path: Path) -> None:
+    ws, listing, _ = _runtime(tmp_path)
+    (tmp_path / "build" / "demo_msgs" / "colcon_build.rc").write_text("2")
+    assert stale_interfaces(ws, listing, ["runtime"]) == ["demo_msgs"]
+
+
+def test_stale_interfaces_ignores_packages_outside_the_roots(tmp_path: Path) -> None:
+    ws, listing, _ = _runtime(tmp_path)
+    (tmp_path / "src" / "other_msgs" / "msg" / "Door.msg").write_text("float64 angle\n")
     assert stale_interfaces(ws, listing, ["runtime", "not_checked_out"]) == []
 
 
 def test_stale_interfaces_counts_an_optional_root_once_it_is_installed(tmp_path: Path) -> None:
     ws, listing, _ = _runtime(tmp_path)
+    (tmp_path / "src" / "other_msgs" / "msg" / "Door.msg").write_text("float64 angle\n")
     _, flatsim = _package(tmp_path, "flatsim")
     _manifest(flatsim, "flatsim", ["other_msgs"], interfaces=False)
-    _touch_tree(tmp_path / "src" / "other_msgs", 3_000)
     assert stale_interfaces(ws, listing + f"flatsim\t{flatsim}\t(ros.ament_python)\n", ["runtime"]) == ["other_msgs"]
+
+
+def test_benchmark_refuses_a_stale_interface_package_and_starts_once_it_is_built(tmp_path: Path) -> None:
+    if shutil.which("colcon") is None:
+        pytest.skip("colcon is not installed")
+    _, _, msgs = _runtime(tmp_path)
+    _, runner = _package(tmp_path, "arena_evaluation")
+    _manifest(runner, "arena_evaluation", ["demo_msgs"], interfaces=False)
+    ros2 = tmp_path / "bin" / "ros2"
+    ros2.parent.mkdir()
+    ros2.write_text('#!/bin/sh\necho "started $*"\n')
+    ros2.chmod(0o755)
+    env = {key: value for key, value in os.environ.items() if key not in ("BUILD_BASE", "INSTALL_BASE", "PATHS", "BUILD_ALL", "ARENA_ALLOW_STALE")}
+    env |= {
+        "ARENA_WS_DIR": str(tmp_path),
+        "BASE_PATHS": str(tmp_path / "src"),
+        "PATH": f"{ros2.parent}:{env['PATH']}",
+        "PYTHONPATH": f"{Path(__file__).resolve().parents[2]}:{env.get('PYTHONPATH', '')}",
+    }
+
+    def benchmark() -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, "-m", "arena_cli", "evaluation", "benchmark", "--suite", "s"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False)
+
+    (msgs / "msg" / "Lane.msg").write_text("float64 width\n")
+    refused = benchmark()
+    assert refused.returncode != 0
+    assert "stale interface packages: demo_msgs." in refused.stderr
+    assert "started" not in refused.stdout
+
+    _generate(tmp_path, msgs)
+    built = benchmark()
+    assert (built.returncode, built.stdout) == (0, "started run arena_evaluation benchmark --suite s\n")
+
+
+def test_check_interfaces_refuses_with_the_package_then_passes_once_it_is_built(tmp_path: Path) -> None:
+    if shutil.which("colcon") is None:
+        pytest.skip("colcon is not installed")
+    _, _, msgs = _runtime(tmp_path)
+    _, runner = _package(tmp_path, "arena_evaluation")
+    _manifest(runner, "arena_evaluation", ["demo_msgs"], interfaces=False)
+    env = {key: value for key, value in os.environ.items() if key not in ("BUILD_BASE", "INSTALL_BASE", "PATHS", "BUILD_ALL", "ARENA_ALLOW_STALE")}
+    env |= {"ARENA_WS_DIR": str(tmp_path), "BASE_PATHS": str(tmp_path / "src"), "PYTHONPATH": f"{Path(__file__).resolve().parents[2]}:{env.get('PYTHONPATH', '')}"}
+
+    def check(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, "-m", "arena_cli.check_interfaces", *args], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False)
+
+    (msgs / "msg" / "Lane.msg").write_text("float64 width\n")
+    refused = check("arena_evaluation")
+    message, hint = refused.stderr.strip().split("\n")
+    assert refused.returncode == 1
+    assert message.startswith("stale interface packages: demo_msgs. ")
+    assert hint.startswith("Stop any running launch and run 'arena build demo_msgs'")
+    _generate(tmp_path, msgs)
+    assert (check("arena_evaluation").returncode, check("--help").returncode, check("--all").returncode) == (0, 0, 2)

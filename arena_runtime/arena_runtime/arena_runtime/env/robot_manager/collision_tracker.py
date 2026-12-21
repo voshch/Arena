@@ -18,7 +18,7 @@ from arena_robots.caps import PolygonSpec
 from builtin_interfaces.msg import Duration
 from rclpy.parameter import Parameter
 
-from arena_runtime.env.collision_grid import Cell
+from arena_runtime.env.collision_grid import Cell, CollisionGrid
 from arena_runtime.humans.devices import frame_shapes
 
 if TYPE_CHECKING:
@@ -51,6 +51,8 @@ _CELL_KINDS: dict[Cell, str] = {
     Cell.WALL: arena_robots_msgs.msg.CollisionEvent.KIND_WALL,
     Cell.STATIC: arena_robots_msgs.msg.CollisionEvent.KIND_STATIC,
 }
+
+_RELEASE_GAP_M = 0.01
 
 
 class CollisionTrackerNode(TimeNode):
@@ -111,6 +113,7 @@ class CollisionTrackerNode(TimeNode):
             self._footprint_base = shapely.Polygon(footprint)
         # None while a reset is in flight
         self._valid_after: Time | None = None
+        self._contact: tuple[Cell, str] | None = None
 
         self._pub_state: LazyPublisher[nav2_msgs.msg.CollisionMonitorState] = LazyPublisher(self.create_publisher(nav2_msgs.msg.CollisionMonitorState, 'collision_monitor_state', 10))
         self._pub_events = None if self._footprint_base is None else self.create_publisher(arena_robots_msgs.msg.CollisionEvents, 'collision_events', 10)
@@ -138,6 +141,7 @@ class CollisionTrackerNode(TimeNode):
         self._peds_msg = None
         self._marker_ids.clear()
         self._shapes = None
+        self._contact = None
         self._valid_after = self.sim_time
 
     def _robot_polygon(self, entry: dict, rx: float, ry: float, rth: float) -> shapely.Polygon:
@@ -189,7 +193,7 @@ class CollisionTrackerNode(TimeNode):
         )
         events: list[arena_robots_msgs.msg.CollisionEvent] = []
 
-        hit = grid.hit(footprint) if grid is not None else None
+        hit = self._static_contact(grid, footprint)
         if hit is not None:
             cell, obstacle_id = hit
             static = statics.get(obstacle_id)
@@ -217,6 +221,15 @@ class CollisionTrackerNode(TimeNode):
 
         if events:
             self._rm.report_collision()
+
+    def _static_contact(self, grid: CollisionGrid | None, footprint: shapely.Polygon) -> tuple[Cell, str] | None:
+        """The static geometry in contact, held until the footprint is `_RELEASE_GAP_M` clear of it."""
+        hit = grid.hit(footprint) if grid is not None else None
+        if hit is None and grid is not None and self._contact is not None:
+            near = grid.hit(footprint.buffer(_RELEASE_GAP_M))
+            hit = near if near == self._contact else None
+        self._contact = hit
+        return hit
 
     def _markers(self, footprint: shapely.Polygon, events: list[arena_robots_msgs.msg.CollisionEvent]) -> viz.MarkerArray:
         """The robot footprint and the held devices on the ground, red while touched, and a red column at each contact."""

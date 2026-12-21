@@ -20,7 +20,7 @@ from visualization_msgs.msg import MarkerArray
 
 from arena_runtime._node import NodeInterface
 from arena_runtime.env.affordance_markers import affordance_markers
-from arena_runtime.env.collision_grid import CollisionGrid
+from arena_runtime.env.collision_grid import CollisionGrid, wall_bodies
 from arena_runtime.env.realizer import Realizer
 from arena_runtime.env.world_manager.utils import WorldMap
 from arena_runtime.flags import ObstaclesOptim, obstacles_optim_level
@@ -276,7 +276,7 @@ class EnvironmentManager(NodeInterface):
 
     @property
     def collision_grid(self) -> CollisionGrid | None:
-        """Map-frame labelled occupancy of the loaded world plus every spawned static, None until a world is loaded."""
+        """Map-frame walls and occupied cells of the loaded world plus every spawned static, None until a world is loaded."""
         return self._collision_grid
 
     @property
@@ -497,7 +497,7 @@ class EnvironmentManager(NodeInterface):
 
         if world_map is not None:
             cutouts = [p for d in doors for p in render_door_polygons(d)] + [p for e in elevators for p in render_elevator_polygons(e)]
-            self._collision_grid = CollisionGrid.build(world_map, origin=self._realizer.realize(world_map.origin), walls=walls, cutouts=cutouts)
+            self._collision_grid = CollisionGrid.build(world_map, origin=self._realizer.realize(world_map.origin), walls=walls, bodies=await wall_bodies(walls), cutouts=cutouts)
 
         await self._cache_polygons(statics)
 

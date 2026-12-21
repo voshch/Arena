@@ -112,6 +112,18 @@ async def _until_all_answer(pinger: typing.Any, count: int) -> None:
     raise AssertionError(f"only {sorted(pinger._tally._misses)} answered")
 
 
+async def _named_after_three_misses(pinger: typing.Any, victim: str) -> str:
+    """Ping until a node is named, `victim` missing every round but those that time out for most nodes and count for nobody."""
+    for _ in range(20):
+        misses, started = pinger._tally._misses[victim], time.monotonic()
+        hung = await _ping(pinger)
+        if hung is not None:
+            assert misses == 2
+            return hung
+        assert pinger._tally._misses[victim] == misses + 1 or (pinger._tally._misses[victim] == misses and time.monotonic() - started >= TIMEOUT)
+    raise AssertionError("no node was named in 20 rounds")
+
+
 def _with_pinger(scenario: typing.Callable[[typing.Any, dict[str, subprocess.Popen]], typing.Coroutine[typing.Any, typing.Any, None]]) -> None:
     from arena_rclpy_mixins.Async import AsyncNode
     from rclpy.executors import SingleThreadedExecutor
@@ -140,7 +152,7 @@ def test_a_frozen_process_is_named(rclpy_context: object) -> None:
     async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
         await _until_all_answer(pinger, 4)
         os.kill(children["victim"].pid, signal.SIGSTOP)
-        assert [await _ping(pinger) for _ in range(3)] == [None, None, f"{NS}/victim"]
+        assert await _named_after_three_misses(pinger, f"{NS}/victim") == f"{NS}/victim"
 
     _with_pinger(scenario)
 
@@ -168,8 +180,7 @@ def test_a_node_that_dies_mid_episode_is_named(rclpy_context: object) -> None:
         await _until_all_answer(pinger, 4)
         children["victim"].kill()
         children["victim"].wait()
-        results = [await _ping(pinger) for _ in range(3)]
-        assert results == [None, None, f"{NS}/victim"]
+        assert await _named_after_three_misses(pinger, f"{NS}/victim") == f"{NS}/victim"
 
     _with_pinger(scenario)
 
@@ -193,7 +204,7 @@ def test_a_deactivated_lifecycle_node_is_named(rclpy_context: object) -> None:
         request = ChangeState.Request()
         request.transition.id = Transition.TRANSITION_DEACTIVATE
         assert (await client.call_timeout(request)).success
-        assert [await _ping(pinger) for _ in range(3)] == [None, None, f"{NS}/planner"]
+        assert await _named_after_three_misses(pinger, f"{NS}/planner") == f"{NS}/planner"
 
     _with_pinger(scenario)
 

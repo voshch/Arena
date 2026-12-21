@@ -394,9 +394,16 @@ class DrlAdapter(MobileAdapter):
         goal.pose_tolerance, goal.yaw_tolerance = self._resolve_tolerances(phase, robot)
         await self.client.send_goal(goal)
 
+    async def hold_start(self) -> None:
+        if self._edge_node is not None:
+            self._edge_node.hold_ticks()
+
     async def before_start(self) -> None:
         if self._edge_node is not None and self._current_phase is not None:
             await self._await_beat(self._edge_node)
+
+    async def on_start(self) -> None:
+        if self._edge_node is not None:
             await self._edge_node.restart_ticks(self.rm.node.sim_time)
 
     async def _await_beat(self, edge: PlannerEdgeNode) -> None:
@@ -513,14 +520,14 @@ class DrlAdapter(MobileAdapter):
 
 def _bind_plan(manifest: dict) -> None:
     """Pair the plan and costmap datasources with the plan bridge: a plan every replan period and the costmap it was made on."""
-    from arena_robots.goal_to_plan_bridge import REPLAN_PERIOD_S  # noqa: PLC0415
+    from arena_robots.goal_to_plan_bridge import PLAN_REFUSED_TOPIC, REPLAN_PERIOD_S  # noqa: PLC0415
 
     for source in ((manifest.get("observations") or {}).get("datasources") or {}).values():
         params = source.get("params") or {}
         if source["type"] == "nav_msgs/Path":
-            source["params"] = {"period_s": REPLAN_PERIOD_S, **params}
+            source["params"] = {"period_s": REPLAN_PERIOD_S, "refusals": PLAN_REFUSED_TOPIC, **params}
         elif source["type"] == "nav_msgs/OccupancyGrid" and str(params.get("topic", "")).endswith("global_costmap/costmap"):
-            source["params"] = {"period_s": REPLAN_PERIOD_S, **params, "topic": params["topic"].replace("global_costmap/costmap", "plan_costmap")}
+            source["params"] = {"period_s": REPLAN_PERIOD_S, "refusals": PLAN_REFUSED_TOPIC, **params, "topic": params["topic"].replace("global_costmap/costmap", "plan_costmap")}
 
 
 def _bind_roster(manifest: dict, lag_s: float | None) -> None:

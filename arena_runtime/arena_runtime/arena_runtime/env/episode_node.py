@@ -1012,6 +1012,8 @@ class EpisodeNode(EnvNode):
                 await environment.respawn(respawn)
                 clock.lap("respawn")
 
+                for manager in self._robots_manager.managers.values():
+                    await manager.hold_start()
                 robot_outcomes = await asyncio.gather(
                     *(
                         manager.reset(
@@ -1050,6 +1052,8 @@ class EpisodeNode(EnvNode):
                 self._task.after_reset()
                 for manager in self._robots_manager.managers.values():
                     await manager.before_start()
+                for manager in self._robots_manager.managers.values():
+                    await manager.on_start()
                 self._committed_time = self.sim_time
                 self._judge_from_ns = self._committed_time.to_nanoseconds()
             finally:

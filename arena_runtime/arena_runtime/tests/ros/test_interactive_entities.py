@@ -84,11 +84,11 @@ def test_restamped_static_footprint_leaves_no_old_cells_after_sync():
 
     grid_cells = np.full((6, 6), WorldOccupancy.EMPTY, dtype=np.uint8)
     world_map = WorldMap(occupancy=WorldLayers(walls=WorldOccupancy(grid_cells)), origin=Position(x=0.0, y=0.0), resolution=1.0, time=Time(-1, 0))
-    grid = CollisionGrid.build(world_map, origin=Position(x=0.0, y=0.0), walls=())
+    grid = CollisionGrid.build(world_map, origin=Position(x=0.0, y=0.0), walls=(), bodies=())
 
     grid.stamp("crate", shapely.box(0.0, 0.0, 1.0, 1.0))
     grid.stamp("crate", shapely.box(4.0, 4.0, 5.0, 5.0))
-    assert grid.hit(shapely.box(0.1, 0.1, 0.9, 0.9))[0] is Cell.STATIC
+    assert grid.hit(shapely.box(0.1, 0.1, 0.9, 0.9)) is None
     grid.sync(["crate"])
     assert grid.hit(shapely.box(0.1, 0.1, 0.9, 0.9)) is None
     assert grid.hit(shapely.box(4.1, 4.1, 4.9, 4.9)) == (Cell.STATIC, "crate")

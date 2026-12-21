@@ -1,12 +1,16 @@
 """colcon build wrapper: package-skip and cmake-args logic for the workspace."""
 
+import contextlib
 import glob
 import json
 import os
+import re
 import shutil
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable
+from pathlib import Path
 from typing import NamedTuple
 
 
@@ -137,6 +141,17 @@ def prune_dangling_links(ws: Workspace) -> dict[str, int]:
     return pruned
 
 
+def _built(ws: Workspace, package: str) -> bool:
+    """Whether the package's last build succeeded and is installed."""
+    if not os.path.isfile(os.path.join(ws.install_base, package, "share", package, "package.xml")):
+        return False
+    try:
+        with open(os.path.join(ws.build_base, package, "colcon_build.rc")) as f:
+            return f.read().strip() == "0"
+    except OSError:
+        return False
+
+
 def _stale(listing: str, ws: Workspace) -> list[tuple[str, str]]:
     """The (package, build type) rows of a `colcon list` output whose last build failed or whose install tree is older than their source."""
     stale: list[tuple[str, str]] = []
@@ -147,18 +162,7 @@ def _stale(listing: str, ws: Workspace) -> list[tuple[str, str]]:
         package = fields[0] if fields else ""
         src_path = fields[1] if len(fields) > 1 else ""
 
-        rc_file = os.path.join(ws.build_base, package, "colcon_build.rc")
-        package_xml = os.path.join(ws.install_base, package, "share", package, "package.xml")
-
-        up_to_date = False
-        if package and os.path.isfile(rc_file) and os.path.isfile(package_xml):
-            try:
-                with open(rc_file) as f:
-                    rc_value = f.read().strip()
-            except OSError:
-                rc_value = ""
-            if rc_value == "0":
-                up_to_date = _recursive_mtime(os.path.join(ws.install_base, package)) >= _recursive_mtime(src_path)
+        up_to_date = bool(package) and _built(ws, package) and _recursive_mtime(os.path.join(ws.install_base, package)) >= _recursive_mtime(src_path)
 
         if not up_to_date:
             stale.append((package, fields[2].strip("()") if len(fields) > 2 else ""))
@@ -182,9 +186,9 @@ DEPENDENCY_TAGS = ("depend", "build_depend", "build_export_depend", "buildtool_d
 ALLOW_STALE_ENV = "ARENA_ALLOW_STALE"
 
 
-def _interface_rows(listing: str, roots: Iterable[str]) -> str:
-    """The rows of a `colcon list` output that generate interfaces the roots depend on, themselves included."""
-    rows: dict[str, str] = {}
+def _interface_packages(listing: str, roots: Iterable[str]) -> dict[str, str]:
+    """The packages of a `colcon list` output that generate interfaces the roots depend on, themselves included, with their source directories."""
+    sources: dict[str, str] = {}
     manifests: dict[str, ET.Element] = {}
     for line in listing.splitlines():
         package, path = (line.split("\t") + [""])[:2]
@@ -194,7 +198,7 @@ def _interface_rows(listing: str, roots: Iterable[str]) -> str:
             manifests[package] = ET.parse(os.path.join(path, "package.xml")).getroot()
         except (OSError, ET.ParseError):
             continue
-        rows[package] = line
+        sources[package] = path
     needed: set[str] = set()
     queue = list(roots)
     while queue:
@@ -204,13 +208,67 @@ def _interface_rows(listing: str, roots: Iterable[str]) -> str:
         needed.add(package)
         queue += [(e.text or "").strip() for tag in DEPENDENCY_TAGS for e in manifests[package].iter(tag)]
     generates = {package for package in needed if any((e.text or "").strip() == "rosidl_interface_packages" for e in manifests[package].iter("member_of_group"))}
-    return "\n".join(rows[package] for package in sorted(generates))
+    return {package: sources[package] for package in sorted(generates)}
+
+
+_IDL_COMMENT = re.compile(r'@(?:verbatim \(language="comment", text=|unit \(value=)\s*(?:"(?:[^"\\]|\\.)*"\s*)+\)\s*')
+
+
+def _idl(path: Path) -> str:
+    """The content of an adapted interface file without its comments."""
+    return _IDL_COMMENT.sub("", path.read_text(encoding="iso-8859-1"))
+
+
+def _undeclared(src: Path, declared: Iterable[str]) -> list[str]:
+    """The interface files the package's CMakeLists.txt names or globs that its last build did not know."""
+    cmake = re.sub(r"#.*", "", (src / "CMakeLists.txt").read_text())
+    present = {f"{kind}/{path.name}" for kind in ("msg", "srv", "action") for path in (src / kind).glob(f"*.{kind}")}
+    return sorted(file for file in present - set(declared) if file in cmake or "GLOB" in cmake)
+
+
+def _declared(package: str, build: Path) -> list[str]:
+    """The interface files the package's last build generated code from."""
+    record = build / f"rosidl_adapter__arguments__{package}.json"
+    if not record.exists():
+        return []
+    arguments = json.loads(record.read_text())
+    return [file.rsplit(":", 1)[1] for file in arguments["non_idl_tuples"]]
+
+
+def _adapt(files: Iterable[tuple[Path, str, str]], out: str) -> None:
+    """Convert interface files, given as source directory, package and file, into .idl files below `out`."""
+    import subprocess
+
+    from arena_cli.common import CLIError
+
+    lines = "".join(f"{src}\t{package}\t{file}\n" for src, package, file in files)
+    result = subprocess.run([sys.executable, "-m", "arena_cli.adapt_interfaces", out], input=lines, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False)
+    if result.returncode:
+        raise CLIError(f"cannot check the interface packages: {(result.stderr.strip().splitlines() or ['rosidl_adapter failed'])[-1]}")
 
 
 def stale_interfaces(ws: Workspace, listing: str, roots: Iterable[str]) -> list[str]:
-    """The interface packages the roots and the installed optional roots depend on that `arena build` would rebuild."""
+    """The interface packages the roots and the installed optional roots depend on that are not built from their current definitions."""
     optional = [root for root in OPTIONAL_LAUNCH_ROOTS if os.path.isdir(os.path.join(ws.install_base, root))]
-    return [package for package, _ in _stale(_interface_rows(listing, [*roots, *optional]), ws)]
+    packages = {package: Path(src).absolute() for package, src in _interface_packages(listing, [*roots, *optional]).items()}
+    builds = {package: Path(ws.build_base).absolute() / package for package in packages}
+    declared: dict[str, list[str]] = {}
+    for package, src in packages.items():
+        with contextlib.suppress(OSError, ValueError):
+            files = _declared(package, builds[package])
+            if _built(ws, package) and not _undeclared(src, files):
+                declared[package] = files
+
+    def current(package: str, out: Path) -> bool:
+        try:
+            idls = [f"{file.rsplit('.', 1)[1]}/{Path(file).stem}.idl" for file in declared[package]]
+            return all(_idl(out / package / idl) == _idl(builds[package] / "rosidl_adapter" / package / idl) for idl in idls)
+        except (KeyError, OSError):
+            return False
+
+    with tempfile.TemporaryDirectory() as out:
+        _adapt([(packages[package], package, file) for package, files in declared.items() for file in files], out)
+        return [package for package in packages if not current(package, Path(out))]
 
 
 def require_built_interfaces(*roots: str) -> None:
@@ -232,7 +290,9 @@ def require_built_interfaces(*roots: str) -> None:
     if os.environ.get(ALLOW_STALE_ENV) == "1":
         print(f"warning: launching with stale interface packages: {names}", file=sys.stderr)
         return
-    raise CLIError(f"stale interface packages: {names}. Their built message code is missing or older than their sources, so nodes can fail on import or exchange wrong messages.\nStop any running launch and run 'arena build {names}' to rebuild them and their dependents, or set {ALLOW_STALE_ENV}=1 to launch anyway.")
+    raise CLIError(
+        f"stale interface packages: {names}. Their built message code is missing or does not match their definitions, so nodes can fail on import or exchange wrong messages.\nStop any running launch and run 'arena build {names}' to rebuild them and their dependents, or set {ALLOW_STALE_ENV}=1 to launch anyway."
+    )
 
 
 def _selects_packages(args: list[str]) -> bool:
