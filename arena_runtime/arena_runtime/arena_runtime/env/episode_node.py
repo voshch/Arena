@@ -1051,6 +1051,7 @@ class EpisodeNode(EnvNode):
                 for manager in self._robots_manager.managers.values():
                     await manager.before_start()
                 self._committed_time = self.sim_time
+                self._judge_from_ns = self._committed_time.to_nanoseconds()
             finally:
                 await environment.after_reset_episode()
                 clock.lap("after")

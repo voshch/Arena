@@ -81,7 +81,7 @@ The sim ticks sit on a fixed grid of 1/30 s of sim time. When the node falls
 behind, it runs the missed ticks in order, each with the robot poses TF holds
 for its own time and the newest pedestrian frame stamped up to it, up to the
 newest pose of every placed robot and the newest pedestrian frame, at most 1 s
-back. The `Robot.TIMEOUT` limit is checked on these ticks too. The episode ends
+back. Ticks before the start of the running episode are dropped. The `Robot.TIMEOUT` limit is checked on these ticks too. The episode ends
 at the sim time of the tick that found the task done or timed out, and the
 termination watcher wakes on that tick.
 

@@ -143,6 +143,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._known_subjects: set[str] = set()
         self._sample = Sample(t=0.0)
         self._judged_ns: int | None = None
+        self._judge_from_ns = 0
         self._tick_ns = 0
         self._base_heights: dict[str, float] = {}
         self._tick_loop_task: asyncio.Task | None = None
@@ -768,6 +769,8 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                     poses = self._environment_manager.object_poses()
                     self._object_frames.tick({**poses, **self._environment_manager.link_poses(poses)}, self.sim_time)
                     for at_ns in self._due_ticks():
+                        if at_ns < self._judge_from_ns:
+                            continue
                         self._tick_ns = at_ns
                         self._sample = self._build_sample(at_ns)
                         await self._on_tick(await self._tick_robots())
