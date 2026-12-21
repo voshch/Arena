@@ -562,7 +562,7 @@ planner's declared `action_type` and `sensor_needs`:
 
 | Condition | Resolved robot |
 |---|---|
-| `action_type: omnidirectional` | `ridgeback_plus` |
+| `action_type: omnidirectional` | `mpo700` |
 | `action_type: differential_drive` | `jackal` |
 | `sensor_needs` includes `image` or `depth` | `turtlebot` (overrides kinematics match) |
 | `mobile.kind` is not `drl`, or no planner set | `jackal` (fallback) |
@@ -570,7 +570,7 @@ planner's declared `action_type` and `sensor_needs`:
 The resolution result is printed to the boot log:
 
 ```
-arena: auto -> planner=rlrvo robot=ridgeback_plus [...]
+arena: auto -> planner=rlrvo robot=jackal [...]
 ```
 
 `auto` is composable as a per-token value in multi-robot lists. Any `auto`

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
 
     import geometry_msgs.msg
     from arena_planners.bridge.edge_node import PlannerEdgeNode
+    from arena_robots.caps import MobileSpec
     from rclpy.impl.rcutils_logger import RcutilsLogger
 
     from arena_runtime.env.adapters import ResetContext
@@ -276,6 +278,7 @@ class DrlAdapter(MobileAdapter):
         if self._needs_global_plan():
             _bind_plan(_manifest)
         _bind_roster(_manifest, robot.node._human_simulator.roster_lag_s)
+        _bind_footprint(_manifest, mobile_cap)
 
         robot.node.get_logger().info(f"DRL edge for robot={robot.robot.name!r} planner={self._planner_name!r} ns={ns} holonomic={is_holonomic}")
 
@@ -534,6 +537,18 @@ def _bind_roster(manifest: dict, lag_s: float | None) -> None:
     for source in ((manifest.get("observations") or {}).get("datasources") or {}).values():
         if source["type"] == "arena_people_msgs/PedestrianFrame":
             source["params"] = {"period_s": 0.0, "lag_s": lag_s, **(source.get("params") or {})}
+
+
+def _bind_footprint(manifest: dict, mobile: MobileSpec | None) -> None:
+    """Give the subgoal datasources the robot's circumradius."""
+    if mobile is None:
+        return
+    radius = max(math.hypot(x, y) for x, y in mobile.footprint) if mobile.footprint else mobile.radius
+    if not radius:
+        return
+    for source in ((manifest.get("observations") or {}).get("datasources") or {}).values():
+        if source["type"] == "SubgoalGenerator":
+            source["params"] = {"robot_radius": radius, **(source.get("params") or {})}
 
 
 def _leave_graph(node: PlannerEdgeNode) -> None:
