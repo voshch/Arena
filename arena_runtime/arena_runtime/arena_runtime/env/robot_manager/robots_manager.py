@@ -206,7 +206,7 @@ def _robot_readiness() -> _Readiness | None:
     if not gitmodules.is_file():
         return None
     status = subprocess.run(
-        ["git", "submodule", "status", "--recursive"],
+        ["git", "--no-optional-locks", "submodule", "status", "--recursive"],
         cwd=arena,
         capture_output=True,
         text=True,
