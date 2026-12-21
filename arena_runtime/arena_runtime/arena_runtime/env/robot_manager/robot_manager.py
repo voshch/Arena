@@ -48,6 +48,7 @@ from arena_runtime.env.robot_manager.controller_transitions import next_transiti
 from arena_runtime.env.robot_manager.follow_goal import GOAL_ROTATION_RAD, FollowObserver
 from arena_runtime.env.robot_manager.task_runner import PhaseState, TaskRunner, Transition, phase_object_names, standoff_pose
 from arena_runtime.env.stream_watch import EnvFault, Now, PoseWatch
+from arena_runtime.humans import MAX_ROBOT_SPEED
 from arena_runtime.lockstep import drop_channels
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Orientation, Pose, Position, PositionRadius, Robot, footprint_radius
@@ -93,6 +94,8 @@ _CM_REFUSAL_GRACE_S = 20.0
 _CM_SWITCH_TIMEOUT = 60.0
 _CM_SWITCH_TIMED_OUT = "timed out"
 _ZONE_TARGET_MARGINS = (0.3, 0.15, 0.0)
+
+_JUMP_WINDOW_NS = 1_000_000
 
 _TELEPORT_TOLERANCE = 0.3
 _TELEPORT_SETTLE_TIMEOUT = 2.0
@@ -177,6 +180,7 @@ class RobotManager(NodeInterface):
     _follow_observer: FollowObserver | None = None
     _judge_epoch: int = 0
     _stopping: bool = False
+    _judged_pose: Pose | None = None
 
     @property
     def robot(self) -> Robot:
@@ -240,13 +244,27 @@ class RobotManager(NodeInterface):
         return pose, rclpy.time.Time.from_msg(t.header.stamp)
 
     def pose_at(self, at_ns: int) -> Pose | None:
-        """Map-frame pose TF holds for the sim time `at_ns`, the latest one when TF has none that late."""
-        try:
-            t = self.node.tf_buffer.lookup_transform('map', self.base_frame, rclpy.time.Time(nanoseconds=at_ns)).transform
-        except tf2_ros.ExtrapolationException:
-            return self.pose
-        except (tf2_ros.LookupException, tf2_ros.ConnectivityException):
+        """Map-frame pose TF holds for the sim time `at_ns`, the latest one when TF has none that late, the one returned last while the robot jumps between two samples."""
+        stamped = self.pose_stamped
+        if stamped is None:
             return None
+        newest, newest_ns = stamped[0], stamped[1].nanoseconds
+        after_ns = min(at_ns + _JUMP_WINDOW_NS, newest_ns)
+        if at_ns >= after_ns:
+            self._judged_pose = newest
+            return newest
+        try:
+            pose, after = self._interpolated_pose(at_ns), self._interpolated_pose(after_ns)
+        except tf2_ros.TransformException:
+            return newest
+        step = math.hypot(after.position.x - pose.position.x, after.position.y - pose.position.y)
+        if step > MAX_ROBOT_SPEED * (after_ns - at_ns) / 1e9:
+            return newest if self._judged_pose is None else self._judged_pose
+        self._judged_pose = pose
+        return pose
+
+    def _interpolated_pose(self, at_ns: int) -> Pose:
+        t = self.node.tf_buffer.lookup_transform('map', self.base_frame, rclpy.time.Time(nanoseconds=at_ns)).transform
         return Pose(Position(t.translation.x, t.translation.y), Orientation.from_msg(t.rotation))
 
     @property
@@ -537,6 +555,7 @@ class RobotManager(NodeInterface):
     def begin_episode(self) -> None:
         self._judge_epoch += 1
         self._stopping = False
+        self._judged_pose = None
         self._runner.begin_episode()
         self._follow_observer = None
         self._task_phase_key = None

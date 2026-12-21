@@ -454,3 +454,17 @@ def test_pedestrian_spawned_after_the_robot_gets_its_own_engine_agent(rclpy_cont
             engine.destroy_node()
 
     _with_human(scenario, backend="arena")
+
+
+def test_a_judged_pose_between_two_samples_is_interpolated_but_never_inside_a_jump(rclpy_context):
+    from judging_rig import judged_robot
+
+    async def scenario() -> None:
+        async with judged_robot(serve=False) as rig:
+            manager = rig.manager
+            for y, ms in ((0.0, 1000), (0.01, 1020), (17.0, 1040), (17.0, 1060)):
+                manager.node.tf_buffer.set_transform(_base_at(manager.frame("base_link").raw(), 3.0, y, ms), "test")
+            judged = [manager.pose_at(round(ms * 1_000_000)).position.y for ms in (1010, 1025, 1039, 1040, 1050, 1060, 1070)]
+            assert judged == pytest.approx([0.005, 0.005, 0.005, 17.0, 17.0, 17.0, 17.0])
+
+    asyncio.run(scenario())
