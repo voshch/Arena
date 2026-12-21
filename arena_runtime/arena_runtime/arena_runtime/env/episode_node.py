@@ -933,10 +933,12 @@ class EpisodeNode(EnvNode):
         return True
 
     def _close_condition_scopes(self) -> None:
-        """Judge every robot's still open condition scope at episode end."""
+        """Judge every robot's still open condition scope at episode end, a violation that aborts failing an episode without a reason yet."""
         assert self._robots_manager is not None
         for manager in self._robots_manager.managers.values():
-            manager.finish_episode()
+            reason = manager.finish_episode()
+            if reason is not None and self._abort_reason is None:
+                self.abort_episode(reason)
         self._publish_semantics_snapshot()
 
     def abort_episode(self, reason: str) -> None:

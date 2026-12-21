@@ -578,8 +578,8 @@ class RobotManager(NodeInterface):
         self._runner.set_episode_conditions(conditions)
         self._environment_manager.frame_objects({name for condition in conditions for name in condition_entities(condition)})
 
-    def finish_episode(self) -> None:
-        self._runner.finish_episode()
+    def finish_episode(self) -> str | None:
+        return self._runner.finish_episode()
 
     def _dispatch_pose(self, phase: GoToPhase) -> Pose | None:
         """Pose a goto without one dispatches to: the robot's own for a hold, a standoff next to the pedestrian for a ped target, None while either is unknown or the reset has not landed the robot."""

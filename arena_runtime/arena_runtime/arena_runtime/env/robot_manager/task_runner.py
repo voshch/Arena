@@ -309,12 +309,13 @@ class TaskRunner:
         if policy == "abort_episode":
             transition.abort = reason
 
-    def finish_episode(self) -> None:
-        """Close every open condition scope at episode end."""
+    def finish_episode(self) -> str | None:
+        """Close every open condition scope at episode end and return the reason of a violation that aborts the episode."""
         transition = Transition()
         for scoped in self.scoped:
             if not scoped.monitor.decided and scoped.monitor.finish() is False:
                 self._violate(scoped, transition)
+        return transition.abort
 
     def serialize(self) -> dict:
         return {
