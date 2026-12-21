@@ -695,7 +695,7 @@ class GazeboSimulator(BaseSim):
             return
         robots = list(self._repin.values())
         self._repin.clear()
-        await asyncio.gather(*map(self._move_entity, robots))
+        await asyncio.gather(*(self._teleport_robot(robot.sim_path, robot.pose) for robot in robots))
 
     async def obstacle_delete(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
         for obstacle in obstacles:
@@ -1023,13 +1023,14 @@ class GazeboSimulator(BaseSim):
         """Place a robot with its base and joints at rest, keeping its velocity when the world has no RobotTeleport plugin."""
         if not self._rests_teleports:
             return await self._set_pose(sim_path, pose)
-        async with self._semaphore:
-            entity_id = await self._entity_id(sim_path)
-            request = _teleport_request(sim_path, entity_id, self._placed(pose), time.time())
-            ok, reply = await asyncio.get_running_loop().run_in_executor(None, self._gz_node.request, _ROBOT_TELEPORT_SERVICE, request, odometry_pb2.Odometry, boolean_pb2.Boolean, _ROBOT_TELEPORT_TIMEOUT_MS)
-        if not ok:
-            self._logger.error(f"robot teleport of {sim_path} got no answer from {_ROBOT_TELEPORT_SERVICE}")
-        return ok and reply.data
+        for _ in range(_GZ_POSE_TRIES):
+            async with self._semaphore:
+                request = _teleport_request(sim_path, await self._entity_id(sim_path), self._placed(pose), time.time())
+                ok, reply = await asyncio.get_running_loop().run_in_executor(None, self._gz_node.request, _ROBOT_TELEPORT_SERVICE, request, odometry_pb2.Odometry, boolean_pb2.Boolean, _GZ_POSE_TIMEOUT_MS)
+            if ok and reply.data:
+                return True
+        self._logger.error(f"robot teleport of {sim_path} failed {_GZ_POSE_TRIES} times on {_ROBOT_TELEPORT_SERVICE}")
+        return False
 
     async def _serves(self, service: str) -> bool:
         """Whether gz lists `service` within `_GZ_SERVICE_TIMEOUT` wall seconds."""
@@ -1046,34 +1047,20 @@ class GazeboSimulator(BaseSim):
             await self._resolve_entity_id(sim_path, timeout=0.0)
         return self._entity_ids.get(sim_path, 0)
 
-    async def _move_entity(self, entity: Entity, entity_type: int = EntityMsg.MODEL) -> bool:
-        return await self._set_pose(entity.sim_path, entity.pose, entity_type)
+    async def _move_entity(self, entity: Entity) -> bool:
+        return await self._set_pose(entity.sim_path, entity.pose)
 
-    async def _set_pose(self, sim_path: str, pose: Pose, entity_type: int = EntityMsg.MODEL) -> bool:
-        async with self._semaphore:
-            entity_id = await self._entity_id(sim_path)
-            self._logger.debug(f"Moving entity {sim_path} to position: {pose}")
-
-            request = SetEntityPose.Request()
-            request.entity = EntityMsg(id=entity_id, name=sim_path, type=entity_type)
-            request.pose = self._placed(pose).to_msg()
-
-            try:
-                await self._service_set_entity_pose.ensure()
-                result = await self._service_set_entity_pose.call_timeout(request)
-
-                if result is None:
-                    self._logger.error(f"Move service call failed for {sim_path}")
-                    return False
-
-                self._logger.debug(f"Move result for {sim_path}: {result.success}")
-
-                return result.success
-
-            except Exception as e:
-                self._logger.error(f"Error moving entity {sim_path}: {str(e)}")
-                traceback.print_exc()
-                return False
+    async def _set_pose(self, sim_path: str, pose: Pose) -> bool:
+        """Place a model through gz set_pose, at most `_GZ_POSE_TRIES` requests of `_GZ_POSE_TIMEOUT_MS` each."""
+        self._logger.debug(f"Moving entity {sim_path} to position: {pose}")
+        for _ in range(_GZ_POSE_TRIES):
+            async with self._semaphore:
+                request = _pose_request(sim_path, await self._entity_id(sim_path), self._placed(pose))
+                ok, reply = await asyncio.get_running_loop().run_in_executor(None, self._gz_node.request, _SET_POSE_SERVICE, request, pose_pb2.Pose, boolean_pb2.Boolean, _GZ_POSE_TIMEOUT_MS)
+            if ok and reply.data:
+                return True
+        self._logger.error(f"Move service call failed for {sim_path} after {_GZ_POSE_TRIES} tries")
+        return False
 
     async def _spawn_entity(self, entity: Entity) -> bool:
         async with self._semaphore:
@@ -1820,7 +1807,9 @@ _POSE_BATCH_TIMEOUT_MS = 1000
 _CARRY_WELD_SERVICE = '/world/default/carry_weld'
 _CARRY_WELD_TIMEOUT_MS = 2000
 _ROBOT_TELEPORT_SERVICE = '/world/default/robot_teleport'
-_ROBOT_TELEPORT_TIMEOUT_MS = 6000
+_SET_POSE_SERVICE = '/world/default/set_pose'
+_GZ_POSE_TIMEOUT_MS = 5000
+_GZ_POSE_TRIES = 4
 _GZ_SERVICE_TIMEOUT = 5.0
 _GZ_SERVICE_POLL = 0.25
 _GLOW_VISUAL_PREFIX = 'glow_'
@@ -2217,6 +2206,14 @@ def _teleport_request(name: str, entity_id: int, pose: Pose, sent: float) -> odo
     position, orientation = request.pose.position, request.pose.orientation
     position.x, position.y, position.z = pose.position.x, pose.position.y, pose.position.z
     orientation.w, orientation.x, orientation.y, orientation.z = pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z
+    return request
+
+
+def _pose_request(name: str, entity_id: int, pose: Pose) -> pose_pb2.Pose:
+    """One gz set_pose request, by name when `entity_id` is 0."""
+    request = pose_pb2.Pose(name=name, id=entity_id)
+    request.position.x, request.position.y, request.position.z = pose.position.x, pose.position.y, pose.position.z
+    request.orientation.w, request.orientation.x, request.orientation.y, request.orientation.z = pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z
     return request
 
 

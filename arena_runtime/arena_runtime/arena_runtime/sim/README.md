@@ -112,7 +112,7 @@ A weld holds the obstacle at its attach pose in the frame of the robot body that
 | `delete_box` | `(name) -> bool` |
 | `set_robot_pose` | `(sim_path, pose) -> bool` |
 
-In Gazebo a robot placed by `robot_move` or `set_robot_pose` stands still, base and joints, through the `RobotTeleport` world plugin of `arena_gz_plugins` (`/world/default/robot_teleport`). An older build without it logs one warning, and robots keep their velocity through gz's `set_pose`.
+In Gazebo a robot placed by `robot_move` or `set_robot_pose` stands still, base and joints, through the `RobotTeleport` world plugin of `arena_gz_plugins` (`/world/default/robot_teleport`). An older build without it logs one warning, and robots keep their velocity through gz's `set_pose`. A placement waits at most 5 s for gz and is tried up to 4 times. A teleport carries its send time and the plugin drops it once it is 4 s old, so it lands while the caller still waits or not at all.
 
 Robot tracking is not a primitive to override: call `_register_agent_robot(robot, view)` on spawn and `_forget_agent_robot(sim_path)` on remove, and the base class serves `robot_discs()` / `robot_pose()` from TF.
 
