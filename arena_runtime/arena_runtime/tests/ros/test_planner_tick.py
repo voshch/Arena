@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import os
+import signal
 import sys
 import tempfile
 from pathlib import Path
@@ -128,3 +130,27 @@ async def _held_ticks(rig: Rig) -> None:
 
 def test_a_held_planner_lets_its_ticks_pass_without_a_command_until_the_start(arena_rig):
     arena_rig(_held_ticks)
+
+
+async def _frozen_reset(rig: Rig) -> None:
+    from arena_planners.bridge.activity import is_running, process_tree
+    from arena_planners.bridge.edge_node import PlannerEdgeNode
+
+    with tempfile.TemporaryDirectory() as directory:
+        script = Path(directory) / "planner.py"
+        script.write_text(PLANNER)
+        edge = PlannerEdgeNode("planner_edge", {"action_type": "differential_drive", "observations": {}}, ["bash", "-c", '"$0" "$1"; true', sys.executable, str(script)], "cmd_vel")
+        rig.add_node(edge)
+        await edge.setup()
+        await edge.request_reset(episode_id="first")
+        assert edge._proc is not None
+        launcher, planner = process_tree(edge._proc.pid)
+        os.kill(planner.pid, signal.SIGSTOP)
+        with pytest.raises(RuntimeError, match=f"frozen: no reset reply, .* {planner.pid} "):
+            await asyncio.wait_for(edge.request_reset(episode_id="second"), 120.0)
+        await edge.teardown()
+        assert not is_running(launcher) and not is_running(planner)
+
+
+def test_a_reset_fails_on_a_frozen_planner_and_teardown_ends_it(arena_rig):
+    arena_rig(_frozen_reset)
