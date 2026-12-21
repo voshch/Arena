@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import math
+import sys
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -79,3 +83,48 @@ async def _standing_twist(rig: Rig) -> None:
 
 def test_a_twist_is_repeated_until_the_next_tick_is_due_or_the_robot_is_stopped(arena_rig):
     arena_rig(_standing_twist)
+
+
+PLANNER = """from arena_planners.sdk import main_loop
+
+main_loop(lambda features: [0.3, 0.0], manifest={"action_type": "differential_drive", "observations": {}})
+"""
+
+
+async def _held_ticks(rig: Rig) -> None:
+    import geometry_msgs.msg
+    import rclpy.parameter
+    from arena_planners.bridge.edge_node import PlannerEdgeNode
+
+    with tempfile.TemporaryDirectory() as directory:
+        script = Path(directory) / "planner.py"
+        script.write_text(PLANNER)
+        edge = PlannerEdgeNode("planner_edge", {"action_type": "differential_drive", "observations": {}}, [sys.executable, str(script)], "cmd_vel", parameter_overrides=[rclpy.parameter.Parameter("planner_rate_hz", value=RATE_HZ)])
+        rig.add_node(edge)
+        sent: list[float] = []
+        edge.create_subscription(geometry_msgs.msg.Twist, "cmd_vel", lambda msg: sent.append(msg.linear.x), 10)
+        await edge.setup()
+        loop = asyncio.ensure_future(edge.run_loop())
+        try:
+            await edge.request_reset(episode_id="first")
+            await rig.until(lambda: 0.3 in sent, 30.0, "the first command")
+
+            edge.hold_ticks()
+            await edge.request_reset(episode_id="second")
+            await asyncio.sleep(0.2)
+            sent.clear()
+            held = edge.sim_time.to_seconds()
+            await rig.until(lambda: edge.sim_time.to_seconds() >= held + 10 * edge._interval, 30.0, "ten held ticks")
+            assert 0.3 not in sent
+
+            await edge.restart_ticks(edge.sim_time)
+            await rig.until(lambda: 0.3 in sent, 30.0, "a command after the start")
+        finally:
+            loop.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await loop
+            await edge.teardown()
+
+
+def test_a_held_planner_lets_its_ticks_pass_without_a_command_until_the_start(arena_rig):
+    arena_rig(_held_ticks)

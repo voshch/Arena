@@ -343,8 +343,16 @@ class Adapter(ABC):
     async def on_reset(self, robot: RobotManager, ctx: ResetContext) -> None:
         return None
 
+    async def hold_start(self) -> None:
+        """Called on every robot of an episode reset before the first is reset: send no motion until `on_start`."""
+        return None
+
     async def before_start(self) -> None:
         """Called last in a reset, the sim still held, before the episode's start time is taken."""
+        return None
+
+    async def on_start(self) -> None:
+        """Called on every robot at the episode's start time, after the last `before_start`."""
         return None
 
     async def on_cabin_open(self, robot: RobotManager) -> None:

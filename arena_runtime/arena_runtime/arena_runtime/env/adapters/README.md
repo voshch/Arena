@@ -42,8 +42,11 @@ runs, so an override that cancels the in-flight action sends `robot.active_dispa
 again after the teleport (rosnav_rl, external, drl) or redispatches it on a later tick (Nav2).
 `before_start()` runs last in the reset, the sim still held, before the episode's
 start time is taken. `DrlAdapter` steps the sim there to the next sample of the
-sensor its planner ticks with and has the planner count its ticks from it, so
-the episode starts on that beat whatever number of steps the reset took.
+sensor its planner ticks with, so the episode starts on that beat whatever number
+of steps the reset took. In a fleet every such step moves the sim for all robots:
+`hold_start()` runs on every robot before the first is reset and `on_start()` on
+every robot after the last `before_start()`, and `DrlAdapter` keeps its planner
+from acting in between and has it count its ticks from the start.
 `cancel_goals()` cancels every client's in-flight goal, `RobotManager.stop_task` calls it on
 each bound adapter. `await cancel_and_wait(kinds)` cancels the in-flight goals of the clients
 of those task kinds (all by default) and waits for the servers to answer, at most 5 s.

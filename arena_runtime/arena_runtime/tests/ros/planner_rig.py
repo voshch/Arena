@@ -51,6 +51,9 @@ class EdgeDouble(rclpy.node.Node):
     async def on_beat(self, t: object) -> bool:
         return True
 
+    def hold_ticks(self) -> None:
+        self.events.append(("hold_ticks", None))
+
     async def restart_ticks(self, t: object) -> None:
         self.events.append(("restart_ticks", t))
 
