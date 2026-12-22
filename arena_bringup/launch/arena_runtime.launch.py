@@ -114,6 +114,18 @@ def generate_launch_description():
         description='Spawn the data recorder per env when record.dir is set.',
     )
 
+    LaunchArgument(
+        name='record.mode',
+        default_value='',
+        description='Recording mode override: parquet, hybrid, or mcap (empty = data_recorder_config.yaml).',
+    )
+
+    LaunchArgument(
+        name='record.mcap_on_failure',
+        default_value='',
+        description='Spool raw CDR and keep MCAP only on FAILED/FATAL (true/false; empty = data_recorder_config.yaml).',
+    )
+
     for key, description in (
         ('sim.dt', 'Period in seconds of every simulator loop a sim.dt.<loop> key leaves empty. Empty keeps the simulator defaults, 0 is an error.'),
         ('sim.dt.physics', 'Physics step of the simulator that runs the physics in seconds, empty = sim.dt. 0 is an error.'),

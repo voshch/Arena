@@ -242,6 +242,16 @@ def generate_launch_description() -> launch.LaunchDescription:
         default_value="true",
         description="Spawn the data recorder when record.dir is set.",
     )
+    record_mode = LaunchArgument(
+        name="record.mode",
+        default_value="",
+        description="Recording mode override: parquet, hybrid, or mcap (empty = data_recorder_config.yaml).",
+    )
+    record_mcap_on_failure = LaunchArgument(
+        name="record.mcap_on_failure",
+        default_value="",
+        description="Spool raw CDR and keep MCAP only on FAILED/FATAL (true/false; empty = data_recorder_config.yaml).",
+    )
     LaunchArgument(
         name="debug",
         default_value="",
@@ -530,6 +540,8 @@ def generate_launch_description() -> launch.LaunchDescription:
                 ['world.lighting:=', world_lighting.substitution],
                 '-p',
                 ['kg.derive:=', kg_derive.substitution],
+                *(['-p', f'record.mode:={record_mode.param_value(str)}'] if record_mode.param_value(str) else []),
+                *(['-p', f'record.mcap_on_failure:={record_mcap_on_failure.param_value(str)}'] if record_mcap_on_failure.param_value(str) else []),
                 '-r',
                 ['__ns:=/', allocated_ns],
                 *(arg for topic in ("/tf", "/tf_static") if tf_namespace for arg in ('-r', f'{topic}:={tf_namespace}{topic}')),
