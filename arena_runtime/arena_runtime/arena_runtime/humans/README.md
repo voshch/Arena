@@ -538,7 +538,12 @@ mechanisms):
   `semantic_alias: {elevator: elev_a}` receives `elevator.<field>==<value>` for `elev_a`, replayed from
   the current values when the ped spawns.
 - `spawn_delay` holds a scenario ped out of the engine (and so out of the roster and the physics sim)
-  until that many sim seconds after the spawn call. Its engine id is taken from a range above `1 << 24`.
+  until that many sim seconds after the spawn call. A spawn call with any delayed ped numbers all of its peds itself,
+  in scenario order from humansim's `RESERVED_AGENT_ID_FLOOR`, a range the engine never numbers its own agents in. A
+  spawn call without delays leaves the numbering to the engine.
+- `lifetime` removes a scenario ped from the engine that many sim seconds after its own spawn (the spawn call plus
+  its `spawn_delay`), on the same feedback step that releases delayed peds and after them. A reset drops the pending
+  removals, and removing a ped its own sequence already despawned is a no-op.
 - A ped whose waypoints carry `dwell` or `{elevator: <name>}` rides (`extra["itinerary"]`, written by the
   scenario task) gets its waypoints one leg at a time (`itinerary.py`): up to the next dwell stop, where it
   stands for `dwell` seconds, or up to the named cabin, where it selects its destination and waits until the

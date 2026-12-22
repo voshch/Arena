@@ -9,7 +9,7 @@ import pytest
 
 from arena_humansim.core.agents import sample_agent_type
 
-from arena_runtime.humans.arena_humansim.agent import ArenaHumanDynamicObstacle, agent_type_def, flow_agent_template, known_agent_types, resolve_agent_type_path
+from arena_runtime.humans.arena_humansim.agent import ArenaHumanDynamicObstacle, agent_type_def, entry_velocity, flow_agent_template, known_agent_types, resolve_agent_type_path
 
 
 def test_agent_type_def_resolves_builtin_names_and_yaml_paths(tmp_path: Path) -> None:
@@ -155,3 +155,16 @@ def test_unknown_agent_type_spawns_as_the_adult_it_logs() -> None:
     ghost, adult = spawned("ghost"), spawned("adult")
     assert ghost.agent_type == adult.agent_type
     assert (ghost.radius, ghost.desired_velocity, ghost.repulsion_strength) == (adult.radius, adult.desired_velocity, adult.repulsion_strength)
+
+
+def test_scenario_human_enters_with_its_first_stay_velocity_and_at_rest_without_stays() -> None:
+    from arena_runtime.shared import DynamicObstacle
+
+    stays = [
+        {"start": 2.5, "pose": [1.0, 2.0, 0.3], "velocity": [0.9, -0.2], "legs": [[3.0, 2.0, 1.1, 0.0]]},
+        {"start": 9.0, "pose": [4.0, 2.0, 0.0], "velocity": [0.0, 0.7], "legs": []},
+    ]
+    walker = DynamicObstacle.parse({"name": "walker", "model": "arenian", "pose": [1.0, 2.0, 0.3], "spawn_delay": 2.5, "stays": stays})
+    assert entry_velocity(walker) == (0.9, -0.2)
+    still = DynamicObstacle.parse({"name": "still", "model": "arenian", "pose": [0.0, 0.0, 0.0]})
+    assert entry_velocity(still) == (0.0, 0.0)

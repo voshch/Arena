@@ -465,6 +465,7 @@ scenario ([shared/track.py](../src/arena_simulation_setup/shared/track.py)), whi
 place of simulating the pedestrian, and `prespawn: true` stands it on its first pose until the track begins.
 Its `stays:` list the timed legs of each continuous stay of that track (`start`, entry `pose` and `velocity`,
 `legs: [[x, y, speed, dwell], ...]`), which the scenario importers write for a path follower.
+Under `human:=arena_humansim` the pedestrian enters with its first stay's `velocity`, at rest without stays.
 Any other key fails the load. A waypoint is `[x, y[, z]]`,
 `{x, y[, z][, level]}` or a zone name.
 
