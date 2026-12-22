@@ -20,7 +20,7 @@ from arena_runtime.env.request import FollowPhase, GoToPhase, TaskPhase
 
 if TYPE_CHECKING:
     import asyncio
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     import geometry_msgs.msg
     from arena_planners.bridge.edge_node import PlannerEdgeNode
@@ -171,9 +171,10 @@ class DrlAdapter(MobileAdapter):
         topic = str(robot.namespace(robot.body.cmd_vel_topic))
         return "" if topic == str(self.bringup.cmd_vel_topic) else topic
 
-    def _bind_sensor_topics(self, sensors: list, namespace: str, logger: RcutilsLogger, *, scan_period: float = 0.0) -> dict:
-        """Resolve datasources declaring `sensor: <SensorType>` to that sensor's topic on this robot."""
-        from arena_robots.Sensor import resolve_topic  # noqa: PLC0415
+    def _bind_sensor_topics(self, sensors: list, namespace: str, logger: RcutilsLogger, *, urdf: Callable[[], str], base_frame: str, scan_period: float = 0.0) -> dict:
+        """Resolve datasources declaring `sensor: <SensorType>` to that sensor's topic on this robot, a laserscan one, or one naming a scanner's topic, with the scanner's mount in `urdf`."""
+        from arena_robots.Sensor import SensorType, resolve_topic  # noqa: PLC0415
+        from arena_robots.urdf_facts import planar_mount  # noqa: PLC0415
 
         manifest = copy.deepcopy(self._manifest)
         observations = manifest.get("observations") or {}
@@ -182,11 +183,28 @@ class DrlAdapter(MobileAdapter):
         for spec in sensors:
             by_type.setdefault(str(spec.type), []).append(spec)
 
+        def bind_scanner(name: str, params: dict, frame: str) -> None:
+            if scan_period:
+                params.setdefault("period_s", scan_period)
+            mount = planar_mount(urdf(), base_frame, frame)
+            if mount is None:
+                logger.warn(f"arena: planner={self._planner_name!r} datasource {name!r}: scanner frame {frame!r} is not below {base_frame!r}, its beams are taken as aligned with the robot")
+            elif mount != (0.0, False, 0.0, 0.0):
+                params["mount"] = {"base": base_frame, "yaw": mount[0], "flipped": mount[1], "x": mount[2], "y": mount[3]}
+
         dropped: set[str] = set()
         for name in list(datasources):
             params = datasources[name].get("params") or {}
             wanted = params.pop("sensor", None)
             if wanted is None:
+                if datasources[name].get("type") == "sensor_msgs/LaserScan" and "topic" in params:
+                    topic = str(params["topic"])
+                    absolute = topic if topic.startswith("/") else f"{namespace.rstrip('/')}/{topic}"
+                    named = [spec for spec in by_type.get(SensorType.LASERSCAN.value, []) if resolve_topic(spec, namespace) == absolute]
+                    if named:
+                        bind_scanner(name, params, named[0].frame)
+                    else:
+                        logger.warn(f"arena: planner={self._planner_name!r} datasource {name!r}: no laserscan sensor of the robot publishes {topic!r}, its beams are taken as aligned with the robot")
                 continue
             matches = by_type.get(str(wanted)) or []
             if not matches:
@@ -197,8 +215,8 @@ class DrlAdapter(MobileAdapter):
             if len(matches) > 1:
                 logger.warn(f"arena: planner={self._planner_name!r} datasource {name!r} matches {len(matches)} {wanted!r} sensors; using {matches[0].name!r}")
             params["topic"] = resolve_topic(matches[0], namespace)
-            if str(wanted) == "laserscan" and scan_period:
-                params.setdefault("period_s", scan_period)
+            if str(wanted) == SensorType.LASERSCAN.value:
+                bind_scanner(name, params, matches[0].frame)
             datasources[name]["params"] = params
 
         aliases = observations.get("aliases") or {}
@@ -274,7 +292,7 @@ class DrlAdapter(MobileAdapter):
                 robot.node.get_logger().warn(f"arena: planner={self._planner_name!r} needs sensor {_need!r} but robot={robot.robot.name!r} sensors={sorted(_available)}; planner will receive empty data")
         _laser = mobile_cap.laser if mobile_cap is not None else None
         _scan_period = 1.0 / _laser.update_rate if _laser is not None and _laser.update_rate > 0 else 0.0
-        _manifest = self._bind_sensor_topics(_sensors, ns, robot.node.get_logger(), scan_period=_scan_period)
+        _manifest = self._bind_sensor_topics(_sensors, ns, robot.node.get_logger(), urdf=robot.caps.rendered_urdf, base_frame=base_frame, scan_period=_scan_period)
         if self._needs_global_plan():
             _bind_plan(_manifest)
         _bind_roster(_manifest, robot.node._human_simulator.roster_lag_s)
