@@ -293,6 +293,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         self._stream_gate = False
         self._gate_open_stamp = 0.0
         self._ped_bus_index: dict[str, DynamicObstacle] = {}
+        self._embodied: set[str] = set()
         self._warned_unknown: set[str] = set()
         self._warned_bad_joints: set[str] = set()
         self._warned_stale = False
@@ -816,7 +817,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             return
         accepted, unknown, bad_joints, released = self._possession.merge(
             msg.pedestrians,
-            known_names=set(self._ped_bus_index),
+            known_names={key for key, obstacle in self._ped_bus_index.items() if obstacle.name in self._embodied},
             gate_open=True,
             now=self._now_s(),
         )
@@ -843,7 +844,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         results: list[int] = []
         for ped in request.pedestrians:
             tracked = self._ped_bus_index.get(ped.name)
-            if tracked is None:
+            if tracked is None or tracked.name not in self._embodied:
                 results.append(MovePedestrians.Response.NOT_FOUND)
                 continue
             tracked.pose = Pose.from_msg(ped.pose)
@@ -948,31 +949,35 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         futures: list[typing.Awaitable] = []
         to_register: list[KnownObstacle[DynamicObstacle]] = []
         to_move: list[DynamicObstacle] = []
-        to_replace: list[DynamicObstacle] = []
+        to_delete: list[DynamicObstacle] = []
+        to_spawn_names: set[str] = set()
         all_known: list[KnownObstacle[DynamicObstacle]] = []
 
         for obstacle in obstacles:
+            deferred = self._defers_body(obstacle)
             if (known := self._known_obstacles.get(obstacle.name)) is not None:
                 # renderers key visuals by ped name and a move carries no model,
                 # so a model change must go through delete + respawn
                 replace = known.obstacle.model.name != obstacle.model.name
                 known.obstacle = obstacle
                 known.layer = ObstacleLayer.INUSE
-                if replace:
-                    to_replace.append(known.obstacle)
-                else:
-                    to_move.append(known.obstacle)
+                if obstacle.name in self._embodied and (replace or deferred):
+                    to_delete.append(obstacle)
+                elif obstacle.name in self._embodied:
+                    to_move.append(obstacle)
+                if not deferred and (replace or obstacle.name not in self._embodied):
+                    to_spawn_names.add(obstacle.name)
             else:
                 known = self._known_obstacles.create_or_get(name=obstacle.name, obstacle=obstacle)
             all_known.append(known)
             if not known.spawned:
                 to_register.append(known)
-        if to_replace:
-            await self._simulator.pedestrian_delete(to_replace)
+        if to_delete:
+            await self._simulator.pedestrian_delete(to_delete)
+            self._embodied.difference_update(obstacle.name for obstacle in to_delete)
         if to_move:
             futures.append(self._simulator.pedestrian_move(to_move))
 
-        to_spawn: list[DynamicObstacle] = []
         for known, obstacle in zip(
             to_register,
             await self._spawn_dynamic_obstacles_impl([known.obstacle for known in to_register]),
@@ -985,14 +990,13 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             known.obstacle = obstacle
             known.spawned = True
 
-            if known.layer == ObstacleLayer.UNUSED:
-                to_spawn.append(known.obstacle)
+            if known.layer == ObstacleLayer.UNUSED and not self._defers_body(obstacle):
+                to_spawn_names.add(obstacle.name)
             known.layer = ObstacleLayer.INUSE
 
         # every requested obstacle goes through _ensure_spawnable so reused
         # names keep a fresh model_uri, but only the to_spawn subset is
         # actually handed to the simulator
-        to_spawn_names = {obstacle.name for obstacle in to_spawn} | {obstacle.name for obstacle in to_replace}
         resolved = await self._ensure_spawnable([known.obstacle for known in all_known])
         if to_spawn_names:
             futures.append(
@@ -1000,6 +1004,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
                     [obstacle for obstacle in resolved if obstacle.name in to_spawn_names],
                 ),
             )
+            self._embodied.update(to_spawn_names)
         await asyncio.gather(*futures)
 
         for known in all_known:
@@ -1007,6 +1012,25 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             self._ped_bus_index[known.obstacle.sim_path] = known.obstacle
         self._stream_gate = True
         self._gate_open_stamp = self._now_s()
+
+    def _defers_body(self, obstacle: DynamicObstacle) -> bool:
+        """Whether the backend hands this pedestrian's simulator body over later than its spawn call, through `_bodies_enter`."""
+        del obstacle
+        return False
+
+    async def _bodies_enter(self, names: typing.Iterable[str]) -> None:
+        """Spawn the simulator bodies of in-use pedestrians that entered and have none."""
+        entering = [known.obstacle for name in names if (known := self._known_obstacles.get(name)) is not None and known.layer == ObstacleLayer.INUSE and name not in self._embodied]
+        if entering:
+            self._embodied.update(obstacle.name for obstacle in entering)
+            await self._simulator.pedestrian_spawn(await self._ensure_spawnable(entering))
+
+    async def _bodies_leave(self, names: typing.Iterable[str]) -> None:
+        """Delete the simulator bodies of pedestrians that left."""
+        leaving = [known.obstacle for name in names if name in self._embodied and (known := self._known_obstacles.get(name)) is not None]
+        if leaving:
+            self._embodied.difference_update(obstacle.name for obstacle in leaving)
+            await self._simulator.pedestrian_delete(leaving)
 
     _PEDESTRIAN_FALLBACK: typing.ClassVar[str] = "arenian"
 
@@ -1359,11 +1383,13 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             for obstacle in dynamic:
                 self._ped_bus_index.pop(obstacle.name, None)
                 self._ped_bus_index.pop(obstacle.sim_path, None)
+        embodied = [obstacle for obstacle in dynamic if obstacle.name in self._embodied]
+        self._embodied.difference_update(obstacle.name for obstacle in dynamic)
 
         if static:
             futures.append(self._remove_obstacles_impl(static))
         futures.append(self._simulator.delete_objects(static))
-        futures.append(self._simulator.pedestrian_delete(dynamic))
+        futures.append(self._simulator.pedestrian_delete(embodied))
         await asyncio.gather(*futures)
 
     async def _sim_then_impl(

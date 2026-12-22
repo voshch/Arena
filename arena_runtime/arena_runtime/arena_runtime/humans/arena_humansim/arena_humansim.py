@@ -491,6 +491,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
 
         # IDs managed by the bridge (scenario-defined agents)
         self._bridge_agent_ids: set[int] = set()
+        self._listed_bridge_ids: set[int] = set()
         # IDs of flow agents (source/sink) with a live actor in the simulator
         self._flow_agent_ids: set[int] = set()
         self._removals = 0
@@ -1086,6 +1087,25 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             self._logger.warning(f"Ignoring seats of '{obstacle.sim_path}': {e}")
             return [], [], [], []
 
+    def _defers_body(self, obstacle: DynamicObstacle) -> bool:
+        try:
+            return PedMechanics.from_dynamic_obstacle(obstacle).spawn_delay > 0.0
+        except ValueError:
+            return False
+
+    async def _delete_departed(self) -> None:
+        """Delete the bodies of scenario peds the engine listed and lists no longer, whatever removed them."""
+        states = self._curr_agent_states
+        if states is None or self._spawns_in_flight:
+            return
+        current = set(states.agent_id)
+        self._listed_bridge_ids |= current & self._bridge_agent_ids
+        gone = self._listed_bridge_ids - current
+        if not gone:
+            return
+        self._listed_bridge_ids -= gone
+        await self._bodies_leave([self._ped_bus_index[name].name for aid in gone if (name := self._agent_names.get(aid)) in self._ped_bus_index])
+
     async def _pedestrian_update_loop(self):
         """Spawn an actor for each flow agent a source creates, delete it when a
         sink removes the agent, and push the latest pedestrian set to the simulator.
@@ -1096,6 +1116,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                     await rate.get()
                     async with self._agents_lock:
                         peds = self._arena_pedestrians
+                    await self._delete_departed()
                     if not peds.pedestrians:
                         continue
                     removals = self._removals
@@ -1146,10 +1167,10 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             self._logger.error(f"Error in pedestrian update loop: {e}\n{traceback.format_exc()}")
 
     def _named(self, peds: Pedestrians) -> Pedestrians:
-        """The roster's pedestrians that go by the name of their simulator body."""
+        """The roster's pedestrians that go by the name of their simulator body and have one."""
         out = Pedestrians()
         out.header = peds.header
-        out.pedestrians = [ped for ped in peds.pedestrians if self._agent_names.get(ped.id) == ped.name]
+        out.pedestrians = [ped for ped in peds.pedestrians if self._agent_names.get(ped.id) == ped.name and ((tracked := self._ped_bus_index.get(ped.name)) is None or tracked.name in self._embodied)]
         return out
 
     async def _feedback_loop(self):
@@ -1866,6 +1887,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             self._itineraries.clear()
             self._semantic_aliases.clear()
             self._bridge_agent_ids.clear()
+            self._listed_bridge_ids.clear()
             self._flow_agent_ids.clear()
             self._flow_meta_wait.clear()
             self._tagged_models.clear()
@@ -1988,6 +2010,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             response = await self._spawn_client.call_timeout(request)
             if response is not None and response.success:
                 await self._bind_aliases({msg.agent_id: alias for _, msg, alias in due if alias})
+                await self._bodies_enter([self._ped_bus_index[msg.name].name for _, msg, _ in due if msg.name in self._ped_bus_index])
             else:
                 self._logger.error(f"delayed SpawnAgents failed: {response.message if response is not None else 'no response'}")
         states = self._curr_agent_states

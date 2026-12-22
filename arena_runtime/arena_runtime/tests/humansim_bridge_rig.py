@@ -108,6 +108,7 @@ class Engine:
 
     def __init__(self, node: Host, *, removed: bool = True) -> None:
         self.removed = removed
+        self.spawns = True
         self.requests: dict[str, list[typing.Any]] = {name: [] for name in SERVICES}
         self.ids = itertools.count(1)
         for name, kind in SERVICES.items():
@@ -117,7 +118,7 @@ class Engine:
 
     def _answer(self, name: str, request: typing.Any, response: typing.Any) -> typing.Any:
         self.requests[name].append(request)
-        response.success = self.removed if name == ArenaHumanSimulator.SERVICE_REMOVE_AGENTS else True
+        response.success = self.removed if name == ArenaHumanSimulator.SERVICE_REMOVE_AGENTS else self.spawns if name == ArenaHumanSimulator.SERVICE_SPAWN_AGENTS else True
         if name == ArenaHumanSimulator.SERVICE_SPAWN_AGENTS:
             response.spawned_ids = [agent.agent_id or next(self.ids) for agent in request.agents]
         return response
