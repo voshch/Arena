@@ -11,6 +11,7 @@ import attrs
 import numpy as np
 import yaml
 from arena_humansim.core.interaction_kinds import InteractionType, MembershipRole
+from arena_humansim.params import RESERVED_AGENT_ID_FLOOR
 from arena_humansim.utils.types import InteractionOutcome
 from arena_humansim_msgs.msg import (
     AgentFrame as AgentFrameMsg,
@@ -130,7 +131,6 @@ from arena_runtime.shared import Door, DynamicObstacle, Elevator, Obstacle, Orie
 
 from .agent import ArenaHumanDynamicObstacle, agent_type_def, agent_type_stimuli, entry_velocity, flow_agent_template, known_agent_types, path_agent_type_name, resolve_agent_type_path
 
-_DEFERRED_ID_BASE = 1 << 24
 _POSE_TIMEOUT_S = 5.0
 _POSE_POLL_S = 0.002
 _TICK_EPS_S = 1e-6
@@ -512,7 +512,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         # world mechanisms
         self._deferred_spawns: list[tuple[float, AgentStateMsg, dict[str, str]]] = []
         self._expiries: dict[int, float] = {}
-        self._next_deferred_id = _DEFERRED_ID_BASE
+        self._next_reserved_id = RESERVED_AGENT_ID_FLOOR
         self._itineraries: dict[int, ItineraryDriver] = {}
         self._semantic_aliases: dict[int, dict[str, str]] = {}
         self._mech_walls_desired: dict[str, list[Segment] | None] = {}
@@ -1560,6 +1560,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         request = SpawnAgents.Request()
         immediate: list[tuple[DynamicObstacle, ItineraryDriver | None, dict[str, str], float | None]] = []
         now = self._now_s()
+        reserved = any(obstacle.spawn_delay > 0.0 for obstacle in obstacles)
         for obstacle in obstacles:
             try:
                 mechanics = PedMechanics.from_dynamic_obstacle(obstacle)
@@ -1567,9 +1568,9 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                 self._logger.error(f"ignoring spawn_delay/semantic_alias/itinerary: {e}")
                 mechanics = PedMechanics()
             agent_msg = AgentStateMsg()
-            if mechanics.spawn_delay > 0.0:
-                agent_msg.agent_id = self._next_deferred_id
-                self._next_deferred_id += 1
+            if reserved:
+                agent_msg.agent_id = self._next_reserved_id
+                self._next_reserved_id += 1
                 self._bridge_agent_ids.add(agent_msg.agent_id)
                 self._agent_names[agent_msg.agent_id] = obstacle.sim_path
             agent_msg.name = obstacle.sim_path
@@ -1889,7 +1890,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             response = await self._remove_client.call_timeout(request)
             self._removals += 1
             flow = [self._runtime_obstacle(name=f"flow_{aid}", pose=Pose(Position(0.0, 0.0))) for aid in sorted(self._flow_agent_ids)]
-            self._next_deferred_id = _DEFERRED_ID_BASE
+            self._next_reserved_id = RESERVED_AGENT_ID_FLOOR
             self._deferred_spawns.clear()
             self._expiries.clear()
             self._itineraries.clear()

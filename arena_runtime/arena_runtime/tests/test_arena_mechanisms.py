@@ -10,12 +10,12 @@ import pytest
 
 pytest.importorskip("rclpy")
 
+from arena_humansim.params import RESERVED_AGENT_ID_FLOOR
 from arena_humansim_msgs.msg import AgentFrame
 from arena_humansim_msgs.msg import Waypoints as WaypointsMsg
 from humansim_bridge_rig import BridgeRig
 from arena_runtime.humans.dummy import DummyHumanSimulator
 from arena_runtime.shared import Door, DynamicObstacle, Obstacle, Pose, Position
-from arena_runtime.humans.arena_humansim.arena_humansim import _DEFERRED_ID_BASE
 from arena_runtime.humans.utils import ObstacleLayer
 
 ENV_X, ENV_Y = 100.0, 50.0
@@ -107,14 +107,27 @@ def test_spawn_sends_the_first_leg_and_defers_delayed_peds(rig: BridgeRig) -> No
     assert sent["env_0/plain"].waypoints.mode == WaypointsMsg.MODE_REPEAT
     assert [(p.pose.x, p.pose.y) for p in sent["env_0/held"].waypoints.points] == [(1.0, 0.0)]
     assert sent["env_0/held"].waypoints.mode == WaypointsMsg.MODE_ONCE
-    assert [a.agent_id for a in request.agents] == [0, 0]
+    assert [a.agent_id for a in request.agents] == [RESERVED_AGENT_ID_FLOOR, RESERVED_AGENT_ID_FLOOR + 1]
 
     rig.run(rig.bridge._step_peds(4.9))
     assert len(rig.engine["spawn_agents"]) == 1
-    rig.bridge._agent_states_callback(_states((1, 1.0, 0.0), (2, 1.0, 0.0)))
+    rig.bridge._agent_states_callback(_states((RESERVED_AGENT_ID_FLOOR, 1.0, 0.0), (RESERVED_AGENT_ID_FLOOR + 1, 1.0, 0.0)))
     rig.run(rig.bridge._step_peds(5.0))
     (_, delayed) = rig.engine["spawn_agents"]
-    assert [(a.name, a.agent_id) for a in delayed.agents] == [("env_0/late", _DEFERRED_ID_BASE)]
+    assert [(a.name, a.agent_id) for a in delayed.agents] == [("env_0/late", RESERVED_AGENT_ID_FLOOR + 2)]
+
+
+def test_a_spawn_without_delays_leaves_the_numbering_to_the_engine(rig: BridgeRig) -> None:
+    _spawn(rig, _ped("a", [(1.0, 0.0)]), _ped("b", [(2.0, 0.0)]))
+    (request,) = rig.engine["spawn_agents"]
+    assert [a.agent_id for a in request.agents] == [0, 0]
+
+
+def test_a_reset_numbers_the_next_delayed_scenario_from_the_floor_again(rig: BridgeRig) -> None:
+    for _ in range(2):
+        _spawn(rig, _ped("a", [(1.0, 0.0)], spawn_delay=1.0), _ped("b", [(2.0, 0.0)]))
+        assert [a.agent_id for a in rig.engine["spawn_agents"][-1].agents] == [RESERVED_AGENT_ID_FLOOR + 1]
+        assert rig.run(rig.bridge._remove_pedestrians_impl())
 
 
 def test_delayed_ped_appears_when_due_and_gets_its_aliases(rig: BridgeRig) -> None:
@@ -128,8 +141,8 @@ def test_delayed_ped_appears_when_due_and_gets_its_aliases(rig: BridgeRig) -> No
     assert rig.engine["spawn_agents"] == []
     rig.run(rig.bridge._step_peds(5.0))
     (request,) = rig.engine["spawn_agents"]
-    assert [a.agent_id for a in request.agents] == [_DEFERRED_ID_BASE]
-    assert rig.engine.stimuli[before:] == [(_DEFERRED_ID_BASE, "elevator.cabin_door==open", 1.0)]
+    assert [a.agent_id for a in request.agents] == [RESERVED_AGENT_ID_FLOOR]
+    assert rig.engine.stimuli[before:] == [(RESERVED_AGENT_ID_FLOOR, "elevator.cabin_door==open", 1.0)]
     rig.run(rig.bridge._step_peds(6.0))
     assert len(rig.engine["spawn_agents"]) == 1
 
@@ -142,13 +155,13 @@ def test_peds_leave_when_their_lifetime_from_their_own_spawn_runs_out(rig: Bridg
     rig.run(rig.bridge._step_peds(3.9))
     assert removals == []
     rig.run(rig.bridge._step_peds(4.0))
-    assert [list(r.agent_ids) for r in removals] == [[1]]
+    assert [list(r.agent_ids) for r in removals] == [[RESERVED_AGENT_ID_FLOOR]]
     rig.run(rig.bridge._step_peds(5.0))
     rig.run(rig.bridge._step_peds(6.9))
     assert len(removals) == 1
     rig.run(rig.bridge._step_peds(7.0))
     rig.run(rig.bridge._step_peds(30.0))
-    assert [list(r.agent_ids) for r in removals] == [[1], [_DEFERRED_ID_BASE]]
+    assert [list(r.agent_ids) for r in removals] == [[RESERVED_AGENT_ID_FLOOR], [RESERVED_AGENT_ID_FLOOR + 1]]
 
 
 def test_a_reset_drops_the_lifetimes_of_the_peds_it_removed(rig: BridgeRig) -> None:
