@@ -128,7 +128,7 @@ from arena_runtime.humans.itinerary import STIMULUS_TELEPORTED, ItineraryDriver,
 from arena_runtime.humans.support import Support, front_angle, seat_stand
 from arena_runtime.shared import Door, DynamicObstacle, Elevator, Obstacle, Orientation, Pose, Position, Region, Robot, Wall
 
-from .agent import ArenaHumanDynamicObstacle, agent_type_def, agent_type_stimuli, flow_agent_template, known_agent_types, path_agent_type_name, resolve_agent_type_path
+from .agent import ArenaHumanDynamicObstacle, agent_type_def, agent_type_stimuli, entry_velocity, flow_agent_template, known_agent_types, path_agent_type_name, resolve_agent_type_path
 
 _DEFERRED_ID_BASE = 1 << 24
 _POSE_TIMEOUT_S = 5.0
@@ -1573,7 +1573,8 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             agent_msg.name = obstacle.sim_path
 
             agent_msg.pose = self._engine_pose(obstacle.pose)
-            agent_msg.velocity = Vector3(x=0.0, y=0.0, z=0.0)
+            vx, vy = entry_velocity(obstacle)
+            agent_msg.velocity = Vector3(x=vx, y=vy, z=0.0)
 
             parsed = ArenaHumanDynamicObstacle.from_dynamic_obstacle(obstacle)
             params = parsed.sample_params(self.node.conf.General.RNG.stream("humansim", obstacle.sim_path), self._local_planner_means) if parsed is not None else None

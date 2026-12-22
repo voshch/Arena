@@ -13,6 +13,11 @@ from arena_humansim_msgs.msg import Waypoints as WaypointsMsg
 from arena_runtime.shared import DynamicObstacle
 
 
+def entry_velocity(obstacle: DynamicObstacle) -> tuple[float, float]:
+    """The velocity a scenario pedestrian enters with: its first stay's, at rest without stays."""
+    return obstacle.stays[0].velocity if obstacle.stays else (0.0, 0.0)
+
+
 def _is_path_agent_type(name: str) -> bool:
     return "/" in name or name.endswith(".yaml")
 
