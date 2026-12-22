@@ -33,6 +33,7 @@ from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.Time import Time
 from arena_robots.helpers import Helper
 from arena_robots.served_urdf import ServedURDF
+from arena_runtime_msgs.srv import LifecycleStep
 from arena_simulation_setup.shared import Ceiling, Light, cct_to_rgb
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
 from arena_simulation_setup.tree.Wall import WallSegment
@@ -112,6 +113,7 @@ _BATCH_POLL_S = 0.05
 _UNPAUSE_CONFIRM_S = 2.0
 _UNPAUSE_RESENDS = 3
 _RESET_STEP_CONFIRM_S = 2.0
+_HELD_TICK_S = 1e-6
 _FREE_RUN_GUARD_S = 10.0
 _FREE_RUN_GUARD_WALL_S = 60.0
 
@@ -165,6 +167,7 @@ class GazeboHost(SimLifecycle):
         self._unpauses = 0
         self._stepping = 0
         self._steps_idle = asyncio.Event()
+        self._step_lock = asyncio.Lock()
         self._steps_idle.set()
         self._stats: world_stats_pb2.WorldStatistics | None = None
         self._stats_count = 0
@@ -340,7 +343,11 @@ class GazeboHost(SimLifecycle):
                 return False
 
     async def step_seconds(self, seconds: float) -> float:
-        """Advance sim time by paused ControlWorld multi_step requests. Raises on service failure."""
+        """Advance sim time by paused ControlWorld multi_step requests, one call at a time. Raises on service failure."""
+        async with self._step_lock:
+            return await self._multi_step_seconds(seconds)
+
+    async def _multi_step_seconds(self, seconds: float) -> float:
         n = round(seconds / self.step_dt)
         if seconds > 0:
             n = max(1, n)
@@ -1241,23 +1248,13 @@ class GazeboSimulator(BaseSim):
             await asyncio.sleep(_ENTITY_ID_POLL)
 
     async def step(self, n: int = 1) -> bool:
-        async with self._semaphore:
-            request = ControlWorld.Request()
-            request.world_control = WorldControl()
-            # gz queues multi_step only if already paused, so pause is applied first from
-            # this same message, then the runner steps n iterations and re-pauses
-            request.world_control.pause = True
-            request.world_control.multi_step = n
-            try:
-                result = await self._service_control_world.call_timeout(request)
-                if result is None:
-                    self._logger.error("Step service call failed")
-                    return False
-                return result.success
-            except Exception as e:
-                self._logger.error(f"Error stepping simulation: {str(e)}")
-                traceback.print_exc()
+        """Advance the held sim `n` physics steps through the runtime's `sim_lifecycle/step`, False when it refuses or does not answer."""
+        for _ in range(n):
+            result = await self._service_held_step.call_timeout(LifecycleStep.Request(seconds=_HELD_TICK_S))
+            if result is None or not result.success:
+                self._logger.warning(f"held step not taken: {'no answer' if result is None else result.error_msg}")
                 return False
+        return True
 
     async def after_reset_episode(self) -> bool:
         """Step the held world one sensor period so every robot sensor publishes for the new episode."""
@@ -1464,16 +1461,16 @@ class GazeboSimulator(BaseSim):
             SetEntityPose,
             "/world/default/set_pose",
         )
-        self._service_control_world = self.node.create_client_wrapper(
-            ControlWorld,
-            "/world/default/control",
+        self._service_held_step = self.node.create_client_wrapper(
+            LifecycleStep,
+            "/arena/sim_lifecycle/step",
         )
         self._logger.info("Waiting for gazebo services...")
         services = (
             (self._service_spawn_entity, "spawn entity"),
             (self._service_delete_entity, "delete entity"),
             (self._service_set_entity_pose, "set entity pose"),
-            (self._service_control_world, "control world"),
+            (self._service_held_step, "held step"),
         )
 
         for service, name in services:
