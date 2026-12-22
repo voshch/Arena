@@ -267,7 +267,7 @@ class MobileAdapter(Adapter):
         pose = self.rm.pose
         if pose is None:
             return None
-        return self._drive_watch.fault(pose.to_2d(), now, limit, blocked=self._collision is None or self._collision.crowded(_CROWDED_M))
+        return self._drive_watch.fault(pose.to_2d(), now, limit, blocked=lambda: self._collision is None or self._collision.crowded(_CROWDED_M))
 
     def release(self) -> None:
         super().release()

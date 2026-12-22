@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 import attrs
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from arena_rclpy_mixins.Time import TimeNode
 
 ENV_FAULT = "env fault"
@@ -145,10 +147,10 @@ class DriveWatch:
         self._net = (self._net[0] + self._command[0] * held, self._net[1] + self._command[1] * held)
         self._command, self._command_at = velocity, sim
 
-    def fault(self, pose: tuple[float, float, float], now: Now, limit: float, *, blocked: bool) -> str | None:
-        """Why the robot counts as deaf to its commands, never while `blocked`."""
+    def fault(self, pose: tuple[float, float, float], now: Now, limit: float, *, blocked: Callable[[], bool]) -> str | None:
+        """Why the robot counts as deaf to its commands, never while `blocked()`, which is asked only while the robot stands."""
         anchor = self._anchor
-        if blocked or anchor is None or math.dist(pose[:2], anchor[:2]) > _MOVED_M or abs(math.remainder(pose[2] - anchor[2], math.tau)) > _MOVED_RAD:
+        if anchor is None or math.dist(pose[:2], anchor[:2]) > _MOVED_M or abs(math.remainder(pose[2] - anchor[2], math.tau)) > _MOVED_RAD or blocked():
             self.restart(now)
             self._anchor = pose
             return None

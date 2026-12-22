@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, NamedTuple
 
 import arena_people_msgs.msg
@@ -299,6 +300,8 @@ class CollisionTrackerNode(TimeNode):
         if pose is None or grid is None or self._footprint_base is None:
             return True
         x, y, yaw = pose.to_2d()
+        if not all(map(math.isfinite, (x, y, yaw))):
+            return True
         zone = shapely.affinity.translate(shapely.affinity.rotate(self._footprint_base, yaw, origin=(0, 0), use_radians=True), xoff=x, yoff=y).buffer(margin)
         return grid.hit(zone) is not None or self._hits_pedestrian(zone)
 

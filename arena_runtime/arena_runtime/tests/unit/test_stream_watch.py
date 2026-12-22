@@ -20,7 +20,7 @@ def _drive(watch: DriveWatch, until: float, velocity: tuple[float, float], *, po
         if sim / rtf >= due:
             due += 0.5
             pose = poses(sim) if callable(poses) else poses
-            if (fault := watch.fault(pose, Now(sim, sim / rtf), LIMIT, blocked=blocked)) is not None:
+            if (fault := watch.fault(pose, Now(sim, sim / rtf), LIMIT, blocked=lambda: blocked)) is not None:
                 return fault
     return None
 
@@ -135,12 +135,12 @@ def test_commands_back_and_forth_cancel_out() -> None:
     for i in range(600):
         sim = i * 0.1
         watch.command((0.5 if i % 2 else -0.5, 0.0), sim)
-        assert watch.fault(ORIGIN, Now(sim, sim), LIMIT, blocked=False) is None
+        assert watch.fault(ORIGIN, Now(sim, sim), LIMIT, blocked=lambda: False) is None
 
 
 def test_a_command_is_held_for_half_a_second_at_most() -> None:
     watch = DriveWatch()
-    watch.fault(ORIGIN, Now(0.0, 0.0), LIMIT, blocked=False)
+    watch.fault(ORIGIN, Now(0.0, 0.0), LIMIT, blocked=lambda: False)
     watch.command((0.5, 0.0), 0.0)
     watch.command((0.0, 0.0), 30.0)
-    assert watch.fault(ORIGIN, Now(30.0, 30.0), LIMIT, blocked=False) is None
+    assert watch.fault(ORIGIN, Now(30.0, 30.0), LIMIT, blocked=lambda: False) is None
