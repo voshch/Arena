@@ -235,18 +235,22 @@ def cmd_rm(arena: Path, args: argparse.Namespace) -> int:
 
 
 def cmd_update(arena: Path, _args: argparse.Namespace) -> int:
+    """Update every initialized planner submodule on its own and name the ones that failed."""
     sdk = arena / _SDK_SUBDIR
     if not (sdk / ".gitmodules").is_file():
         return 0
-    rc = _git(["submodule", "update", "--recursive"], sdk, check=False)
     reg = _registry()
     kinds = reg.kinds(arena)
     status = reg.submodule_status(arena)
-    ready = [name for name, paths in reg.submodule_paths(arena).items() if all(status.get(p) == "init" for p in paths)]
+    failed = [path for path in sorted(p for p, state in status.items() if state == "init") if _git(["submodule", "update", "--checkout", "--recursive", "--", Path(path).relative_to(_SDK_SUBDIR).as_posix()], sdk, check=False)]
+    ready = [name for name, paths in reg.submodule_paths(arena).items() if all(status.get(p) == "init" and p not in failed for p in paths)]
     for planner in sorted(ready) + reg.local_planners(arena):
         if kinds.get(planner) != "nav2":
             _fetch_weights(arena, planner)
-    return rc
+    if failed:
+        print(f"planners: could not update {', '.join(failed)}, the other initialized planners are up to date", file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_uninstall(arena: Path, _args: argparse.Namespace) -> int:

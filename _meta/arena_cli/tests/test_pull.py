@@ -1,13 +1,14 @@
 """Tests for arena update's submodule branch reattach and patch runner against real git repos and scripts."""
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from arena_cli.pull import apply_patches, attach_branch, clear_generated_leftovers, restart_command, restore_branches
+from arena_cli.pull import apply_patches, attach_branch, clear_generated_leftovers, restart_command, restore_branches, update_submodules
 
 ENV = {
     **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
@@ -113,6 +114,57 @@ def test_restore_branches_walks_nested_submodules(tmp_path, capsys):
     assert head(nested) == (tip, "jazzy")
     assert git(top / "mid", "branch", "--show-current") == "jazzy"
     assert "mid/leaf: kept jazzy, 1 unpushed" in capsys.readouterr().out
+
+
+def test_a_submodule_that_cannot_update_is_named_and_later_ones_still_move(tmp_path):
+    env = {**ENV, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.file.allow", "GIT_CONFIG_VALUE_0": "always"}
+
+    def run(repo: Path, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(repo), *args], env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+    def source(name: str, *subs: Path) -> Path:
+        repo = tmp_path / "sources" / name
+        repo.mkdir(parents=True)
+        run(repo, "init", "-q", "-b", "jazzy")
+        for sub in subs:
+            run(repo, "submodule", "add", "-q", str(sub), sub.name)
+        run(repo, "commit", "-q", "--allow-empty", "-m", "one")
+        return repo
+
+    leaves = [source(name) for name in ("n1", "n2")]
+    tops = [source("a"), source("p", *leaves), source("z")]
+    meta = source("meta", *tops)
+    work = tmp_path / "work"
+    run(tmp_path, "clone", "-q", "--recursive", str(meta), str(work))
+    for repo in (*leaves, tops[0], tops[2]):
+        run(repo, "commit", "-q", "--allow-empty", "-m", "two")
+    run(tops[1], "submodule", "update", "-q", "--remote")
+    run(tops[1], "commit", "-q", "-am", "move pins")
+    run(meta, "submodule", "update", "-q", "--remote")
+    run(meta, "commit", "-q", "-am", "move pins")
+    run(work, "pull", "-q", "--ff-only", "--no-recurse-submodules")
+    shutil.rmtree(leaves[0])
+
+    assert update_submodules(str(work), env) == ["p"]
+
+    assert run(work / "a", "rev-parse", "HEAD") == run(tops[0], "rev-parse", "HEAD")
+    assert run(work / "z", "rev-parse", "HEAD") == run(tops[2], "rev-parse", "HEAD")
+    assert run(work / "p", "rev-parse", "HEAD") == run(tops[1], "rev-parse", "HEAD")
+    assert run(work / "p" / "n1", "rev-parse", "HEAD") != run(work / "p", "rev-parse", "HEAD:n1")
+
+
+def test_a_submodule_list_git_cannot_read_is_a_failure(tmp_path, capsys):
+    leaf, _ = repo_at_pin(tmp_path)
+    top = tmp_path / "top"
+    top.mkdir()
+    git(top, "init", "-q", "-b", "jazzy")
+    git(top, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(leaf), "leaf")
+    commit(top, "add leaf")
+    git(top, "config", "-f", ".gitmodules", "--remove-section", "submodule.leaf")
+    git(top, "commit", "-q", "-am", "drop the mapping")
+
+    assert update_submodules(str(top), ENV) == ["(git submodule status)"]
+    assert "no submodule mapping found" in capsys.readouterr().err
 
 
 def patch(arena: Path, name: str, body: str, mode: int = 0o755) -> Path:
