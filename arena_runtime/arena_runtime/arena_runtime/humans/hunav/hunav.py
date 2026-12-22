@@ -572,6 +572,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
         arena_ped.pose.position.z = 1.25
 
         arena_ped.pose.orientation = Orientation.from_yaw(hunav_obstacle.yaw).to_msg()
+        arena_ped.radius = hunav_obstacle.radius
 
         # Initial twist (zero at spawn)
         arena_ped.twist.linear.x = 0.0
