@@ -153,6 +153,7 @@ class PedMechanics:
     """Scenario fields of a `dynamic:` entry that the arena adapter acts on besides the agent block."""
 
     spawn_delay: float = 0.0
+    lifetime: float | None = None
     # alias -> authored entity
     semantic_alias: dict[str, str] = attrs.Factory(dict)
     # aligned with the waypoint list
@@ -169,7 +170,7 @@ class PedMechanics:
         itinerary = obs.extra.get("itinerary") or []
         if not isinstance(itinerary, list):
             raise ValueError(f"{obs.name}: itinerary must be a list")
-        return cls(spawn_delay=delay, semantic_alias=dict(alias), itinerary=list(itinerary))
+        return cls(spawn_delay=delay, lifetime=obs.lifetime, semantic_alias=dict(alias), itinerary=list(itinerary))
 
     def stops(self, points: list[tuple[float, float]]) -> list[Stop] | None:
         """Itinerary stops at the given (engine-frame) waypoint positions, None when nothing holds the ped."""
@@ -510,6 +511,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
 
         # world mechanisms
         self._deferred_spawns: list[tuple[float, AgentStateMsg, dict[str, str]]] = []
+        self._expiries: dict[int, float] = {}
         self._next_deferred_id = _DEFERRED_ID_BASE
         self._itineraries: dict[int, ItineraryDriver] = {}
         self._semantic_aliases: dict[int, dict[str, str]] = {}
@@ -1556,7 +1558,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             return obstacles
 
         request = SpawnAgents.Request()
-        immediate: list[tuple[DynamicObstacle, ItineraryDriver | None, dict[str, str]]] = []
+        immediate: list[tuple[DynamicObstacle, ItineraryDriver | None, dict[str, str], float | None]] = []
         now = self._now_s()
         for obstacle in obstacles:
             try:
@@ -1625,8 +1627,10 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                 if driver is not None:
                     self._itineraries[agent_msg.agent_id] = driver
                 self._deferred_spawns.append((now + mechanics.spawn_delay, agent_msg, mechanics.semantic_alias))
+                if mechanics.lifetime is not None:
+                    self._expiries[agent_msg.agent_id] = now + mechanics.spawn_delay + mechanics.lifetime
                 continue
-            immediate.append((obstacle, driver, mechanics.semantic_alias))
+            immediate.append((obstacle, driver, mechanics.semantic_alias, mechanics.lifetime))
             request.agents.append(agent_msg)  # pyright: ignore[reportAttributeAccessIssue]
 
         if not request.agents:
@@ -1639,8 +1643,10 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                 return [None] * len(obstacles)
             if response.success:
                 aliases: dict[int, dict[str, str]] = {}
-                for agent_id, (obstacle, driver, alias) in zip(response.spawned_ids, immediate, strict=True):
+                for agent_id, (obstacle, driver, alias, lifetime) in zip(response.spawned_ids, immediate, strict=True):
                     self._bridge_agent_ids.add(agent_id)
+                    if lifetime is not None:
+                        self._expiries[agent_id] = now + lifetime
                     self._agent_names[agent_id] = obstacle.sim_path
                     if driver is not None:
                         self._itineraries[agent_id] = driver
@@ -1885,6 +1891,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             flow = [self._runtime_obstacle(name=f"flow_{aid}", pose=Pose(Position(0.0, 0.0))) for aid in sorted(self._flow_agent_ids)]
             self._next_deferred_id = _DEFERRED_ID_BASE
             self._deferred_spawns.clear()
+            self._expiries.clear()
             self._itineraries.clear()
             self._semantic_aliases.clear()
             self._bridge_agent_ids.clear()
@@ -2002,7 +2009,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
     # world mechanisms
 
     async def _step_peds(self, now: float) -> None:
-        """Release delayed scenario peds that are due and advance itineraries on the latest engine states."""
+        """Release delayed scenario peds that are due, remove those whose lifetime ran out and advance itineraries on the latest engine states."""
         due = [entry for entry in self._deferred_spawns if entry[0] <= now]
         if due:
             self._deferred_spawns = [entry for entry in self._deferred_spawns if entry[0] > now]
@@ -2014,6 +2021,14 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                 await self._bodies_enter([self._ped_bus_index[msg.name].name for _, msg, _ in due if msg.name in self._ped_bus_index])
             else:
                 self._logger.error(f"delayed SpawnAgents failed: {response.message if response is not None else 'no response'}")
+        expired = [aid for aid, at in self._expiries.items() if at <= now]
+        if expired:
+            for aid in expired:
+                del self._expiries[aid]
+                self._itineraries.pop(aid, None)
+            response = await self._remove_client.call_timeout(RemoveAgents.Request(agent_ids=expired))
+            if response is None or not response.success:
+                self._logger.error(f"RemoveAgents of expired peds failed: {response.message if response is not None else 'no response'}")
         states = self._curr_agent_states
         if not self._itineraries or states is None:
             return

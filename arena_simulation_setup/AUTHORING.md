@@ -1298,6 +1298,9 @@ humans:
 
 `spawn_delay: <s>` (default 0) keeps the ped out of the simulation (engine,
 roster, physics sim) until that many sim seconds after the episode's spawn.
+`lifetime: <s>` (default unset) removes the ped that many sim seconds after its
+own spawn, delayed or not. Unset, it stays until the episode ends or its own
+sequence despawns it.
 
 **Mechanism state as stimuli.** Every discrete or predicate change of a door,
 elevator, signal, schedule, gate, pressure plate or sound reaches every ped as

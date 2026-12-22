@@ -337,6 +337,7 @@ class DynamicObstacle(Entity):
     agent: dict | str | None = None
     hunav: dict = attrs.field(factory=dict)
     spawn_delay: float = attrs.field(default=0.0, converter=float, validator=attrs.validators.ge(0.0))
+    lifetime: float | None = attrs.field(default=None, converter=attrs.converters.optional(float), validator=attrs.validators.optional(attrs.validators.gt(0.0)))  # s from its spawn, None = until removed otherwise
     semantic_alias: dict[str, str] = attrs.field(factory=dict)
     track: str = ''
     prespawn: bool = False

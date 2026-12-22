@@ -134,6 +134,31 @@ def test_delayed_ped_appears_when_due_and_gets_its_aliases(rig: BridgeRig) -> No
     assert len(rig.engine["spawn_agents"]) == 1
 
 
+def test_peds_leave_when_their_lifetime_from_their_own_spawn_runs_out(rig: BridgeRig) -> None:
+    _spawn(rig, _ped("brief", [(1.0, 0.0)], lifetime=4.0), _ped("late", [(4.0, 0.0)], spawn_delay=5.0, lifetime=2.0), _ped("keep", [(2.0, 0.0)]))
+    (request,) = rig.engine["spawn_agents"]
+    assert [a.name for a in request.agents] == ["env_0/brief", "env_0/keep"]
+    removals = rig.engine["remove_agents"]
+    rig.run(rig.bridge._step_peds(3.9))
+    assert removals == []
+    rig.run(rig.bridge._step_peds(4.0))
+    assert [list(r.agent_ids) for r in removals] == [[1]]
+    rig.run(rig.bridge._step_peds(5.0))
+    rig.run(rig.bridge._step_peds(6.9))
+    assert len(removals) == 1
+    rig.run(rig.bridge._step_peds(7.0))
+    rig.run(rig.bridge._step_peds(30.0))
+    assert [list(r.agent_ids) for r in removals] == [[1], [_DEFERRED_ID_BASE]]
+
+
+def test_a_reset_drops_the_lifetimes_of_the_peds_it_removed(rig: BridgeRig) -> None:
+    _spawn(rig, _ped("brief", [(1.0, 0.0)], lifetime=4.0), _ped("late", [(4.0, 0.0)], spawn_delay=1.0, lifetime=2.0))
+    assert rig.run(rig.bridge._remove_pedestrians_impl())
+    rig.run(rig.bridge._step_peds(30.0))
+    assert [list(r.agent_ids) for r in rig.engine["remove_agents"]] == [[]]
+    assert len(rig.engine["spawn_agents"]) == 1
+
+
 def test_step_advances_itineraries_and_presses_the_elevator_button(rig: BridgeRig) -> None:
     _spawn(rig, _ped("rider", [(0.0, 0.0), (5.0, 0.0), (9.0, 0.0)], itinerary=[{"dwell": 1.0}, {"ride": True, "elevator": "elev_a", "target": "2.elev_c"}, {}]))
     rig.bridge._agent_states_callback(_states((1, 0.1, 0.0), sec=1))
