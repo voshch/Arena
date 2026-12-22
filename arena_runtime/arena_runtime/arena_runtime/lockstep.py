@@ -358,13 +358,14 @@ class LockstepScheduler:
                 owed += request.seconds
         return owed
 
-    async def _await_clock(self, ledger: GateLedger) -> None:
-        """Let /clock catch up with the steps this run took, so a late clock message is not read as the sim going back."""
+    async def _await_clock(self, ledger: GateLedger) -> bool:
+        """Let /clock catch up with the steps this run took, so a late clock message is not read as the sim going back. False when it did not within the bound."""
         target = Time.from_float(ledger.tick - ledger.dt / 2.0)
         if self._node.sim_time >= target:
-            return
+            return True
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._node.await_sim_time(target), _CLOCK_CATCHUP_S)
+        return self._node.sim_time >= target
 
     async def _idle_while_owned(self) -> bool:
         """Idle while paused or while a foreign hold (env reset) owns the sim, an open
@@ -449,6 +450,12 @@ class LockstepScheduler:
                     due = ledger.due()
                     hard_due = [ch for ch in due if ch.hard]
                     if hard_due:
+                        if not await self._await_clock(ledger):
+                            self._node.get_logger().warning(
+                                f"lockstep: /clock at {self._node.sim_time.to_seconds():.3f}s missed the step to {ledger.tick:.3f}s for {_CLOCK_CATCHUP_S:.0f}s, gating on the ledger",
+                                throttle_duration_sec=10.0,
+                            )
+                        ledger.sync_clock(self._node.sim_time.to_seconds())
                         await self._await_hard(ledger, hard_due, version)
                     ledger.complete(due)
                 if config.driven:

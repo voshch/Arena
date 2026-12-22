@@ -442,7 +442,11 @@ outside the gate set.
 Producers publish with `header.stamp` reflecting the sim time they have
 actually covered. A hard channel is satisfied at sim time `T` when its
 latest stamp is newer than `T - period_s`, compared at the clock's
-nanosecond resolution: the gate asks whether the producer has covered the
+nanosecond resolution, `T` being the step's time as `/clock` shows it: a
+simulator that keeps whole-nanosecond steps (Gazebo at `sim.dt` 1/30) falls
+behind the ledger's sum of steps by a fraction of a nanosecond per step,
+so the scheduler waits up to 1 s for the step's clock before the gate and
+logs when it does not come. The gate asks whether the producer has covered the
 clock, never whether it landed on a window boundary, so a producer whose
 own grid is phased against the ledger's cannot deadlock the run. Windows
 only pick the step sizes the scheduler takes: each step is a whole number of

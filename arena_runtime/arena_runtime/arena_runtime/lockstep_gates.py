@@ -163,6 +163,7 @@ class GateLedger:
         self.dt = dt
         self.base = base
         self.now = 0.0
+        self.clock_lag = 0.0
         self.channels: dict[str, Channel] = {}
         self.gated_ticks = 0
         self.counts: dict[str, ChannelCount] = {}
@@ -178,6 +179,7 @@ class GateLedger:
         if abs(drift) <= self.dt / 2.0:
             return 0.0
         self.now += drift
+        self.clock_lag = 0.0
         for ch in self.channels.values():
             if drift < 0.0:
                 ch.latest_stamp = None
@@ -222,6 +224,12 @@ class GateLedger:
 
     def advance(self, seconds: float) -> None:
         self.now += seconds
+        self.clock_lag = 0.0
+
+    def sync_clock(self, sim_now: float) -> None:
+        """Gate this tick against the sim clock where it trails the ledger by under half a step."""
+        lag = self.tick - sim_now
+        self.clock_lag = lag if 0.0 < lag < self.dt / 2.0 else 0.0
 
     def steps_to(self, target: float) -> int:
         """Whole steps from the tick to the absolute sim time `target`, none at or past it."""
@@ -242,10 +250,10 @@ class GateLedger:
             ch.skipped = skipped
 
     def covers(self, channel: Channel) -> bool:
-        """Latest stamp within one period of the ledger's tick, at clock resolution."""
+        """Latest stamp within one period of the tick as the clock shows it, at clock resolution."""
         if channel.latest_stamp is None:
             return False
-        return round(channel.latest_stamp * _NS) > round((self.now - channel.period) * _NS)
+        return round(channel.latest_stamp * _NS) > round((self.now - self.clock_lag - channel.period) * _NS)
 
     def observe(self, channel: Channel, stamp: float) -> None:
         channel.latest_stamp = stamp - self.base
