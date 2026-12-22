@@ -168,6 +168,8 @@ class LockstepScheduler:
         self._resume.set()
         self._arrived = asyncio.Event()
         self._kick = asyncio.Event()
+        self._step_done = asyncio.Event()
+        self._step_done.set()
         self._pending: collections.deque[_Advance] = collections.deque()
         self._registry = ChannelRegistry()
         self._pub_status = node.create_publisher(
@@ -210,6 +212,12 @@ class LockstepScheduler:
         """Let a gate wait re-read the ledger: a message arrived, the registry or the open unpause windows changed."""
         self._node.event_loop.call_soon_threadsafe(self._arrived.set)
         self._node.event_loop.call_soon_threadsafe(self._kick.set)
+
+    async def step_settled(self, timeout: float) -> bool:
+        """Wait until no step of the run is in flight, False when one still is after `timeout` wall seconds."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._step_done.wait(), timeout)
+        return self._step_done.is_set()
 
     async def advance(self, seconds: float) -> float:
         """Queue `seconds` of sim time on a driven run and return the sim seconds advanced once its last tick is gated. Raises RuntimeError without a driven run or when the run ends first."""
@@ -371,10 +379,13 @@ class LockstepScheduler:
         """Idle while paused or while a foreign hold (env reset) owns the sim, an open
         unpause window (robot bringup, teleport) gets its sim time from gated steps. True when it idled."""
         idled = False
-        while self._node._windows.is_empty() and (not self._resume.is_set() or self._foreign_hold_active()):
+        while self._owned():
             idled = True
             await asyncio.sleep(0.05)
         return idled
+
+    def _owned(self) -> bool:
+        return self._node._windows.is_empty() and (not self._resume.is_set() or self._foreign_hold_active())
 
     async def _run(self, config: LockstepConfig) -> None:
         dt = self._node._lifecycle.step_dt
@@ -433,6 +444,9 @@ class LockstepScheduler:
                     delta = ledger.steps_to(target) * dt
                 else:
                     delta = ledger.next_delta() if gated else step_slice(pace, dt)
+                if self._owned():
+                    continue
+                self._step_done.clear()
                 try:
                     advanced = await self._node._lifecycle.step_seconds(delta)
                 except RuntimeError as e:
@@ -443,6 +457,8 @@ class LockstepScheduler:
                     self._node.get_logger().warning(f"lockstep: step failed ({e}), retry {failures}/{_STEP_RETRIES} in {backoff:.0f}s")
                     await asyncio.sleep(backoff)
                     continue
+                finally:
+                    self._step_done.set()
                 failures = 0
                 ledger.advance(advanced)
                 self._node._lifecycle.record_success()
