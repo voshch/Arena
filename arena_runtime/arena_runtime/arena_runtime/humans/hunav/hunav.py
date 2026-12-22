@@ -647,8 +647,6 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
                             for arena_ped in self._arena_pedestrians_container.pedestrians:
                                 for updated_agent in response.updated_agents.agents:
                                     if updated_agent.id == arena_ped.id:
-                                        calculated_vel_x, calculated_vel_y = self._calculate_velocity_from_position_change(updated_agent, arena_ped)
-
                                         arena_ped.pose = updated_agent.position
 
                                         arena_ped.twist.linear.x = updated_agent.velocity.linear.x
@@ -659,24 +657,13 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
                                         arena_ped.twist.angular.y = 0.0
                                         arena_ped.twist.angular.z = 0.0
 
-                                        import math
-
-                                        # Orientation through CALCULATED VELOCITY!
-                                        vel_x = calculated_vel_x
-                                        vel_y = calculated_vel_y
-                                        velocity_magnitude = math.sqrt(vel_x**2 + vel_y**2)
-
-                                        if velocity_magnitude > 0.05:
-                                            target_yaw = math.atan2(vel_y, vel_x)
-                                        else:
-                                            target_yaw = updated_agent.yaw
+                                        movement_yaw = self._calculate_movement_yaw(updated_agent)
+                                        target_yaw = updated_agent.yaw if movement_yaw is None else movement_yaw
 
                                         smoothed_yaw = self._smooth_yaw_slerp(target_yaw, arena_ped.id)
 
                                         arena_ped.pose.orientation = Orientation.from_yaw(smoothed_yaw).to_msg()
 
-                                        updated_agent.velocity.linear.x = calculated_vel_x
-                                        updated_agent.velocity.linear.y = calculated_vel_y
                                         updated_agent.yaw = smoothed_yaw
                                         updated_agent.position.orientation = Orientation.from_yaw(smoothed_yaw).to_msg()
 
@@ -762,30 +749,6 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
         else:
             # If no Movement, use same Orientation dont change it
             return None
-
-    def _calculate_velocity_from_position_change(self, updated_agent: Agent, arena_ped: Pedestrian, dt: float = 0.1) -> tuple[float, float]:
-        """Calculate Position from the velocity change"""
-        import math
-
-        # Previous position
-        prev_x = arena_ped.pose.position.x
-        prev_y = arena_ped.pose.position.y
-
-        # Current position
-        curr_x = updated_agent.position.position.x
-        curr_y = updated_agent.position.position.y
-
-        vel_x = (curr_x - prev_x) / dt
-        vel_y = (curr_y - prev_y) / dt
-
-        # Speed limiting
-        velocity_magnitude = math.sqrt(vel_x**2 + vel_y**2)
-        if velocity_magnitude > updated_agent.desired_velocity:
-            scale_factor = updated_agent.desired_velocity / velocity_magnitude
-            vel_x *= scale_factor
-            vel_y *= scale_factor
-
-        return vel_x, vel_y
 
     def _slerp_quaternions(self, q1_list: list[float], q2_list: list[float], t: float) -> list[float]:
         """Spherical linear interpolation between two quaternions"""

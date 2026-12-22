@@ -20,21 +20,25 @@ from arena_runtime.humans.hunav.hunav import HunavHumanSimulator
 from arena_runtime.shared import DynamicObstacle
 
 STEP = (0.004, 0.0031)
+VELOCITY = (0.6, -0.2)
 
 
 class HuNav:
-    """The HuNav agent manager's two services, moving every agent it is given by STEP."""
+    """The HuNav agent manager's two services, moving every agent it is given by STEP and reporting VELOCITY."""
 
     def __init__(self, node: typing.Any) -> None:
         self.steps = 0
+        self.sent: list[tuple[float, float]] = []
         node.create_service(ComputeAgents, str(node.service_namespace(HunavHumanSimulator.SERVICE_COMPUTE_AGENTS)), self._compute)
         node.create_service(Trigger, str(node.service_namespace(HunavHumanSimulator.SERVICE_CLEAR_AGENTS)), self._clear)
 
     def _compute(self, request: ComputeAgents.Request, response: ComputeAgents.Response) -> ComputeAgents.Response:
+        self.sent.extend((agent.velocity.linear.x, agent.velocity.linear.y) for agent in request.current_agents.agents)
         response.updated_agents = request.current_agents
         for agent in response.updated_agents.agents:
             agent.position.position.x += STEP[0]
             agent.position.position.y += STEP[1]
+            agent.velocity.linear.x, agent.velocity.linear.y = VELOCITY
         self.steps += 1
         return response
 
@@ -105,3 +109,27 @@ def test_every_pedestrian_frame_carries_the_radius_hunav_walks_with() -> None:
         default = HunavDynamicObstacle._default.radius
         assert default > 0.0
         assert frames[-1] == pytest.approx({"env_0/plain": default, "env_0/broad": 0.45})
+
+
+def test_each_step_starts_from_the_velocity_hunav_reported() -> None:
+    with BridgeRig(x=0.0, y=0.0) as rig:
+        bridge = rig.build(HunavHumanSimulator)
+        hunav = HuNav(rig.node)
+        walker = DynamicObstacle.parse({"name": "walker", "model": "arenian", "pose": [1.0, 2.0, 0.0], "waypoints": [[5.0, 2.0]]})
+        walker.sim_path = "env_0/walker"
+        rig.run(bridge._spawn_dynamic_obstacles_impl([walker]))
+        spawn_steps = hunav.steps
+
+        async def start() -> asyncio.Task:
+            return asyncio.create_task(bridge._publish_arena_peds_loop())
+
+        rig.run(start())
+        for tick in range(1, 5):
+            rig.set_clock(tick / 10)
+            rig.wait_for(lambda tick=tick: hunav.steps >= spawn_steps + tick, "HuNav's step")
+        rig.wait_for(lambda: not bridge._agents_lock.locked(), "the roster")
+        after_first = hunav.sent[spawn_steps + 1 :]
+        assert after_first
+        assert all(sent == pytest.approx(VELOCITY) for sent in after_first)
+        twist = bridge._arena_pedestrians_container.pedestrians[0].twist.linear
+        assert (twist.x, twist.y) == pytest.approx(VELOCITY)
