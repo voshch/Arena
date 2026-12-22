@@ -37,6 +37,7 @@ from std_srvs.srv import Trigger
 from arena_runtime.env.task_layer import task_layer_entry_point
 from arena_runtime.holds import HoldRegistry
 from arena_runtime.lockstep import LockstepConfig, LockstepScheduler, _parse_channel_spec, spec_from_msg
+from arena_runtime.lockstep_gates import env_match
 from arena_runtime.registry import _SLOT_IDS, EnvRegistry, _extent_eq, sweep_verdict
 from arena_runtime.runtime_params import RuntimeParams
 from arena_runtime.sim import LifecycleRegistry, SimLifecycle, SimUnavailable, loop_rates
@@ -255,6 +256,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         slot = self._params.RENDER_SLOT.value
         self._env_registry = EnvRegistry(slot_buffer=self._params.SLOT_BUFFER.value, first_id=_SLOT_IDS * slot, origin=(0.0, _SLOT_SPAN * slot))
         self._pending_cleanup: list[str] = []
+        self._gone_envs: set[str] = set()
 
         self._pub_paused = self.create_publisher(
             Bool,
@@ -475,6 +477,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
             await self._lockstep.stop()
 
     def _make_managed_env(self, env_id: int, namespace: str) -> ManagedEnv:
+        self._gone_envs.discard(f"/{namespace}")
         transition_topic = f"/{namespace}/transition_event"
         heartbeat_topic = f"/{namespace}/state/heartbeat"
 
@@ -587,6 +590,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
 
         heartbeat_age = (self.wall_time - Time.from_msg(record.last_heartbeat)).to_seconds()
         self.get_logger().warning(f"evicting env_{env_id} ({reason}), last heartbeat {heartbeat_age:.1f} s ago")
+        self._gone_envs.add(record.fqn)
         self._publish_envs()
 
         await self._force_release_window(record.fqn)
@@ -780,6 +784,11 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         response: arena_runtime_msgs.srv.LockstepRegister.Response,
     ) -> arena_runtime_msgs.srv.LockstepRegister.Response:
         registration = request.registration
+        if registration.channels and self._env_gone(registration.env):
+            response.success = False
+            response.error_msg = f"env {registration.env} was evicted"
+            self.get_logger().warning(f"lockstep: refused the channels of {registration.caller}, {response.error_msg}")
+            return response
         try:
             self._lockstep.register(
                 registration.caller,
@@ -793,6 +802,12 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         response.success = True
         response.error_msg = ""
         return response
+
+    def _env_gone(self, env: str) -> bool:
+        """Whether `env` belongs to an evicted env and to no live one."""
+        if not env.strip("/") or not any(env_match(fqn, env) for fqn in self._gone_envs):
+            return False
+        return not any(env_match(record.fqn, env) for _, record in self._env_registry.items() if not record.draining)
 
     async def _cb_lockstep_drop(
         self,
