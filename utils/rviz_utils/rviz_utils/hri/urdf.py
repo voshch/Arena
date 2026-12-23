@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 
 import numpy as np
-from arena_simulation_setup.shared.body import Template, load_template, quat_to_matrix
+from arena_simulation_setup.shared.body import Template, load_template
 
 AXES = (("rx", (1.0, 0.0, 0.0)), ("ry", (0.0, 1.0, 0.0)), ("rz", (0.0, 0.0, 1.0)))
 ROOT_AXES = (("root_x", (1.0, 0.0, 0.0)), ("root_y", (0.0, 1.0, 0.0)), ("root_z", (0.0, 0.0, 1.0)))
@@ -114,17 +114,22 @@ def body_urdf(body_id: str, template: Template | None = None) -> str:
     return ET.tostring(robot, encoding="unicode")
 
 
-def ball_angles(rotation: Sequence[float] | np.ndarray) -> tuple[float, float, float]:
-    """(rx, ry, rz) of a local x y z w rotation composed as Rx Ry Rz."""
-    m = quat_to_matrix(rotation)
-    ry = math.asin(max(-1.0, min(1.0, float(m[0, 2]))))
-    return math.atan2(-float(m[1, 2]), float(m[2, 2])), ry, math.atan2(-float(m[0, 1]), float(m[0, 0]))
+def ball_angles(rotation: Sequence[float] | np.ndarray) -> np.ndarray:
+    """(rx, ry, rz) of local x y z w rotations composed as Rx Ry Rz, over any leading axes."""
+    q = np.asarray(rotation, dtype=float)
+    norm = np.sqrt((q * q).sum(axis=-1, keepdims=True))
+    x, y, z, w = np.moveaxis(np.where(norm == 0.0, (0.0, 0.0, 0.0, 1.0), q / np.where(norm == 0.0, 1.0, norm)), -1, 0)
+    rx = np.arctan2(-2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y))
+    ry = np.arcsin(np.clip(2.0 * (x * z + y * w), -1.0, 1.0))
+    rz = np.arctan2(-2.0 * (x * y - z * w), 1.0 - 2.0 * (y * y + z * z))
+    return np.stack((rx, ry, rz), axis=-1)
 
 
 def body_positions(body_id: str, rotations: Mapping[str, Sequence[float] | np.ndarray], root_offset: Sequence[float] = (0.0, 0.0, 0.0)) -> dict[str, float]:
     """Joint positions of body `body_id` for local x y z w joint rotations and the root offset in m."""
     positions = {f"{name}_{body_id}": float(value) for (name, _), value in zip(ROOT_AXES, root_offset, strict=True)}
-    for joint, rotation in rotations.items():
-        for (axis_name, _), angle in zip(AXES, ball_angles(rotation), strict=True):
+    angles = ball_angles(np.array(list(rotations.values()), dtype=float).reshape(-1, 4)).tolist()
+    for joint, row in zip(rotations, angles, strict=True):
+        for (axis_name, _), angle in zip(AXES, row, strict=True):
             positions[f"{joint}_{axis_name}_{body_id}"] = angle
     return positions
