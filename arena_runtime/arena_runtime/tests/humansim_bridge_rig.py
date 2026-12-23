@@ -14,6 +14,7 @@ from collections.abc import Coroutine
 
 import rclpy.executors
 import rclpy.node
+import rclpy.task
 from arena_humansim_msgs.srv import (
     AddObstacles,
     AddWalls,
@@ -45,6 +46,8 @@ from arena_runtime.humans import BaseHumanSimulator
 from arena_runtime.humans.arena_humansim.arena_humansim import ArenaHumanSimulator
 from arena_runtime.sim.dummy_simulator import DummySimulator
 from arena_runtime.testing.env_host import EnvHost
+
+_STOP_S = 2.0
 
 SERVICES: dict[str, type] = {
     ArenaHumanSimulator.SERVICE_SPAWN_AGENTS: SpawnAgents,
@@ -156,24 +159,39 @@ class BridgeRig:
         self._simulator_type = simulator
         self._loop = asyncio.new_event_loop()
         self._loop_thread = threading.Thread(target=self._loop.run_forever, daemon=True)
+        self._executor: rclpy.executors.SingleThreadedExecutor | None = None
         self._spin_thread: threading.Thread | None = None
+        self._spin_done = rclpy.task.Future()
 
     def __enter__(self) -> BridgeRig:
         self._loop_thread.start()
-        self.run(self._start())
+        try:
+            self.run(self._start())
+        except BaseException:
+            self._close()
+            raise
         return self
 
     def __exit__(self, *exc: object) -> None:
         try:
             self.run(self._stop())
         finally:
-            self._executor.shutdown()
-            assert self._spin_thread is not None
-            self._spin_thread.join(timeout=2.0)
+            self._close()
+
+    def _close(self) -> None:
+        """Stop the spin thread, then free the executor and the node once it is gone, then stop the loop."""
+        self._spin_done.set_result(None)
+        spinning = False
+        if self._spin_thread is not None:
+            self._spin_thread.join(timeout=_STOP_S)
+            spinning = self._spin_thread.is_alive()
+        if self._executor is not None and not spinning:
+            self._executor.shutdown(timeout_sec=_STOP_S)
             self.node.destroy_node()
-            self._loop.call_soon_threadsafe(self._loop.stop)
-            self._loop_thread.join(timeout=2.0)
-            self._loop.close()
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._loop_thread.join(timeout=_STOP_S)
+        self._loop.close()
+        assert not spinning, f"the rig's spin thread still runs {_STOP_S} s after it was told to stop"
 
     def run[T](self, coro: Coroutine[typing.Any, typing.Any, T], timeout: float = 30.0) -> T:
         return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout)
@@ -190,15 +208,15 @@ class BridgeRig:
         namespace = Namespace(f"/humansim_rig_{suffix}")
         self.node = Host(f"humansim_rig_{suffix}", namespace=str(namespace), automatically_declare_parameters_from_overrides=True)
         self.namespace = namespace
+        self._executor = rclpy.executors.SingleThreadedExecutor()
+        self._executor.add_node(self.node)
         self.realizer = Realizer(self._config, dict(self._level_origins))
         self.simulator = self._simulator_type(node=self.node, namespace=namespace, realizer=self.realizer)
         self.acoustics = await AcousticsSimulatorRegistry.get(Constants.AcousticsSimulator.NONE, node=self.node, namespace=namespace)
         self.bridge = ArenaHumanSimulator(node=self.node, namespace=namespace, simulator=self.simulator, realizer=self.realizer, acoustics=self.acoustics)
         self.engine = Engine(self.node, removed=self._removed)
         self._clock = self.node.create_publisher(Clock, "/clock", 10)
-        self._executor = rclpy.executors.SingleThreadedExecutor()
-        self._executor.add_node(self.node)
-        self._spin_thread = threading.Thread(target=self._executor.spin, daemon=True)
+        self._spin_thread = threading.Thread(target=self._executor.spin_until_future_complete, args=(self._spin_done,), daemon=True)
         self._spin_thread.start()
         for client in (self.bridge._spawn_client, self.bridge._remove_client, self.bridge._notify_stimulus_client, self.bridge._set_params_client):
             assert await client.ensure(timeout_sec=5.0)

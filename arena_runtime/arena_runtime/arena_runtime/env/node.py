@@ -81,6 +81,7 @@ UNJUDGED_PREFIX = "unjudged "
 _CLOCK_POLL_S = 0.002
 _ONE_TICK = 1e-6
 _STEP_TIMEOUT = 10.0
+_HEARTBEAT_STOP_S = 2.0
 
 
 class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, metaclass=abc.ABCMeta):
@@ -193,7 +194,8 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         )
 
         self._heartbeat_stop = threading.Event()
-        threading.Thread(target=self._heartbeat_loop, name="heartbeat", daemon=True).start()
+        self._heartbeat_thread = threading.Thread(target=self._heartbeat_loop, name="heartbeat", daemon=True)
+        self._heartbeat_thread.start()
 
         self._arena_seen = False
         self._arena_watchdog_timer = self.wall_timer(1.0, self._cb_arena_watchdog)
@@ -370,6 +372,11 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self.get_logger().info(f"shutdown request received (reason={msg.reason!r}); shutting down")
         self._heartbeat_stop.set()
         self.request_shutdown(msg.reason)
+
+    def destroy_node(self) -> None:
+        self._heartbeat_stop.set()
+        self._heartbeat_thread.join(timeout=_HEARTBEAT_STOP_S)
+        super().destroy_node()
 
     def on_configure(self, state: rclpy.lifecycle.State) -> TransitionCallbackReturn:
         return TransitionCallbackReturn.SUCCESS
