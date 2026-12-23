@@ -617,6 +617,7 @@ the physics step (`OnPhysicsStep`), outside the render.
 | command and joint state exchange | every `sim.dt.ros` of sim time (default 0.02 s) | every `sim.dt.ros` (default one rendered frame, 0.02 s) | every physics step |
 | camera rate | URDF `update_rate`, checked every `sim.dt.render` | the divisor of the render rate nearest the URDF `update_rate` (a 30 Hz camera runs at 25 Hz at 50 Hz render) | URDF `update_rate` |
 | `odom` with `odom_topic: odom`, or of any robot under `ideal.odom` | ground truth from the free joint | ground truth from the base pose, twist differenced | `pose_to_tf` from the model pose, twist differenced |
+| `odom` of a robot with a drive controller | the controller's speed at the pose and frames in TF | the same | the controller's speed at the model pose |
 | command interfaces | position, velocity, effort | position, velocity, effort | position, velocity, effort |
 | effort-commanded joint (`drives.<joint>.command: effort`) | motor actuator applying the commanded effort, a position servo with the joint's `drives` gains holds the spawn pose until the first finite effort command | zero-gain drive after the same spawn hold | effort command, gz_ros2_control's `hold_joints` until a controller claims the joint |
 

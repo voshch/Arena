@@ -215,6 +215,26 @@ def state_publisher_node(description: str, frame_prefix: str) -> launch_ros.acti
     )
 
 
+def true_pose_odom_node(robot: "Robot", view: "RobotView") -> launch_ros.actions.Node:
+    """Publishes `odom` from the drive controller's odometry at the robot's pose and frames in TF."""
+    body = robot.body_of(view)
+    return launch_ros.actions.Node(
+        package='pose_to_tf',
+        executable='pose_to_tf',
+        name='pose_to_tf',
+        output='screen',
+        parameters=[
+            {
+                'use_sim_time': True,
+                'parent_frame': robot.frame.tf(robot.odom_frame(view)),
+                'child_frame': robot.frame.tf(body.base_frame),
+                'pose_topic': '',
+                'odom_in_topic': body.odom_topic,
+            }
+        ],
+    )
+
+
 def twist_stamper(robot: "Robot") -> list[Helper]:
     """`cmd_vel` (Twist) stamped onto the command topic of a ros2_control robot's drive controller, nothing for any other robot."""
     robot_config = RobotIdentifier(robot.model.name).resolve_sync()

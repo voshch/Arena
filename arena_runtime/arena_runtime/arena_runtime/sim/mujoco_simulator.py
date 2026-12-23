@@ -101,6 +101,7 @@ from arena_runtime.sim._control import (
     effective_control_yaml,
     robot_controllers,
     state_publisher_node,
+    true_pose_odom_node,
     twist_stamper,
 )
 from arena_runtime.sim._interface import offset_pose, resolve_obstacle_box
@@ -479,9 +480,10 @@ class MujocoSimulator(BaseSim, NodeInterface):
                 name='controller_manager',
                 output='screen',
                 parameters=cm_params,
-                remappings=[] if body.odom_topic == "odom" or self.ideal.odom else [(body.odom_topic, "odom")],
             )
             ld.add_action(cm_node)
+            if body.odom_topic != "odom" and not self.ideal.odom:
+                ld.add_action(true_pose_odom_node(robot, robot_config))
             urdf_pub_node = launch_ros.actions.Node(
                 package='arena_runtime',
                 executable='urdf_publisher',

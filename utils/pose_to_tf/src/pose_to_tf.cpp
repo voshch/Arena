@@ -3,6 +3,8 @@
 #include <rclcpp/rclcpp.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
+#include <tf2_msgs/msg/tf_message.hpp>
+#include <tf2_ros/qos.hpp>
 #include <tf2_ros/transform_broadcaster.h>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <tf2/LinearMath/Quaternion.h>
@@ -16,6 +18,7 @@ public:
   {
     this->declare_parameter<std::string>("parent_frame", "odom");
     this->declare_parameter<std::string>("child_frame", "base_link");
+    // empty takes the poses from TF, where the simulator already publishes them
     this->declare_parameter<std::string>("pose_topic", "pose");
     // empty publishes the pose itself as odometry
     this->declare_parameter<std::string>("odom_in_topic", "");
@@ -26,9 +29,14 @@ public:
     std::string pose_topic = this->get_parameter("pose_topic").as_string();
     std::string odom_in_topic = this->get_parameter("odom_in_topic").as_string();
 
-    subscription_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
-      pose_topic, 10, std::bind(&PoseToTF::topic_callback, this, std::placeholders::_1));
-    tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(this);
+    if (pose_topic.empty()) {
+      tf_subscription_ = this->create_subscription<tf2_msgs::msg::TFMessage>(
+        "/tf", tf2_ros::DynamicListenerQoS(), std::bind(&PoseToTF::tf_callback, this, std::placeholders::_1));
+    } else {
+      subscription_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
+        pose_topic, 10, std::bind(&PoseToTF::topic_callback, this, std::placeholders::_1));
+      tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(this);
+    }
 
     odom_publisher_ = this->create_publisher<nav_msgs::msg::Odometry>(
       this->get_parameter("odom_topic").as_string(), 10);
@@ -53,6 +61,27 @@ private:
     transform_stamped.transform.rotation = msg->pose.orientation;
 
     tf_broadcaster_->sendTransform(transform_stamped);
+    take_pose(msg);
+  }
+
+  void tf_callback(const tf2_msgs::msg::TFMessage::SharedPtr msg)
+  {
+    for (const auto & transform : msg->transforms) {
+      if (transform.header.frame_id != parent_frame_ || transform.child_frame_id != child_frame_) {
+        continue;
+      }
+      auto pose = std::make_shared<geometry_msgs::msg::PoseStamped>();
+      pose->header = transform.header;
+      pose->pose.position.x = transform.transform.translation.x;
+      pose->pose.position.y = transform.transform.translation.y;
+      pose->pose.position.z = transform.transform.translation.z;
+      pose->pose.orientation = transform.transform.rotation;
+      take_pose(pose);
+    }
+  }
+
+  void take_pose(const geometry_msgs::msg::PoseStamped::SharedPtr & msg)
+  {
     if (!odom_subscription_) {
       publish_pose_odom(*msg);
     }
@@ -139,6 +168,7 @@ private:
   static constexpr double kTeleportSpeed = 20.0;
 
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr subscription_;
+  rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_subscription_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_subscription_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_publisher_;
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
