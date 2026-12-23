@@ -25,6 +25,7 @@ import rclpy.timer
 import rosgraph_msgs.msg
 from ament_index_python.packages import get_package_share_directory
 from arena_bringup.constants import SimSimulator
+from arena_bringup.reaper import group_alive
 from arena_rclpy_mixins import ArenaMixinNode, stop_budget
 from arena_rclpy_mixins.Time import Time
 from lifecycle_msgs.msg import State as LcState
@@ -107,11 +108,7 @@ class ManagedEnv:
 
 def _group_alive(popen: subprocess.Popen) -> bool:
     popen.poll()
-    try:
-        os.killpg(popen.pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+    return group_alive(popen.pid)
 
 
 async def _group_gone(popen: subprocess.Popen, timeout: float) -> bool:

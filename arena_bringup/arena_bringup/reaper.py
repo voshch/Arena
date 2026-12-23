@@ -44,14 +44,22 @@ class Reaper:
             self._stdin.flush()
 
 
-def _exists(pgid: int) -> bool:
+def group_alive(pgid: int) -> bool:
+    """Whether a process group has a member that is no zombie."""
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
-    return True
+    for entry in os.scandir('/proc'):
+        if not entry.name.isdigit():
+            continue
+        with contextlib.suppress(OSError), open(f'{entry.path}/stat', 'rb') as stat:
+            state, _, group = stat.read().rpartition(b')')[2].split()[:3]
+            if int(group) == pgid and state not in (b'Z', b'X'):
+                return True
+    return False
 
 
 def _signal(pgids: Iterable[int], sig: int) -> None:
@@ -62,7 +70,7 @@ def _signal(pgids: Iterable[int], sig: int) -> None:
 
 def _wait(pgids: list[int], timeout: float) -> bool:
     deadline = time.monotonic() + timeout
-    while any(_exists(pgid) for pgid in pgids):
+    while any(group_alive(pgid) for pgid in pgids):
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.2)
@@ -71,7 +79,7 @@ def _wait(pgids: list[int], timeout: float) -> bool:
 
 def stop(pgids: list[int]) -> None:
     for sig, grace in ((signal.SIGINT, GRACE_INT_S), (signal.SIGTERM, GRACE_TERM_S), (signal.SIGKILL, GRACE_KILL_S)):
-        live = [pgid for pgid in pgids if _exists(pgid)]
+        live = [pgid for pgid in pgids if group_alive(pgid)]
         if not live:
             return
         _signal(live, sig)

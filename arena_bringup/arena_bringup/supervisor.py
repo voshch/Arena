@@ -25,7 +25,7 @@ import rclpy.node
 from rcl_interfaces.srv import GetParameters
 from std_srvs.srv import Trigger
 
-from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper, _exists, stop
+from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper, group_alive, stop
 
 REGISTER_ENV_SERVICE = '/arena/register_env'
 LOCKSTEP_STOP_SERVICE = '/arena/sim_lifecycle/lockstep/stop'
@@ -97,7 +97,7 @@ class Supervisor:
 
     def alive(self) -> list[tuple[str, subprocess.Popen]]:
         """Children whose process group still has a member, an exited leader's orphans included."""
-        return [(r, p) for r, p in self._children.items() if p.poll() is None or _exists(p.pid)]
+        return [(r, p) for r, p in self._children.items() if p.poll() is None or group_alive(p.pid)]
 
     def env_failure(self) -> tuple[str, int] | None:
         """The first env child whose launch exited non-zero, with its exit code."""
@@ -195,13 +195,13 @@ class Supervisor:
     def _interrupt_orphans(self, children: Iterable[tuple[str, subprocess.Popen]]) -> None:
         """SIGINT once what an exited leader left running."""
         for _, proc in children:
-            if proc.poll() is not None and proc.pid not in self._orphaned and _exists(proc.pid):
+            if proc.poll() is not None and proc.pid not in self._orphaned and group_alive(proc.pid):
                 self._orphaned.add(proc.pid)
                 self._signal_pgs([('', proc)], signal.SIGINT)
 
     def _wait(self, children: Iterable[tuple[str, subprocess.Popen]], timeout: float) -> bool:
         deadline = time.monotonic() + timeout
-        while any(p.poll() is None or _exists(p.pid) for _, p in children):
+        while any(p.poll() is None or group_alive(p.pid) for _, p in children):
             self._interrupt_orphans(children)
             if time.monotonic() >= deadline:
                 return False
