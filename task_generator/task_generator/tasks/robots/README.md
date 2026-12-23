@@ -167,12 +167,17 @@ share one definition. [`request.py`](../../../../arena_runtime/arena_runtime/are
 - `LoopPhase(phases, until?)`: the phases repeated in order; the `until` is
   judged on every tick and, once it holds, drops the running phase and
   continues with the phase after the loop.
-- `GoToPhase(pose | target, tolerance_radius?, tolerance_angle?, hold_time?, signal?, dispatch?)`:
+- `GoToPhase(pose | target, tolerance_radius?, tolerance_angle?, tolerance_height?, hold_time?, signal?, dispatch?)`:
   navigate to a pose, or to a zone, door, elevator or pedestrian by name. A
   zone target dispatches to a free map cell inside the zone with the robot's
   spawn clearance, a door or elevator to a point inside its polygon, and a
   `pose` authored next to the name (`{goto: pharmacy, pose: [4.0, 27.5, 0.0]}`)
   is kept as the dispatch pose.
+  A drone's authored `z` is measured above its landed base position at
+  the goal. The runtime adds the model offset and local footing for
+  dispatch. Literal drone goals check vertical error against
+  `tolerance_height` in metres (default 0.1). A height of 0 commands
+  landing and other heights must lie in the drone's flight band.
   A pedestrian target dispatches to a standoff pose 0.8 m short of the
   pedestrian on the robot's side, facing them, taken from the judge's sample
   when the phase starts (`standoff_pose` in the task runner).

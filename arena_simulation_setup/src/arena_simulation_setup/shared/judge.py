@@ -518,11 +518,10 @@ def arrived(phase: GoToPhase, sample: Sample, zones: Zones, robot: str) -> bool 
     radius = phase.tolerance_radius if phase.tolerance_radius is not None else 0.0
     if math.hypot(pose[0] - phase.pose.position.x, pose[1] - phase.pose.position.y) > radius:
         return False
-    if phase.tolerance_height is not None and phase.tolerance_height > 0.0:
-        altitude = sample.altitudes.get(robot)
-        if altitude is None:
-            return None
-        if abs(altitude - phase.pose.position.z) > phase.tolerance_height:
+    altitude = sample.altitudes.get(robot)
+    height_tolerance = phase.tolerance_height
+    if altitude is not None and height_tolerance is not None and height_tolerance > 0.0:
+        if abs(altitude - phase.pose.position.z) > height_tolerance:
             return False
     tol_ang = phase.tolerance_angle if phase.tolerance_angle is not None else 0.0
     if tol_ang > 0:

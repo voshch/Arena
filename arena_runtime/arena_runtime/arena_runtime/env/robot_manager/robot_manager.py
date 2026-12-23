@@ -229,7 +229,14 @@ class RobotManager(NodeInterface):
         """Return the height of the drone above its landed position at this local pose."""
         return local.position.z - self._rest_height(local.position)
 
-    def _map_goal(self, local: Pose) -> Pose:
+    def altitude_band(self, position: Position) -> tuple[float, float]:
+        """Return the absolute map-height limits over an env-local position."""
+        band = self._caps.drone.altitude
+        rest = self._rest_height(position)
+        return rest + band.min, rest + band.max
+
+    def to_map_pose(self, local: Pose) -> Pose:
+        """Realize a task goal, adding the landed height for drones."""
         if self.is_drone:
             position = attrs.evolve(local.position, z=local.position.z + self._rest_height(local.position))
             local = attrs.evolve(local, position=position)
@@ -299,7 +306,7 @@ class RobotManager(NodeInterface):
         state = self._runner.active_state
         if state is None or not isinstance(state.phase, GoToPhase) or state.phase.pose is None or not state.phase.dispatch:
             return None
-        return self._map_goal(state.phase.pose)
+        return self.to_map_pose(state.phase.pose)
 
     @property
     def runner(self) -> TaskRunner:
@@ -635,7 +642,7 @@ class RobotManager(NodeInterface):
             return None
         goal = standoff_pose((here.position.x, here.position.y), ped)
         if self.is_drone:
-            goal.position.z = here.position.z - self._rest_height(goal.position)
+            goal.position.z = self.rest_altitude(here)
         return goal
 
     @staticmethod
@@ -728,6 +735,7 @@ class RobotManager(NodeInterface):
             altitude = phase.pose.position.z
             band = self._caps.drone.altitude
             if altitude != 0.0 and not band.min <= altitude <= band.max:
+                state.dispatched = True
                 self.fail_phase(f"goal altitude {altitude:g} m is outside the drone flight band [{band.min:g}, {band.max:g}] m")
                 return
         if isinstance(phase, GoToPhase) and phase.hold and kind_of(phase) not in self._adapters:
@@ -753,7 +761,7 @@ class RobotManager(NodeInterface):
                 self._unsupported_kinds_logged.add(kind)
                 self._logger.warning(f"robot {self.name!r} has no adapter for phase kind {kind.name!r}; synthesizing UNSUPPORTED_CAP failure on next tick")
             return
-        dispatched = attrs.evolve(phase, pose=self._map_goal(phase.pose)) if isinstance(phase, GoToPhase) and phase.pose is not None else phase
+        dispatched = attrs.evolve(phase, pose=self.to_map_pose(phase.pose)) if isinstance(phase, GoToPhase) and phase.pose is not None else phase
         await adapter.dispatch_phase(dispatched, self)
         if self._publish_goal_task is not None:
             self._publish_goal_task.cancel()
@@ -923,7 +931,7 @@ class RobotManager(NodeInterface):
         if isinstance(phase, GoToPhase) and not phase.dispatch:
             return None
         if isinstance(phase, GoToPhase) and phase.pose is not None:
-            return attrs.evolve(phase, pose=self._map_goal(phase.pose))
+            return attrs.evolve(phase, pose=self.to_map_pose(phase.pose))
         return phase
 
     def _resolve_target(self, phase: GoToPhase) -> GoToPhase:

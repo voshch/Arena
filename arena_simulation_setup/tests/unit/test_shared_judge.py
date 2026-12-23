@@ -201,6 +201,14 @@ def test_arrived_distance_tolerance():
     assert arrived(_goto(1.0, 2.0, 0.0, 0.1, 0.0), sample(robot=(2.0, 2.0, 0.0)), ZONES, "robot_0") is False
 
 
+@pytest.mark.parametrize(("altitude", "expected"), [(1.2, False), (1.45, True), (None, True)])
+def test_arrived_checks_height_when_measured(altitude, expected):
+    goal = GoToPhase(pose=Pose(Position(1.0, 2.0, 1.5)), tolerance_radius=0.2, tolerance_height=0.1)
+    heights = {} if altitude is None else {"robot": altitude}
+    sample = Sample(t=0.0, robots={"robot": (1.0, 2.0, 0.0)}, altitudes=heights)
+    assert arrived(goal, sample, {}, "robot") is expected
+
+
 def test_arrived_zone_target_uses_membership_not_dispatch_pose():
     phase = GoToPhase(target="kitchen", pose=Pose(Position(1.0, 1.0), Orientation.identity()), tolerance_radius=0.2)
     assert arrived(phase, sample(robot=(3.5, 3.5, 0.0)), ZONES, "robot_0") is True
