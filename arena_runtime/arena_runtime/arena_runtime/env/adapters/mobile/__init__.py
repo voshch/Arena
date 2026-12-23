@@ -333,6 +333,13 @@ def _load_external() -> type[Adapter]:
     return ExternalAdapter
 
 
+@ADAPTERS["mobile"].register("direct_flight")
+def _load_direct_flight() -> type[Adapter]:
+    from .direct_flight import DirectFlightAdapter
+
+    return DirectFlightAdapter
+
+
 @ADAPTERS["mobile"].register("scripted")
 def _load_scripted() -> type[Adapter]:
     from .scripted import ScriptedAdapter

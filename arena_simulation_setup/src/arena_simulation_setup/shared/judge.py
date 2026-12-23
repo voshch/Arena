@@ -130,6 +130,7 @@ class Sample:
     family: FamilyLookup = attrs.field(default=lambda entity, name: None)
     holding: Mapping[str, frozenset[str]] | None = None
     clearance: Mapping[str, float] = attrs.field(factory=dict)
+    altitudes: Mapping[str, float] = attrs.field(factory=dict)
 
     def point(self, subject: str, robot: str) -> tuple[float, float] | None | typing.Literal[False]:
         """Planar position of a subject or an `x,y` literal, False when it is known but absent, None when it is unknown."""
@@ -517,6 +518,12 @@ def arrived(phase: GoToPhase, sample: Sample, zones: Zones, robot: str) -> bool 
     radius = phase.tolerance_radius if phase.tolerance_radius is not None else 0.0
     if math.hypot(pose[0] - phase.pose.position.x, pose[1] - phase.pose.position.y) > radius:
         return False
+    if phase.tolerance_height is not None and phase.tolerance_height > 0.0:
+        altitude = sample.altitudes.get(robot)
+        if altitude is None:
+            return None
+        if abs(altitude - phase.pose.position.z) > phase.tolerance_height:
+            return False
     tol_ang = phase.tolerance_angle if phase.tolerance_angle is not None else 0.0
     if tol_ang > 0:
         dyaw = (pose[2] - phase.pose.orientation.to_yaw() + math.pi) % (2 * math.pi) - math.pi

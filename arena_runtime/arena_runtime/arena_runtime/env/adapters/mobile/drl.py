@@ -389,6 +389,7 @@ class DrlAdapter(MobileAdapter):
         goal = GotoPose.Goal()
         goal.target = self._phase_to_pose_stamped(phase, robot)
         goal.pose_tolerance, goal.yaw_tolerance = self._resolve_tolerances(phase, robot)
+        goal.height_tolerance = float(phase.tolerance_height or 0.0)
         await self.client.send_goal(goal)
 
     async def before_start(self) -> None:
