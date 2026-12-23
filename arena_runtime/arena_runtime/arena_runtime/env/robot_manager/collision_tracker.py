@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
-from arena_humansim.body import agent_body
 import arena_people_msgs.msg
 import arena_robots_msgs.msg
 import geometry_msgs.msg
@@ -13,6 +12,7 @@ import shapely
 import shapely.affinity
 import std_msgs.msg
 import visualization_msgs.msg as viz
+from arena_humansim.body import agent_body
 from arena_rclpy_mixins.lazy import LazyPublisher
 from arena_rclpy_mixins.shared import Namespace
 from arena_rclpy_mixins.Time import Time, TimeNode
@@ -285,10 +285,8 @@ class CollisionTrackerNode(TimeNode):
                 self._shapes = []
             else:
                 xy = np.frombuffer(frame.position, dtype=np.float64).reshape(-1, 3)
-                peds = [
-                    _Ped(name, float(x), float(y), device, float(z), agent_type)
-                    for name, (x, y, z), device, agent_type in zip(frame.name, xy, frame.device_kind, frame.agent_type, strict=True)
-                ]
+                rows = zip(frame.name, xy, frame.device_kind, frame.agent_type, strict=True)
+                peds = [_Ped(name, float(x), float(y), device, float(z), agent_type) for name, (x, y, z), device, agent_type in rows]
                 self._shapes = [(p, *shapes) for p, shapes in zip(peds, frame_shapes(frame, self._default_peds_radius), strict=True)]
         return self._shapes
 

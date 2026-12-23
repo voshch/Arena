@@ -1333,12 +1333,12 @@ class GazeboSimulator(BaseSim):
             *arena_robots.Sensor.bridge_rows([sensor for sensor in robot_config.effective_sensors(robot.resolved_request, frames=robot.frames) if sensor.sensor not in rendered], prefix),
         ]
         commands = arena_robots.Sensor.plugin_command_rows(urdf, prefix)
-        mappings = BridgeConfiguration([
-            *(_TopicMapping(gz_topic=gz_topic, ros_topic=ros_topic, ros_type=ros_type, gz_type=gz_type, direction=MappingDirection.GZ_TO_ROS)
-              for gz_topic, ros_topic, ros_type, gz_type in dict.fromkeys(rows)),
-            *(_TopicMapping(gz_topic=gz_topic, ros_topic=ros_topic, ros_type=ros_type, gz_type=gz_type, direction=MappingDirection.ROS_TO_GZ)
-              for gz_topic, ros_topic, ros_type, gz_type in dict.fromkeys(commands)),
-        ])
+        mappings = BridgeConfiguration(
+            [
+                *(_TopicMapping(gz_topic=gz_topic, ros_topic=ros_topic, ros_type=ros_type, gz_type=gz_type, direction=MappingDirection.GZ_TO_ROS) for gz_topic, ros_topic, ros_type, gz_type in dict.fromkeys(rows)),
+                *(_TopicMapping(gz_topic=gz_topic, ros_topic=ros_topic, ros_type=ros_type, gz_type=gz_type, direction=MappingDirection.ROS_TO_GZ) for gz_topic, ros_topic, ros_type, gz_type in dict.fromkeys(commands)),
+            ]
+        )
 
         bridge_arguments = mappings.as_args()
         remappings = mappings.as_remappings()
