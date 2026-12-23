@@ -8,6 +8,7 @@ from arena_bringup.defaults import SIM_ORDER, default_physics, default_sim, gz_d
 from arena_bringup.extensions.NodeLogLevelExtension import SetGlobalLogLevelAction
 from arena_bringup.substitutions import deprecated_launch_args
 from arena_rclpy_mixins.launch_argument import LaunchArgument
+from arena_rclpy_mixins.stop_budget import launch_sigterm_timeout, parent_teardown_timeout_s
 from arena_simulation_setup import params as world_params
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
@@ -263,6 +264,7 @@ def generate_launch_description():
             name='arena',
             namespace='',
             output='screen',
+            sigterm_timeout=launch_sigterm_timeout(parent_teardown_timeout_s()),
             parameters=[params],
         )
         return [

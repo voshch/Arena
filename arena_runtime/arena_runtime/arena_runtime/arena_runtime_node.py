@@ -25,7 +25,7 @@ import rclpy.timer
 import rosgraph_msgs.msg
 from ament_index_python.packages import get_package_share_directory
 from arena_bringup.constants import SimSimulator
-from arena_rclpy_mixins import ArenaMixinNode
+from arena_rclpy_mixins import ArenaMixinNode, stop_budget
 from arena_rclpy_mixins.Time import Time
 from lifecycle_msgs.msg import State as LcState
 from lifecycle_msgs.msg import Transition, TransitionEvent
@@ -48,7 +48,7 @@ _LATCHED = rclpy.qos.QoSProfile(
     depth=1,
     durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL,
 )
-_ENV_DISPOSE_GRACE_S = 15.0
+_ENV_DISPOSE_GRACE_S = stop_budget.child_grace_s()
 _SLOT_SPAN = 1000.0
 
 
@@ -102,7 +102,7 @@ class ManagedEnv:
         if self.popen is not None:
             await node._shutdown_pg(self.env_id, self.popen, grace_seconds=grace_seconds)
         if self.tee_thread is not None:
-            await asyncio.get_running_loop().run_in_executor(None, self.tee_thread.join, 5.0)
+            await asyncio.get_running_loop().run_in_executor(None, self.tee_thread.join, stop_budget.CHILD_JOIN_S)
 
 
 def _group_alive(popen: subprocess.Popen) -> bool:
@@ -190,6 +190,7 @@ class _LifecycleLiveness(SimLifecycle):
 
 
 class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
+    TEARDOWN_TIMEOUT_S = stop_budget.parent_teardown_timeout_s()
     _lifecycle: _LifecycleLiveness
     _holds: HoldRegistry
     _env_registry: EnvRegistry
@@ -938,7 +939,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
             return
         except Exception as e:
             self.get_logger().warning(f"SIGTERM env_{env_id} failed: {e!r}")
-        if await _group_gone(popen, 2.0):
+        if await _group_gone(popen, stop_budget.CHILD_TERM_WAIT_S):
             return
         self.get_logger().warning(f"env_{env_id} did not exit after SIGTERM, sending SIGKILL")
         try:

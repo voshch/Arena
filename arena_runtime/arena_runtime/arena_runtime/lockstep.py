@@ -450,6 +450,9 @@ class LockstepScheduler:
                 try:
                     advanced = await self._node._lifecycle.step_seconds(delta)
                 except RuntimeError as e:
+                    if self._node.stopping:
+                        self._node.get_logger().info(f"lockstep: step failed while shutting down ({e}), stopping")
+                        return
                     failures += 1
                     if failures > _STEP_RETRIES:
                         raise

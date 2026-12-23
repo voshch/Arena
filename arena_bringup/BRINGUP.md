@@ -240,6 +240,12 @@ survives, and refuses when none runs. A foreground runtime stops with Ctrl-C,
 or with `arena runtime down --all`, which also stops the untracked foreground
 runtimes and supervisors of this ROS domain.
 
+On the first SIGINT `arena launch` stops its children in order: it stops lockstep,
+SIGINTs each env launch and viewer and waits up to 20 s for them while the
+simulator still runs, then SIGINTs the runtime launch with its simulator and waits
+up to `ARENA_SHUTDOWN_TIMEOUT` (30 s), then SIGTERMs and SIGKILLs the process
+groups still alive. What a launch that exited left running gets its own SIGINT. A second Ctrl-C sends SIGTERM to every group, a third SIGKILL.
+
 To remove an env's sim entities by id, call the cleanup service (or use
 `arena cleanup <env_id>`, see [CLI verbs](#cli-verbs)).
 

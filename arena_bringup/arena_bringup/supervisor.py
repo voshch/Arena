@@ -1,8 +1,9 @@
 """Process supervisor for `arena launch`.
 
 Spawns arena_runtime + N envs (+ viz / human panel per env),
-discovers readiness via rclpy graph queries, and propagates signals to the
-entire process tree of each child via process-group signaling.
+discovers readiness via rclpy graph queries, and stops them in order: lockstep,
+then the envs and viewers, then the runtime with its simulator, escalating to
+the entire process tree of each child via process-group signaling.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -21,10 +23,15 @@ from collections.abc import Callable, Iterable
 import rclpy
 import rclpy.node
 from rcl_interfaces.srv import GetParameters
+from std_srvs.srv import Trigger
 
 from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper, _exists, stop
 
 REGISTER_ENV_SERVICE = '/arena/register_env'
+LOCKSTEP_STOP_SERVICE = '/arena/sim_lifecycle/lockstep/stop'
+LOCKSTEP_STOP_TIMEOUT_S = 2.0
+ENV_STOP_S = 20.0
+LAUNCH = ('ros2', 'launch', '--noninteractive')
 VIZ_MANIFEST_SUFFIX = '/state/viz_manifest'
 
 RUNTIME_DISCOVERY_QUIET_S = 5.0
@@ -73,6 +80,10 @@ class Supervisor:
         self._signal_count = 0
         self._reaper = Reaper()
         self._swept: set[str] = set()
+        self._interrupted: set[int] = set()
+        self._orphaned: set[int] = set()
+        self._woken, self._wake = os.pipe()
+        self.stopping = False
 
     def spawn(self, role: str, cmd: list[str]) -> subprocess.Popen:
         proc = subprocess.Popen(cmd, start_new_session=True)
@@ -106,10 +117,13 @@ class Supervisor:
     def signal_handler(self, signum: int, _frame: types.FrameType | None) -> None:
         self._signal_count += 1
         n = self._signal_count
-        snap = self.alive()
         if n == 1:
-            sig, label = signal.SIGINT, 'SIGINT'
-        elif n == 2:
+            self.stopping = True
+            os.write(self._wake, b'\0')
+            sys.stderr.write(f'arena launch: stopping {len(self.alive())} child(ren), the runtime last (Ctrl-C again to escalate)\n')
+            return
+        snap = self.alive()
+        if n == 2:
             sig, label = signal.SIGTERM, 'SIGTERM'
         elif n == 3:
             sig, label = signal.SIGKILL, 'SIGKILL'
@@ -118,15 +132,27 @@ class Supervisor:
         sys.stderr.write(f'arena launch: {label} -> {len(snap)} child(ren) (Ctrl-C again to escalate)\n')
         self._signal_pgs(snap, sig)
 
+    def pause(self, seconds: float) -> None:
+        """Sleep, but not past the first signal."""
+        select.select([self._woken], [], [], seconds)
+
     def release(self) -> None:
         self._reaper.release()
 
     def cleanup(self) -> None:
+        """Stop lockstep, then the envs and viewers while the simulator runs, then the runtime, then SIGTERM and SIGKILL what is left."""
+        runtime = [(r, p) for r, p in self.alive() if r == 'runtime']
+        others = [(r, p) for r, p in self.alive() if r != 'runtime']
+        if runtime and others:
+            self.stop_lockstep()
+        if others:
+            self._interrupt(others)
+            self._wait(others, min(ENV_STOP_S, GRACE_INT_S))
+        if runtime:
+            self._interrupt(runtime)
+            self._wait(runtime, GRACE_INT_S)
         snap = self.alive()
         if not snap:
-            return
-        self._signal_pgs(snap, signal.SIGINT)
-        if self._wait(snap, GRACE_INT_S):
             return
         sys.stderr.write('arena launch: graceful timeout, sending SIGTERM\n')
         self._signal_pgs(snap, signal.SIGTERM)
@@ -136,19 +162,50 @@ class Supervisor:
         self._signal_pgs(snap, signal.SIGKILL)
         self._wait(snap, GRACE_KILL_S)
 
+    def stop_lockstep(self) -> None:
+        """Stop the runtime's lockstep, so that it steps no simulator on its way down and sim time runs while the envs stop."""
+        cli = self._node.create_client(Trigger, LOCKSTEP_STOP_SERVICE)
+        try:
+            if cli.wait_for_service(timeout_sec=LOCKSTEP_STOP_TIMEOUT_S):
+                future = cli.call_async(Trigger.Request())
+                rclpy.spin_until_future_complete(self._node, future, timeout_sec=LOCKSTEP_STOP_TIMEOUT_S)
+        finally:
+            self._node.destroy_client(cli)
+
+    def _interrupt(self, children: Iterable[tuple[str, subprocess.Popen]]) -> None:
+        """SIGINT each child once: a launch through its leader, which stops its own processes, any other child and an orphaned group through the group."""
+        for role, proc in children:
+            if proc.pid in self._interrupted:
+                continue
+            self._interrupted.add(proc.pid)
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                if proc.poll() is None and (role == 'runtime' or role.startswith('env_')):
+                    os.kill(proc.pid, signal.SIGINT)
+                else:
+                    if proc.poll() is not None:
+                        self._orphaned.add(proc.pid)
+                    os.killpg(proc.pid, signal.SIGINT)
+
     @staticmethod
     def _signal_pgs(children: Iterable[tuple[str, subprocess.Popen]], sig: int) -> None:
         for _, proc in children:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, sig)
 
-    @staticmethod
-    def _wait(children: Iterable[tuple[str, subprocess.Popen]], timeout: float) -> bool:
+    def _interrupt_orphans(self, children: Iterable[tuple[str, subprocess.Popen]]) -> None:
+        """SIGINT once what an exited leader left running."""
+        for _, proc in children:
+            if proc.poll() is not None and proc.pid not in self._orphaned and _exists(proc.pid):
+                self._orphaned.add(proc.pid)
+                self._signal_pgs([('', proc)], signal.SIGINT)
+
+    def _wait(self, children: Iterable[tuple[str, subprocess.Popen]], timeout: float) -> bool:
         deadline = time.monotonic() + timeout
         while any(p.poll() is None or _exists(p.pid) for _, p in children):
+            self._interrupt_orphans(children)
             if time.monotonic() >= deadline:
                 return False
-            time.sleep(0.2)
+            time.sleep(0.02)
         return True
 
     def has_service(self, service: str) -> bool:
@@ -269,12 +326,14 @@ def wait_until(
     """None once predicate holds, else the exit code the launch ends with."""
     waited = 0
     while not predicate():
+        if sup.stopping:
+            return 130
         if runtime_proc is not None and runtime_proc.poll() is not None:
             sys.stderr.write(f'arena launch: runtime exited before {label} (rc={runtime_proc.returncode})\n')
             return 1
         if (rc := env_failed(sup)) is not None:
             return rc
-        time.sleep(period_s)
+        sup.pause(period_s)
         waited += 1
         if waited % 10 == 0:
             sys.stderr.write(f'arena launch: waiting for {label} ({waited}s elapsed)\n')
@@ -308,8 +367,7 @@ def run(args: argparse.Namespace, sup: Supervisor) -> int:
         sup.spawn(
             'runtime',
             [
-                'ros2',
-                'launch',
+                *LAUNCH,
                 'arena_bringup',
                 'arena_runtime.launch.py',
                 *args.runtime_args,
@@ -335,8 +393,7 @@ def run(args: argparse.Namespace, sup: Supervisor) -> int:
         sup.spawn(
             f'env_{i}',
             [
-                'ros2',
-                'launch',
+                *LAUNCH,
                 'arena_runtime',
                 'env.launch.py',
                 *args.env_args,
@@ -369,12 +426,13 @@ def run(args: argparse.Namespace, sup: Supervisor) -> int:
                     ['rqt', '--standalone', 'human_steering', '--args', '--ns', ns],
                 )
 
-    while runtime.poll() is None if runtime is not None else sup.alive():
+    while (runtime.poll() is None if runtime is not None else sup.alive()) and not sup.stopping:
         if (rc := env_failed(sup)) is not None:
             return rc
         sup.sweep_exited()
-        time.sleep(1.0)
+        sup.pause(1.0)
     if runtime is not None:
+        sup.cleanup()
         return runtime.returncode
     return env_failed(sup) or 0
 
