@@ -158,7 +158,7 @@ class CollisionTrackerNode(TimeNode):
             return shapely.affinity.translate(poly, xoff=rx, yoff=ry)
         return shapely.Point(rx, ry).buffer(entry['R_c'])
 
-    def _monitor_state(self, rx: float, ry: float, rth: float, drone_bottom: float | None) -> nav2_msgs.msg.CollisionMonitorState:
+    def _monitor_state(self, rx: float, ry: float, rth: float, drone_bottom: float | None = None) -> nav2_msgs.msg.CollisionMonitorState:
         grid = self._env.collision_grid
         polygons_hit: dict[str, int] = {}
         for name, entry in self._poly_cache.items():
