@@ -36,6 +36,19 @@ CANCEL_TIMEOUT = 5.0
 INTEGRITY_REASON = "scripted_driver"
 
 
+TASK_PHASE_TOPIC = RecordedTopic(
+    key="robot_task_phase",
+    topic="{ns}/task_phase",
+    msg_type="arena_runtime_msgs/msg/TaskPhase",
+    robot_scoped=True,
+    throttled=False,
+    qos_transient_local=True,
+    reliable=True,
+    depth=0,
+    recorded=True,
+)
+
+
 def scripted_recorded_topics(cap: str, instances: Iterable[str]) -> tuple[RecordedTopic, ...]:
     """One status topic per driver instance of a scripted cap, latched strings the recorder keeps whole."""
     return tuple(

@@ -49,6 +49,9 @@ Old flat names (`tm_robots`, `mobile`, `env_n`, ...) still work with a warning, 
 | `complexity` | string | `1` | `1` map+position known; `2` map known AMCL; `3` SLAM |
 | `record.dir` | string | `` (empty) | Directory for data recording; empty disables. A set directory also starts each robot's ego-noise publisher (`<robot>/acoustics`), which the noise metrics read |
 | `record.auto` | bool string | `true` | `false` = do not auto-start the recorder even when `record.dir` is set (the benchmark runner starts its own) |
+| `record.topics` | string | `` (empty) | Rules choosing the recorded topics, `^` excludes and the last match decides: `'^[*Image],**/jackal*/**[*Image]'`, or a preset `metrics` or `all`. Quote the value. Empty records the default topics, see [choosing topics](../../arena_evaluation/arena_evaluation/arena_evaluation/ingestion/README.md#choosing-topics-recordtopics) |
+| `record.mode` | `mcap` \| `parquet` \| `hybrid` | `` (empty) | How episodes are recorded, see [recording modes](../../arena_evaluation/arena_evaluation/arena_evaluation/ingestion/README.md#recording-modes); empty takes `data_recorder_config.yaml` (`mcap`) |
+| `record.mcap_on_failure` | bool string | `` (empty) | `true` = `parquet` and `hybrid` keep the raw recording of episodes that did not end in SUCCESS or SKIPPED; empty takes `data_recorder_config.yaml` (`false`) |
 | `task.robots` | string | task runtime's (`explore`) | Robot task mode (legacy single-kind shorthand) |
 | `task.config` | string | `` (empty) | Path to a [TaskModeSpec YAML](../configs/tasks/README.md); empty -> synthesize from `task.robots` (wins if both set) |
 | `task.obstacles` | string | task runtime's (`random`) | Obstacle task mode |
