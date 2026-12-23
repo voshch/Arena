@@ -1,0 +1,12 @@
+#!/bin/sh
+vcs --version >/dev/null 2>&1 && exit 0
+spec="git+https://github.com/voshch/vcstool.git@9f4b8098fa04d6d434cde5d6e04104c7dc3c7565"
+if [ -z "$ARENA_CONTAINER" ]; then
+    echo "vcs fails to start, reinstall vcstool: pipx install --force $spec"
+    exit 1
+fi
+sudo -n env PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install --force "$spec" || {
+    echo "vcs fails to start, reinstall vcstool: sudo env PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install --force $spec"
+    exit 1
+}
+vcs --version >/dev/null 2>&1

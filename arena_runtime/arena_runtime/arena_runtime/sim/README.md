@@ -492,7 +492,9 @@ scheduler will not advance past a tick until every hard channel has a
 `header.stamp` covering it, so the weakest hard producer sets the pace by
 design. `soft` channels are observed and reported only. The scheduler also
 idles while a foreign hold is open (episode resets) and rebases its window
-grid to whatever sim time passed meanwhile. An unpause window never unpauses
+grid to whatever sim time passed meanwhile. A hold granted during a run with
+no unpause window open is answered once the step in flight has finished (at
+most 10 s wall), and the run takes no step after the grant. An unpause window never unpauses
 the sim during a run: the scheduler keeps stepping for it, also under a
 foreign hold or `pause`, gated on every hard channel except those registered
 in the window holder's env, which stay subscribed and keep their latest stamp

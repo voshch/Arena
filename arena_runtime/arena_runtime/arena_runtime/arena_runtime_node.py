@@ -125,6 +125,7 @@ async def _group_gone(popen: subprocess.Popen, timeout: float) -> bool:
 
 _WINDOW_REASON = "unpause_window"
 _LIFECYCLE_FAILURE_LIMIT = 2
+_HOLD_SETTLE_S = 10.0
 
 
 class _LifecycleLiveness(SimLifecycle):
@@ -627,13 +628,15 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         self.get_logger().info(f"evicted env_{env_id} ({reason})")
 
     async def _acquire_hold(self, caller: str, reason: str) -> int:
-        """Acquire a hold, pausing the sim on the empty->nonempty edge if no window is open."""
+        """Acquire a hold, pausing the sim on the empty->nonempty edge if no window is open. Without an open window, returns once a lockstep step in flight has finished."""
         was_empty = self._holds.is_empty()
         count = self._holds.acquire(caller, reason)
         self.get_logger().debug(f"hold + {caller}/{reason} (holds={count})")
         if was_empty and self._windows.is_empty():
             await self._lifecycle.pause()
             self.get_logger().info(f"sim paused (first hold {caller}/{reason})")
+        if self._windows.is_empty() and self._lockstep.running and not self._lockstep.owns_current_task() and not await self._lockstep.step_settled(_HOLD_SETTLE_S):
+            self.get_logger().warning(f"hold {caller}/{reason} granted with a lockstep step still in flight after {_HOLD_SETTLE_S:.0f}s")
         return count
 
     async def _release_hold(self, caller: str, reason: str) -> int:
