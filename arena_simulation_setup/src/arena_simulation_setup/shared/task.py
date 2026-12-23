@@ -53,7 +53,9 @@ def via_list(value: object) -> list[str]:
     return out
 
 
-def _pose_dict(pose: Pose) -> list[float]:
+def _pose_dict(pose: Pose, *, include_height: bool) -> list[float]:
+    if include_height or pose.position.z != 0.0:
+        return [float(value) for value in (*pose.position, *pose.orientation)]
     x, y, yaw = pose.to_2d()
     return [float(x), float(y), float(yaw)]
 
@@ -203,9 +205,9 @@ class GoToPhase(TaskPhase):
         if self.target is not None:
             result["goto"] = self.target
             if self.pose is not None:
-                result["pose"] = _pose_dict(self.pose)
+                result["pose"] = _pose_dict(self.pose, include_height=self.tolerance_height is not None)
         elif self.pose is not None:
-            result["goto"] = _pose_dict(self.pose)
+            result["goto"] = _pose_dict(self.pose, include_height=self.tolerance_height is not None)
         for key in ("tolerance_radius", "tolerance_angle", "tolerance_height", "hold_time"):
             value = getattr(self, key)
             if value is not None:

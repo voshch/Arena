@@ -20,8 +20,9 @@ def test_parse_goto_pose():
     assert not phase.hold
 
 
-def test_goto_height_tolerance_round_trips():
-    phase = TaskPhase.parse({"goto": {"x": 1.0, "y": 2.0, "z": 1.5}, "tolerance_height": 0.1})
+@pytest.mark.parametrize("height", [0.0, 1.5])
+def test_goto_height_tolerance_round_trips(height):
+    phase = TaskPhase.parse({"goto": {"x": 1.0, "y": 2.0, "z": height}, "tolerance_height": 0.1})
     assert isinstance(phase, GoToPhase)
     assert phase.tolerance_height == 0.1
     assert phase.serialize()["tolerance_height"] == 0.1
