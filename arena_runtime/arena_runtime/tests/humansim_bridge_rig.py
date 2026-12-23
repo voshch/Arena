@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import itertools
+import os
 import threading
 import time
 import typing
@@ -34,6 +35,7 @@ from arena_rclpy_mixins.shared import Namespace
 from builtin_interfaces.msg import Time
 from rcl_interfaces.msg import SetParametersResult
 from rcl_interfaces.srv import SetParameters, SetParametersAtomically
+from rclpy.impl import rcutils_logger
 from rosgraph_msgs.msg import Clock
 
 from arena_runtime.acoustics import AcousticsSimulatorRegistry
@@ -61,6 +63,8 @@ SERVICES: dict[str, type] = {
     ArenaHumanSimulator.SERVICE_TELEPORT_AGENTS: TeleportAgents,
     ArenaHumanSimulator.SERVICE_RESET: ResetSimulation,
 }
+
+rcutils_logger._internal_callers.append(os.path.realpath(__file__))
 
 
 class RecordingLogger:

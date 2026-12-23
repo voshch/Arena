@@ -170,3 +170,11 @@ def test_a_change_under_a_standing_stamp_goes_out(rig: BridgeRig) -> None:
     rig.bridge._ped_model_uris[name] = "model://other"
     assert send().model_uri[0] == "model://other"
     del rig.bridge._ped_model_uris[name]
+
+
+def test_a_missing_clip_is_rejected_by_its_name_and_a_known_one_plays(rig: BridgeRig) -> None:
+    rig.bridge._agent_gestures = {1: [Gesture(slot="body", clip="beckon")], 2: [Gesture(slot="body", clip="no_such_clip")]}
+    _publish(rig, 1.0, 0.0)
+    assert [clip for _, clip, *_ in rig.bridge._gait.overlays(1)]
+    assert not rig.bridge._gait.overlays(2)
+    assert any("unknown clip 'no_such_clip'" in line for line in rig.node.log_lines)
