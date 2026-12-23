@@ -54,7 +54,7 @@ def _positive_or_inf(v: object) -> float:
 
 class ArenaParams(ParamGroup):
     SIM = Param[SimSimulator]('sim', SimSimulator.DUMMY, 'Simulator that shows the env and draws its visual sensors.')
-    PHYSICS = Param[str]('sim.physics', '', 'Simulator that runs the physics (empty = mujoco under sim:=isaac when installed, else sim, resolved by the launch).', constraint=Choices('', *(sim.value for sim in SimSimulator)))
+    PHYSICS = Param[str]('sim.physics', '', 'Simulator that runs the physics (empty = mujoco under sim:=isaac and sim:=gazebo when installed, else sim, resolved by the launch).', constraint=Choices('', *(sim.value for sim in SimSimulator)))
     HUMAN = Param[Constants.HumanSimulator]('human', Constants.HumanSimulator.DUMMY, 'Pedestrian simulator of the env.')
     ACOUSTICS = Param[Constants.AcousticsSimulator]('acoustics', Constants.AcousticsSimulator.NONE, 'Acoustics backend of the env.')
     RECORD_DIR = Param[str]('record.dir', '', 'Episode recording directory (empty = no recording).')

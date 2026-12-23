@@ -87,23 +87,24 @@ def _default_physics(installed: Path, sim: str) -> str:
     return subprocess.run([sys.executable, "-c", script], env=full, capture_output=True, text=True, check=True).stdout.strip()
 
 
-def test_mujoco_runs_the_physics_of_isaac_only(tmp_path):
+def test_mujoco_runs_the_physics_of_isaac_and_gazebo(tmp_path):
     installed = tmp_path / ".installed"
     installed.write_text("isaac\ngazebo\nmujoco\nflatsim\n")
     assert {sim: _default_physics(installed, sim) for sim in ("isaac", "gazebo", "mujoco", "flatsim", "dummy")} == {
         "isaac": "mujoco",
-        "gazebo": "gazebo",
+        "gazebo": "mujoco",
         "mujoco": "mujoco",
         "flatsim": "flatsim",
         "dummy": "dummy",
     }
 
 
-def test_isaac_runs_its_own_physics_without_mujoco(tmp_path):
+@pytest.mark.parametrize("sim", ["isaac", "gazebo"])
+def test_a_simulator_runs_its_own_physics_without_mujoco(tmp_path, sim):
     installed = tmp_path / ".installed"
     installed.write_text("isaac\ngazebo\n")
-    assert _default_physics(installed, "isaac") == "isaac"
-    assert _default_physics(tmp_path / "missing", "isaac") == "isaac"
+    assert _default_physics(installed, sim) == sim
+    assert _default_physics(tmp_path / "missing", sim) == sim
 
 
 def _launch_available() -> bool:

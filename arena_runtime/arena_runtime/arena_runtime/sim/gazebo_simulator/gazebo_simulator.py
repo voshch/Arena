@@ -40,6 +40,7 @@ from arena_simulation_setup.tree.Wall import WallSegment
 from arena_simulation_setup.utils.articulation import Joint, JointType, Values
 from arena_simulation_setup.utils.geometry import Scale, Vector3
 from arena_simulation_setup.utils.material import MdlUtil
+from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Quaternion, TransformStamped
 from geometry_msgs.msg import Pose as RosPose
 from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, odometry_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
@@ -77,7 +78,7 @@ from arena_runtime.sim._control import (
     twist_stamper,
 )
 from arena_runtime.sim._interface import resolve_obstacle_box
-from arena_runtime.sim._renderer import Renderer, moving_links
+from arena_runtime.sim._renderer import WINDOW_PERIOD_S, Renderer, moving_links
 from arena_runtime.sim._robot import render_robot, rendered_sensors, without_rendered_sensors
 from arena_runtime.sim._walls import realize_renderable, sloped_box
 from arena_runtime.sim.loop_rates import DEFAULT_ROS, LoopConstraints, LoopRates, resolve
@@ -116,6 +117,7 @@ _RESET_STEP_CONFIRM_S = 2.0
 _HELD_TICK_S = 1e-6
 _FREE_RUN_GUARD_S = 10.0
 _FREE_RUN_GUARD_WALL_S = 60.0
+_WINDOW_NODE = 'arena_viewport_camera'
 
 _LATCHED_QOS = QoSProfile(
     depth=1,
@@ -1522,10 +1524,33 @@ class GazeboRenderer(Renderer, GazeboSimulator):
     def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
         super().__init__(**kwargs)
         self._cameras: dict[str, list[dict[str, object]]] = {}
+        self._drawn_rates: dict[str, set[float]] = {}
         self._cameras_pub = self.node.create_publisher(String, self.cameras_topic, _LATCHED_QOS)
+        self._clock_left = False
+        self._window = False
 
     async def setup(self) -> None:
         await self._set_up_services()
+        if not os.environ.get('ARENA_RENDER_SHARED'):
+            self.node.create_subscription(Duration, '/gazebo/render/offset', self._on_offset, _LATCHED_QOS)
+
+    def render_cap(self) -> float:
+        if self._window or os.environ.get('ARENA_RENDER_SHARED'):
+            return WINDOW_PERIOD_S
+        return sensor_cap(set(itertools.chain.from_iterable(self._drawn_rates.values())))
+
+    def _on_viewport_camera_pose(self, msg: PoseStamped) -> None:
+        super()._on_viewport_camera_pose(msg)
+        if not self._window and any(publisher.node_name == _WINDOW_NODE for publisher in self.node.get_publishers_info_by_topic('/arena/viewport/camera_pose')):
+            self._window = True
+            self._publish_cameras()
+
+    def _on_offset(self, offset: Duration) -> None:
+        """Warn once that this runtime's own Gazebo clock left the runtime's."""
+        if self._clock_left or not (offset.sec or offset.nanosec):
+            return
+        self._clock_left = True
+        self._logger.warning('Gazebo stamps its frames ahead of the runtime clock, arena_gz_plugins is probably older than the runtime, update it with `arena feature gazebo update`')
 
     @property
     def cameras_topic(self) -> str:
@@ -1560,6 +1585,7 @@ class GazeboRenderer(Renderer, GazeboSimulator):
             sensors = [sensor for sensor in view.effective_sensors(robot.resolved_request, frames=robot.frames) if sensor.sensor in rates]
             namespace = str(self.node.service_namespace(robot.name))
             self._cameras[robot.sim_path] = render_manifest(sensors, rates, namespace)
+            self._drawn_rates[robot.sim_path] = {rates[sensor.sensor] for sensor in sensors if sensor.sensor is not None}
             rows = arena_robots.Sensor.bridge_rows(sensors, prefix)
             if rows:
                 mappings = BridgeConfiguration(_TopicMapping(gz_topic=gz_topic, ros_topic=ros_topic, ros_type=ros_type, gz_type=gz_type, direction=MappingDirection.GZ_TO_ROS) for gz_topic, ros_topic, ros_type, gz_type in dict.fromkeys(rows))
@@ -1580,6 +1606,7 @@ class GazeboRenderer(Renderer, GazeboSimulator):
     async def robot_delete(self, robots: Sequence[Robot]) -> Sequence[bool]:
         for robot in robots:
             self._cameras.pop(robot.sim_path, None)
+            self._drawn_rates.pop(robot.sim_path, None)
         self._publish_cameras()
         return await super().robot_delete(robots)
 
@@ -1593,6 +1620,14 @@ def _render_bridge(mappings: BridgeConfiguration, shared: bool) -> list[launch_r
         launch_ros.actions.Node(package='ros_gz_bridge', executable='parameter_bridge', name='render_bridge', output='screen', arguments=relayed.as_args(), remappings=relayed.as_remappings(), parameters=[{'use_sim_time': True}]),
         launch_ros.actions.Node(package='arena_gz_plugins', executable='render_restamp', name='render_restamp', output='screen', parameters=[{'topics': rows}]),
     ]
+
+
+def sensor_cap(rates: Collection[float]) -> float:
+    """The period of the fastest drawn sensor when its rate is a multiple of every other, else the window's."""
+    fastest = max(rates, default=0.0)
+    if fastest <= 0.0 or not all(rate > 0.0 and math.isclose(fastest / rate, round(fastest / rate), abs_tol=1e-3) for rate in rates):
+        return WINDOW_PERIOD_S
+    return 1.0 / fastest
 
 
 def root_link(urdf: str) -> str:
