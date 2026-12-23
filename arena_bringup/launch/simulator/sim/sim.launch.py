@@ -261,6 +261,8 @@ def generate_launch_description():
             cmd=['bash', '-c', [
                 launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature mujoco launch headless:='),
                 headless.substitution,
+                launch.substitutions.TextSubstitution(text=' viewport:='),
+                launch.substitutions.LaunchConfiguration('sim.mujoco.viewport'),
                 launch.substitutions.TextSubstitution(text=' log_level:='),
                 launch.substitutions.LaunchConfiguration('log_level', default='info'),
                 launch.substitutions.TextSubstitution(text=' ${1:+viewport.resolution:="$1"}'),
@@ -274,6 +276,8 @@ def generate_launch_description():
 
     split = launch.substitutions.NotEqualsSubstitution(launch.substitutions.LaunchConfiguration('sim'), launch.substitutions.LaunchConfiguration('sim.physics'))
     shared = launch.substitutions.NotEqualsSubstitution(launch.substitutions.LaunchConfiguration('sim.render.shared', default=''), '')
+
+    window = launch.substitutions.AndSubstitution(launch.substitutions.AndSubstitution(split, launch.substitutions.NotSubstitution(shared)), launch.substitutions.NotSubstitution(headless.substitution))
 
     shared_services = gz_services_bridge()
 
@@ -294,6 +298,7 @@ def generate_launch_description():
         launch.actions.OpaqueFunction(function=_require_split),
         launch.actions.GroupAction([launch_renderer], condition=launch.conditions.IfCondition(launch.substitutions.AndSubstitution(split, launch.substitutions.NotSubstitution(shared)))),
         launch.actions.GroupAction([shared_services], condition=launch.conditions.IfCondition(launch.substitutions.AndSubstitution(shared, launch.substitutions.EqualsSubstitution(launch.substitutions.LaunchConfiguration('sim'), SimSimulator.GAZEBO.value)))),
+        launch.actions.SetLaunchConfiguration('sim.mujoco.viewport', launch.substitutions.NotSubstitution(window)),
         launch.actions.SetLaunchConfiguration('headless', 'true', condition=launch.conditions.IfCondition(split)),
         launch_simulator,
     ])
