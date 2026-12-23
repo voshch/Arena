@@ -75,7 +75,13 @@ robots given a task from outside (`SubmitTask`, `RunTask`) since the last task
 tick, so a task can reassign a robot the moment its task finishes and keep its
 hands off one assigned from outside. The node keeps that set, hands it over at
 each task tick and clears it at every reset. A task error in the tick is logged
-and does not stop the loop.
+and does not stop the loop. A phase the tick dispatches sends its goal in a task
+of its robot: the tick does not wait for it and judges the phase on every tick,
+without the planner's verdict and without the adapter's per-tick hook until the send
+ends, a failed send is one warning naming the robot and the action server, and a
+send whose phase is no longer active (ended, reset, stop, resubmit, a new phase)
+is canceled together with any goal its server accepts later. A phase submitted
+with `submit_task` waits for its send, a reset-time one inside the held reset.
 
 The sim ticks sit on a fixed grid of 1/30 s of sim time. When the node falls
 behind, it runs the missed ticks in order, each with the robot poses TF holds

@@ -29,6 +29,7 @@ async def _run(rig: object, phase: GoToPhase, *robot_xs: float) -> None:
     await manager.reset(reset_context())
     for t, x in enumerate(robot_xs):
         await manager.tick(Sample(t=float(t), robots={FRAME: (x, 0.0, 0.0)}), {})
+        await until(lambda: not manager.goal_in_flight, "the goal to be sent")
 
 
 def test_a_judge_only_goto_never_reaches_the_adapter() -> None:
@@ -59,7 +60,7 @@ def test_a_dispatched_goto_gives_progress_and_rviz_its_pose() -> None:
     async def episode() -> None:
         async with judged_robot(adapters={"mobile": TICK_RECORDING}) as rig:
             TickRecordingAdapter.ticked.clear()
-            await _run(rig, _dispatched(), 0.0)
+            await _run(rig, _dispatched(), 0.0, 0.0)
             assert len(TickRecordingAdapter.ticked) == 1
             goal = rig.manager.goal
             assert goal is not None

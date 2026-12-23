@@ -74,6 +74,11 @@ async def _held_robot(fake_task_layer: FakeTaskLayer, events: list[str]) -> Asyn
             await env.release("early end cancel")
 
 
+async def _sent(manager: object) -> None:
+    while manager.goal_in_flight:
+        await asyncio.sleep(0.05)
+
+
 def _reach(**kwargs: object) -> ReachPhase:
     return ReachPhase(target=Pose.parse([0.4, 0.0, 0.8, 1.0, 0.0, 0.0, 0.0]), **kwargs)
 
@@ -88,6 +93,7 @@ def _run(fake_task_layer: FakeTaskLayer, phases: list, *positions: tuple[float, 
             await asyncio.wait_for(manager.reset(ResetContext(rng=env.conf.General.RNG.stream("robot-adapter", ROBOT), start_pose=None, episode_index=0)), TIMEOUT)
             for t, position in enumerate(positions):
                 await asyncio.wait_for(manager.tick(Sample(t=float(t), robots={ROBOT: position}), HALL), TIMEOUT)
+                await asyncio.wait_for(_sent(manager), TIMEOUT)
             outcome.append(manager.runner)
 
     asyncio.run(episode())
@@ -116,6 +122,7 @@ def _abort_during(fake_task_layer: FakeTaskLayer, body: Callable[[object], Await
             manager.runner.submit([_reach(conditions=[guard])])
             await asyncio.wait_for(manager.reset(ResetContext(rng=env.conf.General.RNG.stream("robot-adapter", ROBOT), start_pose=None, episode_index=0)), TIMEOUT)
             await asyncio.wait_for(manager.tick(Sample(t=0.0, robots={ROBOT: OUTSIDE}), HALL), TIMEOUT)
+            await asyncio.wait_for(_sent(manager), TIMEOUT)
             server.answers.clear()
             tick = asyncio.create_task(manager.tick(Sample(t=1.0, robots={ROBOT: INSIDE}), HALL))
             try:
