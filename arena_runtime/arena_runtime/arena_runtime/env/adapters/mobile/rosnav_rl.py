@@ -62,6 +62,10 @@ class RosnavRlAdapter(MobileAdapter):
             self.client.cancel()
         await self._send_goal(phase, robot)
 
+    async def hold_start(self) -> None:
+        if self.client.is_done() is False:
+            self.client.cancel()
+
     async def on_reset(self, robot: RobotManager, ctx: ResetContext) -> None:
         if self.client.is_done() is False:
             self.client.cancel()

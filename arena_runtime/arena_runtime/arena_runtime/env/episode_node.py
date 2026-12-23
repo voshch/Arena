@@ -1021,6 +1021,10 @@ class EpisodeNode(EnvNode):
 
                 for manager in self._robots_manager.managers.values():
                     await manager.hold_start()
+                rested = await asyncio.gather(
+                    *(manager.come_to_rest(entry.start_pose) for name, manager in self._robots_manager.managers.items() if (entry := plan.robots.get(name)) and entry.start_pose is not None),
+                    return_exceptions=True,
+                )
                 robot_outcomes = await asyncio.gather(
                     *(
                         manager.reset(
@@ -1035,7 +1039,7 @@ class EpisodeNode(EnvNode):
                     return_exceptions=True,
                 )
                 clock.lap("robot_reset")
-                reasons: list[str] = []
+                reasons = [f"robot rest failed: {exc!r}" for exc in rested if isinstance(exc, BaseException)]
                 for name, outcome in zip(self._robots_manager.managers, robot_outcomes, strict=True):
                     if isinstance(outcome, BaseException):
                         failures: dict[str, BaseException] = {"reset": outcome}

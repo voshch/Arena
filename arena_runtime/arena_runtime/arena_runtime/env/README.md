@@ -511,7 +511,9 @@ warning for a robot whose adapter is another kind.
 
 Before a teleport the robot gets a stop command. Under a hold the sim then steps
 until TF shows the robot standing still for 0.35 s, at most 1 s of sim time, and
-skips that when TF already shows this much rest.
+skips that when TF already shows this much rest (`RobotManager.come_to_rest`). A reset
+brings the whole fleet to rest before it teleports the first robot, so no legged robot
+stands at its start with a paused policy while the sim steps for another.
 A teleport under a hold (every reset) advances the held sim one physics step at
 a time through arena_runtime_node's `sim_lifecycle/step` until a TF sample newer than
 the step puts the robot within 0.3 m of the target, at most 5 steps per

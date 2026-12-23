@@ -941,6 +941,12 @@ class RobotManager(NodeInterface):
         for adapter in dict.fromkeys(self._adapters.values()):
             await adapter.hold_start()
 
+    async def come_to_rest(self, pose: Pose) -> None:
+        """Stop the robot and let it come to rest before a teleport to `pose`."""
+        await asyncio.gather(*(a.before_move(pose, self) for a in self._adapter_instances))
+        self._stop_pub.publish(geometry_msgs.msg.Twist())
+        await self._await_rest()
+
     async def before_start(self) -> None:
         """Let each adapter act last in the reset, before the episode's start time is taken."""
         for adapter in dict.fromkeys(self._adapters.values()):
@@ -1280,16 +1286,15 @@ class RobotManager(NodeInterface):
 
         # TF reports the realized map frame, pose is env-local
         target = self._environment_manager.realize(pose)
-        await asyncio.gather(*(a.before_move(pose, self) for a in self._adapter_instances))
-        self._stop_pub.publish(geometry_msgs.msg.Twist())
-        await self._await_rest()
+        if not stand:
+            await self.come_to_rest(pose)
         if not await self._teleport_stepped(target, stand=stand):
             await self._teleport_windowed(target, stand=stand)
 
         await asyncio.gather(*(a.on_move(pose, self) for a in self._adapter_instances))
 
     async def move(self, pose: Pose, *, stand: bool = False) -> None:
-        """Teleport the robot to ``pose``, stand puts its joints at their initial positions. Positioning only, no task dispatch."""
+        """Teleport the robot to ``pose``, stand puts its joints at their initial positions and takes the robot as resting. Positioning only, no task dispatch."""
         self._start_pos = pose
         await self._apply_pose(pose, stand=stand)
         self._notify()

@@ -665,6 +665,7 @@ class RobotsManager(NodeInterface):
             raise
         from arena_runtime.env.adapters import ResetContext  # noqa: PLC0415
 
+        await manager.come_to_rest(config.pose)
         await manager.reset(
             ResetContext(
                 rng=self.node.conf.General.RNG.stream("robot-adapter", name),
