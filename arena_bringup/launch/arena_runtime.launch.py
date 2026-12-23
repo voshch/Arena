@@ -123,7 +123,7 @@ def generate_launch_description():
     LaunchArgument(
         name='record.mcap_on_failure',
         default_value='',
-        description='Spool raw CDR and keep MCAP only on FAILED/FATAL (true/false; empty = data_recorder_config.yaml).',
+        description='Keep the raw recording of episodes that did not end in SUCCESS or SKIPPED, in parquet and hybrid mode (true/false; empty = data_recorder_config.yaml).',
     )
 
     for key, description in (
