@@ -304,6 +304,7 @@ class RobotManager(NodeInterface):
 
         self._config = robot.model.resolve_sync()
         self._caps = robot.caps_of(self._config)
+        self._base_link: str | None = None
 
         self._namespace = namespace
         self._environment_manager = environment_manager
@@ -491,7 +492,9 @@ class RobotManager(NodeInterface):
 
     @property
     def base_frame(self) -> str:
-        return self.frame(self.body.base_frame).raw()
+        if self._base_link is None:
+            self._base_link = self.body.base_frame
+        return self.frame(self._base_link).raw()
 
     @property
     def environment_manager(self) -> EnvironmentManager:

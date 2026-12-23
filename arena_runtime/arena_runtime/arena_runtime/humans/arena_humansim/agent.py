@@ -1,3 +1,4 @@
+import functools
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -22,12 +23,23 @@ def _is_path_agent_type(name: str) -> bool:
     return "/" in name or name.endswith(".yaml")
 
 
+def _version(path: Path) -> tuple[int, int]:
+    stat = path.stat()
+    return stat.st_mtime_ns, stat.st_size
+
+
 def scenario_agent_type_paths(included_from: Path | None) -> dict[str, str]:
     """Yaml path per agent type name defined beside a scenario."""
-    paths: dict[str, str] = {}
     if included_from is None:
-        return paths
-    for path in sorted(Path(included_from).glob("*.yaml")):
+        return {}
+    files = sorted(Path(included_from).glob("*.yaml"))
+    return dict(_agent_type_paths(tuple((path, _version(path)) for path in files if path.is_file())))
+
+
+@functools.lru_cache(maxsize=16)
+def _agent_type_paths(files: tuple[tuple[Path, tuple[int, int]], ...]) -> dict[str, str]:
+    paths: dict[str, str] = {}
+    for path, _ in files:
         try:
             raw = yaml.safe_load(path.read_text())
         except (OSError, yaml.YAMLError):
@@ -52,11 +64,17 @@ def known_agent_types(included_from: Path | None) -> list[str]:
     return sorted(set(BUILTIN_AGENTS) | set(scenario_agent_type_paths(included_from)))
 
 
+@functools.lru_cache(maxsize=256)
+def _load_agent_type(path: Path, version: tuple[int, int]) -> AgentType:
+    del version
+    return load_agent_type_from_file(path)
+
+
 def agent_type_def(agent_type: str) -> AgentType | None:
     """The agent type behind a yaml path or a builtin name, None when neither resolves."""
     if _is_path_agent_type(agent_type):
         path = Path(agent_type)
-        return load_agent_type_from_file(path) if path.is_file() else None
+        return _load_agent_type(path, _version(path)) if path.is_file() else None
     return BUILTIN_AGENTS.get(agent_type)
 
 

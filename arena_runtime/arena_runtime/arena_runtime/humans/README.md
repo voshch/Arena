@@ -53,6 +53,9 @@ specialized teleport semantics (e.g. resetting an internal agent list).
 | --- | --- |
 | `pedestrian_discs()` | `() -> Iterable[tuple[str, tuple[float, float], float]]` (sync, reads `_ped_positions_xy`, radius is `PED_RADIUS`) |
 | `pedestrian_clips()` | `() -> Mapping[str, frozenset[str]]` (sync, the gesture clips each ped is playing, from the same `arena_peds` message) |
+| `pedestrians_at(at_ns)` | `(int) -> tuple[list, Mapping]` (sync, discs and clips of the newest roster stamped up to `at_ns`, the latest when none is that old) |
+| `newest_pedestrians_ns()` | `() -> int \| None` (sync, stamp of the newest roster) |
+| `pedestrian_history_from_ns()` | `() -> int \| None` (sync, stamp of the oldest roster held once older ones were dropped, the history reaches at least 10 s back) |
 | `pedestrian_teleport(destinations)` | `(Mapping[str, tuple[float, float]]) -> bool` (async, dispatches via `relay_pedestrian_update`, `ArenaHumanSimulator` teleports in the engine instead, then sends each moved ped its next itinerary leg and the `teleported` stimulus) |
 | `elevator_doors_changed(doors)` | `(Mapping[str, bool]) -> None` (async) |
 | `stairs_changed(running)` | `(Mapping[str, bool]) -> None` (async) |
@@ -78,8 +81,11 @@ pedestrians ride elevators overrides them.
 
 ## GaitGenerator as articulation ground truth
 
-`BaseHumanSimulator.publish_arena_peds` is the single point where skeletal
-joint angles are committed to the `arena_peds` bus.  For each `Pedestrian` in
+`BaseHumanSimulator.publish_arena_peds` (a `Pedestrians` message) and `publish_crowd` (a [`Crowd`](crowd.py), the same
+roster as columns, used by `ArenaHumanSimulator`) are the two points where skeletal joint angles are committed to the
+`arena_peds` bus, with the same result. `publish_crowd` computes everyone who only walks, runs or stands as arrays
+(`GaitGenerator.compute_many`, `wire.gait_bodies`) and makes a `Pedestrian` message only for a ped with a gesture, a
+seat, a device, a held prop, driven joints or a stream of its own. For each `Pedestrian` in
 the outgoing message it checks `ped.joint_state.name`:
 
 - **non-empty**: upstream backend supplied its own joint state (override path: an upstream producer that already computes joint angles).
@@ -102,7 +108,8 @@ joints section of [`JOINTS.md`](JOINTS.md).
 The same `PedestrianFrame` (parallel arrays, `humans/wire.py` `pedestrian_frame` and `frame_pedestrians`) goes out again on `<namespace>/sim_peds`, which the Gazebo pedestrian plugin reads: unchanged in a spread
 world, every ped moved into the simulator frame by `Realizer.placement()` when the levels are stacked (`world.levels`).
 Each roster published on `arena_peds` is also broadcast to TF, one transform per ped from the message frame to
-`<name>/base_link` at its pose.
+`<name>/base_link` at its pose, in one `/tf` message written through a prepared layout ([`tf_wire.py`](../tf_wire.py)).
+`<namespace>/animation_states` is built only while it has a subscriber.
 
 ## Resting on furniture
 

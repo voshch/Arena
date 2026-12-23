@@ -9,7 +9,7 @@ import pytest
 
 from arena_humansim.core.agents import sample_agent_type
 
-from arena_runtime.humans.arena_humansim.agent import ArenaHumanDynamicObstacle, agent_type_def, entry_velocity, flow_agent_template, known_agent_types, resolve_agent_type_path
+from arena_runtime.humans.arena_humansim.agent import ArenaHumanDynamicObstacle, agent_type_def, entry_velocity, flow_agent_template, known_agent_types, resolve_agent_type_path, scenario_agent_type_paths
 
 
 def test_agent_type_def_resolves_builtin_names_and_yaml_paths(tmp_path: Path) -> None:
@@ -168,3 +168,17 @@ def test_scenario_human_enters_with_its_first_stay_velocity_and_at_rest_without_
     assert entry_velocity(walker) == (0.9, -0.2)
     still = DynamicObstacle.parse({"name": "still", "model": "arenian", "pose": [0.0, 0.0, 0.0]})
     assert entry_velocity(still) == (0.0, 0.0)
+
+
+def test_an_edited_agent_type_file_is_read_again(tmp_path: Path) -> None:
+    path = tmp_path / "walker.yaml"
+    path.write_text("name: walker\nextends: adult\n")
+    first = agent_type_def(str(path))
+    assert first is not None
+    assert agent_type_def(str(path)) is first
+    assert scenario_agent_type_paths(tmp_path) == {"walker": str(path)}
+    path.write_text("name: slow_walker\nextends: adult\n")
+    second = agent_type_def(str(path))
+    assert second is not None
+    assert (first.name, second.name) == ("walker", "slow_walker")
+    assert scenario_agent_type_paths(tmp_path) == {"slow_walker": str(path)}

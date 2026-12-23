@@ -30,6 +30,7 @@ from arena_runtime.shared import (
     Wall,
 )
 from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
+from arena_runtime.tf_wire import BatchTransformListener
 
 if typing.TYPE_CHECKING:
     import arena_robots.caps
@@ -332,7 +333,7 @@ class MechanismITF:
         _semantics: SemanticsManager
         _agent_robots: dict[str, tuple[str, float]]
         _mechanism_tf_buffer: tf2_ros.Buffer | None
-        _mechanism_tf_listener: tf2_ros.TransformListener | None
+        _mechanism_tf_listener: BatchTransformListener | None
         _lights: dict[str, Light]
         _light_outputs: dict[str, tuple[float, float]]
         _light_poses: dict[str, tuple[Position, float]]
@@ -406,7 +407,7 @@ class MechanismITF:
         """Track a spawned robot for disc and pose reads, bringing up the TF machinery on first use."""
         if self._mechanism_tf_buffer is None:
             self._mechanism_tf_buffer = tf2_ros.Buffer()
-            self._mechanism_tf_listener = tf2_ros.TransformListener(self._mechanism_tf_buffer, self.node)
+            self._mechanism_tf_listener = BatchTransformListener(self._mechanism_tf_buffer, self.node)
         self._agent_robots[robot.sim_path] = (
             robot.frame.tf(robot.body_of(view).base_frame),
             robot_footprint_radius(robot.caps_of(view)),

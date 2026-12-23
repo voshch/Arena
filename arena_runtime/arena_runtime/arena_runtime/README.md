@@ -155,6 +155,15 @@ keeps one transform per child frame and a resend replaces it, so the
 `map -> env_<n>/map` anchor follows a world swap (the tf2_ros broadcaster
 keeps the first transform it sent for a child frame).
 
+## `tf_wire.py`
+
+[`tf_wire.py`](tf_wire.py)
+
+`TransformBatch`: the serialized layout of a `TFMessage` over fixed frames,
+encoding or decoding only stamps and poses. `BatchTransformListener`: a
+`tf2_ros.TransformListener` that reads repeated `/tf` messages of 8 or more
+transforms through such a layout and every other message as it comes.
+
 ## See also
 
 - [Simulator interface](sim/README.md): `BaseSim` and its adapters.

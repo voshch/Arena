@@ -149,12 +149,11 @@ def frame_shapes(frame: PedestrianFrame, default_radius: float) -> list[tuple[sh
     radius = np.frombuffer(frame.radius, dtype=np.float32)
     footprint = np.frombuffer(frame.device_footprint, dtype=np.float32).reshape(-1, 3)[:, :2]
     offset = frame.device_offset
-    kinds = list(frame.device_kind)
-    out: list[tuple[shapely.Geometry | None, shapely.Polygon | None]] = []
-    for i in range(n):
-        x, y = xy[i]
-        body = shapely.Point(x, y).buffer(float(radius[i]) if radius[i] > 0.0 else default_radius) if math.isfinite(x) and math.isfinite(y) else None
-        outline = footprint[offset[i] : offset[i + 1]]
-        device = shapely.Polygon(outline) if kinds[i] and len(outline) >= 3 and np.isfinite(outline).all() else None
-        out.append((body, device))
-    return out
+    bodies = np.full(n, None, dtype=object)
+    placed = np.isfinite(xy).all(axis=1)
+    bodies[placed] = shapely.buffer(shapely.points(xy[placed]), np.where(radius > 0.0, radius.astype(np.float64), default_radius)[placed], quad_segs=16)
+    devices: list[shapely.Polygon | None] = [None] * n
+    for i, kind in enumerate(frame.device_kind):
+        if kind and offset[i + 1] - offset[i] >= 3 and np.isfinite(outline := footprint[offset[i] : offset[i + 1]]).all():
+            devices[i] = shapely.Polygon(outline)
+    return list(zip(bodies.tolist(), devices, strict=True))

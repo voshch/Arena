@@ -9,7 +9,7 @@ import numpy as np
 from arena_simulation_setup.shared.body import JOINT_DOFS
 
 from .clips import AssetClips, ClipSource, joint_mask
-from .gait import GaitGenerator
+from .gait import GaitGenerator, GaitStep
 from .hands import COUNT_CLIP, COUNT_JOINTS, count_frames
 from .profile import PoseProfile
 
@@ -589,6 +589,42 @@ class AnimationManager:
         Resolves joint angles by advancing playheads and performing dynamic blending.
         ``gesture`` is handed per agent to ``gesture_hook``, ``phase`` and ``profile`` to the gait generator.
         """
+        next_anim = self._advance_base(agent_id, animation_state, dt, profile)
+        return self._compose(agent_id, next_anim, animation_state, speed, dt, gesture, phase, profile, None)
+
+    def compute_many(self, steps: Sequence[GaitStep], gestures: Sequence[object]) -> np.ndarray:
+        """`compute` of every agent as one (N, JOINT_NAMES) array."""
+        bases = [self._advance_base(step.agent_id, step.animation_state, step.dt, step.profile) for step in steps]
+        synthesized = [i for i, base in enumerate(bases) if base.name in _SYNTHESIS_STATES]
+        out = np.empty((len(steps), len(JOINT_NAMES)))
+        out[synthesized] = self.gait_generator.compute_many([steps[i] for i in synthesized])
+        for i, (step, base, gesture) in enumerate(zip(steps, bases, gestures, strict=True)):
+            agent_id = step.agent_id
+            if base.name in _SYNTHESIS_STATES and agent_id not in self._transitions and agent_id not in self._profile_fades:
+                if self.gesture_hook is not None:
+                    self.gesture_hook(agent_id, gesture, step.dt)
+                self._tilt.pop(agent_id, None)
+                self._body_layers[agent_id] = []
+                if agent_id in self._ped_blend:
+                    angles = self._sample_animation_overlay(agent_id, dict(zip(JOINT_NAMES, out[i].tolist(), strict=True)), step.dt)
+                    out[i] = [angles[name] for name in JOINT_NAMES]
+            else:
+                gait = dict(zip(JOINT_NAMES, out[i].tolist(), strict=True)) if base.name in _SYNTHESIS_STATES else None
+                angles = self._compose(agent_id, base, step.animation_state, step.speed, step.dt, gesture, step.phase, step.profile, gait)
+                out[i] = [angles.get(name, 0.0) for name in JOINT_NAMES]
+        return out
+
+    def plays_bare_gait(self, agent_id: int, animation_state: int, profile: PoseProfile) -> bool:
+        """Whether the next `compute` shows nothing but synthesized gaits of this one profile."""
+        transition = self._transitions.get(agent_id)
+        while transition is not None:
+            if transition.anim.name not in _SYNTHESIS_STATES:
+                return False
+            transition = transition.prior
+        return agent_id not in self._ped_blend and agent_id not in self._profile_fades and self._profiles.get(agent_id, profile) is profile and self.state_to_animation_map.get(animation_state) in _SYNTHESIS_STATES and self._ped_anim.get(agent_id, "idle") in _SYNTHESIS_STATES
+
+    def _advance_base(self, agent_id: int, animation_state: int, dt: float, profile: PoseProfile | None) -> Animation:
+        """The agent's base animation for its state, its profile fade advanced and a crossfade started when the base changed."""
         self.check_animations_cached()
         assert animation_state in self.state_to_animation_map, f"Can not map `animation_state` {animation_state} to any animation"
 
@@ -601,13 +637,27 @@ class AnimationManager:
             gait_state = _SYNTHESIS_STATES.get(cur_name) if next_anim.name in self.USE_SYNTHESIS else None
             self._transitions[agent_id] = _Transition(anim=self.animations[cur_name], playhead=self._get_playhead(agent_id), gait_state=gait_state, prior=self._transitions.get(agent_id))
         self.set_ped_anim(agent_id, next_anim.name)
+        return next_anim
 
+    def _compose(
+        self,
+        agent_id: int,
+        next_anim: Animation,
+        animation_state: int,
+        speed: float,
+        dt: float,
+        gesture: object,
+        phase: float | None,
+        profile: PoseProfile | None,
+        synthesized: dict[str, float] | None,
+    ) -> dict[str, float]:
+        """Angles of the base animation with its crossfades and overlays, `synthesized` the gait of this step when it is already evaluated."""
         gait_angles: dict[str, float] | None = None
 
         def gait() -> dict[str, float]:
             nonlocal gait_angles
             if gait_angles is None:
-                gait_angles = self.gait_generator.compute(agent_id, animation_state, speed, dt, phase=phase, profile=profile)
+                gait_angles = synthesized if synthesized is not None else self.gait_generator.compute(agent_id, animation_state, speed, dt, phase=phase, profile=profile)
                 fade = self.profile_fade(agent_id)
                 if fade is not None:
                     old = self.gait_generator.compute(agent_id, animation_state, speed, 0.0, phase=self.gait_generator.phase(agent_id), profile=fade[0])

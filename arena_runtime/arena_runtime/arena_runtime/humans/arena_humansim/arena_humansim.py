@@ -100,8 +100,6 @@ from arena_simulation_setup.utils.affordance import AffordanceClaims, Affordance
 from geometry_msgs.msg import (
     Point,
     Point32,
-    Quaternion,
-    Twist,
     Vector3,
 )
 from geometry_msgs.msg import Pose as PoseMsg
@@ -118,6 +116,7 @@ from rclpy.qos import (
     QoSProfile,
     QoSReliabilityPolicy,
 )
+from std_msgs.msg import Header
 from visualization_msgs.msg import MarkerArray
 
 from arena_runtime.env.constants import Constants
@@ -125,8 +124,10 @@ from arena_runtime.env.constants.rng import stable_int
 from arena_runtime.env.realizer import Realizer
 from arena_runtime.humans import PED_RADIUS, BaseHumanSimulator, HumanSimulatorOptions, Segment
 from arena_runtime.humans.arena_humansim.lane_config import lane_msg_from_config
+from arena_runtime.humans.crowd import Crowd
 from arena_runtime.humans.itinerary import STIMULUS_TELEPORTED, ItineraryDriver, Stop, semantic_atom
 from arena_runtime.humans.support import Support, front_angle, seat_stand
+from arena_runtime.humans.wire import frame_pedestrians
 from arena_runtime.shared import Door, DynamicObstacle, Elevator, Obstacle, Orientation, Pose, Position, Region, Robot, Wall
 
 from .agent import ArenaHumanDynamicObstacle, agent_type_def, agent_type_stimuli, entry_velocity, flow_agent_template, known_agent_types, path_agent_type_name, resolve_agent_type_path
@@ -146,6 +147,10 @@ THIN_WALL_M = 0.1
 BODY_HEIGHT_M = 2.0
 STAIRS_QUEUE_M = 0.8
 _QUEUE_STEP = 0.8
+
+
+def _interaction_name(interaction_id: int, interaction_type: int) -> str | None:
+    return InteractionType(interaction_type).name if interaction_id >= 0 else None
 
 
 @attrs.frozen
@@ -487,8 +492,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         self._agent_gestures: dict[int, list[EngineGestureMsg]] = {}
         self._agent_types: dict[int, str] = {}
         self._agent_type_paths: dict[str, str] = {}
-        self._arena_pedestrians: Pedestrians = Pedestrians()
-        self._arena_pedestrians.header.frame_id = "map"
+        self._arena_pedestrians = Crowd.empty("map")
 
         # IDs managed by the bridge (scenario-defined agents)
         self._bridge_agent_ids: set[int] = set()
@@ -639,7 +643,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         return self._supports.get(ped.id)
 
     def _interaction(self, ped: Pedestrian) -> str | None:
-        return InteractionType(ped.interaction_type).name if ped.interaction_id >= 0 else None
+        return _interaction_name(ped.interaction_id, ped.interaction_type)
 
     def _apply_held_seats(self, held: dict[str, list[int]]) -> None:
         if held == self._held_seats:
@@ -727,7 +731,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         peds = self._agent_states_to_pedestrians(states)
         async with self._agents_lock:
             self._arena_pedestrians = peds
-        self.publish_arena_peds(self._named(peds))
+        peds.published = self.publish_crowd(self._named(peds))
 
     def _interpolate_agent_states(self, now_ns: int) -> AgentFrameMsg | None:
         """Lerp between the two buffered agent states around the given timestamp, an empty frame at the engine's latest stamp once its agents are removed."""
@@ -1037,9 +1041,9 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         cfg = self._realizer.get_config()
         return float(x - cfg.x), float(y - cfg.y)
 
-    def _from_engine(self, x: float, y: float) -> tuple[float, float]:
+    def _from_engine[T: (float, np.ndarray)](self, x: T, y: T) -> tuple[T, T]:
         cfg = self._realizer.get_config()
-        return float(x + cfg.x), float(y + cfg.y)
+        return x + float(cfg.x), y + float(cfg.y)
 
     def _engine_pose(self, pose: Pose) -> Pose2DMsg:
         x, y = self._to_engine(pose.position.x, pose.position.y)
@@ -1119,7 +1123,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                     async with self._agents_lock:
                         peds = self._arena_pedestrians
                     await self._delete_departed()
-                    if not peds.pedestrians:
+                    if not len(peds):
                         continue
                     removals = self._removals
 
@@ -1162,18 +1166,25 @@ class ArenaHumanSimulator(BaseHumanSimulator):
 
                     if self._removals != removals:
                         continue
-                    await self.relay_pedestrian_update(self._named(peds))
+                    await self._relay_roster(peds)
         except asyncio.CancelledError:
             pass
         except Exception as e:
             self._logger.error(f"Error in pedestrian update loop: {e}\n{traceback.format_exc()}")
 
-    def _named(self, peds: Pedestrians) -> Pedestrians:
-        """The roster's pedestrians that go by the name of their simulator body and have one."""
-        out = Pedestrians()
-        out.header = peds.header
-        out.pedestrians = [ped for ped in peds.pedestrians if self._agent_names.get(ped.id) == ped.name and ((tracked := self._ped_bus_index.get(ped.name)) is None or tracked.name in self._embodied)]
-        return out
+    async def _relay_roster(self, peds: Crowd) -> None:
+        """`relay_pedestrian_update` of the named pedestrians, as they were published."""
+        named = self._named(peds)
+        published = peds.published
+        if published is not None and self._possession.empty() and list(published.name) == named.name:
+            await self._simulator.pedestrian_update(published)
+            return
+        posed = {} if published is None else {ped.name: ped for ped in frame_pedestrians(published)}
+        await self.relay_pedestrian_update(Pedestrians(header=peds.header, pedestrians=[posed.get(ped.name, ped) for ped in named.pedestrians]))
+
+    def _named(self, peds: Crowd) -> Crowd:
+        """The pedestrians that go by the name of their simulator body and have one."""
+        return peds.select([row for row, (agent_id, name) in enumerate(zip(peds.id, peds.name, strict=True)) if self._agent_names.get(agent_id) == name and ((tracked := self._ped_bus_index.get(name)) is None or tracked.name in self._embodied)])
 
     async def _feedback_loop(self):
         """Step delayed spawns and itineraries."""
@@ -1252,54 +1263,51 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             msg.agents.append(a)  # pyright: ignore[reportAttributeAccessIssue]
         self._world_state_pub.publish(msg)
 
-    def _agent_states_to_pedestrians(self, msg: AgentFrameMsg) -> Pedestrians:
-        peds = Pedestrians()
-        peds.header.stamp = msg.header.stamp
-        peds.header.frame_id = "map"
-        gestures_by_id = self._agent_gestures
-        self._supports = {}
+    def _agent_states_to_pedestrians(self, msg: AgentFrameMsg) -> Crowd:
         n = len(msg.agent_id)
-        gait_phase = msg.gait_phase if len(msg.gait_phase) == n else [0.0] * n
-        gait_cadence = msg.gait_cadence if len(msg.gait_cadence) == n else [0.0] * n
-        interaction_ids = msg.interaction_id if len(msg.interaction_id) == n else [-1] * n
-        interaction_types = msg.interaction_type if len(msg.interaction_type) == n else [0] * n
-        radii = msg.radius if len(msg.radius) == n else [0.0] * n
-        for agent_id, ex, ey, yaw, vx, vy, animation_state, phase, cadence, interaction_id, interaction_type, radius in zip(msg.agent_id, msg.x, msg.y, msg.theta, msg.vx, msg.vy, msg.animation_state, gait_phase, gait_cadence, interaction_ids, interaction_types, radii, strict=True):
-            ped = Pedestrian()
-            ped.id = agent_id
-            ped.name = self._agent_names.get(agent_id, str(agent_id))
-            ped.gait_phase = float(phase)
-            ped.gait_cadence = float(cadence)
-            ped.radius = float(radius)
-            ped.agent_type = self._agent_type_of(agent_id)
+        ids = msg.agent_id.tolist()
+        theta = np.array(msg.theta, dtype=np.float64)
+        ex, ey = msg.x.tolist(), msg.y.tolist()
+        position = np.zeros((n, 3))
+        position[:, 0], position[:, 1] = self._from_engine(np.array(msg.x), np.array(msg.y))
+        orientation = np.zeros((n, 4))
+        orientation[:, 2], orientation[:, 3] = np.sin(theta / 2.0), np.cos(theta / 2.0)
+        linear = np.zeros((n, 3))
+        linear[:, 0], linear[:, 1] = msg.vx, msg.vy
+        interaction_id = msg.interaction_id.tolist() if len(msg.interaction_id) == n else [-1] * n
+        interaction_type = list(msg.interaction_type) if len(msg.interaction_type) == n else [0] * n
 
-            x, y = self._from_engine(ex, ey)
-
-            gestures = [GestureMsg(slot=g.slot, at=Point(x=gx, y=gy, z=g.at.z), clip=g.clip, hand=g.hand, render_pose_override=g.render_pose_override) for g in gestures_by_id.get(agent_id, ()) for gx, gy in (self._from_engine(g.at.x, g.at.y),)]
-
-            # contact kinds (hug, handshake) draw on the formation slot, physics stays put
-            override = next((g for g in gestures if g.slot == "body" and g.render_pose_override), None)
-            if override is not None:
-                x, y = override.at.x, override.at.y
-
-            ped.pose = PoseMsg(
-                position=Point(x=x, y=y, z=0.0),
-                orientation=Quaternion(
-                    z=math.sin(yaw / 2.0),
-                    w=math.cos(yaw / 2.0),
-                ),
-            )
-            ped.twist = Twist(linear=Vector3(x=vx, y=vy, z=0.0))
-
-            ped.animation_state = animation_state
-            ped.gestures = gestures
-            ped.interaction_id = int(interaction_id)
-            ped.interaction_type = int(interaction_type)
-            if (support := self._parked_support(agent_id, ex, ey)) is not None:
+        gestures: dict[int, list[GestureMsg]] = {}
+        self._supports = {}
+        resting: set[int] = set()
+        for row, agent_id in enumerate(ids):
+            if agent_id in self._agent_gestures:
+                gestures[row] = [GestureMsg(slot=g.slot, at=Point(x=gx, y=gy, z=g.at.z), clip=g.clip, hand=g.hand, render_pose_override=g.render_pose_override) for g in self._agent_gestures[agent_id] for gx, gy in (self._from_engine(g.at.x, g.at.y),)]
+                # contact kinds (hug, handshake) draw on the formation slot, physics stays put
+                override = next((g for g in gestures[row] if g.slot == "body" and g.render_pose_override), None)
+                if override is not None:
+                    position[row, :2] = override.at.x, override.at.y
+            if (support := self._parked_support(agent_id, ex[row], ey[row])) is not None:
                 self._supports[agent_id] = support
-
-            peds.pedestrians.append(ped)  # pyright: ignore[reportAttributeAccessIssue]
-        return peds
+                resting.add(row)
+        return Crowd(
+            header=Header(stamp=msg.header.stamp, frame_id="map"),
+            id=ids,
+            name=[self._agent_names.get(agent_id, str(agent_id)) for agent_id in ids],
+            agent_type=[self._agent_type_of(agent_id) for agent_id in ids],
+            interaction=[_interaction_name(*interaction) for interaction in zip(interaction_id, interaction_type, strict=True)],
+            position=position,
+            orientation=orientation,
+            linear=linear,
+            animation_state=list(msg.animation_state),
+            gait_phase=np.array(msg.gait_phase) if len(msg.gait_phase) == n else np.zeros(n),
+            gait_cadence=np.array(msg.gait_cadence) if len(msg.gait_cadence) == n else np.zeros(n),
+            radius=np.array(msg.radius) if len(msg.radius) == n else np.zeros(n),
+            interaction_id=interaction_id,
+            interaction_type=interaction_type,
+            gestures=gestures,
+            resting=frozenset(resting),
+        )
 
     def _polygon_to_shape_msg(self, polygon: Sequence[Position], centroid: tuple[float, float] | None = None) -> ShapeMsg:
         """Convert a polygon (list of Position) to a Shape msg with POLYGON type.
@@ -1706,7 +1714,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         return parsed.agent_type, agent_type_stimuli(definition)
 
     def _on_ped_moved(self, name: str, pose: PoseMsg) -> None:
-        self._ped_orientations[name] = pose.orientation
+        self._ped_orientations[name] = (pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w)
         self._in_background(self._teleport_moved(name, pose.position.x, pose.position.y))
 
     async def _teleport_moved(self, name: str, x: float, y: float) -> None:
@@ -1727,7 +1735,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             orientation = self._ped_orientations.get(name)
             ex, ey = self._to_engine(x, y)
             request.agent_id.append(agent_id)  # pyright: ignore[reportAttributeAccessIssue]
-            request.pose.append(Pose2DMsg(x=ex, y=ey, theta=Orientation.from_msg(orientation).to_yaw() if orientation is not None else 0.0))  # pyright: ignore[reportAttributeAccessIssue]
+            request.pose.append(Pose2DMsg(x=ex, y=ey, theta=Orientation(x=orientation[0], y=orientation[1], z=orientation[2], w=orientation[3]).to_yaw() if orientation is not None else 0.0))  # pyright: ignore[reportAttributeAccessIssue]
         if unknown:
             self._logger.error(f"TeleportAgents: no engine agent for {unknown}")
         if not request.agent_id:
@@ -1910,8 +1918,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             self._agent_types = {}
             self._seat_violation_reported = False
             self._apply_interactions({}, {})
-            self._arena_pedestrians = Pedestrians()
-            self._arena_pedestrians.header.frame_id = "map"
+            self._arena_pedestrians = Crowd.empty("map")
             if flow:
                 await self._simulator.pedestrian_delete(flow)
             await self._publish_interpolated()

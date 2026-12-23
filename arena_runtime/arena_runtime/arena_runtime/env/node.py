@@ -53,6 +53,7 @@ from arena_runtime.safe_callback import SafeCallbackNode
 from arena_runtime.shared import Orientation, Pose, Position
 from arena_runtime.sim import BaseSim, SimulatorRegistry
 from arena_runtime.static_tf import StaticTransformBroadcaster
+from arena_runtime.tf_wire import BatchTransformListener
 
 if typing.TYPE_CHECKING:
     from arena_rclpy_mixins.node import AiomonitorConfig
@@ -118,7 +119,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._namespace = Namespace(self.get_namespace())
 
         self.tf_buffer = tf2_ros.Buffer()
-        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.tf_listener = BatchTransformListener(self.tf_buffer, self)
         self._static_tf_broadcaster = StaticTransformBroadcaster(self)
 
         self._initialized = declare(self, Param[bool]("initialized", False, "true once the env finished setting up its managers."))
