@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import array
-import contextlib
+import collections
+import signal
+import subprocess
+import sys
 import threading
 import time
 
@@ -16,8 +19,8 @@ from arena_rclpy_mixins.Time import Time
 from arena_simulation_setup.shared.body import POSED_JOINTS
 from rcl_interfaces.msg import Log
 from rcl_interfaces.srv import GetParameters
-from rclpy.executors import ExternalShutdownException
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.serialization import deserialize_message
 from tf2_msgs.msg import TFMessage
 
 from rviz_utils.scripts.hri_producer import HriProducer
@@ -41,65 +44,57 @@ def _crowd(stamp_s: float, n: int = _PEOPLE) -> PedestrianFrame:
     return msg
 
 
-def _spin(executor: rclpy.executors.Executor) -> None:
-    with contextlib.suppress(ExternalShutdownException):
-        executor.spin()
-
-
 def test_a_flooded_producer_answers_draws_recent_frames_and_reports_the_skipped_ones():
-    producer = HriProducer()
     host = rclpy.create_node("hri_crowd_host")
-    executors = [create_executor(), create_executor()]
-    for executor, node in zip(executors, (producer, host), strict=True):
-        executor.add_node(node)
-    threads = [threading.Thread(target=_spin, args=(executor,), daemon=True) for executor in executors]
-    roots: list[tuple[float, float]] = []
+    executor = create_executor()
+    executor.add_node(host)
+    thread = threading.Thread(target=executor.spin, daemon=True)
+    drawn: collections.deque[tuple[bytes, float]] = collections.deque(maxlen=100)
     warnings: list[str] = []
-    sent = [0.0]
-
-    def on_tf(msg: TFMessage) -> None:
-        if msg.transforms[0].header.frame_id == "map":
-            roots.append((Time.from_msg(msg.transforms[0].header.stamp).to_seconds(), sent[0]))
+    answers: list[float] = []
+    sent = 0.0
 
     def on_log(msg: Log) -> None:
-        if msg.name == producer.get_name() and "skipped" in msg.msg:
+        if msg.name == "hri_producer" and "skipped" in msg.msg:
             warnings.append(msg.msg)
 
+    def flood(until) -> None:
+        nonlocal sent
+        deadline = time.monotonic() + 30.0
+        while not until():
+            assert time.monotonic() < deadline
+            sent = time.monotonic() - start
+            peds.publish(_crowd(sent))
+            time.sleep(_FRAME_S)
+
+    producer = subprocess.Popen([sys.executable, "-m", "rviz_utils.scripts.hri_producer"])
     try:
         peds = host.create_publisher(PedestrianFrame, "/arena_peds", 10)
-        host.create_subscription(TFMessage, "/humans/tf", on_tf, 100)
+        host.create_subscription(TFMessage, "/humans/tf", lambda raw: drawn.append((raw, sent)), 100, raw=True)
         host.create_subscription(Log, "/rosout", on_log, _ROSOUT)
-        ping = host.create_client(GetParameters, f"{producer.get_fully_qualified_name()}/get_parameters")
-        for thread in threads:
-            thread.start()
-        assert ping.wait_for_service(10.0)
+        ping = host.create_client(GetParameters, "/hri_producer/get_parameters")
+        thread.start()
+        assert ping.wait_for_service(30.0)
 
-        answers: list[float] = []
         start = time.monotonic()
-        next_ping = start + 4.0
-        while time.monotonic() - start < 14.0:
-            sent[0] = 1.0 + time.monotonic() - start
-            peds.publish(_crowd(sent[0]))
-            if time.monotonic() >= next_ping:
-                asked = time.monotonic()
-                next_ping = asked + 2.0
-                ping.call_async(GetParameters.Request()).add_done_callback(lambda _, asked=asked: answers.append(time.monotonic() - asked))
-            time.sleep(_FRAME_S)
-        deadline = time.monotonic() + _ANSWER_S
-        while len(answers) < 5 and time.monotonic() < deadline:
-            time.sleep(0.05)
-
-        assert len(answers) == 5
+        flood(lambda: drawn)
+        for _ in range(5):
+            asked = time.monotonic()
+            ping.call_async(GetParameters.Request()).add_done_callback(lambda _, asked=asked: answers.append(time.monotonic() - asked))
+            flood(lambda asked=asked: time.monotonic() - asked > 2.0)
+        flood(lambda: len(answers) == 5)
         assert max(answers) < _ANSWER_S
-        assert roots
-        assert all(now - stamp < _ANSWER_S for stamp, now in roots[len(roots) // 2 :])
-        assert warnings
+        flood(lambda: warnings)
+
+        frames = [(deserialize_message(raw, TFMessage).transforms[0], now) for raw, now in tuple(drawn)]
+        ages = [now - Time.from_msg(tf.header.stamp).to_seconds() for tf, now in frames if tf.header.frame_id == "map"]
+        assert ages
+        assert max(ages) < _ANSWER_S
     finally:
-        for executor in executors:
-            executor.shutdown()
-        for thread in threads:
-            thread.join(10.0)
-        producer.destroy_node()
+        producer.send_signal(signal.SIGINT)
+        producer.wait(20.0)
+        executor.shutdown()
+        thread.join(10.0)
         host.destroy_node()
 
 
