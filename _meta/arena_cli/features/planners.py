@@ -64,7 +64,7 @@ _PREFLIGHT_STAGE = {
     "timeout": "20s",
 }
 
-PREFLIGHT_VERDICT = ("--retries", "0", "--strict", "--efficacy", "0.5", "--spawn-budget", "120")
+PREFLIGHT_VERDICT = ("--retries", "0", "--strict", "--efficacy", "0.5", "--spawn-budget", "120", "task.episode.stale_plan:=fail")
 
 
 def _stage_slug(robot: str) -> str:

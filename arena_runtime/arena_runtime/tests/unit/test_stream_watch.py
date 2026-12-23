@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from arena_runtime.env.stream_watch import DriveWatch, Now, PlanWatch, PoseWatch
+from arena_runtime.env.stream_watch import PLAN_STALE, DriveWatch, Now, PlanWatch, PoseWatch
 
 LIMIT = 10.0
 ORIGIN = (0.0, 0.0, 0.0)
@@ -104,6 +104,40 @@ def test_one_plan_is_enough_without_replanning() -> None:
     assert watch.fault(Now(60.0, 60.0), LIMIT) is None
     watch.aim((-5.0, 0.0), Now(61.0, 61.0))
     assert watch.fault(Now(72.0, 72.0), LIMIT) is not None
+
+
+def test_a_stream_of_plans_that_stops_is_stale() -> None:
+    watch = PlanWatch()
+    assert watch.stale(Now(100.0, 1.0), PLAN_STALE) is None
+    watch.aim((5.0, 0.0), Now(0.0, 0.0))
+    assert watch.stale(Now(2.0, 0.1), PLAN_STALE) is None
+    assert watch.stale(Now(6.0, 0.1), PLAN_STALE) == 6.0
+    watch.plan((5.0, 0.0), Now(7.0, 0.2))
+    assert watch.stale(Now(9.0, 0.3), PLAN_STALE) is None
+    watch.refused(Now(9.5, 0.3))
+    assert watch.stale(Now(12.0, 0.4), PLAN_STALE) is None
+    assert watch.stale(Now(14.5, 0.5), PLAN_STALE) == 5.0
+
+
+def test_plans_that_stopped_before_the_goal_are_stale_after_it() -> None:
+    watch = PlanWatch()
+    watch.aim((5.0, 0.0), Now(0.0, 0.0))
+    watch.plan((5.0, 0.0), Now(1.0, 0.1))
+    watch.aim(None, Now(6.0, 0.5))
+    assert watch.stale(Now(60.0, 5.0), PLAN_STALE) == 5.0
+    watch.restart(Now(61.0, 5.1))
+    assert watch.stale(Now(70.0, 6.0), PLAN_STALE) is None
+    watch.aim((5.0, 0.0), Now(70.0, 6.0))
+    watch.plan((5.0, 0.0), Now(75.5, 6.4))
+    watch.aim(None, Now(76.0, 6.5))
+    assert watch.stale(Now(90.0, 8.0), PLAN_STALE) is None
+
+
+def test_a_planner_that_plans_once_is_never_stale() -> None:
+    watch = PlanWatch(replans=False)
+    watch.aim((5.0, 0.0), Now(0.0, 0.0))
+    watch.plan((5.0, 0.0), Now(1.0, 0.1))
+    assert watch.stale(Now(60.0, 60.0), PLAN_STALE) is None
 
 
 def test_no_goal_needs_no_plan() -> None:

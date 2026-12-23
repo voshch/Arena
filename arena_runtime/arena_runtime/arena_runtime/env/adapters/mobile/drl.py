@@ -114,7 +114,9 @@ class DrlAdapter(MobileAdapter):
             _launch_path, self._handler_metadata = resolve_global_planner(family)
 
         if self._needs_global_plan():
-            self._watch_plans(replans=True)
+            from arena_robots.goal_to_plan_bridge import PLAN_REFUSED_TOPIC  # noqa: PLC0415
+
+            self._watch_plans(replans=True, refusals=PLAN_REFUSED_TOPIC)
         self._edge_node: PlannerEdgeNode | None = None
         self._moved = False
         self._run_loop_task: asyncio.Task | None = None
@@ -162,6 +164,10 @@ class DrlAdapter(MobileAdapter):
         if self._edge_node is not None and self._edge_node.lost_inputs:
             return f"its planner gets no {', '.join(sorted(self._edge_node.lost_inputs))} samples any more"
         return super().fault(now, limit, ended=ended)
+
+    @property
+    def _planner_label(self) -> str:
+        return f"its planner {self._planner_name!r}"
 
     def _needs_global_plan(self) -> bool:
         return self._depends_global_plan and self._global_planner != "none"

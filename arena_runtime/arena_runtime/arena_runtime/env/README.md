@@ -401,8 +401,8 @@ to its env ([`stream_watch.py`](stream_watch.py)). A robot is cut off when for m
 - the stamp of its `map -> base` pose stands still (robots with a `mobile` cap),
 - no global plan ends within 1 m of its current goal (`drl` planners with `depends.global_plan`, and
   `nav2` until the first plan to that goal, as not every behavior tree plans again). A plan to
-  another goal does not count, a request the planner server aborts does, so an unreachable goal is
-  not a fault,
+  another goal does not count, a request that finds no path does, so an unreachable goal is
+  not a fault (under `nav2` every request the planner server aborts),
 - its planner sends no command while it has a goal (`drl`, and `rosnav_rl` outside training, whose
   planners command every tick, a standstill included), or
 - it stays within 5 cm and 0.1 rad under commands of at least 0.1 m/s on average. A robot with an
@@ -415,6 +415,11 @@ starts with `env fault`, which the benchmark runner counts as the systemic step 
 `env_fault`. An episode does not start when no pose follows the reset teleport. With
 `task.episode.auto_reset` on (standalone) both are only logged, and under `sim:=dummy`, where robots
 never move, there is no check.
+
+An episode that ends on a `drl` planner without an answer to its plan requests for more than 3 sim s
+logs a warning with the robot, that time and whether the last request failed or has no answer.
+`task.episode.stale_plan:=fail`, which `arena planners test --preflight` and `arena feature robots check --sim`
+set, ends it FATAL as an `env fault` instead.
 
 ## Map generator
 

@@ -6,6 +6,7 @@ import math
 from typing import TYPE_CHECKING, ClassVar
 
 import action_msgs.msg
+import builtin_interfaces.msg
 import geometry_msgs.msg
 import nav_msgs.msg
 import rclpy.qos
@@ -17,7 +18,7 @@ from arena_viz.style import StyleSpec
 from arena_runtime.env.adapters import ADAPTERS, Adapter, AdapterDisplayHint
 from arena_runtime.env.robot_manager.collision_tracker import CollisionTrackerNode
 from arena_runtime.env.robot_manager.follow_goal import StandoffGoals
-from arena_runtime.env.stream_watch import DriveWatch, Now, PlanWatch, Silence
+from arena_runtime.env.stream_watch import PLAN_STALE, DriveWatch, Now, PlanWatch, Silence
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -59,6 +60,8 @@ class MobileAdapter(Adapter):
         self._plan_watch: PlanWatch | None = None
         self._plan_subs: list[Subscription] = []
         self._refused: dict[str, set[bytes]] = {}
+        self._refusals_named = False
+        self._plan_request_failed = False
         self._command_sub = self.rm.node.create_subscription(geometry_msgs.msg.Twist, str(self.rm.namespace("cmd_vel")), self._on_command, best_effort(10))
         self._standoff = StandoffGoals()
         self._idle_forced = -math.inf
@@ -221,11 +224,14 @@ class MobileAdapter(Adapter):
         self._command_silence.heard(now)
         self._drive_watch.command((msg.linear.x, lateral), now.sim)
 
-    def _watch_plans(self, *, replans: bool) -> None:
-        """Expect a global plan to each goal, and with `replans` a stream of them."""
+    def _watch_plans(self, *, replans: bool, refusals: str | None = None) -> None:
+        """Expect a global plan to each goal, and with `replans` a stream of them. Requests that find no path arrive on `refusals`, without it every aborted one counts."""
         node, namespace = self.rm.node, self.rm.namespace
         self._plan_watch = PlanWatch(replans=replans)
         self._plan_subs.append(node.create_subscription(nav_msgs.msg.Path, str(namespace("plan")), self._on_plan, 1))
+        self._refusals_named = refusals is not None
+        if refusals is not None:
+            self._plan_subs.append(node.create_subscription(builtin_interfaces.msg.Time, str(namespace(refusals)), self._on_plan_refused, 10))
         for action in _PLAN_ACTIONS:
             topic = str(namespace(action, "_action", "status"))
             self._plan_subs.append(node.create_subscription(action_msgs.msg.GoalStatusArray, topic, functools.partial(self._on_plan_status, action), rclpy.qos.qos_profile_action_status_default))
@@ -237,9 +243,26 @@ class MobileAdapter(Adapter):
 
     def _on_plan_status(self, action: str, msg: action_msgs.msg.GoalStatusArray) -> None:
         refused = {bytes(status.goal_info.goal_id.uuid) for status in msg.status_list if status.status == status.STATUS_ABORTED}
-        if self._plan_watch is not None and refused - self._refused.get(action, set()):
+        if self._plan_watch is not None and not self._refusals_named and refused - self._refused.get(action, set()):
             self._plan_watch.refused(Now.of(self.rm.node))
         self._refused[action] = refused
+        if msg.status_list:
+            self._plan_request_failed = list(msg.status_list)[-1].status == action_msgs.msg.GoalStatus.STATUS_ABORTED
+
+    def _on_plan_refused(self, msg: builtin_interfaces.msg.Time) -> None:
+        del msg
+        if self._plan_watch is not None:
+            self._plan_watch.refused(Now.of(self.rm.node))
+
+    @property
+    def _planner_label(self) -> str:
+        return "its planner"
+
+    def stale_plan(self, now: Now) -> str | None:
+        if self._plan_watch is None or (age := self._plan_watch.stale(now, PLAN_STALE)) is None:
+            return None
+        last = "failed" if self._plan_request_failed else "has no answer"
+        return f"{self._planner_label} got no global plan in the last {age:.0f} sim s, its last plan request {last}"
 
     @property
     def streams_commands(self) -> bool:

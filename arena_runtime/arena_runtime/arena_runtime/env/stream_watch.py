@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 ENV_FAULT = "env fault"
 WALL_FLOOR = 5.0
 PLAN_TOLERANCE = 1.0
+PLAN_STALE = 3.0
 MIN_COMMANDED_SPEED = 0.1
 _COMMAND_HOLD = 0.5
 _MOVED_M = 0.05
@@ -82,18 +83,23 @@ class PlanWatch:
     _goal: tuple[float, float] | None = attrs.field(default=None, init=False)
     _goal_since: float = attrs.field(default=0.0, init=False)
     _answered: bool = attrs.field(default=False, init=False)
+    _last: float = attrs.field(default=0.0, init=False)
+    _age_at_goal: float = attrs.field(default=0.0, init=False)
     _elsewhere: tuple[float, float] | None = attrs.field(default=None, init=False)
 
     def restart(self, now: Now) -> None:
         self._goal = None
+        self._age_at_goal = 0.0
         self._silence.heard(now)
 
     def aim(self, goal: tuple[float, float] | None, now: Now) -> None:
         """Expect plans to `goal`, starting over when it changes."""
         if goal == self._goal:
             return
+        if goal is None:
+            self._age_at_goal = now.sim - self._last
         self._goal = goal
-        self._goal_since = now.sim
+        self._goal_since = self._last = now.sim
         self._answered = False
         self._elsewhere = None
         self._silence.heard(now)
@@ -110,7 +116,13 @@ class PlanWatch:
     def refused(self, now: Now) -> None:
         """Take an answer that carries no plan, such as no path to the goal."""
         self._answered = True
+        self._last = now.sim
         self._silence.heard(now)
+
+    def stale(self, now: Now, limit: float) -> float | None:
+        """Sim seconds a replanning robot had been without an answer, now or when it was done with its goal, None up to `limit`."""
+        age = self._age_at_goal if self._goal is None else now.sim - self._last
+        return age if self.replans and age > limit else None
 
     def fault(self, now: Now, limit: float, *, ended: bool = False) -> str | None:
         """Why the plan counts as silent, for an ended episode also when its goal was never answered."""

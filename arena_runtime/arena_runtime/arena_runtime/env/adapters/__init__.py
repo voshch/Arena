@@ -392,6 +392,10 @@ class Adapter(ABC):
         """What cuts the robot off from its env for over `limit` sim seconds, None while nothing does, checked twice a wall second and once when the episode has `ended`."""
         return None
 
+    def stale_plan(self, now: Now) -> str | None:
+        """What the planner drives without at the end of an episode, None while its plans keep coming."""
+        return None
+
     def release(self) -> None:
         """Destroy the nodes and the env node's entities this adapter created, on the executor's thread."""
         for client in self._clients.values():

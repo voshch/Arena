@@ -870,6 +870,8 @@ class EpisodeNode(EnvNode):
                     continue
                 if self._abort_reason is None and self._fault_cut_off_robot(ended=True):
                     continue
+                if self._report_stale_plans():
+                    continue
                 self._close_condition_scopes()
                 if self._abort_reason is not None:
                     fut.set_result((arena_runtime_msgs.action.RunEpisode.Result.FAILED, self._abort_reason))
@@ -895,6 +897,20 @@ class EpisodeNode(EnvNode):
                 return True
             self.get_logger().error(reason)
             manager.restart_watch()
+        return False
+
+    def _report_stale_plans(self) -> bool:
+        """Warn of each robot whose planner ended the episode without its global plans, True when that failed the episode."""
+        assert self._robots_manager is not None
+        for manager in self._robots_manager.managers.values():
+            stale = manager.stale_plan()
+            if stale is None:
+                continue
+            reason = f"robot {manager.name!r}: {stale}"
+            if self.conf.Robot.STALE_PLAN.value == "fail" and self._abort_reason is None and not self.runs_own_episodes:
+                self.fail_episode(f"{ENV_FAULT}: {reason}", fatal=True)
+                return True
+            self.get_logger().warning(reason)
         return False
 
     def _on_watchdog(self) -> None:

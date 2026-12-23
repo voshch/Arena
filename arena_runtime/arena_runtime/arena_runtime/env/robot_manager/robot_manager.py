@@ -1322,6 +1322,13 @@ class RobotManager(NodeInterface):
                 return stale
         return next((fault for adapter in self._adapter_instances if (fault := adapter.fault(now, limit, ended=ended)) is not None), None)
 
+    def stale_plan(self) -> str | None:
+        """What a planner of the robot drives without at the end of an episode, None while its plans keep coming."""
+        if not self._environment_manager.moves_robots:
+            return None
+        now = Now.of(self.node)
+        return next((stale for adapter in self._adapter_instances if (stale := adapter.stale_plan(now)) is not None), None)
+
     def _notify(self) -> None:
         for fn in self._watchers:
             fn(self)

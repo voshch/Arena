@@ -18,6 +18,7 @@ EXPECTED = {
     "task.episode.node_ping.period",
     "task.episode.node_ping.misses",
     "task.episode.silence_timeout",
+    "task.episode.stale_plan",
 }
 
 
