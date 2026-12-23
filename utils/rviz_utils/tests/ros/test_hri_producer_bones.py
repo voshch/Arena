@@ -86,9 +86,11 @@ def test_joint_frames_match_robot_state_publisher():
 
         def publish() -> None:
             ticks[0] += 1
-            clock.publish(Clock(clock=Time.from_float(ticks[0] * 0.05).to_msg()))
+            stamp = Time.from_float(ticks[0] * 0.05).to_msg()
+            clock.publish(Clock(clock=stamp))
             msg = PedestrianFrame(id=[4], name=["ped_4"], model_uri=[""], animation_state=bytes([Pedestrian.WALKING]))
             msg.header.frame_id = "map"
+            msg.header.stamp = stamp
             msg.position = array.array("d", [0.0, 0.0, 0.0])
             msg.orientation = array.array("d", [0.0, 0.0, 0.0, 1.0])
             msg.linear = array.array("d", [1.0, 0.0, 0.0])
