@@ -683,12 +683,12 @@ TEST_DEFAULT_SELECT = ("--packages-select-regex", "^arena_", "^task_generator$")
     "test",
     passthrough=True,
     complete=Packages(),
-    help_text=f"Run colcon test and print a summary.\n\nDefaults to `{' '.join(TEST_DEFAULT_SELECT)}` unless a selection flag is given. Bare package names are shorthand for --packages-select. Asset store traffic goes to a dead loopback port unless ARENA_ASSETS_URL is set.",
+    help_text=f"Run colcon test and print a summary.\n\nDefaults to `{' '.join(TEST_DEFAULT_SELECT)}` unless a selection flag is given. Bare package names are shorthand for --packages-select. Asset store traffic goes to a dead loopback port unless ARENA_ASSETS_URL is set. A package that holds test files but ran no test fails, naming its test folders, a package without test files is listed as having none.",
 )
 def test(args: list[str]) -> None:
     import re
 
-    from arena_cli.build import resolve_packages, workspace
+    from arena_cli.build import package_paths, resolve_packages, workspace
 
     argv = _select_args(args)
     if not any(re.match(r"^--packages-(select|select-regex|up-to|above|ignore)", a) for a in argv):
@@ -700,13 +700,16 @@ def test(args: list[str]) -> None:
         pkgs = []
     os.environ.setdefault("ARENA_ASSETS_URL", "http://127.0.0.1:9")
     test_rc = _run("colcon", "test", "--base-paths", *ws.base_paths, "--build-base", ws.build_base, "--install-base", ws.install_base, "--event-handlers", "console_direct+", *argv)
-    from arena_cli.testsum import summarize
+    from pathlib import Path
 
-    summary = [ws.build_base]
+    from arena_cli.testsum import check_collection, summarize
+
+    summary = ["arena test", ws.build_base]
     if pkgs:
         summary += ["--packages", *pkgs]
     summary_rc = summarize(summary)
-    sys.exit(test_rc or summary_rc)
+    collection_rc = check_collection(Path(ws.build_base), package_paths(pkgs))
+    sys.exit(test_rc or summary_rc or collection_rc)
 
 
 @verb("deps", passthrough=True)

@@ -56,6 +56,80 @@ def _collect_pkg(pkg_dir: "Path") -> tuple[int, int, int, int, float, list[tuple
     return tests, failures, errors, skipped, elapsed, fails
 
 
+def _declared_testpaths(path: "Path") -> list[str] | None:
+    import configparser
+    import tomllib
+
+    pyproject = path / "pyproject.toml"
+    if pyproject.is_file():
+        options = tomllib.loads(pyproject.read_text()).get("tool", {}).get("pytest", {}).get("ini_options")
+        if options is not None:
+            return list(options.get("testpaths", []))
+    for name, section in (("pytest.ini", "pytest"), ("setup.cfg", "tool:pytest"), ("tox.ini", "pytest")):
+        cfg = path / name
+        if cfg.is_file():
+            parser = configparser.ConfigParser()
+            parser.read(cfg)
+            if parser.has_section(section):
+                return parser.get(section, "testpaths", fallback="").split()
+    return None
+
+
+def suite_roots(path: "Path", kind: str) -> list["Path"]:
+    """Folders holding the package's tests: the paths of its ament_add_pytest_test calls, or its pytest testpaths plus those of the nearest pytest config above it inside its repo, else the package folder."""
+    import re
+
+    if "ament_cmake" in kind:
+        cmake = path / "CMakeLists.txt"
+        found = re.findall(r"ament_add_pytest_test\(\s*[^\s)]+\s+([^\s)]+)", cmake.read_text() if cmake.is_file() else "")
+        return [(path / entry).resolve() for entry in found] or [path.resolve()]
+    declared = _declared_testpaths(path)
+    roots = [(path / entry).resolve() for entry in declared] if declared else [path.resolve()]
+    for parent in path.resolve().parents:
+        if (parent / "package.xml").is_file():
+            break
+        above = _declared_testpaths(parent)
+        if above is not None:
+            roots += [(parent / entry).resolve() for entry in above if (parent / entry).resolve() not in roots]
+            break
+        if (parent / ".git").exists():
+            break
+    return roots
+
+
+def suite_files(roots: list["Path"]) -> list["Path"]:
+    """Test modules under the roots, leaving out nested packages and caches."""
+    import os
+    from pathlib import Path
+
+    found: list[Path] = []
+    for root in roots:
+        for directory, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if not d.startswith((".", "__pycache__")) and not (Path(directory) / d / "package.xml").is_file()]
+            found += [Path(directory) / f for f in files if f.endswith(".py") and (f.startswith("test_") or f.endswith("_test.py"))]
+    return sorted(found)
+
+
+def check_collection(build: "Path", packages: dict[str, tuple[str, str]]) -> int:
+    """Fails for a package that owns test files but ran no test, naming its test folders, and names the packages without tests."""
+    from pathlib import Path
+
+    rc = 0
+    for name, (path, kind) in sorted(packages.items()):
+        if _collect_pkg(build / name)[0]:
+            continue
+        roots = suite_roots(Path(path), kind)
+        files = suite_files(roots)
+        if files:
+            where = ", ".join(str(root) for root in roots if any(root in f.parents for f in files))
+            knob = f"the ament_add_pytest_test calls in {path}/CMakeLists.txt" if "ament_cmake" in kind else f"the pytest testpaths of {path}"
+            print(f"{RED}{name}: {len(files)} test file(s) under {where}, but no test ran, check {knob}{RESET}", file=sys.stderr)
+            rc = 1
+        else:
+            print(f"{DIM}{name}: no tests{RESET}")
+    return rc
+
+
 def _fmt(n: int, color: str) -> str:
     return f"{color}{n:>5}{RESET}" if n else f"{DIM}{n:>5}{RESET}"
 

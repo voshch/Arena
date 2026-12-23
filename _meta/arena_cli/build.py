@@ -86,6 +86,17 @@ def resolve_packages(argv: list[str]) -> list[str]:
     return [line.strip() for line in listing.stdout.splitlines() if line.strip()]
 
 
+def package_paths(names: list[str]) -> dict[str, tuple[str, str]]:
+    """Path and colcon type of each named package."""
+    import subprocess
+
+    if not names:
+        return {}
+    listing = subprocess.run(["colcon", "list", "--base-paths", *workspace().base_paths, "--packages-select", *names], capture_output=True, text=True, check=False)
+    rows = (line.split() for line in listing.stdout.splitlines())
+    return {row[0]: (row[1], row[2].strip("()")) for row in rows if len(row) == 3}
+
+
 def _recursive_mtime(path: str) -> int:
     if not os.path.exists(path):
         return -1
