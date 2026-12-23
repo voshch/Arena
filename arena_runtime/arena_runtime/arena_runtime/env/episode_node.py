@@ -56,7 +56,7 @@ from arena_runtime.env.constants.runtime import RUN_EPISODE_BUSY, RUN_EPISODE_SH
 from arena_runtime.env.goal_progress import GoalProgressTracker
 from arena_runtime.env.interactive import MarkerHub
 from arena_runtime.env.interactive.entities import EntityHandles
-from arena_runtime.env.node import _LATCHED, EnvNode
+from arena_runtime.env.node import _LATCHED, UNJUDGED_PREFIX, EnvNode
 from arena_runtime.env.node_watch import NodePinger
 from arena_runtime.env.phase_clock import PhaseClock
 from arena_runtime.env.placement import random_obstacle_pose, random_robot_pose
@@ -391,6 +391,13 @@ class EpisodeNode(EnvNode):
     @property
     def runs_own_episodes(self) -> bool:
         return self.rosparam[bool].get_unsafe("task.episode.auto_reset")
+
+    def _note_unjudged(self, gap_ns: int) -> None:
+        super()._note_unjudged(gap_ns)
+        integrity = self._episodes.current.integrity
+        integrity[:] = [reason for reason in integrity if not reason.startswith(UNJUDGED_PREFIX)]
+        integrity.append(f"{UNJUDGED_PREFIX}{sum(self._unjudged_gaps) / 1e9:.2f} s in {len(self._unjudged_gaps)} gaps, largest {max(self._unjudged_gaps) / 1e9:.2f} s")
+        self._publish_episode_state()
 
     def _compromise(self, reason: str) -> None:
         """Record why the current episode is compromised and republish state."""
@@ -1056,6 +1063,7 @@ class EpisodeNode(EnvNode):
                     await manager.on_start()
                 self._committed_time = self.sim_time
                 self._judge_from_ns = self._committed_time.to_nanoseconds()
+                self._unjudged_gaps = []
             finally:
                 await environment.after_reset_episode()
                 clock.lap("after")

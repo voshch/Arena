@@ -86,9 +86,13 @@ with `submit_task` waits for its send, a reset-time one inside the held reset.
 The sim ticks sit on a fixed grid of 1/30 s of sim time. When the node falls
 behind, it runs the missed ticks in order, each with the robot poses TF holds
 for its own time and the newest pedestrian frame stamped up to it, up to the
-newest pose of every placed robot and the newest pedestrian frame, at most 1 s
-back. Ticks before the start of the running episode are dropped. A robot
-that jumps, as on an elevator arrival, is judged where it was until TF has it at
+newest pose of every placed robot and the newest pedestrian frame, back to the
+oldest sample they still hold (the TF buffer keeps 10 s, the pedestrian history
+its own span), at most 1 s back when neither has dropped one. The sim time of
+the running episode older than its samples stays unjudged, and the episode
+record carries it as one integrity reason, `unjudged <total> s in <n> gaps,
+largest <gap> s`. Ticks before the start of the running episode are dropped. A
+robot that jumps, as on an elevator arrival, is judged where it was until TF has it at
 the other end. The `Robot.TIMEOUT` limit is checked on these ticks too. The episode ends
 at the sim time of the tick that found the task done or timed out, and the
 termination watcher wakes on that tick.

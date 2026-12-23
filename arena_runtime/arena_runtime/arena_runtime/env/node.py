@@ -13,6 +13,7 @@ import arena_runtime_msgs.srv
 import arena_simulation_setup.tree.World as World
 import attrs
 import rclpy
+import rclpy.duration
 import rclpy.lifecycle
 import rclpy.qos
 import tf2_ros
@@ -75,6 +76,8 @@ _SIM_TICK_RATE = 30.0
 _TICK_NS = round(1e9 / _SIM_TICK_RATE)
 _TICK_CATCH_UP_NS = 1_000_000_000
 _TICK_TF_LAG_NS = 500_000_000
+_TF_CACHE_NS = 10_000_000_000
+UNJUDGED_PREFIX = "unjudged "
 _CLOCK_POLL_S = 0.002
 _ONE_TICK = 1e-6
 _STEP_TIMEOUT = 10.0
@@ -118,7 +121,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
 
         self._namespace = Namespace(self.get_namespace())
 
-        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_buffer = tf2_ros.Buffer(cache_time=rclpy.duration.Duration(nanoseconds=_TF_CACHE_NS))
         self.tf_listener = BatchTransformListener(self.tf_buffer, self)
         self._static_tf_broadcaster = StaticTransformBroadcaster(self)
 
@@ -146,6 +149,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._sample = Sample(t=0.0)
         self._judged_ns: int | None = None
         self._judge_from_ns = 0
+        self._unjudged_gaps: list[int] = []
         self._tick_ns = 0
         self._base_heights: dict[str, float] = {}
         self._tick_loop_task: asyncio.Task | None = None
@@ -785,8 +789,25 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                 except Exception as exc:
                     self.get_logger().warning(f"sim tick failed: {exc!r}")
 
+    def _sample_horizon_ns(self) -> int | None:
+        """Oldest sim time the TF of every placed robot and the pedestrian history still cover, None when neither dropped a sample."""
+        bounds: list[int] = []
+        if self._robots_manager is not None:
+            for manager in self._robots_manager.managers.values():
+                stamped = manager.pose_stamped if manager.placed else None
+                if stamped is not None:
+                    bounds.append(stamped[1].nanoseconds - _TF_CACHE_NS)
+        peds_ns = self._human_simulator.pedestrian_history_from_ns()
+        if peds_ns is not None:
+            bounds.append(peds_ns)
+        return max(bounds) if bounds else None
+
+    def _note_unjudged(self, gap_ns: int) -> None:
+        """Book a span of the running episode whose ticks no sample covers any more."""
+        self._unjudged_gaps.append(gap_ns)
+
     def _due_ticks(self) -> list[int]:
-        """Sim times of the ticks due on the `_TICK_NS` grid since the last one, up to the newest TF of every placed robot and the newest pedestrian frame, just now during a reset."""
+        """Sim times of the ticks due on the `_TICK_NS` grid since the last one, up to the newest TF of every placed robot and the newest pedestrian frame, back to the oldest sample they still hold, just now during a reset."""
         now = self.sim_time.to_nanoseconds()
         if self._reset_lock.locked() or self._judged_ns is None or now < self._judged_ns:
             self._judged_ns = now - now % _TICK_NS
@@ -803,10 +824,18 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         if peds_ns is not None and peds_ns >= now - _TICK_TF_LAG_NS:
             limit = min(limit, peds_ns)
         first = (self._judged_ns // _TICK_NS + 1) * _TICK_NS
-        if limit - first > _TICK_CATCH_UP_NS:
-            if placed:
-                self.get_logger().warning(f"sim tick {(limit - first) / 1e9:.2f} s behind the sim, skipping ahead", throttle_duration_sec=5.0)
-            first = limit - limit % _TICK_NS - _TICK_CATCH_UP_NS
+        horizon = self._sample_horizon_ns()
+        if horizon is None:
+            if limit - first > _TICK_CATCH_UP_NS:
+                first = limit - limit % _TICK_NS - _TICK_CATCH_UP_NS
+        elif first < horizon:
+            start = min(-(-horizon // _TICK_NS) * _TICK_NS, limit - limit % _TICK_NS)
+            lost_ns = start - max(first, self._judge_from_ns)
+            if lost_ns > 0:
+                self._note_unjudged(lost_ns)
+                if placed:
+                    self.get_logger().warning(f"sim tick {(limit - first) / 1e9:.2f} s behind the sim, {lost_ns / 1e9:.2f} s of it older than its samples left unjudged", throttle_duration_sec=5.0)
+            first = start
         ticks = list(range(first, limit + 1, _TICK_NS))
         if ticks:
             self._judged_ns = ticks[-1]
