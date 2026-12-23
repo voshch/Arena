@@ -254,6 +254,11 @@ def generate_launch_description() -> launch.LaunchDescription:
         description="Keep the raw recording of episodes that did not end in SUCCESS or SKIPPED, in parquet and hybrid mode (true/false; empty = data_recorder_config.yaml).",
     )
     LaunchArgument(
+        name="record.topics",
+        default_value="",
+        description="Rules choosing the recorded topics, separated by commas, the last match deciding: '^' excludes, then a topic glob and/or a [type] glob, such as '^[*Image],**/scan'. Quote the value. Presets: metrics, all (empty = all, the default topics).",
+    )
+    LaunchArgument(
         name="debug",
         default_value="",
         description="Comma-separated debug tokens.",
@@ -522,6 +527,13 @@ def generate_launch_description() -> launch.LaunchDescription:
             ],
         )
 
+        topic_rules = context.launch_configurations["record.topics"]
+        if topic_rules:
+            from arena_evaluation.ingestion.rule_check import refuse_rules
+
+            for line in refuse_rules(topic_rules, context.launch_configurations["robot"], allocated_ns):
+                launch.logging.get_logger("env.launch").warning(line)
+
         data_recorder_process = launch.actions.ExecuteProcess(
             cmd=[
                 'ros2',
@@ -543,6 +555,7 @@ def generate_launch_description() -> launch.LaunchDescription:
                 ['kg.derive:=', kg_derive.substitution],
                 *(['-p', f'record.mode:={json.dumps(recording_mode)}'] if (recording_mode := context.launch_configurations['record.mode']) else []),
                 *(['-p', f'record.mcap_on_failure:={on_failure.lower()}'] if (on_failure := context.launch_configurations['record.mcap_on_failure']) else []),
+                *(['-p', f'record.topics:={json.dumps(topic_rules)}'] if topic_rules else []),
                 '-r',
                 ['__ns:=/', allocated_ns],
                 *(arg for topic in ("/tf", "/tf_static") if tf_namespace for arg in ('-r', f'{topic}:={tf_namespace}{topic}')),

@@ -22,7 +22,7 @@ from arena_rclpy_mixins.Async import ClientWrapper
 from arena_rclpy_mixins.params import Param, declare
 from arena_rclpy_mixins.shared import Namespace
 from arena_robots.Sensor import SensorType
-from arena_runtime_msgs.msg import AdapterDisplay, AdapterEntry, AdapterVizManifest, RecordedTopic, RecordedTopics
+from arena_runtime_msgs.msg import AdapterDisplay, AdapterEntry, AdapterVizManifest, RecordedTopics
 from arena_simulation_setup.shared import Stairs
 from arena_simulation_setup.shared.judge import Sample, WallGrid, floor_clearance
 from arena_simulation_setup.tree.World import Level
@@ -34,6 +34,7 @@ from rclpy.impl.implementation_singleton import rclpy_implementation
 from rclpy.lifecycle import TransitionCallbackReturn
 
 from arena_runtime.acoustics import AcousticsSimulatorRegistry, BaseAcousticsSimulator
+from arena_runtime.env.adapters import TASK_PHASE_TOPIC
 from arena_runtime.env.catalogs import LISTERS
 from arena_runtime.env.colors import RobotColors
 from arena_runtime.env.constants import Constants
@@ -908,7 +909,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         """Publish the backends' recorder rows, each robot's task phase and its adapters' rows, one per key."""
         rows = [*self._acoustics_simulator.recorded_topics(), *self._hearing.recorded_topics()]
         if self._robots_manager is not None:
-            rows.append(RecordedTopic(key="robot_task_phase", topic="{ns}/task_phase", msg_type="arena_runtime_msgs/msg/TaskPhase", robot_scoped=True, throttled=False, qos_transient_local=True, reliable=True, depth=0, recorded=True))
+            rows.append(TASK_PHASE_TOPIC)
             for mgr in self._robots_manager.managers.values():
                 for adapter in mgr._adapter_instances:
                     rows.extend(adapter.recorded_topics())
