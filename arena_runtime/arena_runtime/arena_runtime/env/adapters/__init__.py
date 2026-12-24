@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 CANCEL_TIMEOUT = 5.0
+END_GOALS_TIMEOUT = 1.5
 
 INTEGRITY_REASON = "scripted_driver"
 
@@ -320,6 +321,16 @@ class Adapter(ABC):
                 await asyncio.gather(*(self.rm.node.await_ros(future) for future in pending))
         except TimeoutError:
             _log.warning("adapter %r: goal cancel unanswered after %.0f s", self.kind, CANCEL_TIMEOUT)
+
+    async def end_goals(self) -> None:
+        """Cancel every in-flight goal and wait until its server is done with it, before that server is stopped."""
+        try:
+            async with asyncio.timeout(END_GOALS_TIMEOUT):
+                await self.cancel_and_wait()
+                while any(client.is_done() is False for client in self._clients.values()):
+                    await asyncio.sleep(0.02)
+        except TimeoutError:
+            _log.warning("adapter %r: a goal still ran %.1f s after its cancel", self.kind, END_GOALS_TIMEOUT)
 
     def on_phase_tick(
         self,

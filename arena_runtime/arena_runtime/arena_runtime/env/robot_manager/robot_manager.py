@@ -1519,6 +1519,7 @@ class RobotManager(NodeInterface):
         if self._fall_tracker is not None:
             self._fall_tracker.destroy()
             self._fall_tracker = None
+        await asyncio.gather(*(a.end_goals() for a in self._adapter_instances), return_exceptions=True)
         results = await asyncio.gather(
             *(a.teardown() for a in self._adapter_instances),
             return_exceptions=True,
