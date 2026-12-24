@@ -1,6 +1,21 @@
 #!/usr/bin/env bash
 
-export ARENA_WS_DIR="${ARENA_WS_DIR:-$(pwd)}"
+ARENA_SOURCE_FILE=$(realpath "${BASH_SOURCE[0]:-$0}")
+if [ -z "${ARENA_WS_DIR:-}" ]; then
+    for arena_ws_candidate in "$(pwd)" "$(dirname -- "${BASH_SOURCE[0]:-$0}")" "${BASH_SOURCE[0]%/src/Arena/_meta/docker/source}" "${ARENA_SOURCE_FILE%/src/Arena/_meta/docker/source}"; do
+        if [ -d "$arena_ws_candidate/src/Arena" ]; then
+            ARENA_WS_DIR=$(cd "$arena_ws_candidate" && pwd)
+            break
+        fi
+    done
+    unset arena_ws_candidate
+    if [ -z "${ARENA_WS_DIR:-}" ]; then
+        echo "arena: no Arena workspace at $(pwd) or next to ${BASH_SOURCE[0]:-$0}, source it from the workspace or set ARENA_WS_DIR" >&2
+        return 1 2>/dev/null || exit 1
+    fi
+fi
+unset ARENA_SOURCE_FILE
+export ARENA_WS_DIR
 
 export HOST_ARENA_WS_DIR="$ARENA_WS_DIR"
 export ARENA_DIR="$ARENA_WS_DIR/src/Arena"
