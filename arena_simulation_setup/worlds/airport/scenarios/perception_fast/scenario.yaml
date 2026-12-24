@@ -1,0 +1,17 @@
+# Perception break-it: fast crossings (1.7-2.8 m/s) a few metres ahead of the robot.
+# Targets: people seen in too few frames to be confirmed, velocity lagging behind.
+format: arena-scenario/2
+robots:
+- start: [15.0, 9.5, 0.0]
+  phases:
+  - loop:
+    - {goto: [28.0, 9.5, 0.0], tolerance_radius: 1.0}
+    - {goto: [15.0, 9.5, 3.1416], tolerance_radius: 1.0}
+
+humans:
+- {name: hurried_1, model: Office/office_male_african_young, pose: [17.5, 22.0, -1.5708], agent: {agent_type: hurried}, waypoints: [[17.5, 22.0], [17.5, 1.0]]}
+- {name: hurried_2, model: Common/casual_female_caucasian_young, pose: [20.5, 1.0, 1.5708], agent: {agent_type: hurried}, waypoints: [[20.5, 1.0], [20.5, 22.0]]}
+- {name: hurried_3, model: Common/worker_male_asian_middleage, pose: [25.0, 22.0, -1.5708], agent: {agent_type: hurried}, waypoints: [[25.0, 22.0], [25.0, 1.0]]}
+- {name: runner_1, model: Common/worker_male_african_young, pose: [22.5, 1.0, 1.5708], agent: {agent_type: hurried, desired_velocity: 2.8}, waypoints: [[22.5, 1.0], [22.5, 22.0]]}
+- {name: runner_2, model: Office/office_female_asian_young, pose: [27.0, 22.0, -1.5708], agent: {agent_type: hurried, desired_velocity: 2.8}, waypoints: [[27.0, 22.0], [27.0, 1.0]]}
+- {name: diagonal, model: Common/worker_male_caucasian_young, pose: [16.0, 2.0, 0.6], agent: {agent_type: hurried}, waypoints: [[16.0, 2.0], [29.0, 17.0]]}

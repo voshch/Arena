@@ -91,6 +91,11 @@ def query(argv: list[str]) -> None:
     common._exec("ros2", "run", "arena_evaluation", "evaluation", "query", *argv)
 
 
+def perception(argv: list[str]) -> None:
+    """score the robots' perceived pedestrians against the simulator's (robot.mobile.peds:=perceived)"""
+    common._exec("ros2", "run", "arena_evaluation", "evaluation", "perception", *argv)
+
+
 def kill(argv: list[str]) -> None:
     """stop arena processes by PID, --kind KIND or --all, SIGINT first (bare kill stops nothing and lists them)"""
     common._exec("ros2", "run", "arena_evaluation", "evaluation_cli", "kill", *argv)
@@ -114,5 +119,6 @@ COMMANDS: dict[str, Verb] = {
         make_verb("plot", plot, passthrough=True),
         make_verb("query", query, passthrough=True),
         make_verb("acoustic", acoustic, passthrough=True),
+        make_verb("perception", perception, passthrough=True),
     ]
 }

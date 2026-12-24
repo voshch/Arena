@@ -106,6 +106,7 @@ extend-exclude = [
     "arena_tools",
     "arena_robots/deps",
     "arena_planners/planners",
+    "arena_planners/detectors",
     ".venv",
     "**/launch",
     "**/*.launch.py",
@@ -202,6 +203,7 @@ exclude = [
     "**/test",
     "arena_tools",
     "arena_planners/planners",
+    "arena_planners/detectors",
 ]
 reportMissingModuleSource = "none"
 reportPrivateImportUsage = "none"

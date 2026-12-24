@@ -1,0 +1,29 @@
+# Perception break-it: people standing and walking next to walls, chairs and the information island.
+# Targets: a person merging with furniture in the scan, furniture legs taken for people.
+# Furniture: chair rows x 30-40 at y 4.6/5.6 and 14.6/15.6, island x 20-23.5 y 12-18.
+format: arena-scenario/2
+robots:
+- start: [18.0, 10.0, 0.0]
+  phases:
+  - loop:
+    - {goto: [42.0, 10.0, 0.0], tolerance_radius: 1.0}
+    - {goto: [42.0, 2.0, -1.5708], tolerance_radius: 1.0}
+    - {goto: [18.0, 2.5, 3.1416], tolerance_radius: 1.0}
+    - {goto: [18.0, 10.0, 1.5708], tolerance_radius: 1.0}
+
+humans:
+# Standing right beside the chairs, facing the aisle.
+- {name: chair_a, model: Common/worker_male_caucasian_young, pose: [31.25, 6.0, 1.5708], agent: {agent_type: adult}, waypoints: [[31.25, 6.0]]}
+- {name: chair_b, model: Office/office_female_asian_young, pose: [36.25, 14.1, -1.5708], agent: {agent_type: adult}, waypoints: [[36.25, 14.1]]}
+# Walking along the chair rows, about 0.4 m from the chairs.
+- {name: row_a, model: Common/casual_female_caucasian_young, pose: [41.0, 6.1, 3.1416], agent: {agent_type: adult, desired_velocity: 0.8}, waypoints: [[41.0, 6.1], [29.0, 6.1]]}
+- {name: row_b, model: Office/office_male_african_young, pose: [29.0, 14.0, 0.0], agent: {agent_type: adult, desired_velocity: 0.8}, waypoints: [[29.0, 14.0], [41.0, 14.0]]}
+# Hugging the walls.
+- {name: wall_s, model: Common/worker_male_asian_middleage, pose: [43.0, 0.5, 3.1416], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[43.0, 0.5], [16.0, 0.5]]}
+- {name: wall_e, model: Hospital/nurse_female_caucasian_young, pose: [44.5, 2.0, 1.5708], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[44.5, 2.0], [44.5, 20.0]]}
+- {name: wall_lean, model: Common/worker_male_african_young, pose: [33.0, 0.4, 1.5708], agent: {agent_type: adult}, waypoints: [[33.0, 0.4]]}
+# At the information island and by the plants.
+- {name: island_a, model: Office/office_female_caucasian_young, pose: [21.5, 11.6, -1.5708], agent: {agent_type: adult}, waypoints: [[21.5, 11.6]]}
+- {name: island_b, model: Common/worker_male_caucasian_middleage, pose: [24.0, 15.0, 0.0], agent: {agent_type: adult}, waypoints: [[24.0, 15.0]]}
+- {name: plant_a, model: Common/casual_female_african_young, pose: [25.6, 2.0, 3.1416], agent: {agent_type: adult}, waypoints: [[25.6, 2.0]]}
+- {name: plant_b, model: arenian, pose: [40.6, 9.7, 3.1416], agent: {agent_type: adult}, waypoints: [[40.6, 9.7]]}

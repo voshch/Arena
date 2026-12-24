@@ -137,7 +137,7 @@ def test_discovery_prunes_ignore_marker_ancestor(repo: pathlib.Path) -> None:
     assert uvw.compute_members(repo) == ["pkg_a"]
 
 
-@pytest.mark.parametrize("rel", ["arena_planners/planners/p", "arena_isaac/isaac", "arena_tools/t", "arena_robots/deps/r"])
+@pytest.mark.parametrize("rel", ["arena_planners/planners/p", "arena_planners/detectors/d", "arena_isaac/isaac", "arena_tools/t", "arena_robots/deps/r"])
 def test_discovery_prunes_excluded_subtrees(repo: pathlib.Path, rel: str) -> None:
     make_package(repo, rel)
     assert uvw.compute_members(repo) == ["pkg_a"]
