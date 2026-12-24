@@ -51,7 +51,7 @@ from arena_runtime.env.world_manager.world_manager_ros import WorldManagerROS as
 from arena_runtime.flags import flag_enabled
 from arena_runtime.hearing import BaseHearing, HearingRegistry
 from arena_runtime.humans import BaseHumanSimulator, HumanSimulatorRegistry
-from arena_runtime.lockstep import register_channels
+from arena_runtime.lockstep import drop_channels, register_channels
 from arena_runtime.node_params import NodeParams
 from arena_runtime.safe_callback import SafeCallbackNode
 from arena_runtime.shared import Orientation, Pose, Position
@@ -329,6 +329,10 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         if self._tick_loop_task is not None and not self._tick_loop_task.done():
             self._tick_loop_task.cancel()
             await asyncio.gather(self._tick_loop_task, return_exceptions=True)
+        if self._judge_gate_task is not None:
+            self._judge_gate_task.cancel()
+        self._judge_gated = False
+        await drop_channels(self, self.get_fully_qualified_name(), timeout=1.0)
         await self._teardown_episode()
         if self._robots_manager is not None:
             await self._robots_manager.teardown()

@@ -13,7 +13,7 @@ except ImportError:
 TIMEOUT = 60.0
 
 
-def test_the_judge_holds_the_lockstep_once_a_robot_is_placed_and_stamps_the_sim_time_it_covered(rclpy_context: object, fake_task_layer: object) -> None:
+def test_the_judge_holds_the_lockstep_from_a_placed_robot_until_the_env_leaves_and_stamps_the_sim_time_it_covered(rclpy_context: object, fake_task_layer: object) -> None:
     import arena_runtime_msgs.msg
     import rclpy.qos
 
@@ -48,5 +48,8 @@ def test_the_judge_holds_the_lockstep_once_a_robot_is_placed_and_stamps_the_sim_
         placer.stop()
         episode.cancel()
         await asyncio.gather(episode, return_exceptions=True)
+        assert judge_channels()
+        await env.teardown()
+        await until(lambda: not judge_channels(), "the leaving env to release the lockstep", TIMEOUT)
 
     asyncio.run(on_running_env(body))
