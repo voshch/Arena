@@ -29,6 +29,10 @@ class MissTally:
     def forget_absent(self, present: set[str]) -> None:
         self._misses = {name: count for name, count in self._misses.items() if name in present}
 
+    def forget(self, name: str) -> None:
+        """Stop tracking a node until it answers again."""
+        self._misses.pop(name, None)
+
     def forget_under(self, namespace: str) -> None:
         """Stop tracking the nodes under namespace until they answer again."""
         prefix = f"{namespace.rstrip('/')}/"
@@ -87,6 +91,9 @@ class NodePinger:
             self._tally.forget_absent(set(targets))
         for service in self._clients.keys() - targets.values():
             self._node.destroy_client(self._clients.pop(service).client)
+            name = service.removesuffix(_STATE_SERVICE).removesuffix(_PARAM_SERVICE)
+            if name in targets:
+                self._tally.forget(name)
         for service in targets.values() - self._clients.keys():
             self._clients[service] = self._node.create_client_wrapper(GetState if service.endswith(_STATE_SERVICE) else GetParameters, service, timeout=timeout)
         names = sorted(targets)

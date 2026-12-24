@@ -10,6 +10,8 @@ import sys
 import threading
 import time
 import typing
+import uuid
+from pathlib import Path
 
 import pytest
 
@@ -32,6 +34,24 @@ node = LifecycleNode(sys.argv[1], namespace=sys.argv[2])
 if sys.argv[3] == "activate":
     node.trigger_configure()
     node.trigger_activate()
+rclpy.spin(node)
+"""
+
+
+_LATE_STATE_CHILD = """
+import os, rclpy, sys
+from lifecycle_msgs.msg import State
+from lifecycle_msgs.srv import GetState
+rclpy.init()
+node = rclpy.create_node(sys.argv[1], namespace=sys.argv[2])
+def unconfigured(_request, reply):
+    reply.current_state.id = State.PRIMARY_STATE_UNCONFIGURED
+    return reply
+def offer_state():
+    if os.path.exists(sys.argv[3]):
+        node.create_service(GetState, f"{sys.argv[1]}/get_state", unconfigured)
+        timer.cancel()
+timer = node.create_timer(0.1, offer_state)
 rclpy.spin(node)
 """
 
@@ -215,6 +235,26 @@ def test_a_lifecycle_node_that_never_went_active_is_not_tracked(rclpy_context: o
         await _until_all_answer(pinger, 4)
         assert [await _ping(pinger) for _ in range(4)] == [None] * 4
         assert f"{NS}/idle" not in pinger._tally._misses
+
+    _with_pinger(scenario)
+
+
+def test_a_lifecycle_node_seen_before_its_state_service_is_not_tracked(rclpy_context: object, tmp_path: Path) -> None:
+    offer = tmp_path / "offer_state"
+    late = f"late_{uuid.uuid4().hex[:8]}"
+
+    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        children[late] = subprocess.Popen([sys.executable, "-c", _LATE_STATE_CHILD, late, NS, str(offer)])
+        await _until_all_answer(pinger, 5)
+        offer.touch()
+        for _ in range(150):
+            if f"{NS}/{late}/get_state" in {name for name, _ in pinger._node.get_service_names_and_types()}:
+                break
+            await asyncio.sleep(0.2)
+        else:
+            raise AssertionError("the late get_state never showed up in the graph")
+        assert [await _ping(pinger) for _ in range(5)] == [None] * 5
+        assert f"{NS}/{late}" not in pinger._tally._misses
 
     _with_pinger(scenario)
 
