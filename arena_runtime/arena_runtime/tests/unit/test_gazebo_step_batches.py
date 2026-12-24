@@ -23,6 +23,11 @@ STATS_TOPIC = "/world/default/stats"
 DISCOVERY_TIMEOUT = 20.0
 
 
+@pytest.fixture(autouse=True)
+def own_gz_partition(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GZ_PARTITION", f"step_batches_{uuid.uuid4().hex}")
+
+
 def _stats(*, paused: bool, sim: float) -> world_stats_pb2.WorldStatistics:
     msg = world_stats_pb2.WorldStatistics(paused=paused)
     msg.sim_time.sec = int(sim)

@@ -36,16 +36,26 @@ class EdgeDouble(rclpy.node.Node):
     """The planner edge node of the adapter: logs the resets and cancels it is sent."""
 
     signal = ""
+    lost_inputs: frozenset[str] = frozenset()
 
     def __init__(self, events: list[tuple[str, object]]) -> None:
         super().__init__("planner_edge_double")
         self.events = events
 
-    async def request_reset(self, episode_id: str, initial_state: dict | None) -> None:
+    async def request_reset(self, episode_id: str, initial_state: dict | None, at: object = None, seed: int | None = None) -> None:
         self.events.append(("reset", initial_state))
 
     async def request_cancel(self) -> None:
         self.events.append(("cancel", None))
+
+    async def on_beat(self, t: object) -> bool:
+        return True
+
+    def hold_ticks(self) -> None:
+        self.events.append(("hold_ticks", None))
+
+    async def restart_ticks(self, t: object) -> None:
+        self.events.append(("restart_ticks", t))
 
     async def teardown(self) -> None:
         return None
@@ -124,15 +134,15 @@ class PlannerRig(typing.NamedTuple):
 
 
 @contextlib.asynccontextmanager
-async def planner_robot(directory: Path, manifest: Mapping[str, object], *, kind: str = DRL_KIND, edge: bool = True, world: str = "map_empty", params: Mapping[str, object] | None = None) -> AsyncIterator[PlannerRig]:
-    """A jackal on the dummy simulator whose mobile adapter is the stub planner adapter `kind`, its planner edge a double unless `edge` is false."""
+async def planner_robot(directory: Path, manifest: Mapping[str, object], *, kind: str = DRL_KIND, edge: bool = True, world: str = "map_empty", params: Mapping[str, object] | None = None, model: str = "jackal") -> AsyncIterator[PlannerRig]:
+    """A `model` robot on the dummy simulator whose mobile adapter is the stub planner adapter `kind`, its planner edge a double unless `edge` is false."""
     events: list[tuple[str, object]] = []
     adapter_class = StubDrl if kind == DRL_KIND else StubVla
     adapter_class.planner_dir = write_planner(directory, manifest)
     adapter_class.edge = EdgeDouble(events) if edge else None
     overrides = {"world": world, "robot.mobile_adapter": kind, "robot.mobile.planner": "stub", **(params or {})}
     async with episode_on_dummy(overrides, on_taken=pytest.skip) as (env, rig):
-        manager = await spawn_robot(env, rig, "jackal", "jackal")
+        manager = await spawn_robot(env, rig, model, "jackal")
         GotoServer(rig.probe, manager, events)
         adapter = adapter_class.instances.pop()
         await adapter.wait_until_ready(manager, set())

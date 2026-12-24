@@ -17,7 +17,10 @@ to the live sim, runs every action in order, then disconnects.
 Poses are expressed in the CURRENT reference frame. `add("track", ...)` attaches
 the reference to a sim entity so any verb authored AFTER it runs in that
 entity's moving frame: an `orbit` authored after `add("track", entity="env_0/jackal/base_link")`
-orbits the robot even while it drives.
+orbits the robot even while it drives. A shot that sends a pose before any verb of its
+own sets a reference starts in the world frame, whatever an earlier shot, `view_set` or
+`drive` left the camera following. `latch`, `cutaway` and `projection` alone act on the
+camera as it is.
 
 `look` (alias `cut`) is one-shot: it snaps the camera via the `set_view`
 service and returns, releasing the camera to manual control. Streamed verbs
@@ -866,7 +869,9 @@ is up.
 
 `view_capture` without a view renders the camera's live pose, so it returns
 what the user sees in the sim GUI, the Gazebo GUI included (a GPU read-back, no
-screen grab). While a `view_set` follows a robot it renders that shot instead.
+screen grab). While a `view_set` follows a robot it renders that shot instead. It
+needs a camera this process has aimed with `view_set` or a `view`: `camera_pose` does not
+tell whether another process left the camera following a robot, so it asks for the view.
 
 `view_play` plays a camera asset live on an env's cameras through its task
 generator, so world and scenario assets resolve, and needs a camera server

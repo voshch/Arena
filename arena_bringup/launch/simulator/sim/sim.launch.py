@@ -10,7 +10,7 @@ from ament_index_python.packages import PackageNotFoundError, get_package_share_
 from arena_rclpy_mixins.launch_argument import LaunchArgument
 from arena_bringup.substitutions import SelectAction
 
-from arena_bringup.actions import gz_services_bridge
+from arena_bringup.actions import fail_without, gz_services_bridge
 from arena_bringup.constants import SimSimulator
 from arena_bringup.defaults import available_sims, installed_features
 
@@ -140,7 +140,7 @@ def generate_launch_description():
             ]],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=[launch.actions.Shutdown()],
+            on_exit=fail_without,
             output='log',
         ),
     )
@@ -157,7 +157,7 @@ def generate_launch_description():
             ], 'mujoco', viewport_resolution.substitution],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='5'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=[launch.actions.Shutdown()],
+            on_exit=fail_without,
             output='screen',
         ),
     )
@@ -176,7 +176,7 @@ def generate_launch_description():
             ], 'gazebo', viewport_resolution.substitution],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=[launch.actions.Shutdown()],
+            on_exit=fail_without,
             output='log',
         ),
     )
@@ -206,7 +206,7 @@ def generate_launch_description():
             ]],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=[launch.actions.Shutdown()],
+            on_exit=fail_without,
             output='screen',
         )
     )
@@ -225,7 +225,7 @@ def generate_launch_description():
             ], 'gazebo', viewport_resolution.substitution],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=[launch.actions.Shutdown()],
+            on_exit=fail_without,
             output='log',
         )
     )
@@ -250,7 +250,7 @@ def generate_launch_description():
             ]],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=[launch.actions.Shutdown()],
+            on_exit=fail_without,
             output='log',
         )
     )
@@ -261,19 +261,23 @@ def generate_launch_description():
             cmd=['bash', '-c', [
                 launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature mujoco launch headless:='),
                 headless.substitution,
+                launch.substitutions.TextSubstitution(text=' viewport:='),
+                launch.substitutions.LaunchConfiguration('sim.mujoco.viewport'),
                 launch.substitutions.TextSubstitution(text=' log_level:='),
                 launch.substitutions.LaunchConfiguration('log_level', default='info'),
                 launch.substitutions.TextSubstitution(text=' ${1:+viewport.resolution:="$1"}'),
             ], 'mujoco', viewport_resolution.substitution],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='5'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=[launch.actions.Shutdown()],
+            on_exit=fail_without,
             output='screen',
         )
     )
 
     split = launch.substitutions.NotEqualsSubstitution(launch.substitutions.LaunchConfiguration('sim'), launch.substitutions.LaunchConfiguration('sim.physics'))
     shared = launch.substitutions.NotEqualsSubstitution(launch.substitutions.LaunchConfiguration('sim.render.shared', default=''), '')
+
+    window = launch.substitutions.AndSubstitution(launch.substitutions.AndSubstitution(split, launch.substitutions.NotSubstitution(shared)), launch.substitutions.NotSubstitution(headless.substitution))
 
     shared_services = gz_services_bridge()
 
@@ -294,6 +298,7 @@ def generate_launch_description():
         launch.actions.OpaqueFunction(function=_require_split),
         launch.actions.GroupAction([launch_renderer], condition=launch.conditions.IfCondition(launch.substitutions.AndSubstitution(split, launch.substitutions.NotSubstitution(shared)))),
         launch.actions.GroupAction([shared_services], condition=launch.conditions.IfCondition(launch.substitutions.AndSubstitution(shared, launch.substitutions.EqualsSubstitution(launch.substitutions.LaunchConfiguration('sim'), SimSimulator.GAZEBO.value)))),
+        launch.actions.SetLaunchConfiguration('sim.mujoco.viewport', launch.substitutions.NotSubstitution(window)),
         launch.actions.SetLaunchConfiguration('headless', 'true', condition=launch.conditions.IfCondition(split)),
         launch_simulator,
     ])

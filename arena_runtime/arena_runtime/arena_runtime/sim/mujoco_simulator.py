@@ -7,7 +7,7 @@ import traceback
 import types
 import typing
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 import arena_mujoco_msgs.msg
 import arena_robots.catalog
@@ -67,6 +67,7 @@ from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.shared import Namespace
 from arena_rclpy_mixins.Time import Time
 from arena_robots.caps import BodySpec
+from arena_robots.helpers import Helper
 from arena_simulation_setup.shared import Light as LightDefinition
 from arena_simulation_setup.shared import Obstacle as ObstacleDefinition
 from arena_simulation_setup.shared import cct_to_rgb
@@ -100,7 +101,8 @@ from arena_runtime.sim._control import (
     effective_control_yaml,
     robot_controllers,
     state_publisher_node,
-    twist_stamper_node,
+    true_pose_odom_node,
+    twist_stamper,
 )
 from arena_runtime.sim._interface import offset_pose, resolve_obstacle_box
 from arena_runtime.sim._renderer import Renderer
@@ -263,6 +265,11 @@ def _mesh_files(model: Model) -> list[tuple[str, str]]:
     return []
 
 
+def _spawn_timeout(mesh_paths: Iterable[str]) -> float:
+    """Seconds a spawn may take when the server has to cut the collision hulls of every mesh file in it first."""
+    return _SPAWN_ASSETS_TIMEOUT_S * max(len(set(mesh_paths)), 1)
+
+
 def material_to_msg(material: arena_simulation_setup.tree.assets.Material.Material) -> arena_mujoco_msgs.msg.Material:
     return Material(
         name=material.name,
@@ -342,11 +349,14 @@ class MujocoSimulator(BaseSim, NodeInterface):
     def robot_controllers(self, robot: Robot) -> list[str]:
         return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly, policy=robot.policy)
 
+    def robot_helpers(self, robot: Robot) -> list[Helper]:
+        return twist_stamper(robot)
+
     async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
         async def impl(robot: Robot) -> bool:
             try:
                 robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
-                served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix='')
+                served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='')
                 rendered = rendered_sensors(served.description, self.RENDERED_SENSORS)
 
                 robot_params = robot_config.model_params
@@ -357,7 +367,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
 
                 control_spec = robot_params.control
                 is_ros2_control = control_spec is not None and control_spec.is_ros2_control
-                controller_odom = control_spec is not None and is_ros2_control and body.odom_topic != "odom"
+                controller_odom = control_spec is not None and is_ros2_control and body.odom_topic != "odom" and not self.ideal.odom
 
                 bridge_urdf_path = os.path.join('/tmp', f"arena_bridge_{robot.frame.sanitize()}.urdf")
                 transform_urdf_for_bridge(
@@ -423,7 +433,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
         body: BodySpec,
         urdf_path: str,
     ) -> None:
-        """Launch RSP, and (if ros2_control) controller_manager + twist_stamper."""
+        """Launch RSP, and (if ros2_control) controller_manager."""
         ns = str(self.node.service_namespace(robot.name))
         with open(urdf_path) as f:
             description = f.read()
@@ -470,9 +480,10 @@ class MujocoSimulator(BaseSim, NodeInterface):
                 name='controller_manager',
                 output='screen',
                 parameters=cm_params,
-                remappings=[] if body.odom_topic == "odom" else [(body.odom_topic, "odom")],
             )
             ld.add_action(cm_node)
+            if body.odom_topic != "odom" and not self.ideal.odom:
+                ld.add_action(true_pose_odom_node(robot, robot_config))
             urdf_pub_node = launch_ros.actions.Node(
                 package='arena_runtime',
                 executable='urdf_publisher',
@@ -486,12 +497,6 @@ class MujocoSimulator(BaseSim, NodeInterface):
                         target_action=cm_node,
                         on_start=[urdf_pub_node],
                     )
-                )
-            )
-            ld.add_action(
-                twist_stamper_node(
-                    body.cmd_vel_topic,
-                    robot.frame.tf(body.base_frame),
                 )
             )
 
@@ -547,7 +552,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
             self._logger.warning(f"no mesh or bounding box for {len(skipped)} obstacle(s), not spawned: {skipped[:5]}")
 
         results: list[bool] = [False] * len(obstacles)
-        if req.prims and (response := await self._clients.SpawnPrims.call_timeout(req)) is not None:
+        if req.prims and (response := await self._clients.SpawnPrims.call_timeout(req, _spawn_timeout(path for meshes, _ in plans for _, path in meshes))) is not None:
             for i, ok in zip(indices, response.ret, strict=True):
                 results[i] = bool(ok)
                 name = self._NS_PRIM(obstacles[i].name)
@@ -560,7 +565,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
         return tuple(results)
 
     async def _articulated_spawn(self, objects: Sequence[ArticulatedObject]) -> Sequence[bool]:
-        async def spawn(runtime: ArticulatedObject) -> bool:
+        async def request(runtime: ArticulatedObject) -> SpawnArticulated.Request:
             obstacle = runtime.obstacle
             links: list[ArticulatedLink] = []
             for link, joint in runtime.tree():
@@ -571,17 +576,18 @@ class MujocoSimulator(BaseSim, NodeInterface):
                 message.visuals = [PrimVisual(name=name, mesh_path=path) for name, path in meshes[1:]]
                 links.append(message)
             scale = obstacle.scale
-            request = SpawnArticulated.Request(
+            return SpawnArticulated.Request(
                 env_id=self._env_id,
                 name=self._NS_PRIM(obstacle.name),
                 pose=obstacle.pose.to_msg(),
                 scale=Scale(x=1.0, y=1.0, z=1.0) if scale is None else Scale(x=scale.x, y=scale.y, z=scale.z),
                 links=links,
             )
-            response = await self._clients.SpawnArticulated.call_timeout(request)
-            return response is not None and bool(response.ret)
 
-        return await asyncio.gather(*map(spawn, objects))
+        requests = await asyncio.gather(*map(request, objects))
+        timeout = _spawn_timeout(path for spawn in requests for link in spawn.links for path in (link.mesh_path, *(visual.mesh_path for visual in link.visuals)))
+        responses = await asyncio.gather(*(self._clients.SpawnArticulated.call_timeout(spawn, timeout) for spawn in requests))
+        return [response is not None and bool(response.ret) for response in responses]
 
     async def _articulated_drive(self, commands: Sequence[ArticulatedCommand]) -> Sequence[Values | None]:
         messages = []
@@ -1025,7 +1031,7 @@ class MujocoRenderer(Renderer, MujocoSimulator):
     async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
         async def impl(robot: Robot) -> bool:
             robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
-            served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix='')
+            served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='')
             rendered = rendered_sensors(served.description, self.SENSORS)
             response = await self._clients.SpawnUrdf.call_timeout(
                 SpawnUrdf.Request(

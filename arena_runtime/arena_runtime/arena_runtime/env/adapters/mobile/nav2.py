@@ -83,6 +83,8 @@ class Nav2Adapter(MobileAdapter):
         self._service_clients: dict[str, ClientWrapper] = {}
         self._last_redispatch: float = -_REDISPATCH_MIN_S
         self._goal_update_pub: rclpy.publisher.Publisher | None = None
+        if not declare(self.rm.node, NodeParams.ROBOT_TRAIN).value:
+            self._watch_plans(replans=False)
 
     def release(self) -> None:
         super().release()

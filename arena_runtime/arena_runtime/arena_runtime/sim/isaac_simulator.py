@@ -37,6 +37,7 @@ from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.shared import Namespace
 from arena_rclpy_mixins.Time import Time
 from arena_robots.caps import BodySpec
+from arena_robots.helpers import Helper
 from arena_simulation_setup.shared import Light as LightDefinition
 from arena_simulation_setup.shared import Obstacle as ObstacleDefinition
 from arena_simulation_setup.shared import cct_to_rgb
@@ -98,7 +99,8 @@ from arena_runtime.sim._control import (
     effective_control_yaml,
     robot_controllers,
     state_publisher_node,
-    twist_stamper_node,
+    true_pose_odom_node,
+    twist_stamper,
 )
 from arena_runtime.sim._interface import offset_pose, resolve_obstacle_box
 from arena_runtime.sim._renderer import Renderer
@@ -289,11 +291,14 @@ class IsaacSimulator(BaseSim, NodeInterface):
     def robot_controllers(self, robot: Robot) -> list[str]:
         return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly, policy=robot.policy)
 
+    def robot_helpers(self, robot: Robot) -> list[Helper]:
+        return twist_stamper(robot)
+
     async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
         async def impl(robot: Robot) -> bool:
             try:
                 robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
-                served = without_rendered_sensors(render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix=''), self.RENDERED_SENSORS)
+                served = without_rendered_sensors(render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix=''), self.RENDERED_SENSORS)
 
                 robot_params = robot_config.model_params
                 body = robot.body_of(robot_config)
@@ -302,7 +307,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
 
                 control_spec = robot_params.control
                 is_ros2_control = control_spec is not None and control_spec.is_ros2_control
-                controller_odom = control_spec is not None and is_ros2_control and body.odom_topic != "odom"
+                controller_odom = control_spec is not None and is_ros2_control and body.odom_topic != "odom" and not self.ideal.odom
 
                 spawn_res = await self._clients.SpawnUrdf.call_timeout(
                     SpawnUrdf.Request(
@@ -366,7 +371,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
         body: BodySpec,
         urdf_path: str,
     ) -> None:
-        """Launch RSP, and (if ros2_control) controller_manager + twist_stamper."""
+        """Launch RSP, and (if ros2_control) controller_manager."""
         ns = str(self.node.service_namespace(robot.name))
         with open(urdf_path) as f:
             description = f.read()
@@ -413,9 +418,10 @@ class IsaacSimulator(BaseSim, NodeInterface):
                 name='controller_manager',
                 output='screen',
                 parameters=cm_params,
-                remappings=[] if body.odom_topic == "odom" else [(body.odom_topic, "odom")],
             )
             ld.add_action(cm_node)
+            if body.odom_topic != "odom" and not self.ideal.odom:
+                ld.add_action(true_pose_odom_node(robot, robot_config))
             urdf_pub_node = launch_ros.actions.Node(
                 package='arena_runtime',
                 executable='urdf_publisher',
@@ -429,12 +435,6 @@ class IsaacSimulator(BaseSim, NodeInterface):
                         target_action=cm_node,
                         on_start=[urdf_pub_node],
                     )
-                )
-            )
-            ld.add_action(
-                twist_stamper_node(
-                    body.cmd_vel_topic,
-                    robot.frame.tf(body.base_frame),
                 )
             )
 
@@ -1016,7 +1016,7 @@ class IsaacRenderer(Renderer, IsaacSimulator):
             response = await self._clients.SpawnUrdf.call_timeout(
                 SpawnUrdf.Request(
                     name=self.robot_entity(robot),
-                    urdf_path=str(render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix='').path),
+                    urdf_path=str(render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='').path),
                     robot_model=robot.model.name,
                     localization=False,
                     tf_prefix=robot.frame.tf(),

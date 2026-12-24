@@ -38,7 +38,7 @@ SETTLE_S = 3.5
 PEER_MATCH_S = 0.3
 ACK_S = 1.0
 REPLAY_QUIET_S = 0.1
-REPLAY_CAP_S = 0.5
+DDS_HEARTBEAT_S = 3.0
 
 
 def profile(kind: str, depth: int) -> QoSProfile:
@@ -69,16 +69,15 @@ class TopicCache:
         self.history: collections.deque[Any] = collections.deque(maxlen=depth)
         self._waiters: list[asyncio.Future[Any]] = []
         self._lock = threading.Lock()
-        self._first_at: float | None = None
+        self._received = 0
         self._last_at = 0.0
         self._replayed = False
 
     def on_message(self, msg: object) -> None:
         with self._lock:
             self.history.append(msg)
+            self._received += 1
             self._last_at = time.monotonic()
-            if self._first_at is None:
-                self._first_at = self._last_at
             waiters, self._waiters = self._waiters, []
         for waiter in waiters:
             self._loop.call_soon_threadsafe(_resolve, waiter, msg)
@@ -104,17 +103,19 @@ class TopicCache:
         return future
 
     async def settled(self, timeout: float) -> object | None:
-        """The newest message once the replay a latched publisher sends a new subscription has gone quiet, None when nothing arrives within timeout."""
+        """The newest message once the replay a latched publisher sends a new subscription has gone quiet, for longer than a DDS heartbeat once a second message shows the writer keeps a history, at most timeout, and None when nothing arrives."""
+        deadline = time.monotonic() + timeout
         if self.last is None:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self.next(), timeout)
         while not self._replayed:
             with self._lock:
-                first, last = self._first_at, self._last_at
-            if first is None:
+                received, last = self._received, self._last_at
+            if not received:
                 return None
             now = time.monotonic()
-            if now - last >= REPLAY_QUIET_S or now - first >= REPLAY_CAP_S:
+            quiet = REPLAY_QUIET_S if received == 1 else DDS_HEARTBEAT_S + REPLAY_QUIET_S
+            if now - last >= quiet or now >= deadline:
                 self._replayed = True
             else:
                 await asyncio.sleep(REPLAY_QUIET_S / 4)

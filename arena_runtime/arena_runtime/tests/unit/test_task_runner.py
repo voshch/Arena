@@ -150,8 +150,16 @@ def test_episode_conditions_finish_at_episode_end():
     runner.submit([goto(12.0, 1.0)])
     runner.step(at(0.0, 12.0, 1.0), ZONES, None, OK)
     assert runner.violated == []
-    runner.finish_episode()
+    assert runner.finish_episode() is None
     assert runner.violated == ["e0"]
+
+
+def test_an_episode_condition_that_never_held_gives_its_abort_reason_at_episode_end():
+    runner = TaskRunner("r")
+    runner.set_episode_conditions([EpisodeCondition(op="eventually", p="robot in kitchen", on_failure="abort_episode")])
+    runner.submit([goto(12.0, 1.0)])
+    assert runner.step(at(0.0, 12.0, 1.0), ZONES, None, OK).abort is None
+    assert runner.finish_episode() == "condition e0 (robot in kitchen) violated on robot r"
 
 
 def test_serialize_lists_phases_and_condition_spans():

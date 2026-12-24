@@ -1,0 +1,40 @@
+affordances:
+  place:
+  - access:
+    - -x
+    - +x
+    - -y
+    - +y
+    polygon:
+    - - -0.82
+      - -0.32
+    - - 0.82
+      - -0.32
+    - - 0.82
+      - 0.0
+    - - 0.3
+      - 0.0
+    - - 0.3
+      - 0.32
+    - - -0.82
+      - 0.32
+    z:
+    - 0.9
+    - null
+asa: 0
+bounding_box:
+- - -0.82
+  - 0.82
+- - -0.32
+  - 0.32
+- - 0.0
+  - 0.9
+desc: Counter, 1.64 x 0.64 m top at 0.9 m.
+face: +x
+name: place_counter
+note: ''
+path: Object/place_counter
+tags:
+- domain::common
+- kind::counter
+- hoi::place

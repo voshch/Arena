@@ -38,6 +38,16 @@ def clear_generated_leftovers(root: str, paths: tuple[str, ...]) -> list[str]:
     return kept
 
 
+def update_submodules(root: str, env: dict[str, str]) -> list[str]:
+    """Check out every initialized submodule of root at its pin, recursively, each by itself, returning the paths that failed."""
+    listed = subprocess.run(["git", "submodule", "status"], cwd=root, env=env, capture_output=True, text=True, check=False)
+    if listed.returncode:
+        print(listed.stderr.strip(), file=sys.stderr)
+    paths = [line[1:].split()[1] for line in listed.stdout.splitlines() if line and not line.startswith("-")]
+    failed = [path for path in paths if subprocess.run(["git", "submodule", "update", "--checkout", "--recursive", "--", path], cwd=root, env=env, check=False).returncode]
+    return [*failed, "(git submodule status)"] if listed.returncode else failed
+
+
 def restore_branches(root: str, env: dict[str, str]) -> bool:
     """Put every pinned submodule back on its .gitmodules branch, printing each one that keeps unpushed commits instead."""
     listing = 'printf "%s\\t%s\\t%s\\n" "$displaypath" "$PWD" "$(git config -f "$toplevel/.gitmodules" "submodule.$name.branch")"'
@@ -343,9 +353,9 @@ def pull_main(argv: list[str]) -> int:
                 print(f"failed to init/update {', '.join(CORE_SUBMODULES)}, ignoring")
                 skipped.append("core submodules")
 
-            if subprocess.run(["git", "submodule", "update", "--checkout", "--recursive"], env=env, check=False).returncode:
-                print("submodule checkout had issues, resolve manually")
-                skipped.append("recursive submodules")
+            if failed := update_submodules(arena_dir, env):
+                print(f"submodule checkout had issues in {', '.join(failed)}, resolve manually")
+                skipped.append(f"recursive submodules in {' '.join(failed)}")
 
             if not restore_branches(arena_dir, env):
                 print("submodule branch reset had issues, ignoring")

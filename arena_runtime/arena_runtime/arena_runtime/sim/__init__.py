@@ -16,6 +16,7 @@ from arena_simulation_setup.tree import IdentifierProtocol
 
 from arena_runtime._node import NodeInterface
 from arena_runtime.env.realizer import Realizer
+from arena_runtime.ideal import Ideal
 from arena_runtime.shared import Pose, Position
 
 from ._interface import MechanismITF, ObstacleITF, PedestrianITF, RobotITF, SimLifecycle, ViewportITF, WorldITF
@@ -47,6 +48,11 @@ class BaseSim(NodeInterface[ArenaMixinNode], ObstacleITF, PedestrianITF, RobotIT
         self._env_id = kwargs.get('env_id', 0)
         self._robot_levels = {}
         self._robot_stacks = {}
+
+    @property
+    def ideal(self) -> Ideal:
+        """The ideal parts the robots of this env spawn with."""
+        return Ideal.of(self.node)
 
     async def _track_robot_stack(self, sim_path: str, ld: launch.LaunchDescription) -> None:
         """Launch the ROS nodes of a spawned robot in place of the ones it ran before."""

@@ -76,3 +76,35 @@ def test_overrides_added_when_absent_from_parent() -> None:
     [include] = action.execute(ctx)
 
     assert _resolve_args(ctx, include) == {"x": "1"}
+
+
+def _run_two(first: list[str], stop_after: float | None = None) -> tuple[int, int]:
+    """Exit code and shutdown count of a launch with two processes it cannot run without."""
+    import launch
+    import launch.actions
+    import launch.event_handlers
+
+    from arena_bringup.actions import fail_without
+
+    shutdowns: list[object] = []
+    entities: list[launch.LaunchDescriptionEntity] = [
+        launch.actions.RegisterEventHandler(launch.event_handlers.OnShutdown(on_shutdown=lambda event, _: shutdowns.append(event))),
+        launch.actions.ExecuteProcess(cmd=first, on_exit=fail_without),
+        launch.actions.ExecuteProcess(cmd=["sleep", "30"], on_exit=fail_without),
+    ]
+    if stop_after is not None:
+        entities.append(launch.actions.TimerAction(period=stop_after, actions=[launch.actions.Shutdown(reason="stop")]))
+    service = launch.LaunchService(noninteractive=True)
+    service.include_launch_description(launch.LaunchDescription(entities))
+    return service.run(), len(shutdowns)
+
+
+@_skip
+@pytest.mark.parametrize("code", [0, 3])
+def test_a_launch_fails_once_when_a_process_it_needs_ends_by_itself(code: int) -> None:
+    assert _run_two(["bash", "-c", f"sleep 0.5; exit {code}"]) == (1, 1)
+
+
+@_skip
+def test_a_stopped_launch_succeeds_when_the_processes_it_needs_end() -> None:
+    assert _run_two(["sleep", "30"], stop_after=0.5) == (0, 1)

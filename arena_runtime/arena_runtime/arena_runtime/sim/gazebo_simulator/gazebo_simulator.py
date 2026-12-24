@@ -23,6 +23,7 @@ import gz.transport13
 import launch
 import launch_ros
 import rclpy.impl.rcutils_logger
+import rclpy.publisher
 import rclpy.time
 from arena_bringup.constants import SimSimulator
 from arena_people_msgs.msg import PedestrianFrame
@@ -30,7 +31,9 @@ from arena_rclpy_mixins import ArenaMixinNode
 from arena_rclpy_mixins.Async import ClientWrapper
 from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.Time import Time
+from arena_robots.helpers import Helper
 from arena_robots.served_urdf import ServedURDF
+from arena_runtime_msgs.srv import LifecycleStep
 from arena_simulation_setup.shared import Ceiling, Light, cct_to_rgb
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
 from arena_simulation_setup.tree.Wall import WallSegment
@@ -39,7 +42,7 @@ from arena_simulation_setup.utils.geometry import Scale, Vector3
 from arena_simulation_setup.utils.material import MdlUtil
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Quaternion, TransformStamped
 from geometry_msgs.msg import Pose as RosPose
-from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
+from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, odometry_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
 from launch import LaunchDescription
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from ros_gz_interfaces.msg import Entity as EntityMsg
@@ -71,7 +74,7 @@ from arena_runtime.sim._control import (
     effective_control_yaml,
     robot_controllers,
     state_publisher_node,
-    twist_stamper_node,
+    twist_stamper,
 )
 from arena_runtime.sim._interface import resolve_obstacle_box
 from arena_runtime.sim._renderer import Renderer, moving_links
@@ -110,6 +113,7 @@ _BATCH_POLL_S = 0.05
 _UNPAUSE_CONFIRM_S = 2.0
 _UNPAUSE_RESENDS = 3
 _RESET_STEP_CONFIRM_S = 2.0
+_HELD_TICK_S = 1e-6
 _FREE_RUN_GUARD_S = 10.0
 _FREE_RUN_GUARD_WALL_S = 60.0
 
@@ -163,6 +167,7 @@ class GazeboHost(SimLifecycle):
         self._unpauses = 0
         self._stepping = 0
         self._steps_idle = asyncio.Event()
+        self._step_lock = asyncio.Lock()
         self._steps_idle.set()
         self._stats: world_stats_pb2.WorldStatistics | None = None
         self._stats_count = 0
@@ -338,7 +343,11 @@ class GazeboHost(SimLifecycle):
                 return False
 
     async def step_seconds(self, seconds: float) -> float:
-        """Advance sim time by paused ControlWorld multi_step requests. Raises on service failure."""
+        """Advance sim time by paused ControlWorld multi_step requests, one call at a time. Raises on service failure."""
+        async with self._step_lock:
+            return await self._multi_step_seconds(seconds)
+
+    async def _multi_step_seconds(self, seconds: float) -> float:
         n = round(seconds / self.step_dt)
         if seconds > 0:
             n = max(1, n)
@@ -483,6 +492,7 @@ class GazeboSimulator(BaseSim):
         # gz leaves a model unactuated after a SetEntityPose issued while the
         # world is paused; re-issuing the same pose once it runs wakes it.
         self._repin: dict[str, Robot] = {}
+        self._rests_teleports = False
         self._paused: bool | None = None
 
         self._viewport_camera_pose: Pose | None = None
@@ -491,6 +501,7 @@ class GazeboSimulator(BaseSim):
         self._odom_frames: dict[str, str] = {}
         self._odom_broadcaster = StaticTransformBroadcaster(self.node)
         self._velocity_publishers: dict[str, gz.transport13.Publisher] = {}
+        self._initialpose_publishers: dict[str, rclpy.publisher.Publisher] = {}
 
     def _robot_urdf(self, robot: Robot) -> ServedURDF:
         robot_config = arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync()
@@ -505,7 +516,7 @@ class GazeboSimulator(BaseSim):
                     frame_prefix=robot.frame.tf(),
                     control_prefix=(robot_config.assembly.prefix if robot_config.assembly is not None else 'robot_'),
                 )
-        served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix=f"/model/{robot.sim_path}", xacro_args=xacro_args)
+        served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix=f"/model/{robot.sim_path}", xacro_args=xacro_args)
         return without_rendered_sensors(served, self.RENDERED_SENSORS)
 
     def _render_ros2_control_yaml(self, robot: Robot, robot_config: arena_robots.Robot.RobotView, *, frame_prefix: str, control_prefix: str) -> str:
@@ -624,6 +635,9 @@ class GazeboSimulator(BaseSim):
     def robot_controllers(self, robot: Robot) -> list[str]:
         return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly, policy=robot.policy)
 
+    def robot_helpers(self, robot: Robot) -> list[Helper]:
+        return twist_stamper(robot)
+
     async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
 
         async def impl(robot: Robot) -> bool:
@@ -673,7 +687,7 @@ class GazeboSimulator(BaseSim):
         del stand
 
         async def impl(robot: Robot) -> bool:
-            if not await self._move_entity(robot):
+            if not await self._teleport_robot(robot.sim_path, robot.pose):
                 return False
             self._track_level(robot.sim_path, robot.pose)
             if self._paused:
@@ -688,7 +702,7 @@ class GazeboSimulator(BaseSim):
             return
         robots = list(self._repin.values())
         self._repin.clear()
-        await asyncio.gather(*map(self._move_entity, robots))
+        await asyncio.gather(*(self._teleport_robot(robot.sim_path, robot.pose) for robot in robots))
 
     async def obstacle_delete(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
         for obstacle in obstacles:
@@ -737,6 +751,9 @@ class GazeboSimulator(BaseSim):
         for robot in robots:
             self._forget_agent_robot(robot.sim_path)
             self._sensor_periods.pop(robot.sim_path, None)
+            publisher = self._initialpose_publishers.pop(robot.sim_path, None)
+            if publisher is not None:
+                self.node.destroy_publisher(publisher)
         await self._stop_robot_stacks(r.sim_path for r in robots)
         return await asyncio.gather(*(self._delete_entity(robot.sim_path) for robot in robots))
 
@@ -858,17 +875,10 @@ class GazeboSimulator(BaseSim):
     async def set_robot_pose(self, sim_path: str, pose: Pose) -> bool:
         if sim_path not in self._agent_robots:
             return False
-        req = SetEntityPose.Request()
-        req.entity = EntityMsg(name=sim_path, type=EntityMsg.MODEL)
-        req.pose = self._placed(pose).to_msg()
-        try:
-            res = await self._service_set_entity_pose.call_timeout(req)
-            if res and res.success:
-                self._track_level(sim_path, pose)
-            return bool(res and res.success)
-        except Exception as e:
-            self._logger.warning(f"set_robot_pose({sim_path!r}) failed: {e}")
-            return False
+        moved = await self._teleport_robot(sim_path, pose)
+        if moved:
+            self._track_level(sim_path, pose)
+        return moved
 
     async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False, in_wall: bool = False) -> bool:
         textures = await self._resolve_wall_textures(material)
@@ -1016,37 +1026,48 @@ class GazeboSimulator(BaseSim):
 
     # IMPL
 
-    async def _move_entity(self, entity: Entity, entity_type: int = EntityMsg.MODEL) -> bool:
-        async with self._semaphore:
-            if entity.sim_path in self._id_wanted and entity.sim_path not in self._entity_ids:
-                await self._resolve_entity_id(entity.sim_path, timeout=0.0)
-            self._logger.debug(f"Attempting to move entity: {entity.sim_path}")
-            self._logger.debug(f"Moving entity {entity.sim_path} to position: {entity.pose}")
+    async def _teleport_robot(self, sim_path: str, pose: Pose) -> bool:
+        """Place a robot with its base and joints at rest, keeping its velocity when the world has no RobotTeleport plugin."""
+        if not self._rests_teleports:
+            return await self._set_pose(sim_path, pose)
+        for _ in range(_GZ_POSE_TRIES):
+            async with self._semaphore:
+                request = _teleport_request(sim_path, await self._entity_id(sim_path), self._placed(pose), time.time())
+                ok, reply = await asyncio.get_running_loop().run_in_executor(None, self._gz_node.request, _ROBOT_TELEPORT_SERVICE, request, odometry_pb2.Odometry, boolean_pb2.Boolean, _GZ_POSE_TIMEOUT_MS)
+            if ok and reply.data:
+                return True
+        self._logger.error(f"robot teleport of {sim_path} failed {_GZ_POSE_TRIES} times on {_ROBOT_TELEPORT_SERVICE}")
+        return False
 
-            request = SetEntityPose.Request()
-            request.entity = EntityMsg(
-                id=self._entity_ids.get(entity.sim_path, 0),
-                name=entity.sim_path,
-                type=entity_type,
-            )
-            request.pose = self._placed(entity.pose).to_msg()
-
-            try:
-                await self._service_set_entity_pose.ensure()
-                result = await self._service_set_entity_pose.call_timeout(request)
-
-                if result is None:
-                    self._logger.error(f"Move service call failed for {entity.sim_path}")
-                    return False
-
-                self._logger.debug(f"Move result for {entity.sim_path}: {result.success}")
-
-                return result.success
-
-            except Exception as e:
-                self._logger.error(f"Error moving entity {entity.sim_path}: {str(e)}")
-                traceback.print_exc()
+    async def _serves(self, service: str) -> bool:
+        """Whether gz lists `service` within `_GZ_SERVICE_TIMEOUT` wall seconds."""
+        deadline = time.monotonic() + _GZ_SERVICE_TIMEOUT
+        while service not in await asyncio.get_running_loop().run_in_executor(None, self._gz_node.service_list):
+            if time.monotonic() >= deadline:
                 return False
+            await asyncio.sleep(_GZ_SERVICE_POLL)
+        return True
+
+    async def _entity_id(self, sim_path: str) -> int:
+        """The gz entity id of a model spawned under `sim_path`, 0 when unknown."""
+        if sim_path in self._id_wanted and sim_path not in self._entity_ids:
+            await self._resolve_entity_id(sim_path, timeout=0.0)
+        return self._entity_ids.get(sim_path, 0)
+
+    async def _move_entity(self, entity: Entity) -> bool:
+        return await self._set_pose(entity.sim_path, entity.pose)
+
+    async def _set_pose(self, sim_path: str, pose: Pose) -> bool:
+        """Place a model through gz set_pose, at most `_GZ_POSE_TRIES` requests of `_GZ_POSE_TIMEOUT_MS` each."""
+        self._logger.debug(f"Moving entity {sim_path} to position: {pose}")
+        for _ in range(_GZ_POSE_TRIES):
+            async with self._semaphore:
+                request = _pose_request(sim_path, await self._entity_id(sim_path), self._placed(pose))
+                ok, reply = await asyncio.get_running_loop().run_in_executor(None, self._gz_node.request, _SET_POSE_SERVICE, request, pose_pb2.Pose, boolean_pb2.Boolean, _GZ_POSE_TIMEOUT_MS)
+            if ok and reply.data:
+                return True
+        self._logger.error(f"Move service call failed for {sim_path} after {_GZ_POSE_TRIES} tries")
+        return False
 
     async def _spawn_entity(self, entity: Entity) -> bool:
         async with self._semaphore:
@@ -1227,23 +1248,13 @@ class GazeboSimulator(BaseSim):
             await asyncio.sleep(_ENTITY_ID_POLL)
 
     async def step(self, n: int = 1) -> bool:
-        async with self._semaphore:
-            request = ControlWorld.Request()
-            request.world_control = WorldControl()
-            # gz queues multi_step only if already paused, so pause is applied first from
-            # this same message, then the runner steps n iterations and re-pauses
-            request.world_control.pause = True
-            request.world_control.multi_step = n
-            try:
-                result = await self._service_control_world.call_timeout(request)
-                if result is None:
-                    self._logger.error("Step service call failed")
-                    return False
-                return result.success
-            except Exception as e:
-                self._logger.error(f"Error stepping simulation: {str(e)}")
-                traceback.print_exc()
+        """Advance the held sim `n` physics steps through the runtime's `sim_lifecycle/step`, False when it refuses or does not answer."""
+        for _ in range(n):
+            result = await self._service_held_step.call_timeout(LifecycleStep.Request(seconds=_HELD_TICK_S))
+            if result is None or not result.success:
+                self._logger.warning(f"held step not taken: {'no answer' if result is None else result.error_msg}")
                 return False
+        return True
 
     async def after_reset_episode(self) -> bool:
         """Step the held world one sensor period so every robot sensor publishes for the new episode."""
@@ -1325,7 +1336,7 @@ class GazeboSimulator(BaseSim):
         urdf = robot.caps_of(robot_config).rendered_urdf()
         rendered = rendered_sensors(urdf, self.RENDERED_SENSORS)
         rows = [
-            *arena_robots.Sensor.plugin_bridge_rows(urdf, prefix),
+            *(row for row in arena_robots.Sensor.plugin_bridge_rows(urdf, prefix) if row[1] != 'odom' or not self.ideal.odom),
             *arena_robots.Sensor.bridge_rows([sensor for sensor in robot_config.effective_sensors(robot.resolved_request, frames=robot.frames) if sensor.sensor not in rendered], prefix),
         ]
         mappings = BridgeConfiguration(_TopicMapping(gz_topic=gz_topic, ros_topic=ros_topic, ros_type=ros_type, gz_type=gz_type, direction=MappingDirection.GZ_TO_ROS) for gz_topic, ros_topic, ros_type, gz_type in dict.fromkeys(rows))
@@ -1362,7 +1373,7 @@ class GazeboSimulator(BaseSim):
                         "parent_frame": robot.frame.tf(robot.odom_frame(robot_config)),
                         "child_frame": robot.frame.tf(body.base_frame),
                         "pose_topic": "pose",
-                        "odom_in_topic": (body.odom_topic if ros2_control_spec is not None and body.odom_topic != "odom" else ""),
+                        "odom_in_topic": (body.odom_topic if ros2_control_spec is not None and body.odom_topic != "odom" and not self.ideal.odom else ""),
                     }
                 ],
             )
@@ -1372,12 +1383,6 @@ class GazeboSimulator(BaseSim):
             assert ros2_control_spec is not None
             if not ros2_control_spec.controllers:
                 raise ValueError(f"control.mode=ros2_control but no controllers declared for {robot.name}")
-            launch_description.add_action(
-                twist_stamper_node(
-                    body.cmd_vel_topic,
-                    robot.frame.tf(body.base_frame),
-                )
-            )
 
         # launch_description.add_action(
         #     launch_ros.actions.Node(
@@ -1398,11 +1403,14 @@ class GazeboSimulator(BaseSim):
         pose.pose.pose = robot.pose.to_msg()
         pose.header.frame_id = "map"
 
-        self.node.create_publisher(
-            PoseWithCovarianceStamped,
-            self.node.service_namespace(robot.name, "initialpose"),
-            qos_profile=1,
-        ).publish(pose)
+        publisher = self._initialpose_publishers.get(robot.sim_path)
+        if publisher is None:
+            publisher = self._initialpose_publishers[robot.sim_path] = self.node.create_publisher(
+                PoseWithCovarianceStamped,
+                self.node.service_namespace(robot.name, "initialpose"),
+                qos_profile=1,
+            )
+        publisher.publish(pose)
 
     async def _robot_move(self, robot: Robot) -> bool:
         name = robot.name
@@ -1453,16 +1461,16 @@ class GazeboSimulator(BaseSim):
             SetEntityPose,
             "/world/default/set_pose",
         )
-        self._service_control_world = self.node.create_client_wrapper(
-            ControlWorld,
-            "/world/default/control",
+        self._service_held_step = self.node.create_client_wrapper(
+            LifecycleStep,
+            "/arena/sim_lifecycle/step",
         )
         self._logger.info("Waiting for gazebo services...")
         services = (
             (self._service_spawn_entity, "spawn entity"),
             (self._service_delete_entity, "delete entity"),
             (self._service_set_entity_pose, "set entity pose"),
-            (self._service_control_world, "control world"),
+            (self._service_held_step, "held step"),
         )
 
         for service, name in services:
@@ -1500,6 +1508,9 @@ class GazeboSimulator(BaseSim):
     async def create(cls, **kwargs: typing.Unpack[SimKwargs]) -> "GazeboSimulator":
         simulator = cls(**kwargs)
         await simulator._set_up_services()
+        simulator._rests_teleports = await simulator._serves(_ROBOT_TELEPORT_SERVICE)
+        if not simulator._rests_teleports:
+            simulator._logger.warning("this arena_gz_plugins build has no RobotTeleport, robots keep their velocity across a teleport until it is rebuilt")
         return simulator
 
 
@@ -1540,7 +1551,7 @@ class GazeboRenderer(Renderer, GazeboSimulator):
         async def impl(robot: Robot) -> bool:
             view = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
             prefix = f'/model/{robot.sim_path}'
-            served = render_robot(robot, view, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix=prefix)
+            served = render_robot(robot, view, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix=prefix)
             urdf = _visual_urdf(served.description, self.SENSORS)
             async with self._semaphore:
                 if not await self._spawn_sdf(robot.sim_path, urdf, self._placed(robot.pose)):
@@ -1792,6 +1803,12 @@ _SET_POSE_VECTOR_SERVICE = '/world/default/set_pose_vector'
 _POSE_BATCH_TIMEOUT_MS = 1000
 _CARRY_WELD_SERVICE = '/world/default/carry_weld'
 _CARRY_WELD_TIMEOUT_MS = 2000
+_ROBOT_TELEPORT_SERVICE = '/world/default/robot_teleport'
+_SET_POSE_SERVICE = '/world/default/set_pose'
+_GZ_POSE_TIMEOUT_MS = 5000
+_GZ_POSE_TRIES = 4
+_GZ_SERVICE_TIMEOUT = 5.0
+_GZ_SERVICE_POLL = 0.25
 _GLOW_VISUAL_PREFIX = 'glow_'
 _GZ_GLOW_RESPONSE = 0.65
 _LIGHT_LINK_TIMEOUT = 5.0
@@ -2174,6 +2191,27 @@ def _body_frame(orientation: Orientation, velocity: tuple[float, float, float]) 
     """A world-frame vector in the frame of a body with `orientation`."""
     local = Orientation(orientation.w, -orientation.x, -orientation.y, -orientation.z) * Vector3(*velocity)
     return local.x, local.y, local.z
+
+
+def _teleport_request(name: str, entity_id: int, pose: Pose, sent: float) -> odometry_pb2.Odometry:
+    """One robot_teleport request to rest at `pose`, by name when `entity_id` is 0, stamped with the wall time `sent`."""
+    request = odometry_pb2.Odometry()
+    request.header.stamp.sec, request.header.stamp.nsec = int(sent), int((sent % 1) * 1e9)
+    request.header.data.add(key='name', value=[name])
+    if entity_id:
+        request.header.data.add(key='id', value=[str(entity_id)])
+    position, orientation = request.pose.position, request.pose.orientation
+    position.x, position.y, position.z = pose.position.x, pose.position.y, pose.position.z
+    orientation.w, orientation.x, orientation.y, orientation.z = pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z
+    return request
+
+
+def _pose_request(name: str, entity_id: int, pose: Pose) -> pose_pb2.Pose:
+    """One gz set_pose request, by name when `entity_id` is 0."""
+    request = pose_pb2.Pose(name=name, id=entity_id)
+    request.position.x, request.position.y, request.position.z = pose.position.x, pose.position.y, pose.position.z
+    request.orientation.w, request.orientation.x, request.orientation.y, request.orientation.z = pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z
+    return request
 
 
 def _pose_vector(poses: Mapping[str, Pose]) -> pose_v_pb2.Pose_V:

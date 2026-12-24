@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
+from arena_bringup.reaper import group_alive
 
 _GRANDCHILD = """
 import os, signal, sys, time
@@ -117,3 +118,19 @@ def test_orphan_of_an_exited_child_is_interrupted_while_the_supervisor_lives(tmp
         if grandchild:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(grandchild, signal.SIGKILL)
+
+
+def test_a_group_lives_until_its_last_member_is_a_zombie() -> None:
+    leader = subprocess.Popen(["sleep", "60"], process_group=0)
+    member = subprocess.Popen(["sleep", "60"], process_group=leader.pid)
+    try:
+        for process, alive in ((leader, True), (member, False)):
+            process.kill()
+            os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+            assert group_alive(leader.pid) is alive
+        os.killpg(leader.pid, 0)
+    finally:
+        for process in (leader, member):
+            process.kill()
+            process.wait()
+    assert not group_alive(leader.pid)

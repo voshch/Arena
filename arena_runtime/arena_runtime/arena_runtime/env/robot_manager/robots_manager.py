@@ -19,6 +19,7 @@ from arena_robots.inline import parse_inline_override
 from arena_runtime._node import NodeInterface
 from arena_runtime.env.environment_manager import EnvironmentManager
 from arena_runtime.env.task_layer import FleetEntry
+from arena_runtime.ideal import active_parts
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Pose, Position, Robot
 
@@ -205,7 +206,7 @@ def _robot_readiness() -> _Readiness | None:
     if not gitmodules.is_file():
         return None
     status = subprocess.run(
-        ["git", "submodule", "status", "--recursive"],
+        ["git", "--no-optional-locks", "submodule", "status", "--recursive"],
         cwd=arena,
         capture_output=True,
         text=True,
@@ -330,7 +331,8 @@ class RobotsManager(NodeInterface):
             return _ARENA_DEFAULT_ROBOT
 
         planner_param_key = dispatch[mobile_kind]
-        planner_name = str(self.node.rosparam[str].get_unsafe(planner_param_key, ""))
+        kind_param_key = f"robot.mobile.{mobile_kind}.{planner_param_key.rpartition('.')[2]}"
+        planner_name = str(self.node.rosparam[str].get_unsafe(kind_param_key, "") or self.node.rosparam[str].get_unsafe(planner_param_key, ""))
         if not planner_name:
             log.warn(f"arena: auto-robot fallback={_ARENA_DEFAULT_ROBOT!r}: {planner_param_key!r} is empty")
             return _ARENA_DEFAULT_ROBOT
@@ -538,6 +540,7 @@ class RobotsManager(NodeInterface):
         """Publish the live fleet on state/robots, refresh robot_names, viz, and frame aliases."""
         self.node.rosparam[list[str]].set('robot_names', [robot.name for robot in self.managers.values()])
 
+        ideal = [diagnostic_msgs.msg.KeyValue(key=part, value='true') for part in active_parts(self.node)]
         fleet = arena_runtime_msgs.msg.RobotFleet(
             robots=[
                 arena_runtime_msgs.msg.RobotState(
@@ -558,7 +561,7 @@ class RobotsManager(NodeInterface):
                         for cap in sorted(mgr.caps.available)
                         for instance, variant in _cap_instances(mgr.robot.resolved_assembly, cap)
                     ],
-                    params=[*_morphology_params(mgr.robot, mgr.caps), *_physical_params(mgr)],
+                    params=[*_morphology_params(mgr.robot, mgr.caps), *_physical_params(mgr), *ideal],
                 )
                 for mgr in self.managers.values()
             ]
@@ -662,6 +665,7 @@ class RobotsManager(NodeInterface):
             raise
         from arena_runtime.env.adapters import ResetContext  # noqa: PLC0415
 
+        await manager.come_to_rest(config.pose)
         await manager.reset(
             ResetContext(
                 rng=self.node.conf.General.RNG.stream("robot-adapter", name),

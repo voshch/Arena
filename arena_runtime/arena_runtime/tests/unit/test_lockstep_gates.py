@@ -293,21 +293,25 @@ NS = 1_000_000_000
 
 def _engine_replay(physics_dt: float, phase: float, windows: int) -> tuple[float, int]:
     """Scheduler and clock-driven engine in lockstep: the scheduler steps in whole
-    physics steps (gz rounds the request), the engine ticks up to the grid point the
-    clock has covered since its epoch and stamps that tick's start. Returns the sim
-    time reached and the engine's tick count."""
+    physics steps (gz rounds the request), the clock moves by whole nanosecond steps as gz truncates them,
+    the engine ticks up to the grid point the clock has covered since its epoch and
+    stamps that tick's start. Returns the sim time reached and the engine's tick count."""
     period_ns = int(ENGINE_PERIOD * NS)
     epoch_ns = int(ENGINE_BASE * NS) - int(phase * NS)
     ledger = GateLedger(dt=physics_dt, base=ENGINE_BASE)
     ledger.refresh(_desired(_spec("engine", ENGINE_PERIOD)))
     (engine,) = ledger.channels.values()
     ticks = 0
+    clock_ns = int(ENGINE_BASE * NS)
     for _ in range(windows):
         before = ledger.now
-        ledger.advance(max(1, round(ledger.next_delta() / physics_dt)) * physics_dt)
+        steps = max(1, round(ledger.next_delta() / physics_dt))
+        ledger.advance(steps * physics_dt)
+        clock_ns += steps * int(physics_dt * NS)
+        ledger.sync_clock(clock_ns / NS)
         assert ledger.now > before, "the scheduler must always advance the clock"
         hard_due = [ch for ch in ledger.due() if ch.hard]
-        covered = (round(ledger.tick * NS) - epoch_ns) // period_ns + 1
+        covered = (clock_ns - epoch_ns) // period_ns + 1
         assert covered >= ticks, "the clock never owes fewer ticks than the engine ran"
         if covered > ticks:
             ticks = covered
@@ -317,7 +321,7 @@ def _engine_replay(physics_dt: float, phase: float, windows: int) -> tuple[float
     return ledger.now, ticks
 
 
-@pytest.mark.parametrize("physics_dt", [0.0333, 0.01, 0.004, 0.001])
+@pytest.mark.parametrize("physics_dt", [0.0333, 0.03333333333, 1.0 / 30.0, 0.01, 0.004, 0.001])
 @pytest.mark.parametrize("phase", [i * ENGINE_PERIOD / 8 for i in range(8)])
 def test_engine_gate_never_wedges_across_phases_and_step_sizes(physics_dt: float, phase: float) -> None:
     """The engine epoch lands anywhere in its period relative to the run, and a step
@@ -623,3 +627,39 @@ def test_the_fastest_channel_is_never_checked_late() -> None:
         for ch in due:
             ledger.observe(ch, ledger.tick)
         ledger.complete(due)
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_only_an_exact_channel_is_always_checked_on_its_due_step(exact: bool) -> None:
+    dt = 1.0 / 30.0
+    ledger = GateLedger(dt=dt, base=0.0)
+    planner = ChannelSpec(name="planner", topic_template="/planner", type_name=HEARTBEAT, period_s=8 * dt, hard=True, exact=exact)
+    ledger.refresh(_desired(planner, _spec("engine", 3 * dt)))
+    channel = ledger.channels["/planner"]
+    late = 0
+    while ledger.now < 60.0:
+        ledger.advance(ledger.next_delta())
+        due = ledger.due()
+        late += channel in due and ledger.now - channel.next_due >= 0.5 * dt
+        for ch in due:
+            ledger.observe(ch, ledger.tick)
+        ledger.complete(due)
+    assert (late == 0) is exact
+
+
+def test_an_exact_channel_is_due_one_period_after_the_stamp_it_restarts_from() -> None:
+    dt = 1.0 / 30.0
+    ledger = GateLedger(dt=dt, base=0.0)
+    planner = ChannelSpec(name="planner", topic_template="/planner", type_name=HEARTBEAT, period_s=3 * dt, hard=True, exact=True)
+    ledger.refresh(_desired(planner))
+    channel = ledger.channels["/planner"]
+    ledger.skip(["/planner"])
+    ledger.observe(channel, 10 * dt)
+    ledger.rebase(12 * dt)
+    ledger.skip([])
+    assert channel.next_due == pytest.approx(13 * dt)
+    ledger.advance(dt)
+    ledger.observe(channel, 13 * dt)
+    ledger.complete([channel])
+    ledger.observe(channel, 12 * dt)
+    assert channel.next_due == pytest.approx(15 * dt)

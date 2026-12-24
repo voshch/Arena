@@ -85,3 +85,41 @@ def test_local_fastdds_profile_sizes_socket_buffers_to_4_mb() -> None:
 )
 def test_arena_rmw_sets_the_middleware(tmp_path: Path, env: dict[str, str], expected: str) -> None:
     assert _sourced(tmp_path, env, 'printf "%s\\n" "$RMW_IMPLEMENTATION"') == [expected]
+
+
+ENTRIES = {"tools": ARENA / "_meta" / "tools" / "source", "docker": ARENA / "_meta" / "docker" / "source"}
+
+
+def _source_outside(tmp_path: Path, cwd: Path, entry: Path) -> subprocess.CompletedProcess[str]:
+    shims = tmp_path / "shims"
+    shims.mkdir(exist_ok=True)
+    for tool in ("docker", "podman", "xhost", "sudo"):
+        (shims / tool).write_text("#!/bin/sh\nexit 1\n")
+        (shims / tool).chmod(0o755)
+    env = {"PATH": f"{shims}:/usr/bin:/bin", "HOME": str(tmp_path), "ARENA_ROS_DISTRO": "none", "ARENA_VENV_DIR": str(tmp_path / "venv")}
+    script = 'source "$0" >/dev/null 2>"$1"; printf "%s\\n" "$ARENA_WS_DIR"'
+    return subprocess.run([shutil.which("bash") or "bash", "-c", script, str(entry), str(tmp_path / "err")], env=env, capture_output=True, text=True, check=False, cwd=cwd)
+
+
+@pytest.mark.parametrize("kind", sorted(ENTRIES))
+def test_sourcing_from_another_folder_takes_the_workspace_of_the_entry(tmp_path: Path, kind: str) -> None:
+    workspace, elsewhere = tmp_path / "ws", tmp_path / "elsewhere"
+    (workspace / "src").mkdir(parents=True)
+    (workspace / "src" / "Arena").symlink_to(ARENA)
+    (workspace / "arena").symlink_to(Path("src") / "Arena" / ENTRIES[kind].relative_to(ARENA))
+    elsewhere.mkdir()
+    result = _source_outside(tmp_path, elsewhere, workspace / "arena")
+    assert result.stdout.splitlines() == [str(workspace)]
+    assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.parametrize("kind", sorted(ENTRIES))
+def test_sourcing_outside_any_workspace_refuses_and_creates_nothing(tmp_path: Path, kind: str) -> None:
+    loose, elsewhere = tmp_path / "loose", tmp_path / "elsewhere"
+    loose.mkdir()
+    elsewhere.mkdir()
+    shutil.copy(ENTRIES[kind], loose / "source")
+    result = _source_outside(tmp_path, elsewhere, loose / "source")
+    assert result.stdout.splitlines() == [""]
+    assert "no Arena workspace" in (tmp_path / "err").read_text()
+    assert list(elsewhere.iterdir()) == []

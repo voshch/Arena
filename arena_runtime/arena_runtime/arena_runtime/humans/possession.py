@@ -155,6 +155,10 @@ class PossessionTable[PedestrianT: _PossessableLike]:
             out.append(sub)
         return out
 
+    def empty(self) -> bool:
+        """Whether no name is held, expired ones not yet dropped included."""
+        return not self._entries
+
     def possessed(self, now: float) -> set[str]:
         """Names currently possessed, expiry-checked."""
         return {name for name in self._entries if self._live(name, now)}

@@ -16,11 +16,18 @@ body at most every 50 ms of the tick's stamp, fixed joints latched on `/tf_stati
 participant per body. Only the first `max_bodies` (32) of an env get joint frames, the
 others keep their URDF, root frame and face.
 
+Crowd frames wait in a queue of 10 and are drawn one per executor turn, so the node
+keeps answering its services however far the crowd outruns it. A frame that finds the
+queue full replaces the oldest one. Skipped frames are logged as a warning with their
+count at most every 10 s. Everything drawn carries the stamp of its `arena_peds` frame, the time of
+the pose.
+
 Body and joint frames are published on `<env_ns>/humans/tf`. Nodes that
 listen only to the env's `/tf` never receive them. `hri_producer` subscribes
 to `arena_peds` only while `humans/tf` or `humans/faces/tracked` has a subscriber
 (checked once per second), so an unwatched env costs it no roster work and no
-joint frames. `bodies/<id>/joint_states` is sent only while it has a subscriber. A consumer that needs pedestrians in the world tree subscribes
+joint frames. `bodies/<id>/joint_states`, `persons/<id>/engagement_status` and
+`persons/<id>/location_confidence` are sent only while they have a subscriber. A consumer that needs pedestrians in the world tree subscribes
 both: `rviz_config` relays the env `/tf` and `<env_ns>/humans/tf` into
 `<env_ns>/viewer/tf` for rviz, and the evaluation recorder merges both into
 `/tf` in the bag.

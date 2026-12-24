@@ -93,6 +93,7 @@ class DummySimulator(BaseSim):
     """
 
     SIM_NAME = 'dummy'
+    MOVES_ROBOTS = False
 
     # fake spawn
     @staticmethod

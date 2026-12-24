@@ -1,7 +1,10 @@
+import functools
+from collections.abc import Mapping
 from pathlib import Path
 
 import attrs
 import numpy as np
+import yaml
 from arena_humansim.core.agents import BUILTIN_AGENTS, AgentType, SampledParams, StepDef, sample_agent_type
 from arena_humansim.core.agents.loader import load_agent_type_from_file
 from arena_humansim_msgs.msg import AgentTemplate as AgentTemplateMsg
@@ -11,21 +14,67 @@ from arena_humansim_msgs.msg import Waypoints as WaypointsMsg
 from arena_runtime.shared import DynamicObstacle
 
 
+def entry_velocity(obstacle: DynamicObstacle) -> tuple[float, float]:
+    """The velocity a scenario pedestrian enters with: its first stay's, at rest without stays."""
+    return obstacle.stays[0].velocity if obstacle.stays else (0.0, 0.0)
+
+
 def _is_path_agent_type(name: str) -> bool:
     return "/" in name or name.endswith(".yaml")
 
 
+def _version(path: Path) -> tuple[int, int]:
+    stat = path.stat()
+    return stat.st_mtime_ns, stat.st_size
+
+
+def scenario_agent_type_paths(included_from: Path | None) -> dict[str, str]:
+    """Yaml path per agent type name defined beside a scenario."""
+    if included_from is None:
+        return {}
+    files = sorted(Path(included_from).glob("*.yaml"))
+    return dict(_agent_type_paths(tuple((path, _version(path)) for path in files if path.is_file())))
+
+
+@functools.lru_cache(maxsize=16)
+def _agent_type_paths(files: tuple[tuple[Path, tuple[int, int]], ...]) -> dict[str, str]:
+    paths: dict[str, str] = {}
+    for path, _ in files:
+        try:
+            raw = yaml.safe_load(path.read_text())
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(raw, dict) and "format" not in raw:
+            paths.setdefault(str(raw.get("name", path.stem)), str(path.resolve()))
+    return paths
+
+
 def resolve_agent_type_path(agent_type: str, included_from: Path | None) -> str:
-    if included_from is not None and _is_path_agent_type(agent_type) and not Path(agent_type).is_absolute():
-        return str((Path(included_from) / agent_type).resolve())
-    return agent_type
+    if included_from is None:
+        return agent_type
+    if _is_path_agent_type(agent_type):
+        return agent_type if Path(agent_type).is_absolute() else str((Path(included_from) / agent_type).resolve())
+    if agent_type in BUILTIN_AGENTS:
+        return agent_type
+    return scenario_agent_type_paths(included_from).get(agent_type, agent_type)
+
+
+def known_agent_types(included_from: Path | None) -> list[str]:
+    """Agent type names a scenario can use: the builtin ones and those defined beside it."""
+    return sorted(set(BUILTIN_AGENTS) | set(scenario_agent_type_paths(included_from)))
+
+
+@functools.lru_cache(maxsize=256)
+def _load_agent_type(path: Path, version: tuple[int, int]) -> AgentType:
+    del version
+    return load_agent_type_from_file(path)
 
 
 def agent_type_def(agent_type: str) -> AgentType | None:
     """The agent type behind a yaml path or a builtin name, None when neither resolves."""
     if _is_path_agent_type(agent_type):
         path = Path(agent_type)
-        return load_agent_type_from_file(path) if path.is_file() else None
+        return _load_agent_type(path, _version(path)) if path.is_file() else None
     return BUILTIN_AGENTS.get(agent_type)
 
 
@@ -81,7 +130,7 @@ class ArenaHumanDynamicObstacle:
     def from_dynamic_obstacle(cls, obs: DynamicObstacle) -> "ArenaHumanDynamicObstacle | None":
         raw = obs.agent
         if raw is None:
-            return None
+            raw = "adult" if obs.velocity is None else {"agent_type": "adult", "desired_velocity": obs.velocity}
         if isinstance(raw, str):
             return cls(
                 agent_type=cls._resolve_agent_type_path(raw, obs),
@@ -121,12 +170,12 @@ class ArenaHumanDynamicObstacle:
     def _parse_waypoint_mode(raw: str) -> int:
         return _WAYPOINT_MODE_MAP.get(str(raw).lower(), WaypointsMsg.MODE_REPEAT)
 
-    def sample_params(self, rng: np.random.Generator) -> SampledParams | None:
+    def sample_params(self, rng: np.random.Generator, local_planner_means: Mapping[str, float] | None = None) -> SampledParams | None:
         definition = agent_type_def(self.agent_type)
         if definition is None:
             return None
 
-        params = sample_agent_type(definition, rng)
+        params = sample_agent_type(definition, rng, local_planner_means=local_planner_means)
 
         # Apply velocity/radius overrides
         if self.desired_velocity_min is not None and self.desired_velocity_max is not None:

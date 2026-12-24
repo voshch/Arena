@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -14,21 +15,26 @@ from arena_robots_msgs.action import GotoPose
 from arena_viz.kinds import DisplayKind
 from launch.actions import GroupAction
 
-from arena_runtime.env.adapters import AdapterCtx, AdapterDisplayHint, AdapterMeta
+from arena_runtime.env.adapters import MISSED_INPUTS_PREFIX, AdapterCtx, AdapterDisplayHint, AdapterMeta
 from arena_runtime.env.adapters.mobile import MobileAdapter
 from arena_runtime.env.request import FollowPhase, GoToPhase, TaskPhase
 
 if TYPE_CHECKING:
     import asyncio
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     import geometry_msgs.msg
     from arena_planners.bridge.edge_node import PlannerEdgeNode
+    from arena_robots.caps import MobileSpec
     from rclpy.impl.rcutils_logger import RcutilsLogger
 
     from arena_runtime.env.adapters import ResetContext
     from arena_runtime.env.robot_manager.robot_manager import RobotManager
+    from arena_runtime.env.stream_watch import Now
     from arena_runtime.shared import Pose, Position
+
+_BEAT_STEPS = 20
+_BEAT_STEP_TIMEOUT_S = 0.5
 
 
 PEDS_CHOICES = ("truth", "perceived")
@@ -151,7 +157,12 @@ class DrlAdapter(MobileAdapter):
             family, _kind = parsed
             _launch_path, self._handler_metadata = resolve_global_planner(family)
 
+        if self._needs_global_plan():
+            from arena_robots.goal_to_plan_bridge import PLAN_REFUSED_TOPIC  # noqa: PLC0415
+
+            self._watch_plans(replans=True, refusals=PLAN_REFUSED_TOPIC)
         self._edge_node: PlannerEdgeNode | None = None
+        self._moved = False
         self._run_loop_task: asyncio.Task | None = None
         self._current_phase: TaskPhase | None = None
         self._parked = False
@@ -193,12 +204,33 @@ class DrlAdapter(MobileAdapter):
             state["signal"] = phase.signal
         return state
 
+    def fault(self, now: Now, limit: float, *, ended: bool = False) -> str | None:
+        if self._edge_node is not None and self._edge_node.lost_inputs:
+            return f"its planner gets no {', '.join(sorted(self._edge_node.lost_inputs))} samples any more"
+        return super().fault(now, limit, ended=ended)
+
+    def missed_inputs(self) -> str | None:
+        if self._edge_node is None or not self._edge_node.missed_inputs:
+            return None
+        counts = ", ".join(f"{name} {count}" for name, count in sorted(self._edge_node.missed_inputs.items()))
+        return f"{MISSED_INPUTS_PREFIX}{counts}"
+
+    @property
+    def _planner_label(self) -> str:
+        return f"its planner {self._planner_name!r}"
+
     def _needs_global_plan(self) -> bool:
         return self._depends_global_plan and self._global_planner != "none"
 
-    def _bind_sensor_topics(self, sensors: list, namespace: str, logger: RcutilsLogger) -> dict:
-        """Resolve datasources declaring `sensor: <SensorType>` to that sensor's topic on this robot."""
-        from arena_robots.Sensor import resolve_topic  # noqa: PLC0415
+    def _command_topic(self, robot: RobotManager) -> str:
+        """The stamped topic the robot's controller reads commands from, empty when it reads cmd_vel itself."""
+        topic = str(robot.namespace(robot.body.cmd_vel_topic))
+        return "" if topic == str(self.bringup.cmd_vel_topic) else topic
+
+    def _bind_sensor_topics(self, sensors: list, namespace: str, logger: RcutilsLogger, *, urdf: Callable[[], str], base_frame: str, scan_period: float = 0.0) -> dict:
+        """Resolve datasources declaring `sensor: <SensorType>` to that sensor's topic on this robot, a laserscan one, or one naming a scanner's topic, with the scanner's mount in `urdf`."""
+        from arena_robots.Sensor import SensorType, resolve_topic  # noqa: PLC0415
+        from arena_robots.urdf_facts import planar_mount  # noqa: PLC0415
 
         manifest = copy.deepcopy(self._manifest)
         observations = manifest.get("observations") or {}
@@ -207,11 +239,28 @@ class DrlAdapter(MobileAdapter):
         for spec in sensors:
             by_type.setdefault(str(spec.type), []).append(spec)
 
+        def bind_scanner(name: str, params: dict, frame: str) -> None:
+            if scan_period:
+                params.setdefault("period_s", scan_period)
+            mount = planar_mount(urdf(), base_frame, frame)
+            if mount is None:
+                logger.warn(f"arena: planner={self._planner_name!r} datasource {name!r}: scanner frame {frame!r} is not below {base_frame!r}, its beams are taken as aligned with the robot")
+            elif mount != (0.0, False, 0.0, 0.0):
+                params["mount"] = {"base": base_frame, "yaw": mount[0], "flipped": mount[1], "x": mount[2], "y": mount[3]}
+
         dropped: set[str] = set()
         for name in list(datasources):
             params = datasources[name].get("params") or {}
             wanted = params.pop("sensor", None)
             if wanted is None:
+                if datasources[name].get("type") == "sensor_msgs/LaserScan" and "topic" in params:
+                    topic = str(params["topic"])
+                    absolute = topic if topic.startswith("/") else f"{namespace.rstrip('/')}/{topic}"
+                    named = [spec for spec in by_type.get(SensorType.LASERSCAN.value, []) if resolve_topic(spec, namespace) == absolute]
+                    if named:
+                        bind_scanner(name, params, named[0].frame)
+                    else:
+                        logger.warn(f"arena: planner={self._planner_name!r} datasource {name!r}: no laserscan sensor of the robot publishes {topic!r}, its beams are taken as aligned with the robot")
                 continue
             matches = by_type.get(str(wanted)) or []
             if not matches:
@@ -222,6 +271,8 @@ class DrlAdapter(MobileAdapter):
             if len(matches) > 1:
                 logger.warn(f"arena: planner={self._planner_name!r} datasource {name!r} matches {len(matches)} {wanted!r} sensors; using {matches[0].name!r}")
             params["topic"] = resolve_topic(matches[0], namespace)
+            if str(wanted) == SensorType.LASERSCAN.value:
+                bind_scanner(name, params, matches[0].frame)
             datasources[name]["params"] = params
 
         aliases = observations.get("aliases") or {}
@@ -296,13 +347,19 @@ class DrlAdapter(MobileAdapter):
         for _need in _sensor_needs:
             if _need not in _available:
                 robot.node.get_logger().warn(f"arena: planner={self._planner_name!r} needs sensor {_need!r} but robot={robot.robot.name!r} sensors={sorted(_available)}; planner will receive empty data")
-        _manifest = self._bind_sensor_topics(_sensors, ns, robot.node.get_logger())
+        _laser = mobile_cap.laser if mobile_cap is not None else None
+        _scan_period = 1.0 / _laser.update_rate if _laser is not None and _laser.update_rate > 0 else 0.0
+        _manifest = self._bind_sensor_topics(_sensors, ns, robot.node.get_logger(), urdf=robot.caps.rendered_urdf, base_frame=base_frame, scan_period=_scan_period)
         if self._peds == "perceived":
             changed = use_perceived_peds(_manifest, ns)
             if changed:
                 robot.node.get_logger().info(f"arena: planner={self._planner_name!r} reads pedestrians {changed} from perceived_peds")
             else:
                 robot.node.get_logger().warn(f"arena: planner={self._planner_name!r} reads no pedestrians, robot.mobile.peds:=perceived changes nothing")
+        if self._needs_global_plan():
+            _bind_plan(_manifest)
+        _bind_roster(_manifest, robot.node._human_simulator.roster_lag_s)
+        _bind_footprint(_manifest, mobile_cap)
 
         robot.node.get_logger().info(f"DRL edge for robot={robot.robot.name!r} planner={self._planner_name!r} ns={ns} holonomic={is_holonomic}")
 
@@ -314,6 +371,7 @@ class DrlAdapter(MobileAdapter):
             source_frame=source_frame,
             target_frame="map",
             cmd_vel_topic=self.bringup.cmd_vel_topic,
+            command_topic=self._command_topic(robot),
             is_holonomic=is_holonomic,
             simulation_namespace=robot.node.get_namespace(),
             velocity_limits=_limits,
@@ -373,6 +431,10 @@ class DrlAdapter(MobileAdapter):
         finally:
             await super().teardown()
 
+    @property
+    def streams_commands(self) -> bool:
+        return True
+
     # ------------------------------------------------------------------
     # Phase dispatch
     # ------------------------------------------------------------------
@@ -396,9 +458,14 @@ class DrlAdapter(MobileAdapter):
             raise RuntimeError(f"DRL run_loop for {robot.robot.name!r} is dead: {task.exception()!r}")
 
         if self._edge_node is not None:
+            if self._moved:
+                self._moved = False
+                await self._await_beat(self._edge_node)
             await self._edge_node.request_reset(
                 episode_id=str(id(phase)),
                 initial_state=self._reset_payload(phase),
+                at=robot.node.sim_time,
+                seed=robot.node.episode_seed,
             )
 
         if self.client.is_done() is False:
@@ -407,6 +474,25 @@ class DrlAdapter(MobileAdapter):
         goal.target = self._phase_to_pose_stamped(phase, robot)
         goal.pose_tolerance, goal.yaw_tolerance = self._resolve_tolerances(phase, robot)
         await self.client.send_goal(goal)
+
+    async def hold_start(self) -> None:
+        if self._edge_node is not None:
+            self._edge_node.hold_ticks()
+
+    async def before_start(self) -> None:
+        if self._edge_node is not None and self._current_phase is not None:
+            await self._await_beat(self._edge_node)
+
+    async def on_start(self) -> None:
+        if self._edge_node is not None:
+            await self._edge_node.restart_ticks(self.rm.node.sim_time)
+
+    async def _await_beat(self, edge: PlannerEdgeNode) -> None:
+        """Run the sim to the next sample of the sensor the planner ticks with, at most `_BEAT_STEPS` steps."""
+        node = self.rm.node
+        for _ in range(_BEAT_STEPS):
+            if await edge.on_beat(node.sim_time) or not await node.step_seen(_BEAT_STEP_TIMEOUT_S):
+                return
 
     def _follow_initial_state(self, phase: FollowPhase) -> dict | None:
         """Reset payload of a follow phase."""
@@ -421,7 +507,7 @@ class DrlAdapter(MobileAdapter):
         if task is not None and task.done() and not task.cancelled():
             raise RuntimeError(f"DRL run_loop for {self.rm.robot.name!r} is dead: {task.exception()!r}")
         if self._edge_node is not None:
-            await self._edge_node.request_reset(episode_id=str(id(phase)), initial_state=self._follow_initial_state(phase))
+            await self._edge_node.request_reset(episode_id=str(id(phase)), initial_state=self._follow_initial_state(phase), seed=self.rm.node.episode_seed)
 
     async def update_follow_goal(self, phase: FollowPhase, target: Position, robot: RobotManager) -> None:
         goal = self.standoff_goal(phase, target, robot)
@@ -455,14 +541,8 @@ class DrlAdapter(MobileAdapter):
         phase: GoToPhase,
         robot: RobotManager,
     ) -> geometry_msgs.msg.PoseStamped:
-        import geometry_msgs.msg
-
-        msg = geometry_msgs.msg.PoseStamped()
-        msg.header.frame_id = "map"
-        msg.header.stamp = robot.node.sim_time.to_msg()
         assert phase.pose is not None
-        msg.pose = phase.pose.to_msg()
-        return msg
+        return robot.map_pose_stamped(phase.pose)
 
     @property
     def signals(self) -> frozenset[str]:
@@ -488,16 +568,17 @@ class DrlAdapter(MobileAdapter):
             await self.dispatch_phase(phase, robot)
             return
         if isinstance(phase, FollowPhase):
-            await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=self._follow_initial_state(phase))
+            await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=self._follow_initial_state(phase), seed=self.rm.node.episode_seed)
             self._standoff.force()
             return
-        await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=None)
+        await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=None, seed=self.rm.node.episode_seed)
 
     async def before_move(
         self,
         pose: Pose,
         robot: RobotManager,
     ) -> None:
+        self._moved = True
         if self._edge_node is not None:
             await self._edge_node.request_cancel()
 
@@ -516,6 +597,39 @@ class DrlAdapter(MobileAdapter):
 # ------------------------------------------------------------------
 # Helpers
 # ------------------------------------------------------------------
+
+
+def _bind_plan(manifest: dict) -> None:
+    """Pair the plan and costmap datasources with the plan bridge: a plan every replan period and the costmap it was made on."""
+    from arena_robots.goal_to_plan_bridge import PLAN_REFUSED_TOPIC, REPLAN_PERIOD_S  # noqa: PLC0415
+
+    for source in ((manifest.get("observations") or {}).get("datasources") or {}).values():
+        params = source.get("params") or {}
+        if source["type"] == "nav_msgs/Path":
+            source["params"] = {"period_s": REPLAN_PERIOD_S, "refusals": PLAN_REFUSED_TOPIC, **params}
+        elif source["type"] == "nav_msgs/OccupancyGrid" and str(params.get("topic", "")).endswith("global_costmap/costmap"):
+            source["params"] = {"period_s": REPLAN_PERIOD_S, "refusals": PLAN_REFUSED_TOPIC, **params, "topic": params["topic"].replace("global_costmap/costmap", "plan_costmap")}
+
+
+def _bind_roster(manifest: dict, lag_s: float | None) -> None:
+    """Tell the pedestrian datasources how far arena_peds is stamped behind the clock, nothing when that varies."""
+    if lag_s is None:
+        return
+    for source in ((manifest.get("observations") or {}).get("datasources") or {}).values():
+        if source["type"] == "arena_people_msgs/PedestrianFrame":
+            source["params"] = {"period_s": 0.0, "lag_s": lag_s, **(source.get("params") or {})}
+
+
+def _bind_footprint(manifest: dict, mobile: MobileSpec | None) -> None:
+    """Give the subgoal datasources the robot's circumradius."""
+    if mobile is None:
+        return
+    radius = max(math.hypot(x, y) for x, y in mobile.footprint) if mobile.footprint else mobile.radius
+    if not radius:
+        return
+    for source in ((manifest.get("observations") or {}).get("datasources") or {}).values():
+        if source["type"] == "SubgoalGenerator":
+            source["params"] = {"robot_radius": radius, **(source.get("params") or {})}
 
 
 def _leave_graph(node: PlannerEdgeNode) -> None:

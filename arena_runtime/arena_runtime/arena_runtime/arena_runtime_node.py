@@ -25,7 +25,8 @@ import rclpy.timer
 import rosgraph_msgs.msg
 from ament_index_python.packages import get_package_share_directory
 from arena_bringup.constants import SimSimulator
-from arena_rclpy_mixins import ArenaMixinNode
+from arena_bringup.reaper import group_alive
+from arena_rclpy_mixins import ArenaMixinNode, stop_budget
 from arena_rclpy_mixins.Time import Time
 from lifecycle_msgs.msg import State as LcState
 from lifecycle_msgs.msg import Transition, TransitionEvent
@@ -37,6 +38,7 @@ from std_srvs.srv import Trigger
 from arena_runtime.env.task_layer import task_layer_entry_point
 from arena_runtime.holds import HoldRegistry
 from arena_runtime.lockstep import LockstepConfig, LockstepScheduler, _parse_channel_spec, spec_from_msg
+from arena_runtime.lockstep_gates import env_match
 from arena_runtime.registry import _SLOT_IDS, EnvRegistry, _extent_eq, sweep_verdict
 from arena_runtime.runtime_params import RuntimeParams
 from arena_runtime.sim import LifecycleRegistry, SimLifecycle, SimUnavailable, loop_rates
@@ -47,7 +49,7 @@ _LATCHED = rclpy.qos.QoSProfile(
     depth=1,
     durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL,
 )
-_ENV_DISPOSE_GRACE_S = 15.0
+_ENV_DISPOSE_GRACE_S = stop_budget.child_grace_s()
 _SLOT_SPAN = 1000.0
 
 
@@ -101,16 +103,12 @@ class ManagedEnv:
         if self.popen is not None:
             await node._shutdown_pg(self.env_id, self.popen, grace_seconds=grace_seconds)
         if self.tee_thread is not None:
-            await asyncio.get_running_loop().run_in_executor(None, self.tee_thread.join, 5.0)
+            await asyncio.get_running_loop().run_in_executor(None, self.tee_thread.join, stop_budget.CHILD_JOIN_S)
 
 
 def _group_alive(popen: subprocess.Popen) -> bool:
     popen.poll()
-    try:
-        os.killpg(popen.pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+    return group_alive(popen.pid)
 
 
 async def _group_gone(popen: subprocess.Popen, timeout: float) -> bool:
@@ -124,6 +122,7 @@ async def _group_gone(popen: subprocess.Popen, timeout: float) -> bool:
 
 _WINDOW_REASON = "unpause_window"
 _LIFECYCLE_FAILURE_LIMIT = 2
+_HOLD_SETTLE_S = 10.0
 
 
 class _LifecycleLiveness(SimLifecycle):
@@ -188,6 +187,7 @@ class _LifecycleLiveness(SimLifecycle):
 
 
 class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
+    TEARDOWN_TIMEOUT_S = stop_budget.parent_teardown_timeout_s()
     _lifecycle: _LifecycleLiveness
     _holds: HoldRegistry
     _env_registry: EnvRegistry
@@ -255,6 +255,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         slot = self._params.RENDER_SLOT.value
         self._env_registry = EnvRegistry(slot_buffer=self._params.SLOT_BUFFER.value, first_id=_SLOT_IDS * slot, origin=(0.0, _SLOT_SPAN * slot))
         self._pending_cleanup: list[str] = []
+        self._gone_envs: set[str] = set()
 
         self._pub_paused = self.create_publisher(
             Bool,
@@ -475,6 +476,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
             await self._lockstep.stop()
 
     def _make_managed_env(self, env_id: int, namespace: str) -> ManagedEnv:
+        self._gone_envs.discard(f"/{namespace}")
         transition_topic = f"/{namespace}/transition_event"
         heartbeat_topic = f"/{namespace}/state/heartbeat"
 
@@ -587,6 +589,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
 
         heartbeat_age = (self.wall_time - Time.from_msg(record.last_heartbeat)).to_seconds()
         self.get_logger().warning(f"evicting env_{env_id} ({reason}), last heartbeat {heartbeat_age:.1f} s ago")
+        self._gone_envs.add(record.fqn)
         self._publish_envs()
 
         await self._force_release_window(record.fqn)
@@ -623,13 +626,15 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         self.get_logger().info(f"evicted env_{env_id} ({reason})")
 
     async def _acquire_hold(self, caller: str, reason: str) -> int:
-        """Acquire a hold, pausing the sim on the empty->nonempty edge if no window is open."""
+        """Acquire a hold, pausing the sim on the empty->nonempty edge if no window is open. Without an open window, returns once a lockstep step in flight has finished."""
         was_empty = self._holds.is_empty()
         count = self._holds.acquire(caller, reason)
         self.get_logger().debug(f"hold + {caller}/{reason} (holds={count})")
         if was_empty and self._windows.is_empty():
             await self._lifecycle.pause()
             self.get_logger().info(f"sim paused (first hold {caller}/{reason})")
+        if self._windows.is_empty() and self._lockstep.running and not self._lockstep.owns_current_task() and not await self._lockstep.step_settled(_HOLD_SETTLE_S):
+            self.get_logger().warning(f"hold {caller}/{reason} granted with a lockstep step still in flight after {_HOLD_SETTLE_S:.0f}s")
         return count
 
     async def _release_hold(self, caller: str, reason: str) -> int:
@@ -780,11 +785,16 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         response: arena_runtime_msgs.srv.LockstepRegister.Response,
     ) -> arena_runtime_msgs.srv.LockstepRegister.Response:
         registration = request.registration
+        if registration.channels and self._env_gone(registration.env):
+            response.success = False
+            response.error_msg = f"env {registration.env} was evicted"
+            self.get_logger().warning(f"lockstep: refused the channels of {registration.caller}, {response.error_msg}")
+            return response
         try:
             self._lockstep.register(
                 registration.caller,
                 registration.env,
-                [spec_from_msg(ch) for ch in registration.channels],
+                [spec_from_msg(ch, exact_ticks=self._params.LOCKSTEP_EXACT_TICKS.value) for ch in registration.channels],
             )
         except ValueError as e:
             response.success = False
@@ -793,6 +803,12 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         response.success = True
         response.error_msg = ""
         return response
+
+    def _env_gone(self, env: str) -> bool:
+        """Whether `env` belongs to an evicted env and to no live one."""
+        if not env.strip("/") or not any(env_match(fqn, env) for fqn in self._gone_envs):
+            return False
+        return not any(env_match(record.fqn, env) for _, record in self._env_registry.items() if not record.draining)
 
     async def _cb_lockstep_drop(
         self,
@@ -920,7 +936,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
             return
         except Exception as e:
             self.get_logger().warning(f"SIGTERM env_{env_id} failed: {e!r}")
-        if await _group_gone(popen, 2.0):
+        if await _group_gone(popen, stop_budget.CHILD_TERM_WAIT_S):
             return
         self.get_logger().warning(f"env_{env_id} did not exit after SIGTERM, sending SIGKILL")
         try:

@@ -1,6 +1,9 @@
 """Unit tests for the arena_robots feature backend's submodule map."""
 
+import argparse
 from pathlib import Path
+
+import pytest
 
 from arena_cli.complete import Context, _expand
 from arena_cli.features import planners, robots
@@ -206,6 +209,14 @@ def test_request_needs_its_base_robot_and_each_placed_component(tmp_path):
     _check_out(arena, "arena_robots/arena_robots/components/arm/ur/meshes")
     assert robots._spec_ready(arena, "mpo700[top=arm/ur5e]", ready)
     assert robots._spec_ready(arena, "mpo700", ready)
+
+
+def test_the_benchmark_accepts_the_preflight_suite_and_its_arguments():
+    runner_cli = pytest.importorskip("arena_evaluation.benchmark.runner_cli")
+    config = pytest.importorskip("arena_evaluation.benchmark.config")
+    config.Suite.parse("preflight", planners.preflight_suite(["go1"]))
+    extras = [arg for arg in planners.PREFLIGHT_VERDICT if ":=" in arg]
+    assert runner_cli.parse_extras(argparse.ArgumentParser(), extras) == {"task.episode.stale_plan": "fail"}
 
 
 def test_planner_preflight_suite_keeps_each_contestant_robot():

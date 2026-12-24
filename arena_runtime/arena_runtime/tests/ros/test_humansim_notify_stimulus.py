@@ -21,19 +21,15 @@ def _with_engine(scenario: Callable[..., Awaitable[None]], notify_timeout: float
     import tf2_ros
     from arena_humansim.core.agent_manager import AgentManager
     from arena_humansim.params import MODE_SUBSYSTEM
-    from arena_rclpy_mixins.Async import AsyncNode
-    from arena_rclpy_mixins.ServiceNamespace import ServiceNamespace
     from arena_rclpy_mixins.shared import Namespace
     from arena_runtime.sim.dummy_simulator import DummySimulator
+    from arena_runtime.testing.env_host import env_host, release_node
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.parameter import Parameter
 
     from arena_runtime.env.realizer import Realizer
     from arena_runtime.acoustics.noop import NoopAcousticsSimulator
     from arena_runtime.humans.arena_humansim.arena_humansim import ArenaHumanSimulator as Human
-
-    class _Node(ServiceNamespace, AsyncNode):
-        pass
 
     class _Human(Human):
         NOTIFY_TIMEOUT = notify_timeout
@@ -42,7 +38,7 @@ def _with_engine(scenario: Callable[..., Awaitable[None]], notify_timeout: float
     ns = Namespace(f"/test/{suffix}")
 
     async def main() -> None:
-        node = _Node(f"notify_stimulus_{suffix}", namespace=str(ns))
+        node = env_host(f"notify_stimulus_{suffix}", str(ns))
         engine = None
         executor = SingleThreadedExecutor()
         try:
@@ -78,7 +74,7 @@ def _with_engine(scenario: Callable[..., Awaitable[None]], notify_timeout: float
             executor.shutdown()
             if engine is not None:
                 engine.destroy_node()
-            node.destroy_node()
+            release_node(node)
 
     asyncio.run(main())
 

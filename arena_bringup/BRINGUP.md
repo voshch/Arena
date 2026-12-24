@@ -25,12 +25,13 @@ The full argument surface for `arena_runtime.launch.py` and
 
 | Verb | Launch file | What it starts |
 |---|---|---|
-| `arena runtime [args]` | `arena_runtime.launch.py` | Sim + `arena_runtime_node`, no envs |
+| `arena runtime [args]` | `arena_runtime.launch.py` | Sim + `arena_runtime_node`, no envs, refused while a runtime is up on the ROS domain |
 | `arena env [args]` | `env.launch.py` | One env; waits for `/arena/register_env` (10s warning cadence if runtime is absent) |
 | `arena viz [target]` | (ros2 run) | Attaches rviz to a running env; see [arena viz](#arena-viz) |
 
 `arena launch` orchestrates all three (skipping the runtime step if one is
-already up) and is the canonical entry point for most sessions. When an env
+already up, and refusing `env.n:=0` then) and is the canonical entry point
+for most sessions. When an env
 it started fails (its `arena_env_node` exits non-zero, a configure error for
 example), it stops everything it started and exits with that env's exit code.
 An env that shuts down cleanly (`arena env <id> down`, an eviction) does not
@@ -79,7 +80,7 @@ arena launch \
     sim:=gazebo \
     world:=map_empty \
     robot:=jackal \
-    robot.mobile.local_planner:=teb \
+    robot.mobile.controller:=teb \
     task.robots:=explore \
     task.obstacles:=random
 ```
@@ -88,10 +89,11 @@ arena launch \
 |---|---|
 | `sim:=gazebo` | Starts gz-sim 8 (dart physics, ogre renderer). `human` defaults to `arena` (arena_humansim) |
 | `world:=map_empty` | Resolved to `arena_simulation_setup/worlds/map_empty/worlds/map_empty.world`; falls back to `configs/gazebo/empty.sdf` if absent |
-| `robot.mobile.local_planner:=teb` | TEB local planner; `mobile` adapter defaults to `nav2` for gazebo, the override lands as ROS param `robot.mobile.local_planner` and is forwarded to nav2's bringup |
+| `robot.mobile.controller:=teb` | TEB controller; `mobile` adapter defaults to `nav2` for gazebo, the override lands as ROS param `robot.mobile.controller` and is forwarded to nav2's bringup |
 | `headless` | Omitted → `false` (sim GUI visible, rviz shown). Pass `headless:=true` to hide the sim GUI (viz also suppressed unless `viz:=true` is set explicitly) |
 | `lockstep:=false` | Free-run the sim instead of the default lockstep scheduler, which advances it tick by tick, gated on every registered hard channel, from bringup on. `arena train` brings the runtime up without it. Toggle later with `arena lockstep on\|off` |
 | `lockstep.paused:=true` | The autostarted lockstep comes up paused (frozen at tick zero) until `arena lockstep resume` |
+| `lockstep.exact.ticks:=false` | Let a step run past a due tick of an exact channel (learned planner ticks, plan requests). The default `true` stops the sim at every one of them |
 | `lockstep.channels:="a;b"` | Semicolon-separated `name\|topic\|type\|period_s\|hard-or-soft` entries registered under caller `launch`, extra channels, producers self-register their own. `{env}` expands per env |
 | `lockstep.rtf:=N` | Target real-time factor for the lockstep scheduler, default 1, 0 or empty = unpaced (wall rate while no channel is registered) |
 | `env.bootstrap_timeout:=N` | Seconds an env may spend never-ACTIVE before eviction, measured from reservation, empty = node default (never) |
@@ -234,7 +236,16 @@ arena runtime down                                # stop every --bg launch and v
 env lives until `arena env <id> down` or until the runtime stops.
 `arena runtime down` sends SIGINT to each background launch and viz (recorded
 under `/tmp/arena-bg/<ROS_DOMAIN_ID>/`), again up to three times while one
-survives, and refuses when none runs. A foreground runtime stops with Ctrl-C.
+survives, and refuses when none runs. A foreground runtime stops with Ctrl-C,
+or with `arena runtime down --all`, which also stops the untracked foreground
+runtimes and supervisors of this ROS domain.
+
+On the first SIGINT `arena launch` stops its children in order: it stops lockstep,
+SIGINTs each env launch and viewer and waits up to 20 s for them while the
+simulator still runs, despawns the envs the runtime spawned (`arena env --bg`) and
+waits up to 20 s for their nodes to leave, then SIGINTs the runtime launch with its
+simulator and waits up to `ARENA_SHUTDOWN_TIMEOUT` (30 s), then SIGTERMs and SIGKILLs the process
+groups still alive. What a launch that exited left running gets its own SIGINT. A second Ctrl-C sends SIGTERM to every group, a third SIGKILL.
 
 To remove an env's sim entities by id, call the cleanup service (or use
 `arena cleanup <env_id>`, see [CLI verbs](#cli-verbs)).
@@ -258,7 +269,7 @@ via `/arena/spawn_env`.
 
 | Arg | Default | Meaning |
 |---|---|---|
-| `headless` | `false` | `true` = hide the sim GUI (server-only mode for Gazebo). Implicitly sets `viz:=false` unless `viz:=true` is explicit. |
+| `headless` | `false` | `true` = hide the sim GUI (server-only mode for Gazebo) and the steering window of `robot.mobile:=manual`. Implicitly sets `viz:=false` unless `viz:=true` is explicit. |
 | `viz` | `true` | Controls whether `arena viz --all` is called after envs come up. Ignored when `headless:=true` unless overridden. |
 | `human.steering` | `auto` | Per-env `human_steering` panel. `auto` = attach when the resolved `human` backend is `dummy` (and not headless). `true` = always attach, wins over `headless`. `false` = never. |
 | `human.robots.visible` | `true` | `false` = pedestrians of the `arena` human backend are not told where the robots are and walk as if none were there. Possessed pedestrians stay visible to the crowd. |
@@ -481,6 +492,25 @@ The viewport keys act on the GUI viewport only, so they have no effect under
 `headless:=true`. Robot camera sensors render through their own products and
 are unaffected.
 
+### ideal:=
+
+Each `ideal.*` arg removes one imperfection of the simulation, for every robot
+of the env. All are off by default. `ideal:=true` turns on every part that is
+not set itself. A robot takes them when it spawns, and the parts that are on
+are in its `params` on `state/robots`, which a recording keeps.
+
+| Arg | Gazebo | Isaac | MuJoCo, flatsim |
+|---|---|---|---|
+| `ideal.sensors.lidar` | no noise | no effect yet, the RTX preset keeps its range and azimuth error | no effect, they have no noise |
+| `ideal.sensors.imu` | no noise, bias or drift | no effect, it has no noise | no effect, they have no noise |
+| `ideal.sensors.camera` | no noise (color, depth, infrared) | no effect, it has no noise | no effect, they have no noise |
+| `ideal.sensors.gps` | no noise or drift, in a world that loads the NavSat system (`empty.sdf` does not, so no GPS publishes there) | no effect, it has no GPS | no effect, they have no GPS |
+| `ideal.odom` | `odom` from the model pose | `odom` from the base pose | `odom` from the body |
+
+With `ideal.odom` the pose, speed and stamp on `odom` and the `odom -> base`
+transform come from the same source. The wheel controller keeps publishing on
+its own topic. `dummy` ignores all of them.
+
 ### debug:= and optim:=
 
 Two open, dev-oriented flag namespaces. `debug:=a,b` is shorthand for
@@ -508,14 +538,16 @@ unsupported.
 
 ## Cap-scoped overrides
 
-Per-robot caps (`mobile`, `arm`, `lift`) are configured at launch via three
+Per-robot caps (`mobile`, `arm`, `lift`) are configured at launch via four
 shapes of argument:
 
 | Shape | Example | Lands as | Purpose |
 |---|---|---|---|
 | `robot.<cap>:=<kind>` | `robot.mobile:=rosnav_rl`, `robot.mobile:=drl`, `robot.mobile:=meshnav` | `robot.<cap>_adapter` | Pick which `Bringup` runs for the cap. |
-| `robot.<cap>.<key>:=<val>` | `robot.mobile.local_planner:=teb`, `robot.mobile.planner:=drlvo` | `robot.<cap>.<key>` | Override a value from the `<cap>` section of `caps.yaml`. |
-| `<adapter-kwarg>:=<val>` | `global_planner:=smac`, `global_planner:=nav2/navfn` | `robot.<cap>.<key>` (via the adapter's launch file) | Adapter-internal launch kwargs (nav2 planner names, or the `<family>/<kind>` form consumed by the `drl` adapter). |
+| `robot.<cap>.<key>:=<val>` | `robot.mobile.controller:=teb`, `robot.mobile.agent:=jackal_pretrained` | `robot.<cap>.<key>` | Override a value from the `<cap>` section of `caps.yaml`. Nav2 keys `local_planner` and `global_planner` are deprecated spellings of `controller` and `planner`. |
+| `robot.<cap>.<kind>.<key>:=<val>` | `robot.mobile.nav2.controller:=mppi`, `robot.mobile.nav2.composition:=false` | `robot.<cap>.<kind>.<key>` | The same for one adapter kind, like its nested block in `caps.yaml`. Wins over the flat key, and warns on a robot bound to another kind. Keys only nav2 reads: `controller`, `planner`, `inter_planner`, `params_overlay`, `composition`. The flat forms keep working. |
+| `robot.<cap>.planner:=<name>` | `robot.mobile.planner:=drlvo`, `robot.mobile:=drl robot.mobile.planner:=drlvo` | `robot.<cap>.<driver>.<key>` | Search the drivers of the cap for the name (only the given driver when `robot.<cap>:=<driver>` is set) and write the key it fits. A name that fits none is an error listing the names that fit. `robot.planner:=<name>` is the same search over every planner, and the most specific level wins, with a warning when two contradict. |
+| `<adapter-kwarg>:=<val>` | `global_planner:=nav2/navfn` | `robot.<cap>.<key>` (via the adapter's launch file) | Adapter-internal launch kwargs (nav2 planner names, or the `<family>/<kind>` form consumed by the `drl` adapter). |
 
 One adapter-readiness timeout lives under the task namespace: `task.episode.timeout.robot_ready`
 (adapter readiness, default unbounded, `-1` means unbounded).
@@ -537,7 +569,7 @@ planner's declared `action_type` and `sensor_needs`:
 
 | Condition | Resolved robot |
 |---|---|
-| `action_type: omnidirectional` | `ridgeback_plus` |
+| `action_type: omnidirectional` | `mpo700` |
 | `action_type: differential_drive` | `jackal` |
 | `sensor_needs` includes `image` or `depth` | `turtlebot` (overrides kinematics match) |
 | `mobile.kind` is not `drl`, or no planner set | `jackal` (fallback) |
@@ -545,7 +577,7 @@ planner's declared `action_type` and `sensor_needs`:
 The resolution result is printed to the boot log:
 
 ```
-arena: auto -> planner=rlrvo robot=ridgeback_plus [...]
+arena: auto -> planner=rlrvo robot=jackal [...]
 ```
 
 `auto` is composable as a per-token value in multi-robot lists. Any `auto`
@@ -618,7 +650,7 @@ common entry points. Verbs relevant to bringup:
 |---|---|---|
 | `arena launch [--bg] [args]` | bash composite | All-in-one: `arena runtime` + N × `arena env` + optional `arena viz --all`. `--bg` detaches it. |
 | `arena runtime [--bg] [args]` | `arena_runtime.launch.py` | Runtime-only launch (sim + `arena_runtime_node`, no envs). `--bg` detaches it. |
-| `arena runtime down` | SIGINT to the recorded supervisors | Stop every `--bg` launch and viz of this ROS domain, see [section 6](#6-runtime--client-mode-dynamic-envs). |
+| `arena runtime down [--all]` | SIGINT to the recorded supervisors | Stop every `--bg` launch and viz of this ROS domain, with `--all` also its foreground runtimes, see [section 6](#6-runtime--client-mode-dynamic-envs). |
 | `arena env [args]` | `env.launch.py` | Attach one env to a running runtime. |
 | `arena env --bg [args]` | `/arena/spawn_env` | Have the runtime spawn and own one env, print its id and log path once it is ACTIVE. |
 | `arena env <env_id> down` | `/arena/despawn_env` | Shut one env down through its lifecycle, attached or spawned. |
@@ -638,11 +670,14 @@ parameter. `arena runtime` will fail if another `/arena` node is already
 registered (ROS doesn't allow duplicate node names); kill the prior one
 manually or call `arena cleanup` on its envs first.
 
-`arena launch`, `arena demo`, `arena runtime`, `arena env` and `arena train`
-refuse to start while an interface package they depend on is stale by the rule
-`arena build` uses: never built, last build failed, or sources newer than the
-install. The message names the packages and the `arena build <package>` that
-rebuilds them and their dependents. `ARENA_ALLOW_STALE=1` turns the refusal
+`arena launch`, `arena demo`, `arena runtime`, `arena env`, `arena train`,
+`arena evaluation benchmark` and a benchmark the web dashboard starts refuse to start while an interface package they
+depend on is stale: never built, last build failed, or built from other message
+definitions than the sources hold now (comments and file times do not count).
+The message names the packages and the `arena rebuild <package>` that
+cleans and rebuilds them and their dependents, since a definition older than
+its generated code does not regenerate under `arena build`. `arena fork new`
+rebuilds them the same way. `ARENA_ALLOW_STALE=1` turns the refusal
 into a warning. Python sources follow the symlink install, generated message
 code does not.
 

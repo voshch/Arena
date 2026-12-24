@@ -116,6 +116,13 @@ def test_acoustics_none_launches_without_arena_auditory() -> None:
     assert "robot.mobile.params_overlay" not in found["params"]["arena_env_node"]
 
 
+def test_the_record_dir_reaches_the_env_node_with_and_without_the_auto_recorder() -> None:
+    for extra in ({}, {"record.auto": "false"}):
+        found = _found(_launch({"acoustics": "none", "record.dir": "/tmp/run", **extra}, with_auditory=False))
+        assert found["params"]["arena_env_node"]["record.dir"] == "/tmp/run"
+    assert _found(_launch({"acoustics": "none"}, with_auditory=False))["params"]["arena_env_node"]["record.dir"] == ""
+
+
 def test_a_task_axis_launch_arg_reaches_the_node_without_arena_auditory() -> None:
     found = _found(_launch({"acoustics": "none", "task.modules": "sounds"}, with_auditory=False))
     assert found["params"]["arena_env_node"]["task.modules"] == "sounds"
@@ -181,6 +188,13 @@ def test_hearing_included_only_when_enabled() -> None:
     assert "robot.hearing.policy" not in found["includes"][_ARENA_HEARING]
     assert found["params"]["arena_env_node"]["robot.mobile.params_overlay"].endswith("arena_hearing/config/nav2_overlay.yaml")
     assert "robot.hearing.srp.hop_s" not in found["params"]["arena_env_node"]
+
+
+@pytest.mark.usefixtures("requires_auditory", "requires_hearing")
+def test_a_nav2_params_overlay_replaces_the_hearing_overlay() -> None:
+    params = _found(_launch({"acoustics": "arena", "robot.hearing": "srp", "robot.mobile.nav2.params_overlay": "/tmp/overlay.yaml"}, with_auditory=True))["params"]["arena_env_node"]
+    assert params["robot.mobile.nav2.params_overlay"] == "/tmp/overlay.yaml"
+    assert "robot.mobile.params_overlay" not in params
 
 
 @pytest.mark.usefixtures("requires_auditory", "requires_hearing")

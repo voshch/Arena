@@ -12,13 +12,17 @@ from arena_bringup.constants import SimSimulator
 from arena_robots.assembly import ResolvedAssembly
 from arena_robots.caps import check_effort_drives
 from arena_robots.catalog import Catalog, render_effective_control
+from arena_robots.helpers import Helper
 from arena_robots.policies import POLICY_CONTROLLER
+from arena_robots.Robot import RobotIdentifier
 from arena_robots.urdf_facts import drive_controller, drive_geometry
 
 if typing.TYPE_CHECKING:
     from arena_robots.caps import DriveSpec, PlanarSpec
     from arena_robots.policies import PolicyAssemblySpec
     from arena_robots.Robot import RobotView
+
+    from arena_runtime.shared import Robot
 
 
 STATE_PUBLISH_HZ = 1000.0
@@ -211,21 +215,38 @@ def state_publisher_node(description: str, frame_prefix: str) -> launch_ros.acti
     )
 
 
-def twist_stamper_node(cmd_vel_topic: str, frame_id: str) -> launch_ros.actions.Node:
-    """Stamp `cmd_vel` (Twist) -> `cmd_vel_out` (TwistStamped) for stamped controllers."""
+def true_pose_odom_node(robot: "Robot", view: "RobotView") -> launch_ros.actions.Node:
+    """Publishes `odom` from the drive controller's odometry at the robot's pose and frames in TF."""
+    body = robot.body_of(view)
     return launch_ros.actions.Node(
-        package='twist_stamper',
-        executable='twist_stamper',
-        name='twist_stamper',
+        package='pose_to_tf',
+        executable='pose_to_tf',
+        name='pose_to_tf',
         output='screen',
-        remappings=[
-            ('cmd_vel_in', 'cmd_vel'),
-            ('cmd_vel_out', cmd_vel_topic),
-        ],
         parameters=[
             {
                 'use_sim_time': True,
-                'frame_id': frame_id,
+                'parent_frame': robot.frame.tf(robot.odom_frame(view)),
+                'child_frame': robot.frame.tf(body.base_frame),
+                'pose_topic': '',
+                'odom_in_topic': body.odom_topic,
             }
         ],
     )
+
+
+def twist_stamper(robot: "Robot") -> list[Helper]:
+    """`cmd_vel` (Twist) stamped onto the command topic of a ros2_control robot's drive controller, nothing for any other robot."""
+    robot_config = RobotIdentifier(robot.model.name).resolve_sync()
+    control_spec = robot_config.model_params.control
+    if control_spec is None or not control_spec.is_ros2_control:
+        return []
+    body = robot.body_of(robot_config)
+    return [
+        Helper(
+            'twist_stamper.twist_stamper:TwistStamper',
+            'twist_stamper',
+            {'use_sim_time': True, 'frame_id': robot.frame.tf(body.base_frame)},
+            {'cmd_vel_in': 'cmd_vel', 'cmd_vel_out': body.cmd_vel_topic},
+        )
+    ]

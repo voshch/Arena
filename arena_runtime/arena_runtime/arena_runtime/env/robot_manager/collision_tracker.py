@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, NamedTuple
 
 import arena_people_msgs.msg
@@ -18,7 +19,7 @@ from arena_robots.caps import PolygonSpec
 from builtin_interfaces.msg import Duration
 from rclpy.parameter import Parameter
 
-from arena_runtime.env.collision_grid import Cell
+from arena_runtime.env.collision_grid import Cell, CollisionGrid
 from arena_runtime.humans.devices import frame_shapes
 
 if TYPE_CHECKING:
@@ -51,6 +52,8 @@ _CELL_KINDS: dict[Cell, str] = {
     Cell.WALL: arena_robots_msgs.msg.CollisionEvent.KIND_WALL,
     Cell.STATIC: arena_robots_msgs.msg.CollisionEvent.KIND_STATIC,
 }
+
+_RELEASE_GAP_M = 0.01
 
 
 class CollisionTrackerNode(TimeNode):
@@ -86,7 +89,7 @@ class CollisionTrackerNode(TimeNode):
         self._env: EnvironmentManager = robot_manager._environment_manager
         self._default_peds_radius = default_pedestrian_radius
         self._peds_msg: arena_people_msgs.msg.PedestrianFrame | None = None
-        self._shapes: list[tuple[_Ped, shapely.Geometry | None, shapely.Polygon | None]] | None = None
+        self._shapes: tuple[list[_Ped], np.ndarray] | None = None
 
         self._poly_cache: dict[str, dict] = {}
         for name, spec in polygons.items():
@@ -111,6 +114,7 @@ class CollisionTrackerNode(TimeNode):
             self._footprint_base = shapely.Polygon(footprint)
         # None while a reset is in flight
         self._valid_after: Time | None = None
+        self._contact: tuple[Cell, str] | None = None
 
         self._pub_state: LazyPublisher[nav2_msgs.msg.CollisionMonitorState] = LazyPublisher(self.create_publisher(nav2_msgs.msg.CollisionMonitorState, 'collision_monitor_state', 10))
         self._pub_events = None if self._footprint_base is None else self.create_publisher(arena_robots_msgs.msg.CollisionEvents, 'collision_events', 10)
@@ -138,6 +142,7 @@ class CollisionTrackerNode(TimeNode):
         self._peds_msg = None
         self._marker_ids.clear()
         self._shapes = None
+        self._contact = None
         self._valid_after = self.sim_time
 
     def _robot_polygon(self, entry: dict, rx: float, ry: float, rth: float) -> shapely.Polygon:
@@ -189,7 +194,7 @@ class CollisionTrackerNode(TimeNode):
         )
         events: list[arena_robots_msgs.msg.CollisionEvent] = []
 
-        hit = grid.hit(footprint) if grid is not None else None
+        hit = self._static_contact(grid, footprint, self._env.door_leaves(self._rm.floor_z))
         if hit is not None:
             cell, obstacle_id = hit
             static = statics.get(obstacle_id)
@@ -200,11 +205,14 @@ class CollisionTrackerNode(TimeNode):
             ev.obstacle_position = geometry_msgs.msg.Point(x=rx, y=ry, z=0.0) if static is None else geometry_msgs.msg.Point(x=float(static.centroid.x), y=float(static.centroid.y), z=0.0)
             events.append(ev)
 
-        for p, body, device in self._pedestrian_shapes():
-            if body is not None and footprint.intersects(body):
+        peds, shapes = self._pedestrian_shapes()
+        touched = shapely.intersects(footprint, shapes)
+        for row in np.flatnonzero(touched.any(axis=0)).tolist():
+            p = peds[row]
+            if touched[0, row]:
                 events.append(self._event(arena_robots_msgs.msg.CollisionEvent.KIND_PEDESTRIAN, p.name, p.x, p.y))
-            if device is not None and footprint.intersects(device):
-                touch = footprint.intersection(device).centroid
+            if touched[1, row]:
+                touch = footprint.intersection(shapes[1, row]).centroid
                 events.append(self._event(arena_robots_msgs.msg.CollisionEvent.KIND_DEVICE, p.name, touch.x, touch.y, p.device_kind))
 
         self._pub_markers.publish(lambda: self._markers(footprint, events))
@@ -217,6 +225,15 @@ class CollisionTrackerNode(TimeNode):
 
         if events:
             self._rm.report_collision()
+
+    def _static_contact(self, grid: CollisionGrid | None, footprint: shapely.Polygon, doors: dict[str, shapely.Geometry]) -> tuple[Cell, str] | None:
+        """The static geometry or door leaf in contact, held until the footprint is `_RELEASE_GAP_M` clear of it."""
+        hit = grid.hit(footprint, doors) if grid is not None else None
+        if hit is None and grid is not None and self._contact is not None:
+            near = grid.hit(footprint.buffer(_RELEASE_GAP_M), doors)
+            hit = near if near == self._contact else None
+        self._contact = hit
+        return hit
 
     def _markers(self, footprint: shapely.Polygon, events: list[arena_robots_msgs.msg.CollisionEvent]) -> viz.MarkerArray:
         """The robot footprint and the held devices on the ground, red while touched, and a red column at each contact."""
@@ -240,7 +257,8 @@ class CollisionTrackerNode(TimeNode):
         devices = marker('devices', 0, viz.Marker.LINE_LIST, (0.025, 0.0, 0.0))
         points: list[geometry_msgs.msg.Point] = []
         colors: list[std_msgs.msg.ColorRGBA] = []
-        for p, _, device in self._pedestrian_shapes():
+        peds, shapes = self._pedestrian_shapes()
+        for p, device in zip(peds, shapes[1], strict=True):
             if device is not None:
                 outline = ring(device)
                 points.extend(outline)
@@ -264,20 +282,37 @@ class CollisionTrackerNode(TimeNode):
     def _event(kind: str, name: str, x: float, y: float, device: str = "") -> arena_robots_msgs.msg.CollisionEvent:
         return arena_robots_msgs.msg.CollisionEvent(kind=kind, obstacle_id=name, distance=0.0, obstacle_position=geometry_msgs.msg.Point(x=float(x), y=float(y), z=0.0), device=device)
 
-    def _pedestrian_shapes(self) -> list[tuple[_Ped, shapely.Geometry | None, shapely.Polygon | None]]:
-        """Body disc and held device of every pedestrian of the latest message, built once per message."""
-        if self._shapes is None:
+    def _pedestrian_shapes(self) -> tuple[list[_Ped], np.ndarray]:
+        """The pedestrians of the latest message and their (body discs, held devices), None for a part one lacks, built once per message."""
+        shapes = self._shapes
+        if shapes is None:
             frame = self._peds_msg
             if frame is None:
-                self._shapes = []
+                shapes = [], np.empty((2, 0), dtype=object)
             else:
-                xy = np.frombuffer(frame.position, dtype=np.float64).reshape(-1, 3)
-                peds = [_Ped(name, float(x), float(y), kind) for name, (x, y, _), kind in zip(frame.name, xy, frame.device_kind, strict=True)]
-                self._shapes = [(p, *shapes) for p, shapes in zip(peds, frame_shapes(frame, self._default_peds_radius), strict=True)]
-        return self._shapes
+                xy = np.frombuffer(frame.position, dtype=np.float64).reshape(-1, 3)[:, :2].tolist()
+                columns = np.empty((2, len(xy)), dtype=object)
+                for row, parts in enumerate(frame_shapes(frame, self._default_peds_radius)):
+                    columns[:, row] = parts
+                shapes = [_Ped(name, x, y, kind) for name, (x, y), kind in zip(frame.name, xy, frame.device_kind, strict=True)], columns
+            self._shapes = shapes
+        return shapes
 
     def _hits_pedestrian(self, poly: shapely.Polygon) -> bool:
-        return any((body is not None and poly.intersects(body)) or (device is not None and poly.intersects(device)) for _, body, device in self._pedestrian_shapes())
+        _, shapes = self._pedestrian_shapes()
+        return bool(shapely.intersects(poly, shapes).any())
+
+    def crowded(self, margin: float) -> bool:
+        """Whether an obstacle or a pedestrian is within `margin` metres of the footprint, or that is unknown."""
+        pose = self._rm.pose
+        grid = self._env.collision_grid
+        if pose is None or grid is None or self._footprint_base is None:
+            return True
+        x, y, yaw = pose.to_2d()
+        if not all(map(math.isfinite, (x, y, yaw))):
+            return True
+        zone = shapely.affinity.translate(shapely.affinity.rotate(self._footprint_base, yaw, origin=(0, 0), use_radians=True), xoff=x, yoff=y).buffer(margin)
+        return grid.hit(zone) is not None or self._hits_pedestrian(zone)
 
     def shutdown(self):
         """Leave the executor and the graph, on the executor's thread."""

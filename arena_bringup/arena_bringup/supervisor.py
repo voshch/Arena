@@ -1,8 +1,10 @@
 """Process supervisor for `arena launch`.
 
 Spawns arena_runtime + N envs (+ viz / human panel per env),
-discovers readiness via rclpy graph queries, and propagates signals to the
-entire process tree of each child via process-group signaling.
+discovers readiness via rclpy graph queries, and stops them in order: lockstep,
+then the envs and viewers, those the runtime spawned included, then the runtime with
+its simulator, escalating to
+the entire process tree of each child via process-group signaling.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -20,20 +23,61 @@ from collections.abc import Callable, Iterable
 
 import rclpy
 import rclpy.node
+import rclpy.qos
+from arena_runtime_msgs.msg import EnvRegistry
+from arena_runtime_msgs.srv import DespawnEnv
 from rcl_interfaces.srv import GetParameters
+from std_srvs.srv import Trigger
 
-from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper, _exists, stop
+from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper, group_alive, stop
 
 REGISTER_ENV_SERVICE = '/arena/register_env'
+LOCKSTEP_STOP_SERVICE = '/arena/sim_lifecycle/lockstep/stop'
+LOCKSTEP_STOP_TIMEOUT_S = 2.0
+ENVS_TOPIC = '/arena/state/envs'
+DESPAWN_ENV_SERVICE = '/arena/despawn_env'
+ENVS_READ_S = 1.0
+ENV_STOP_S = 20.0
+LAUNCH = ('ros2', 'launch', '--noninteractive')
 VIZ_MANIFEST_SUFFIX = '/state/viz_manifest'
 
-RUNTIME_DISCOVERY_QUIET_S = 3.0
+RUNTIME_DISCOVERY_QUIET_S = 5.0
 RUNTIME_DISCOVERY_MAX_S = 15.0
 _DEPRECATED_KNOBS = {'env_n': 'env.n'}
 
 
 def _warn_deprecated(old: str, new: str) -> None:
     sys.stderr.write(f"\033[33marena launch: '{old}' is deprecated, use '{new}'\033[0m\n")
+
+
+def discovers(node: rclpy.node.Node, service: str, quiet_s: float, within_s: float) -> bool:
+    """Whether service shows up before the ROS graph stops growing for quiet_s, waiting at most within_s."""
+    start = changed = time.monotonic()
+    count = -1
+    while True:
+        names = node.get_service_names_and_types()
+        if any(name == service for name, _ in names):
+            return True
+        now = time.monotonic()
+        if len(names) != count:
+            count, changed = len(names), now
+        if now - changed >= quiet_s or now - start >= within_s:
+            return False
+        time.sleep(0.1)
+
+
+def runtime_up() -> bool:
+    """Whether a runtime serves /arena/register_env on this ROS domain, by the discovery a launch attaches on."""
+    context = rclpy.Context()
+    rclpy.init(args=[], context=context)
+    try:
+        node = rclpy.create_node('arena_runtime_probe', context=context)
+        try:
+            return discovers(node, REGISTER_ENV_SERVICE, RUNTIME_DISCOVERY_QUIET_S, RUNTIME_DISCOVERY_MAX_S)
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.shutdown(context=context)
 
 
 class Supervisor:
@@ -43,6 +87,10 @@ class Supervisor:
         self._signal_count = 0
         self._reaper = Reaper()
         self._swept: set[str] = set()
+        self._interrupted: set[int] = set()
+        self._orphaned: set[int] = set()
+        self._woken, self._wake = os.pipe()
+        self.stopping = False
 
     def spawn(self, role: str, cmd: list[str]) -> subprocess.Popen:
         proc = subprocess.Popen(cmd, start_new_session=True)
@@ -56,7 +104,7 @@ class Supervisor:
 
     def alive(self) -> list[tuple[str, subprocess.Popen]]:
         """Children whose process group still has a member, an exited leader's orphans included."""
-        return [(r, p) for r, p in self._children.items() if p.poll() is None or _exists(p.pid)]
+        return [(r, p) for r, p in self._children.items() if p.poll() is None or group_alive(p.pid)]
 
     def env_failure(self) -> tuple[str, int] | None:
         """The first env child whose launch exited non-zero, with its exit code."""
@@ -76,10 +124,13 @@ class Supervisor:
     def signal_handler(self, signum: int, _frame: types.FrameType | None) -> None:
         self._signal_count += 1
         n = self._signal_count
-        snap = self.alive()
         if n == 1:
-            sig, label = signal.SIGINT, 'SIGINT'
-        elif n == 2:
+            self.stopping = True
+            os.write(self._wake, b'\0')
+            sys.stderr.write(f'arena launch: stopping {len(self.alive())} child(ren), the runtime last (Ctrl-C again to escalate)\n')
+            return
+        snap = self.alive()
+        if n == 2:
             sig, label = signal.SIGTERM, 'SIGTERM'
         elif n == 3:
             sig, label = signal.SIGKILL, 'SIGKILL'
@@ -88,15 +139,28 @@ class Supervisor:
         sys.stderr.write(f'arena launch: {label} -> {len(snap)} child(ren) (Ctrl-C again to escalate)\n')
         self._signal_pgs(snap, sig)
 
+    def pause(self, seconds: float) -> None:
+        """Sleep, but not past the first signal."""
+        select.select([self._woken], [], [], seconds)
+
     def release(self) -> None:
         self._reaper.release()
 
     def cleanup(self) -> None:
+        """Stop lockstep, then the envs and viewers and the envs the runtime spawned while the simulator runs, then the runtime, then SIGTERM and SIGKILL what is left."""
+        runtime = [(r, p) for r, p in self.alive() if r == 'runtime']
+        others = [(r, p) for r, p in self.alive() if r != 'runtime']
+        if runtime and others:
+            self.stop_lockstep()
+        if others:
+            self._interrupt(others)
+            self._wait(others, min(ENV_STOP_S, GRACE_INT_S))
+        if runtime:
+            self.despawn_envs(min(ENV_STOP_S, GRACE_INT_S))
+            self._interrupt(runtime)
+            self._wait(runtime, GRACE_INT_S)
         snap = self.alive()
         if not snap:
-            return
-        self._signal_pgs(snap, signal.SIGINT)
-        if self._wait(snap, GRACE_INT_S):
             return
         sys.stderr.write('arena launch: graceful timeout, sending SIGTERM\n')
         self._signal_pgs(snap, signal.SIGTERM)
@@ -106,38 +170,95 @@ class Supervisor:
         self._signal_pgs(snap, signal.SIGKILL)
         self._wait(snap, GRACE_KILL_S)
 
+    def stop_lockstep(self) -> None:
+        """Stop the runtime's lockstep, so that it steps no simulator on its way down and sim time runs while the envs stop."""
+        cli = self._node.create_client(Trigger, LOCKSTEP_STOP_SERVICE)
+        try:
+            if cli.wait_for_service(timeout_sec=LOCKSTEP_STOP_TIMEOUT_S):
+                future = cli.call_async(Trigger.Request())
+                rclpy.spin_until_future_complete(self._node, future, timeout_sec=LOCKSTEP_STOP_TIMEOUT_S)
+        finally:
+            self._node.destroy_client(cli)
+
+    def _registered_envs(self) -> dict[str, int]:
+        """Env id of each env the runtime lists whose node is still up, by the node's name."""
+        if not self._node.count_publishers(ENVS_TOPIC):
+            return {}
+        received: list[EnvRegistry] = []
+        latched = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
+        subscription = self._node.create_subscription(EnvRegistry, ENVS_TOPIC, received.append, latched)
+        try:
+            deadline = time.monotonic() + ENVS_READ_S
+            while not received and time.monotonic() < deadline:
+                rclpy.spin_once(self._node, timeout_sec=0.05)
+        finally:
+            self._node.destroy_subscription(subscription)
+        up = self._nodes()
+        return {record.fqn: record.env_id for record in received[-1].envs if record.fqn in up} if received else {}
+
+    def _nodes(self) -> set[str]:
+        return {f'{namespace.rstrip("/")}/{name}' for name, namespace in self._node.get_node_names_and_namespaces()}
+
+    def despawn_envs(self, timeout: float) -> None:
+        """Stop lockstep, despawn the envs the runtime still lists and wait until their nodes left, or until a second signal."""
+        envs = self._registered_envs()
+        if not envs:
+            return
+        sys.stderr.write(f'arena launch: stopping {len(envs)} env(s) of the runtime\n')
+        self.stop_lockstep()
+        cli = self._node.create_client(DespawnEnv, DESPAWN_ENV_SERVICE)
+        try:
+            if not cli.wait_for_service(timeout_sec=ENVS_READ_S):
+                return
+            for env_id in envs.values():
+                rclpy.spin_until_future_complete(self._node, cli.call_async(DespawnEnv.Request(env_id=env_id)), timeout_sec=ENVS_READ_S)
+        finally:
+            self._node.destroy_client(cli)
+        deadline = time.monotonic() + timeout
+        while self._signal_count < 2 and time.monotonic() < deadline and envs.keys() & self._nodes():
+            time.sleep(0.05)
+
+    def _interrupt(self, children: Iterable[tuple[str, subprocess.Popen]]) -> None:
+        """SIGINT each child once: a launch through its leader, which stops its own processes, any other child and an orphaned group through the group."""
+        for role, proc in children:
+            if proc.pid in self._interrupted:
+                continue
+            self._interrupted.add(proc.pid)
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                if proc.poll() is None and (role == 'runtime' or role.startswith('env_')):
+                    os.kill(proc.pid, signal.SIGINT)
+                else:
+                    if proc.poll() is not None:
+                        self._orphaned.add(proc.pid)
+                    os.killpg(proc.pid, signal.SIGINT)
+
     @staticmethod
     def _signal_pgs(children: Iterable[tuple[str, subprocess.Popen]], sig: int) -> None:
         for _, proc in children:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, sig)
 
-    @staticmethod
-    def _wait(children: Iterable[tuple[str, subprocess.Popen]], timeout: float) -> bool:
+    def _interrupt_orphans(self, children: Iterable[tuple[str, subprocess.Popen]]) -> None:
+        """SIGINT once what an exited leader left running."""
+        for _, proc in children:
+            if proc.poll() is not None and proc.pid not in self._orphaned and group_alive(proc.pid):
+                self._orphaned.add(proc.pid)
+                self._signal_pgs([('', proc)], signal.SIGINT)
+
+    def _wait(self, children: Iterable[tuple[str, subprocess.Popen]], timeout: float) -> bool:
         deadline = time.monotonic() + timeout
-        while any(p.poll() is None or _exists(p.pid) for _, p in children):
+        while any(p.poll() is None or group_alive(p.pid) for _, p in children):
+            self._interrupt_orphans(children)
             if time.monotonic() >= deadline:
                 return False
-            time.sleep(0.2)
+            time.sleep(0.02)
         return True
 
     def has_service(self, service: str) -> bool:
         return any(name == service for name, _ in self._node.get_service_names_and_types())
 
     def discovers(self, service: str, quiet_s: float, within_s: float) -> bool:
-        """Whether service shows up before the ROS graph stops growing for quiet_s, waiting at most within_s."""
-        start = changed = time.monotonic()
-        count = -1
-        while True:
-            names = self._node.get_service_names_and_types()
-            if any(name == service for name, _ in names):
-                return True
-            now = time.monotonic()
-            if len(names) != count:
-                count, changed = len(names), now
-            if now - changed >= quiet_s or now - start >= within_s:
-                return False
-            time.sleep(0.1)
+        return discovers(self._node, service, quiet_s, within_s)
 
     def viz_namespaces(self) -> set[str]:
         return {name[: -len(VIZ_MANIFEST_SUFFIX)] for name, _ in self._node.get_topic_names_and_types() if name.endswith(VIZ_MANIFEST_SUFFIX)}
@@ -249,33 +370,42 @@ def wait_until(
     period_s: float = 1.0,
 ) -> int | None:
     """None once predicate holds, else the exit code the launch ends with."""
-    waited = 0
+    began = time.monotonic()
+    report_s = 10
     while not predicate():
+        if sup.stopping:
+            return 130
         if runtime_proc is not None and runtime_proc.poll() is not None:
             sys.stderr.write(f'arena launch: runtime exited before {label} (rc={runtime_proc.returncode})\n')
             return 1
         if (rc := env_failed(sup)) is not None:
             return rc
-        time.sleep(period_s)
-        waited += 1
-        if waited % 10 == 0:
-            sys.stderr.write(f'arena launch: waiting for {label} ({waited}s elapsed)\n')
+        sup.pause(period_s)
+        if time.monotonic() - began >= report_s:
+            sys.stderr.write(f'arena launch: waiting for {label} ({report_s}s elapsed)\n')
+            report_s += 10
     return None
 
 
-def preload_world(args: argparse.Namespace) -> None:
-    """Warm the asset cache once, before N envs race the same cold fetch."""
+def preload_world(args: argparse.Namespace, sup: Supervisor) -> int | None:
+    """Warm the asset cache once, before N envs race the same cold fetch. Returns like `wait_until`."""
     world = next((a.split(':=', 1)[1].partition('[')[0] for a in (*args.runtime_args, *args.env_args) if a.startswith('world:=')), None)
     sounds = 'acoustics:=arena' in args.env_args
     if not world and not sounds:
-        return
-    result = subprocess.run(['ros2', 'run', 'arena_simulation_setup', 'preload_world', *([world] if world else []), *(['--sounds'] if sounds else [])], check=False)
-    if result.returncode != 0:
+        return None
+    preload = sup.spawn('preload', ['ros2', 'run', 'arena_simulation_setup', 'preload_world', *([world] if world else []), *(['--sounds'] if sounds else [])])
+    if (rc := wait_until(lambda: preload.poll() is not None, sup=sup, runtime_proc=sup.runtime(), label='the assets', period_s=0.1)) is not None:
+        return rc
+    if preload.returncode != 0:
         sys.stderr.write(f'arena launch: preload of {"world " + repr(world) if world else "the default sounds"} incomplete, continuing\n')
+    return None
 
 
 def run(args: argparse.Namespace, sup: Supervisor) -> int:
     if sup.discovers(REGISTER_ENV_SERVICE, RUNTIME_DISCOVERY_QUIET_S, RUNTIME_DISCOVERY_MAX_S):
+        if args.env_n == 0:
+            sys.stderr.write(f'arena launch: a runtime is already up on this ROS domain ({REGISTER_ENV_SERVICE} answers) and env.n:=0 adds nothing to it\n')
+            return 1
         if args.sim is not None:
             existing = sup.get_param_string('/arena', 'sim')
             if existing and existing != args.sim:
@@ -287,8 +417,7 @@ def run(args: argparse.Namespace, sup: Supervisor) -> int:
         sup.spawn(
             'runtime',
             [
-                'ros2',
-                'launch',
+                *LAUNCH,
                 'arena_bringup',
                 'arena_runtime.launch.py',
                 *args.runtime_args,
@@ -308,14 +437,16 @@ def run(args: argparse.Namespace, sup: Supervisor) -> int:
     existing_ns = sup.viz_namespaces()
     target_count = len(existing_ns) + args.env_n
 
-    preload_world(args)
+    if (rc := preload_world(args, sup)) is not None:
+        return rc
 
     for i in range(args.env_n):
+        if sup.stopping:
+            return 130
         sup.spawn(
             f'env_{i}',
             [
-                'ros2',
-                'launch',
+                *LAUNCH,
                 'arena_runtime',
                 'env.launch.py',
                 *args.env_args,
@@ -348,12 +479,13 @@ def run(args: argparse.Namespace, sup: Supervisor) -> int:
                     ['rqt', '--standalone', 'human_steering', '--args', '--ns', ns],
                 )
 
-    while runtime.poll() is None if runtime is not None else sup.alive():
+    while (runtime.poll() is None if runtime is not None else sup.alive()) and not sup.stopping:
         if (rc := env_failed(sup)) is not None:
             return rc
         sup.sweep_exited()
-        time.sleep(1.0)
+        sup.pause(1.0)
     if runtime is not None:
+        sup.cleanup()
         return runtime.returncode
     return env_failed(sup) or 0
 

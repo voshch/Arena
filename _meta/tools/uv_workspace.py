@@ -46,6 +46,7 @@ ENTRY_POINT_FIELDS = ("scripts", "gui-scripts", "entry-points")
 SUPERPROJECT = "."
 REPO_UV_DROPPED = ("package", "default-groups", "workspace", "sources")
 LOCK_HINT = "run python3 _meta/tools/uv_workspace.py lock"
+UV_VERSION = "0.9.26"
 HOOKS_DIR = "_meta/tools/githooks"
 MANIFEST_NAMES = {"pyproject.toml", "setup.py"}
 GITMODULES_PATH = re.compile(r"^\s*path\s*=\s*(.+?)\s*$", re.MULTILINE)
@@ -511,14 +512,20 @@ def run_uv(command: list[str], failure: str) -> None:
         raise WorkspaceError(failure)
 
 
+def pinned_uv() -> list[str]:
+    """Command running uv at UV_VERSION whatever uv is on PATH."""
+    uv = shutil.which("uv")
+    if uv is None:
+        raise WorkspaceError("uv not found on PATH")
+    return [uv, "tool", "run", f"uv@{UV_VERSION}"]
+
+
 def run_lock(args: argparse.Namespace) -> int:
     root = args.root
     missing = uninitialized_submodules(root)
     if missing:
         raise WorkspaceError(f"lock needs a full tree, initialize {', '.join(missing)}")
-    uv = shutil.which("uv")
-    if uv is None:
-        raise WorkspaceError("uv not found on PATH")
+    uv = pinned_uv()
     repos = repo_members(root)
     for home, text in expected_manifests(root, repos, load_root(root)).items():
         if write_if_changed(root / home / "pyproject.toml", text):
@@ -530,23 +537,22 @@ def run_lock(args: argparse.Namespace) -> int:
     out = (root / args.out).resolve()
     released = {canonical(name) for name in args.upgrade_package}
     pins = {} if args.upgrade else {name: version for name, version in collect_pins(root, repos, allow_missing=True).items() if name not in released}
-    if args.upgrade:
-        (out / "uv.lock").unlink(missing_ok=True)
+    (out / "uv.lock").unlink(missing_ok=True)
     write_composed(root, out, pins)
     upgrades = [flag for name in args.upgrade_package for flag in ("--upgrade-package", name)]
-    run_uv([uv, "lock", "--project", str(out), *upgrades], "uv lock failed on the composed workspace, release pins with --upgrade-package NAME or re-resolve with --upgrade")
+    run_uv([*uv, "lock", "--project", str(out), *upgrades], "uv lock failed on the composed workspace, release pins with --upgrade-package NAME or re-resolve with --upgrade")
     composed = lock_versions(out / "uv.lock")
     for repo, members in sorted(repos.items()):
         home = lock_home(repo, members, root)
         target = root / home / "uv.lock"
         shutil.copyfile(out / "uv.lock", target)
-        run_uv([uv, "lock", "--offline", "--project", str(root / home)], f"uv lock failed deriving {lock_label(home)}")
+        run_uv([*uv, "lock", "--offline", "--project", str(root / home)], f"uv lock failed deriving {lock_label(home)}")
         drift = sorted(name for name, versions in lock_versions(target).items() if composed.get(name) != versions)
         if drift:
             raise WorkspaceError(f"{lock_label(home)} differs from the composed lock for {', '.join(drift)}")
         print(f"derived {lock_label(home)}")
     write_composed(root, out, collect_pins(root, repos, allow_missing=False))
-    run_uv([uv, "lock", "--offline", "--project", str(out)], "uv lock failed re-pinning the composed workspace")
+    run_uv([*uv, "lock", "--offline", "--project", str(out)], "uv lock failed re-pinning the composed workspace")
     return 0
 
 

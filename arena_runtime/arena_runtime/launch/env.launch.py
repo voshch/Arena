@@ -1,5 +1,6 @@
 import atexit
 import contextlib
+import json
 import os
 import tempfile
 import time
@@ -18,11 +19,15 @@ from arena_bringup.substitutions import deprecated_launch_args
 from arena_rclpy_mixins import launch_str_to_value
 from arena_rclpy_mixins.launch_argument import LaunchArgument, forwarded
 from arena_rclpy_mixins.shared import FrameNamespace
+from arena_rclpy_mixins.stop_budget import launch_sigterm_timeout
 from arena_runtime.env.constants.runtime import EPISODE_PARAMS, ArenaParams, EpisodeParams, HumanParams, RobotParams
 from arena_runtime.env.task_layer import TASK_PARAM_PREFIX, mode_param
 from arena_runtime.flags import expand_flag_namespace, truthy
 from arena_runtime.hearing import nav2_overlay
+from arena_runtime.ideal import IDEAL, IdealParams
+from arena_runtime.ideal import resolve as resolve_ideal
 from arena_runtime.node_params import TASK_LAYER, NodeParams
+from arena_runtime.planner_selection import select_planner
 from arena_runtime.sim.loop_rates import DEFAULT_ROS
 from arena_simulation_setup import params as world_params
 from launch.actions import (
@@ -34,7 +39,7 @@ from launch.actions import (
 from launch.event_handlers import OnProcessExit
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.parameter_descriptions import ParameterValue
-from launch_ros.substitutions import FindPackageShare
+from launch_ros.substitutions import ExecutableInPackage, FindPackageShare
 
 _REGISTER_RETRY_SEC = 1.0
 _REGISTER_LOG_INTERVAL_SEC = 10.0
@@ -209,7 +214,7 @@ def generate_launch_description() -> launch.LaunchDescription:
     planner = LaunchArgument(
         name="robot.planner",
         default_value="",
-        description="Planner, resolved to a mobile adapter and its selector.",
+        description="Planner of any driver, resolved to the mobile driver and its setting (robot.mobile.planner searches the mobile drivers, robot.mobile.<driver>.<key> sets one).",
     )
     hearing = LaunchArgument.from_param(RobotParams.HEARING, keep_default=True)
     hearing_policy = LaunchArgument(
@@ -233,22 +238,37 @@ def generate_launch_description() -> launch.LaunchDescription:
         default_value="direct",
         description="Gripper adapter kind.",
     )
-    record_dir = LaunchArgument(
-        name="record.dir",
-        default_value="",
-        description="Episode recording directory (empty = no recording).",
-    )
+    record_dir = LaunchArgument.from_param(ArenaParams.RECORD_DIR, keep_default=True)
     record_auto = LaunchArgument(
         name="record.auto",
         default_value="true",
         description="Spawn the data recorder when record.dir is set.",
     )
     LaunchArgument(
+        name="record.mode",
+        default_value="",
+        description="Recording mode override: parquet, hybrid, or mcap (empty = data_recorder_config.yaml).",
+    )
+    LaunchArgument(
+        name="record.mcap_on_failure",
+        default_value="",
+        description="Keep the raw recording of episodes that did not end in SUCCESS or SKIPPED, in parquet and hybrid mode (true/false; empty = data_recorder_config.yaml).",
+    )
+    LaunchArgument(
+        name="record.topics",
+        default_value="",
+        description="Rules choosing the recorded topics, separated by commas, the last match deciding: '^' excludes, then a topic glob and/or a [type] glob, such as '^[*Image],**/scan'. Quote the value. Presets: metrics, all (empty = all, the default topics).",
+    )
+    LaunchArgument(
         name="debug",
         default_value="",
         description="Comma-separated debug tokens.",
     )
+    LaunchArgument.from_param(IDEAL, keep_default=True)
+    for param in IdealParams.params():
+        LaunchArgument.from_param(param)
     train_mode = LaunchArgument.from_param(NodeParams.ROBOT_TRAIN, keep_default=True)
+    headless = LaunchArgument.from_param(NodeParams.HEADLESS, keep_default=True)
     parameter_file = LaunchArgument(
         name="task.params",
         default_value="",
@@ -306,24 +326,6 @@ def generate_launch_description() -> launch.LaunchDescription:
         ).strip()
         if static_sounds_val not in ("", "[]") and acoustics_val == "none":
             launch.logging.get_logger("arena_runtime.env.launch").warning("auditory.static_sounds are inaudible with acoustics:=none, select an acoustics backend (acoustics:=arena) to hear them")
-
-        planner_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(planner.substitution))
-        _planner_selector_override: tuple[str, str] | None = None
-        if planner_val:
-            try:
-                from arena_planners.resolver import ResolverError, resolve
-            except ImportError as exc:
-                raise RuntimeError(f"arena_planners is not importable ({exc}); run `arena build --packages-select arena_planners` first") from exc
-            try:
-                resolved = resolve(planner_val)
-            except ResolverError as exc:
-                raise RuntimeError(str(exc)) from exc
-            explicit_mobile = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(mobile.substitution))
-            if explicit_mobile and explicit_mobile != resolved.adapter_kind:
-                launch.logging.get_logger("arena_runtime.env.launch").warning(f"robot.planner:={planner_val!r} resolves to robot.mobile:={resolved.adapter_kind!r} but robot.mobile:={explicit_mobile!r} is set explicitly; explicit robot.mobile:= wins")
-            else:
-                mobile_val = resolved.adapter_kind
-                _planner_selector_override = (resolved.selector_key, resolved.selector_value)
 
         human_launch = IncludeLaunchDescription(
             PathJoinSubstitution(
@@ -414,13 +416,17 @@ def generate_launch_description() -> launch.LaunchDescription:
                 # RobotManager._adapter_kwargs_for, overlaying the cap-file
                 # YAML for the bound adapter.
                 dotted_overrides[k] = launch_str_to_value(v)
-        if hearing_val != "none" and "robot.mobile.params_overlay" not in dotted_overrides:
+        if hearing_val != "none" and not {"robot.mobile.params_overlay", "robot.mobile.nav2.params_overlay"} & dotted_overrides.keys():
             dotted_overrides["robot.mobile.params_overlay"] = nav2_overlay(hearing_val)
-        if _planner_selector_override is not None:
-            sel_key, sel_val = _planner_selector_override
-            param_key = f"robot.mobile.{sel_key}"
-            if param_key not in dotted_overrides:
-                dotted_overrides[param_key] = sel_val
+        planner_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(planner.substitution))
+        explicit_mobile = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(mobile.substitution))
+        selection = select_planner(planner_val, {"mobile": explicit_mobile}, dotted_overrides)
+        for warning in selection.warnings:
+            launch.logging.get_logger("arena_runtime.env.launch").warning(warning)
+        for key in selection.consumed:
+            del dotted_overrides[key]
+        dotted_overrides.update(selection.settings)
+        mobile_val = selection.drivers.get("mobile", mobile_val)
 
         scenario_val = launch.utilities.perform_substitutions(context, launch.utilities.normalize_to_list_of_substitutions(scenario_file.substitution)).strip()
         if scenario_val:
@@ -457,12 +463,17 @@ def generate_launch_description() -> launch.LaunchDescription:
             fh.close()
             overrides_files.append(fh.name)
 
+        ideal_parts = resolve_ideal(context)
+        if active := [part for part, on in ideal_parts.items() if on]:
+            launch.logging.get_logger("arena_runtime.env.launch").info(f"env_{allocated_id} is ideal in: {', '.join(active)}")
+
         arena_env_node = launch_ros.actions.Node(
             package="arena_runtime",
             executable="arena_env_node",
             namespace=os.path.dirname(allocated_ns),
             name=os.path.basename(allocated_ns),
             output="screen",
+            sigterm_timeout=launch_sigterm_timeout(),
             parameters=[
                 {
                     "use_sim_time": True,
@@ -474,6 +485,7 @@ def generate_launch_description() -> launch.LaunchDescription:
                     "sim.dt.ros": ros_dt,
                     "human": human_val,
                     "acoustics": acoustics_val,
+                    **record_dir.str_param,
                     "robot.mobile_adapter": mobile_val,
                     "robot.hearing": hearing_val,
                     "robot.arm_adapter": arm_val,
@@ -487,6 +499,8 @@ def generate_launch_description() -> launch.LaunchDescription:
                     "kg.derive": kg_derive.param_value(str),
                     "auditory.static_sounds": auditory_static_sounds.param_value(str),
                     "robot.train": train_mode.param_value(bool),
+                    "headless": headless.param_value(bool),
+                    **ideal_parts,
                     "env_id": allocated_id,
                     "prefix": prefix_val,
                     "tf_namespace": tf_namespace,
@@ -515,12 +529,16 @@ def generate_launch_description() -> launch.LaunchDescription:
             ],
         )
 
+        topic_rules = context.launch_configurations["record.topics"]
+        if topic_rules:
+            from arena_evaluation.ingestion.rule_check import refuse_rules
+
+            for line in refuse_rules(topic_rules, context.launch_configurations["robot"], allocated_ns):
+                launch.logging.get_logger("env.launch").warning(line)
+
         data_recorder_process = launch.actions.ExecuteProcess(
             cmd=[
-                'ros2',
-                'run',
-                'arena_evaluation',
-                'record',
+                ExecutableInPackage('record', 'arena_evaluation'),
                 '--ros-args',
                 '-p',
                 'use_sim_time:=true',
@@ -534,6 +552,9 @@ def generate_launch_description() -> launch.LaunchDescription:
                 ['world.lighting:=', world_lighting.substitution],
                 '-p',
                 ['kg.derive:=', kg_derive.substitution],
+                *(['-p', f'record.mode:={json.dumps(recording_mode)}'] if (recording_mode := context.launch_configurations['record.mode']) else []),
+                *(['-p', f'record.mcap_on_failure:={on_failure.lower()}'] if (on_failure := context.launch_configurations['record.mcap_on_failure']) else []),
+                *(['-p', f'record.topics:={json.dumps(topic_rules)}'] if topic_rules else []),
                 '-r',
                 ['__ns:=/', allocated_ns],
                 *(arg for topic in ("/tf", "/tf_static") if tf_namespace for arg in ('-r', f'{topic}:={tf_namespace}{topic}')),

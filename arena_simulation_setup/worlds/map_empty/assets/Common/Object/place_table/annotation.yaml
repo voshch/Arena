@@ -1,0 +1,31 @@
+affordances:
+  place:
+  - access:
+    - -x
+    - +x
+    - -y
+    - +y
+    bbox:
+    - - -0.6
+      - 0.6
+    - - -0.35
+      - 0.35
+    - - 0.74
+      - null
+asa: 0
+bounding_box:
+- - -0.6
+  - 0.6
+- - -0.35
+  - 0.35
+- - 0.0
+  - 0.74
+desc: Table, 1.2 x 0.7 m top at 0.74 m.
+face: +x
+name: place_table
+note: ''
+path: Object/place_table
+tags:
+- domain::common
+- kind::table
+- hoi::place

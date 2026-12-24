@@ -18,6 +18,7 @@ import numpy as np
 import yaml
 from arena_simulation_setup.tree.assets.human_rig import SUB_BUNDLE
 from arena_simulation_setup.utils.geometry import Orientation
+from numpy.typing import ArrayLike
 
 from arena_assets.impl import Face
 from arena_assets.utils import human
@@ -349,7 +350,7 @@ def rise_seconds(plan: SeatPlan) -> float:
     return float(plan.release[-1]["t"]) if plan.release else 0.0
 
 
-def blend_pose(start: tuple[np.ndarray, np.ndarray], end: tuple[np.ndarray, np.ndarray], weight: float) -> tuple[np.ndarray, np.ndarray]:
+def blend_pose(start: tuple[ArrayLike, ArrayLike], end: tuple[ArrayLike, ArrayLike], weight: float) -> tuple[np.ndarray, np.ndarray]:
     """Position and xyzw orientation weight of the way from start to end, eased."""
     w = _smooth(min(1.0, max(0.0, weight)))
     q0, q1 = np.asarray(start[1], dtype=float), np.asarray(end[1], dtype=float)

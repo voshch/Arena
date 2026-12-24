@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import signal
+import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -25,6 +26,19 @@ def on_int(_signo, _frame):
         sys.exit(0)
 signal.signal(signal.SIGINT, on_int)
 print("up", flush=True)
+while True:
+    time.sleep(0.05)
+"""
+
+TRACKED_SUPERVISOR = """
+import os, signal, subprocess, sys, time
+child = subprocess.Popen([sys.executable, sys.argv[1], "launch", "arena_bringup", "arena_runtime.launch.py"], env={**os.environ, "ROS_DOMAIN_ID": sys.argv[2]})
+print(f"child {child.pid}", flush=True)
+def on_int(_signo, _frame):
+    child.send_signal(signal.SIGINT)
+    child.wait()
+    sys.exit(0)
+signal.signal(signal.SIGINT, on_int)
 while True:
     time.sleep(0.05)
 """
@@ -131,6 +145,112 @@ def test_env_down_names_its_form_on_a_bad_argument(args: list[str]) -> None:
         cli.env_(args)
 
 
+def _ros2_standin(tmp_path: pathlib.Path) -> pathlib.Path:
+    ros2 = tmp_path / "ros2"
+    ros2.write_text(STANDIN.replace("int(sys.argv[1])", "1"))
+    return ros2
+
+
+def _fg_standin(tmp_path: pathlib.Path, started: list[int], domain: str) -> tuple[int, str]:
+    ros2 = _ros2_standin(tmp_path)
+    env = {**os.environ, "ROS_DOMAIN_ID": domain}
+    logs = tmp_path / "logs"
+    logs.mkdir(exist_ok=True)
+    log = logs / f"fg_{domain}.log"
+    with open(log, "ab") as out:
+        proc = subprocess.Popen(
+            [sys.executable, str(ros2), "launch", "arena_bringup", "arena_runtime.launch.py"],
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            env=env,
+        )
+    started.append(proc.pid)
+    deadline = time.monotonic() + 10
+    while "up" not in log.read_text() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return proc.pid, str(log)
+
+
+def test_stop_leaves_foreground_runtime_alone_without_all(tmp_path: pathlib.Path, started: list[int]) -> None:
+    domain = str(190 + (os.getpid() % 50))
+    pid, _ = _fg_standin(tmp_path, started, domain)
+    with pytest.raises(CLIError, match="no background launch is running"):
+        bg.stop(str(tmp_path / "state"), domain=domain)
+    assert bg._stat(pid) is not None
+
+
+def test_stop_all_ends_untracked_foreground_runtime(tmp_path: pathlib.Path, started: list[int], capsys: pytest.CaptureFixture[str]) -> None:
+    domain = str(191 + (os.getpid() % 50))
+    pid, log = _fg_standin(tmp_path, started, domain)
+    assert [r["pid"] for r in bg.foreground_runtimes(domain)] == [pid]
+    assert bg.foreground_runtimes(str(int(domain) + 1)) == []
+    assert bg.stop(str(tmp_path / "state"), windows=(5.0,), include_foreground=True, domain=domain) == 0
+    assert "stopped" in capsys.readouterr().out
+    assert "sigint 1" in pathlib.Path(log).read_text()
+
+
+def test_stop_all_skips_the_runtime_child_of_a_tracked_supervisor(tmp_path: pathlib.Path, started: list[int], capsys: pytest.CaptureFixture[str]) -> None:
+    domain = str(192 + (os.getpid() % 50))
+    state = tmp_path / "state"
+    pid, log = bg.detach([sys.executable, "-c", TRACKED_SUPERVISOR, str(_ros2_standin(tmp_path)), domain], "tracked_supervisor", str(tmp_path / "logs"))
+    started.append(pid)
+    deadline = time.monotonic() + 10
+    while not ("child" in pathlib.Path(log).read_text() and "up" in pathlib.Path(log).read_text()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    child = int(pathlib.Path(log).read_text().split("child ", 1)[1].split()[0])
+    started.append(child)
+    bg.record(str(state), "launch", pid, ["sim:=dummy"], log)
+    assert [r["pid"] for r in bg.foreground_runtimes(domain)] == [child]
+    assert bg.foreground_runtimes(domain, tracked={pid}) == []
+    assert bg.stop(str(state), windows=(5.0,), include_foreground=True, domain=domain) == 0
+    assert [line for line in capsys.readouterr().out.splitlines() if "stopping" in line] == [f"arena runtime down: stopping launch pid {pid} (sim:=dummy)"]
+    assert "sigint 1" in pathlib.Path(log).read_text()
+
+
+def test_stop_all_without_any_runtime_names_no_ctrl_c(tmp_path: pathlib.Path) -> None:
+    with pytest.raises(CLIError, match="no background launch or foreground runtime") as err:
+        bg.stop(str(tmp_path / "state"), include_foreground=True, domain=str(193 + (os.getpid() % 50)))
+    assert "Ctrl-C" not in str(err.value)
+
+
 def test_runtime_down_refuses_arguments() -> None:
     with pytest.raises(CLIError, match="takes no arguments"):
         cli.runtime(["down", "now"])
+
+
+REGISTER_ENV_PEER = """
+import sys, threading
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.signals import SignalHandlerOptions
+from std_srvs.srv import Trigger
+rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+node = rclpy.create_node("register_env_peer")
+node.create_service(Trigger, "/arena/register_env", lambda request, response: response)
+threading.Thread(target=lambda: (sys.stdin.read(), rclpy.shutdown()), daemon=True).start()
+print("READY", flush=True)
+try:
+    rclpy.spin(node)
+except ExternalShutdownException:
+    pass
+"""
+
+
+@pytest.mark.parametrize("args", [["--bg", "sim:=dummy"], ["sim:=dummy"]])
+def test_runtime_refuses_while_a_runtime_serves_register_env(args: list[str], tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("std_srvs.srv")
+    pytest.importorskip("arena_bringup.supervisor")
+    monkeypatch.setenv("ARENA_WS_DIR", str(tmp_path))
+    monkeypatch.setenv("PATHS", str(tmp_path))
+    peer = subprocess.Popen([sys.executable, "-c", REGISTER_ENV_PEER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert peer.stdout is not None
+        assert peer.stdout.readline().strip() == "READY"
+        with pytest.raises(CLIError, match="already up"):
+            cli.runtime(args)
+    finally:
+        assert peer.stdin is not None
+        peer.stdin.close()
+        peer.wait(timeout=30)

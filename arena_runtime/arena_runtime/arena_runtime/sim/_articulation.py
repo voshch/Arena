@@ -12,6 +12,7 @@ import geometry_msgs.msg
 import numpy as np
 from arena_simulation_setup.tree.assets.Object import ObjectIdentifier, ObjectView
 from arena_simulation_setup.utils.articulation import Articulation, Joint, JointType, Material, Values
+from arena_simulation_setup.utils.geometry import scaled
 
 from arena_runtime.shared import Obstacle, Pose, Position
 
@@ -119,14 +120,6 @@ def joint_gap(joint: Joint, current: float, target: float) -> float:
     if joint.type is JointType.CONTINUOUS:
         return math.remainder(target - current, 2 * math.pi)
     return target - current
-
-
-def scaled(pose: Pose, scale: Scale | None) -> Pose:
-    """A model-frame link pose with its translation scaled componentwise."""
-    if scale is None:
-        return pose
-    position = pose.position
-    return Pose(position=Position(position.x * scale.x, position.y * scale.y, position.z * scale.z), orientation=pose.orientation)
 
 
 def hull(points: Sequence[Point]) -> list[Point]:

@@ -1,0 +1,21 @@
+diff --git a/gz_ros2_control/src/gz_ros2_control_plugin.cpp b/gz_ros2_control/src/gz_ros2_control_plugin.cpp
+index 04a674c..f332d61 100644
+--- a/gz_ros2_control/src/gz_ros2_control_plugin.cpp
++++ b/gz_ros2_control/src/gz_ros2_control_plugin.cpp
+@@ -517,6 +517,16 @@ void GazeboSimROS2ControlPlugin::PostUpdate(
+ 
+   if (sim_period >= this->dataPtr->control_period_) {
+     this->dataPtr->last_update_sim_time_ros_ = sim_time_ros;
++    auto clock = this->dataPtr->controller_manager_->get_clock();
++    {
++      std::lock_guard<std::mutex> guard(clock->get_clock_mutex());
++      if (rcl_enable_ros_time_override(clock->get_clock_handle()) != RCL_RET_OK ||
++        rcl_set_ros_time_override(clock->get_clock_handle(), sim_time_ros.nanoseconds()) !=
++        RCL_RET_OK)
++      {
++        RCLCPP_ERROR(this->dataPtr->node_->get_logger(), "Could not set the controller clock");
++      }
++    }
+     this->dataPtr->controller_manager_->read(sim_time_ros, sim_period);
+     this->dataPtr->controller_manager_->update(sim_time_ros, sim_period);
+   }

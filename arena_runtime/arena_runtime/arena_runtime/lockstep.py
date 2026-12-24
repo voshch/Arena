@@ -5,6 +5,7 @@ import collections
 import contextlib
 import dataclasses
 import typing
+import weakref
 
 import arena_runtime_msgs.msg
 import arena_runtime_msgs.srv
@@ -18,6 +19,7 @@ from arena_runtime.lockstep_gates import Channel, ChannelRegistry, ChannelSpec, 
 
 if typing.TYPE_CHECKING:
     import std_msgs.msg
+    from arena_rclpy_mixins import ArenaMixinNode
     from arena_rclpy_mixins.Async import AsyncNode
 
     from arena_runtime.arena_runtime_node import ArenaRuntimeNode
@@ -52,32 +54,52 @@ _LATCHED = rclpy.qos.QoSProfile(
 
 LOCKSTEP_REGISTER_SERVICE = "/arena/sim_lifecycle/lockstep/register"
 LOCKSTEP_DROP_SERVICE = "/arena/sim_lifecycle/lockstep/drop"
+UNCONFIRMED_CHANNEL_PREFIX = "lockstep channel unconfirmed: "
+
+_unconfirmed: weakref.WeakKeyDictionary[ArenaMixinNode, dict[str, tuple[str, ...]]] = weakref.WeakKeyDictionary()
+
+
+def unconfirmed_channels(node: ArenaMixinNode) -> tuple[str, ...]:
+    """The hard channels whose registration by `node` went unanswered and no later registration of the same caller replaced."""
+    return tuple(sorted({name for names in _unconfirmed.get(node, {}).values() for name in names}))
 
 
 async def register_channels(
-    node: AsyncNode,
+    node: ArenaMixinNode,
     channels: typing.Sequence[arena_runtime_msgs.msg.LockstepChannel],
     *,
     env: str,
     caller: str | None = None,
     timeout: float = 3.0,
+    attempts: int = 3,
 ) -> bool:
-    """Fire-once, best-effort lockstep channel registration under caller (default the node's fully qualified name), empty channels clears it. True when accepted."""
+    """Lockstep channel registration under caller (default the node's fully qualified name), asked up to `attempts` times while unanswered and the node is not stopping, empty channels clears it. True when accepted."""
+    caller = caller if caller is not None else node.get_fully_qualified_name()
+    what = f"lockstep registration of {caller} ({', '.join(ch.name for ch in channels) or 'none'})"
     client = node.create_client_wrapper(arena_runtime_msgs.srv.LockstepRegister, LOCKSTEP_REGISTER_SERVICE, timeout=timeout)
     try:
         if not await client.ensure(timeout_sec=timeout):
             node.get_logger().info("lockstep register service not available, skipping channel registration")
             return False
-        registration = arena_runtime_msgs.msg.LockstepRegistration(
-            caller=caller if caller is not None else node.get_fully_qualified_name(),
-            env=env,
-            channels=list(channels),
+        request = arena_runtime_msgs.srv.LockstepRegister.Request(
+            registration=arena_runtime_msgs.msg.LockstepRegistration(caller=caller, env=env, channels=list(channels)),
         )
-        response = await client.call_timeout(arena_runtime_msgs.srv.LockstepRegister.Request(registration=registration))
+        response = None
+        for attempt in range(attempts):
+            if node.stopping:
+                return False
+            response = await client.call_timeout(request)
+            if response is not None:
+                break
+            if attempt == 0 and attempts > 1:
+                node.get_logger().warning(f"{what} unanswered after {timeout:.1f} s, asking again")
     finally:
         node.destroy_client(client.client)
     if response is None:
+        node.get_logger().error(f"{what} unanswered {attempts} times")
+        _unconfirmed.setdefault(node, {})[caller] = tuple(ch.name for ch in channels if ch.hard)
         return False
+    _unconfirmed.get(node, {}).pop(caller, None)
     if not response.success:
         node.get_logger().warning(f"lockstep channel registration rejected: {response.error_msg}")
         return False
@@ -101,8 +123,8 @@ async def drop_channels(node: AsyncNode, namespace: str, *, timeout: float = 3.0
     return True
 
 
-def spec_from_msg(msg: arena_runtime_msgs.msg.LockstepChannel) -> ChannelSpec:
-    return ChannelSpec(name=msg.name, topic_template=msg.topic, type_name=msg.type, period_s=msg.period_s, hard=msg.hard)
+def spec_from_msg(msg: arena_runtime_msgs.msg.LockstepChannel, *, exact_ticks: bool = True) -> ChannelSpec:
+    return ChannelSpec(name=msg.name, topic_template=msg.topic, type_name=msg.type, period_s=msg.period_s, hard=msg.hard, exact=msg.exact and exact_ticks)
 
 
 def spec_to_msg(spec: ChannelSpec) -> arena_runtime_msgs.msg.LockstepChannel:
@@ -112,6 +134,7 @@ def spec_to_msg(spec: ChannelSpec) -> arena_runtime_msgs.msg.LockstepChannel:
         type=spec.type_name,
         period_s=spec.period_s,
         hard=spec.hard,
+        exact=spec.exact,
     )
 
 
@@ -167,6 +190,8 @@ class LockstepScheduler:
         self._resume.set()
         self._arrived = asyncio.Event()
         self._kick = asyncio.Event()
+        self._step_done = asyncio.Event()
+        self._step_done.set()
         self._pending: collections.deque[_Advance] = collections.deque()
         self._registry = ChannelRegistry()
         self._pub_status = node.create_publisher(
@@ -209,6 +234,12 @@ class LockstepScheduler:
         """Let a gate wait re-read the ledger: a message arrived, the registry or the open unpause windows changed."""
         self._node.event_loop.call_soon_threadsafe(self._arrived.set)
         self._node.event_loop.call_soon_threadsafe(self._kick.set)
+
+    async def step_settled(self, timeout: float) -> bool:
+        """Wait until no step of the run is in flight, False when one still is after `timeout` wall seconds."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._step_done.wait(), timeout)
+        return self._step_done.is_set()
 
     async def advance(self, seconds: float) -> float:
         """Queue `seconds` of sim time on a driven run and return the sim seconds advanced once its last tick is gated. Raises RuntimeError without a driven run or when the run ends first."""
@@ -357,22 +388,26 @@ class LockstepScheduler:
                 owed += request.seconds
         return owed
 
-    async def _await_clock(self, ledger: GateLedger) -> None:
-        """Let /clock catch up with the steps this run took, so a late clock message is not read as the sim going back."""
+    async def _await_clock(self, ledger: GateLedger) -> bool:
+        """Let /clock catch up with the steps this run took, so a late clock message is not read as the sim going back. False when it did not within the bound."""
         target = Time.from_float(ledger.tick - ledger.dt / 2.0)
         if self._node.sim_time >= target:
-            return
+            return True
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._node.await_sim_time(target), _CLOCK_CATCHUP_S)
+        return self._node.sim_time >= target
 
     async def _idle_while_owned(self) -> bool:
         """Idle while paused or while a foreign hold (env reset) owns the sim, an open
         unpause window (robot bringup, teleport) gets its sim time from gated steps. True when it idled."""
         idled = False
-        while self._node._windows.is_empty() and (not self._resume.is_set() or self._foreign_hold_active()):
+        while self._owned():
             idled = True
             await asyncio.sleep(0.05)
         return idled
+
+    def _owned(self) -> bool:
+        return self._node._windows.is_empty() and (not self._resume.is_set() or self._foreign_hold_active())
 
     async def _run(self, config: LockstepConfig) -> None:
         dt = self._node._lifecycle.step_dt
@@ -431,9 +466,15 @@ class LockstepScheduler:
                     delta = ledger.steps_to(target) * dt
                 else:
                     delta = ledger.next_delta() if gated else step_slice(pace, dt)
+                if self._owned():
+                    continue
+                self._step_done.clear()
                 try:
                     advanced = await self._node._lifecycle.step_seconds(delta)
                 except RuntimeError as e:
+                    if self._node.stopping:
+                        self._node.get_logger().info(f"lockstep: step failed while shutting down ({e}), stopping")
+                        return
                     failures += 1
                     if failures > _STEP_RETRIES:
                         raise
@@ -441,6 +482,8 @@ class LockstepScheduler:
                     self._node.get_logger().warning(f"lockstep: step failed ({e}), retry {failures}/{_STEP_RETRIES} in {backoff:.0f}s")
                     await asyncio.sleep(backoff)
                     continue
+                finally:
+                    self._step_done.set()
                 failures = 0
                 ledger.advance(advanced)
                 self._node._lifecycle.record_success()
@@ -448,6 +491,12 @@ class LockstepScheduler:
                     due = ledger.due()
                     hard_due = [ch for ch in due if ch.hard]
                     if hard_due:
+                        if not await self._await_clock(ledger):
+                            self._node.get_logger().warning(
+                                f"lockstep: /clock at {self._node.sim_time.to_seconds():.3f}s missed the step to {ledger.tick:.3f}s for {_CLOCK_CATCHUP_S:.0f}s, gating on the ledger",
+                                throttle_duration_sec=10.0,
+                            )
+                        ledger.sync_clock(self._node.sim_time.to_seconds())
                         await self._await_hard(ledger, hard_due, version)
                     ledger.complete(due)
                 if config.driven:

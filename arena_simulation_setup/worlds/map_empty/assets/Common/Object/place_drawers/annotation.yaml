@@ -1,0 +1,74 @@
+affordances:
+  place:
+  - access:
+    - -x
+    - +x
+    - -y
+    - +y
+    circle:
+      center:
+      - 0.0
+      - 0.0
+      r: 0.24
+    z:
+    - 0.75
+    - null
+  - bbox:
+    - - -0.25
+      - 0.25
+    - - -0.25
+      - 0.19
+    - - 0.465
+      - 0.72
+    link: drawer
+articulation:
+  joints:
+  - axis:
+    - 0.0
+    - -1.0
+    - 0.0
+    child: drawer
+    limit:
+    - 0.0
+    - 0.35
+    name: slide
+    origin:
+    - 0.0
+    - -0.27
+    - 0.6
+    parent: cabinet
+    type: prismatic
+  links:
+    cabinet:
+    - body
+    drawer:
+    - tray
+  states:
+    closed:
+      slide: 0.0
+    open:
+      slide: 0.35
+  swept:
+  - - -0.3
+    - 0.3
+  - - -0.62
+    - 0.25
+  - - 0.0
+    - 0.75
+asa: 0
+bounding_box:
+- - -0.3
+  - 0.3
+- - -0.27
+  - 0.25
+- - 0.0
+  - 0.75
+desc: Cabinet, 0.6 x 0.5 m, 0.75 m high, with one drawer that slides out 0.35 m.
+face: -y
+name: place_drawers
+note: ''
+path: Object/place_drawers
+tags:
+- domain::common
+- kind::cabinet
+- hoi::place

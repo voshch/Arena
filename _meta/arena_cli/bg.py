@@ -52,6 +52,24 @@ def _stat(pid: int) -> tuple[str, str] | None:
     return fields[0], fields[19]
 
 
+def _ppid(pid: int) -> int:
+    """The parent pid of pid, 0 when it is gone."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return int(f.read().rpartition(")")[2].split()[1])
+    except OSError:
+        return 0
+
+
+def _descends_from(pid: int, ancestors: set[int]) -> bool:
+    parent = _ppid(pid)
+    while parent:
+        if parent in ancestors:
+            return True
+        parent = _ppid(parent)
+    return False
+
+
 def record(state: str, kind: str, pid: int, args: list[str], log: str) -> None:
     stat = _stat(pid)
     if stat is None:
@@ -95,10 +113,81 @@ def launch_supervisor(args: list[str], state: str, logs: str) -> None:
     print("  stop: arena runtime down")
 
 
-def stop(state: str, windows: tuple[float, ...] = STOP_WINDOWS_S) -> int:
-    """SIGINT every background launch and viz, once per window while any survives."""
+def _cmdline(pid: int) -> list[str] | None:
+    """argv of pid from /proc, None when unreadable."""
+    try:
+        raw = open(f"/proc/{pid}/cmdline", "rb").read()
+    except OSError:
+        return None
+    return [part.decode(errors="replace") for part in raw.split(b"\0") if part]
+
+
+def _env_domain(pid: int) -> str | None:
+    """ROS_DOMAIN_ID of pid from /proc (default '0' when unset), None when unreadable."""
+    try:
+        raw = open(f"/proc/{pid}/environ", "rb").read()
+    except OSError:
+        return None
+    for entry in raw.split(b"\0"):
+        if entry.startswith(b"ROS_DOMAIN_ID="):
+            return entry.split(b"=", 1)[1].decode(errors="replace")
+    return "0"
+
+
+def _is_foreground_runtime(argv: list[str]) -> bool:
+    """Whether argv is a `ros2 launch ... arena_runtime.launch.py` or `python -m arena_bringup.supervisor` leader."""
+    if len(argv) >= 4 and os.path.basename(argv[1]) == "ros2" and argv[2] == "launch" and "arena_runtime.launch.py" in argv[3:]:
+        return True
+    try:
+        idx = argv.index("-m")
+    except ValueError:
+        return False
+    return idx + 1 < len(argv) and argv[idx + 1] == SUPERVISOR
+
+
+def foreground_runtimes(domain: str | None = None, *, tracked: set[int] | None = None) -> list[dict]:
+    """Untracked foreground runtime/supervisor leaders on domain, oldest first, children of tracked pids and of other leaders left out."""
+    target = os.environ.get("ROS_DOMAIN_ID", "0") if domain is None else domain
+    skip = (tracked or set()) | {os.getpid()}
+    recs = []
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return []
+    for name in names:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid in skip:
+            continue
+        stat = _stat(pid)
+        if stat is None or stat[0] == "Z":
+            continue
+        argv = _cmdline(pid)
+        if not argv or not _is_foreground_runtime(argv):
+            continue
+        if _env_domain(pid) != target:
+            continue
+        kind = "launch" if SUPERVISOR in argv else "runtime"
+        recs.append({"kind": kind, "pid": pid, "start": stat[1], "args": argv[1:], "log": ""})
+    ancestors = (tracked or set()) | {r["pid"] for r in recs}
+    return sorted((r for r in recs if not _descends_from(r["pid"], ancestors)), key=lambda r: int(r["start"]))
+
+
+def stop(
+    state: str,
+    windows: tuple[float, ...] = STOP_WINDOWS_S,
+    *,
+    include_foreground: bool = False,
+    domain: str | None = None,
+) -> int:
+    """SIGINT every background launch and viz (and foreground runtimes with include_foreground), once per window while any survives."""
     recs = running(state)
+    if include_foreground:
+        recs.extend(foreground_runtimes(domain, tracked={r["pid"] for r in recs}))
     if not recs:
+        if include_foreground:
+            raise CLIError("no background launch or foreground runtime is running on this ROS domain")
         raise CLIError("no background launch is running, a foreground runtime stops with Ctrl-C in its terminal")
     for rec in recs:
         print(f"arena runtime down: stopping {rec['kind']} pid {rec['pid']} ({' '.join(rec['args']) or 'defaults'})")

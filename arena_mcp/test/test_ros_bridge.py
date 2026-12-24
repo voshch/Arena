@@ -82,13 +82,13 @@ def test_bridge_calls_reads_latched_and_coerces_params():
     assert ready_absent == (False, True, False)
 
 
-def test_latest_on_a_latched_topic_returns_the_newest_message_of_its_replay():
+def test_latest_on_a_latched_topic_returns_the_newest_message_of_a_replay_with_a_gap():
     async def scenario():
         await ROS.node()
         node = rclpy.create_node("arena_mcp_replay_peer")
         shallow = node.create_publisher(String, "/arena_mcp_test/replay_shallow", profile(LATCHED, 20))
         deep = node.create_publisher(String, "/arena_mcp_test/replay_deep", profile(LATCHED, 20))
-        for index in range(20):
+        for index in range(10):
             shallow.publish(String(data=str(index)))
             deep.publish(String(data=str(index)))
         executor = SingleThreadedExecutor()
@@ -96,8 +96,13 @@ def test_latest_on_a_latched_topic_returns_the_newest_message_of_its_replay():
         thread = threading.Thread(target=executor.spin, daemon=True)
         thread.start()
         try:
+            reading = asyncio.ensure_future(ROS.latest(String, "/arena_mcp_test/replay_deep", timeout=10.0, depth=50))
+            await asyncio.sleep(1.0)
+            for index in range(10, 20):
+                shallow.publish(String(data=str(index)))
+                deep.publish(String(data=str(index)))
+            settled = await reading
             newest = await ROS.latest(String, "/arena_mcp_test/replay_shallow", timeout=10.0)
-            settled = await ROS.latest(String, "/arena_mcp_test/replay_deep", timeout=10.0, depth=50)
             cache = await ROS.cache(String, "/arena_mcp_test/replay_deep", depth=50)
             return newest.data, settled.data, [msg.data for msg in cache.snapshot()]
         finally:
