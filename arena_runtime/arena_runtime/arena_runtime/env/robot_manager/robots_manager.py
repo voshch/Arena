@@ -488,6 +488,10 @@ class RobotsManager(NodeInterface):
         )
         return self._diff
 
+    async def end_goals(self) -> None:
+        """End the goals of every robot, which need sim time and the robot's nodes."""
+        await asyncio.gather(*(mgr.end_goals() for mgr in self._managers.values()), return_exceptions=True)
+
     async def teardown(self) -> None:
         """Destroy every robot manager, releasing adapter-owned resources (planner subprocesses, navstacks)."""
         await asyncio.gather(

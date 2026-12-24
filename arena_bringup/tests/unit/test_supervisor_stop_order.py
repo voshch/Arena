@@ -171,3 +171,33 @@ def test_the_envs_of_the_runtime_leave_before_it_is_interrupted(tmp_path: Path) 
     subprocess.run([sys.executable, "-c", _RUNTIME_SUPERVISOR, _RUNTIME, str(log)], env=_env(), timeout=60, check=True)
 
     assert log.read_text().splitlines() == ["despawn 3", "runtime int, env gone"]
+
+
+def test_a_killed_env_still_in_the_graph_is_not_waited_for(tmp_path: Path) -> None:
+    log = tmp_path / "signals"
+    supervisor = _RUNTIME_SUPERVISOR.replace(
+        "sup.cleanup()",
+        """import os, signal
+os.kill(int(open(sys.argv[2] + ".env").read()), signal.SIGKILL)
+time.sleep(0.5)
+assert ("env", "/arena/env_3") in node.get_node_names_and_namespaces()
+begin = time.monotonic()
+sup.cleanup()
+print(time.monotonic() - begin)""",
+    )
+    runtime = _RUNTIME.replace("rclpy.init()\ndef interrupted", "open(log + '.env', 'w').write(str(env.pid))\nrclpy.init()\ndef interrupted").replace("rclpy.spin(node)", "node.create_timer(0.1, lambda: None)\nrclpy.spin(node)")
+    done = subprocess.run([sys.executable, "-c", supervisor, runtime, str(log)], env=_env(), timeout=60, check=True, stdout=subprocess.PIPE, text=True)
+
+    assert log.read_text().splitlines() == ["runtime int, env gone"]
+    assert float(done.stdout.split()[-1]) < 5.0
+
+
+_SILENT_ENV = """env = subprocess.Popen([sys.executable, "-c", "import rclpy, time; rclpy.init(); node = rclpy.create_node('env', namespace='arena/env_3'); time.sleep(60)", "--ros-args", "-r", "__node:=env", "-r", "__ns:=/arena/env_3"])"""
+
+
+def test_a_silent_env_is_waited_for_while_its_process_runs(tmp_path: Path) -> None:
+    log = tmp_path / "signals"
+    runtime = "\n".join(_SILENT_ENV if line.startswith("env = ") else line.replace("create_timer(0.5, env.terminate)", "create_timer(2.5, env.kill)") for line in _RUNTIME.splitlines())
+    subprocess.run([sys.executable, "-c", _RUNTIME_SUPERVISOR, runtime, str(log)], env=_env(), timeout=60, check=True)
+
+    assert log.read_text().splitlines() == ["despawn 3", "runtime int, env gone"]
