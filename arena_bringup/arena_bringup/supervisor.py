@@ -324,7 +324,8 @@ def wait_until(
     period_s: float = 1.0,
 ) -> int | None:
     """None once predicate holds, else the exit code the launch ends with."""
-    waited = 0
+    began = time.monotonic()
+    report_s = 10
     while not predicate():
         if sup.stopping:
             return 130
@@ -334,21 +335,24 @@ def wait_until(
         if (rc := env_failed(sup)) is not None:
             return rc
         sup.pause(period_s)
-        waited += 1
-        if waited % 10 == 0:
-            sys.stderr.write(f'arena launch: waiting for {label} ({waited}s elapsed)\n')
+        if time.monotonic() - began >= report_s:
+            sys.stderr.write(f'arena launch: waiting for {label} ({report_s}s elapsed)\n')
+            report_s += 10
     return None
 
 
-def preload_world(args: argparse.Namespace) -> None:
-    """Warm the asset cache once, before N envs race the same cold fetch."""
+def preload_world(args: argparse.Namespace, sup: Supervisor) -> int | None:
+    """Warm the asset cache once, before N envs race the same cold fetch. Returns like `wait_until`."""
     world = next((a.split(':=', 1)[1].partition('[')[0] for a in (*args.runtime_args, *args.env_args) if a.startswith('world:=')), None)
     sounds = 'acoustics:=arena' in args.env_args
     if not world and not sounds:
-        return
-    result = subprocess.run(['ros2', 'run', 'arena_simulation_setup', 'preload_world', *([world] if world else []), *(['--sounds'] if sounds else [])], check=False)
-    if result.returncode != 0:
+        return None
+    preload = sup.spawn('preload', ['ros2', 'run', 'arena_simulation_setup', 'preload_world', *([world] if world else []), *(['--sounds'] if sounds else [])])
+    if (rc := wait_until(lambda: preload.poll() is not None, sup=sup, runtime_proc=sup.runtime(), label='the assets', period_s=0.1)) is not None:
+        return rc
+    if preload.returncode != 0:
         sys.stderr.write(f'arena launch: preload of {"world " + repr(world) if world else "the default sounds"} incomplete, continuing\n')
+    return None
 
 
 def run(args: argparse.Namespace, sup: Supervisor) -> int:
@@ -387,9 +391,12 @@ def run(args: argparse.Namespace, sup: Supervisor) -> int:
     existing_ns = sup.viz_namespaces()
     target_count = len(existing_ns) + args.env_n
 
-    preload_world(args)
+    if (rc := preload_world(args, sup)) is not None:
+        return rc
 
     for i in range(args.env_n):
+        if sup.stopping:
+            return 130
         sup.spawn(
             f'env_{i}',
             [
