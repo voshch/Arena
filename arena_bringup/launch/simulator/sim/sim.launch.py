@@ -10,7 +10,7 @@ from ament_index_python.packages import PackageNotFoundError, get_package_share_
 from arena_rclpy_mixins.launch_argument import LaunchArgument
 from arena_bringup.substitutions import SelectAction
 
-from arena_bringup.actions import gz_services_bridge
+from arena_bringup.actions import fail_without, gz_services_bridge
 from arena_bringup.constants import SimSimulator
 from arena_bringup.defaults import available_sims, installed_features
 
@@ -140,7 +140,7 @@ def generate_launch_description():
             ]],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=[launch.actions.Shutdown()],
+            on_exit=fail_without,
             output='log',
         ),
     )
@@ -157,7 +157,7 @@ def generate_launch_description():
             ], 'mujoco', viewport_resolution.substitution],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='5'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=[launch.actions.Shutdown()],
+            on_exit=fail_without,
             output='screen',
         ),
     )
@@ -176,7 +176,7 @@ def generate_launch_description():
             ], 'gazebo', viewport_resolution.substitution],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=[launch.actions.Shutdown()],
+            on_exit=fail_without,
             output='log',
         ),
     )
@@ -206,7 +206,7 @@ def generate_launch_description():
             ]],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=[launch.actions.Shutdown()],
+            on_exit=fail_without,
             output='screen',
         )
     )
@@ -225,7 +225,7 @@ def generate_launch_description():
             ], 'gazebo', viewport_resolution.substitution],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=[launch.actions.Shutdown()],
+            on_exit=fail_without,
             output='log',
         )
     )
@@ -250,7 +250,7 @@ def generate_launch_description():
             ]],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=[launch.actions.Shutdown()],
+            on_exit=fail_without,
             output='log',
         )
     )
@@ -269,7 +269,7 @@ def generate_launch_description():
             ], 'mujoco', viewport_resolution.substitution],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='5'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=[launch.actions.Shutdown()],
+            on_exit=fail_without,
             output='screen',
         )
     )

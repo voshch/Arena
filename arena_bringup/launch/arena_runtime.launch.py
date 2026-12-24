@@ -3,7 +3,7 @@ import os
 import launch
 import launch.event_handlers
 import launch_ros.actions
-from arena_bringup.actions import IsolatedGroupAction
+from arena_bringup.actions import IsolatedGroupAction, fail_without
 from arena_bringup.defaults import SIM_ORDER, default_physics, default_sim, gz_discovery_env, render_slot, unused_options
 from arena_bringup.extensions.NodeLogLevelExtension import SetGlobalLogLevelAction
 from arena_bringup.substitutions import deprecated_launch_args
@@ -272,7 +272,7 @@ def generate_launch_description():
             launch.actions.RegisterEventHandler(
                 launch.event_handlers.OnProcessExit(
                     target_action=arena_runtime_node,
-                    on_exit=[launch.actions.Shutdown(reason='arena_runtime_node exited')],
+                    on_exit=fail_without,
                 )
             ),
         ]
