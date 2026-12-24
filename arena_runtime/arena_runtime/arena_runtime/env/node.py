@@ -340,7 +340,9 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         if self._stop_humans is not None:
             await self._stop_humans()
         if self._robots_manager is not None:
-            await self._robots_manager.teardown()
+            await self._robots_manager.end_goals()
+            overlapped = () if SimSimulator.GAZEBO in (self.physics, SimSimulator(self.conf.Arena.SIM.value)) else (self.kill_launches(),)
+            await asyncio.gather(self._robots_manager.teardown(), *overlapped)
         if self._simulator is not None:
             await self._simulator.shutdown()
 

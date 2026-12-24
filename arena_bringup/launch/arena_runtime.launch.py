@@ -258,7 +258,7 @@ def generate_launch_description():
             params['bootstrap_timeout_sec'] = float(bootstrap_timeout)
         if heartbeat_timeout := context.launch_configurations.get('env.heartbeat_timeout', ''):
             params['heartbeat_timeout_sec'] = float(heartbeat_timeout)
-        arena_runtime_node = launch_ros.actions.LifecycleNode(
+        arena_runtime_node = launch_ros.actions.Node(
             package='arena_runtime',
             executable='arena_runtime_node',
             name='arena',

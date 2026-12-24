@@ -105,7 +105,9 @@ time each pass of the tick loop covered, so under lockstep the sim never runs
 ahead of the judge. The channel is cleared once no robot is placed, and an env
 that shuts down drops all its lockstep channels before it cancels the goals of
 its robots, which need sim time to end. The pedestrian simulator's loops end
-before the robots and the simulator shut down. When the tick loop stays silent for
+before the robots and the simulator shut down. Once the goals ended,
+navigation, map server and robot nodes stop together, under Gazebo one after the
+other. When the tick loop stays silent for
 2 s while the sim is ahead of it, the node stamps keepalive heartbeats that pace
 the sim at wall rate, with one warning, so a stalled env slows the lockstep but
 never deadlocks it.

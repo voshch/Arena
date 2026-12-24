@@ -1515,6 +1515,10 @@ class RobotManager(NodeInterface):
         while self._publishers:
             self.node.destroy_publisher(self._publishers.pop())
 
+    async def end_goals(self) -> None:
+        self._cancel_send()
+        await asyncio.gather(*(a.end_goals() for a in self._adapter_instances), return_exceptions=True)
+
     async def destroy(self):
         self._cancel_send()
         if self._publish_goal_task is not None:
@@ -1523,7 +1527,7 @@ class RobotManager(NodeInterface):
         if self._fall_tracker is not None:
             self._fall_tracker.destroy()
             self._fall_tracker = None
-        await asyncio.gather(*(a.end_goals() for a in self._adapter_instances), return_exceptions=True)
+        await self.end_goals()
         results = await asyncio.gather(
             *(a.teardown() for a in self._adapter_instances),
             return_exceptions=True,
