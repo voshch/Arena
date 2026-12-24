@@ -3,11 +3,13 @@ import asyncio
 import copy
 import itertools
 import os
+import re
 import traceback
 import types
 import typing
-import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import arena_mujoco_msgs.msg
 import arena_robots.catalog
@@ -74,9 +76,12 @@ from arena_simulation_setup.shared import cct_to_rgb
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
 from arena_simulation_setup.tree.Wall import WallSegment
 from arena_simulation_setup.utils.articulation import Values
+from arena_simulation_setup.utils.models import ModelType
+from arena_simulation_setup.utils.models.meshes import MESH_MODEL_TYPES, collision_meshes, visual_meshes
 from launch_ros.parameters_type import SomeParameterFile, SomeParametersDict
 from std_msgs.msg import Header
 
+from arena_assets import hulls
 from arena_runtime._node import NodeInterface
 from arena_runtime.flags import ObstaclesOptim, obstacles_optim_level
 from arena_runtime.humans.wire import pedestrian_frame
@@ -85,7 +90,6 @@ from arena_runtime.shared import Ceiling as CeilingDefinition
 from arena_runtime.shared import (
     DynamicObstacle,
     Model,
-    ModelType,
     Obstacle,
     Pose,
     Position,
@@ -104,7 +108,7 @@ from arena_runtime.sim._control import (
     true_pose_odom_node,
     twist_stamper,
 )
-from arena_runtime.sim._interface import offset_pose, resolve_obstacle_box
+from arena_runtime.sim._interface import MID_EPISODE, offset_pose, resolve_obstacle_box
 from arena_runtime.sim._renderer import Renderer
 from arena_runtime.sim._robot import render_robot, rendered_sensors
 from arena_runtime.sim._urdf import transform_urdf_for_bridge
@@ -116,8 +120,8 @@ MujocoHost is constructed once by arena_runtime_node and owns process-singleton 
 MujocoSimulator is per-env on arena_env_node and adapts env-namespace state (per-robot publishers, env-prefixed entity names) over those shared resources.
 """
 
-_MESH_MODEL_TYPES = (ModelType.SDF, ModelType.OBJ)
 _SPAWN_ASSETS_TIMEOUT_S = 300.0
+_URDF_MESH = re.compile(r'<mesh[^>]*\bfilename="([^"]+)"')
 _RESEND_AFTER_S = 10.0
 _PRIM_BATCH_WINDOW_S = 0.02
 _WELD_REACH_M = 1.0
@@ -254,20 +258,14 @@ class MujocoHost(SimLifecycle):
         return (self._node.sim_time - start).to_seconds()
 
 
-def _mesh_files(model: Model) -> list[tuple[str, str]]:
-    """(visual name, mesh file) behind an obstacle model: the OBJ itself or every mesh visual of an SDF, empty without one."""
-    if model.path is None:
-        return []
-    if model.type is ModelType.OBJ:
-        return [("visual", str(model.path))]
-    if model.type is ModelType.SDF:
-        return [(visual.get("name", ""), str(model.path.parent / uri.removeprefix("file://"))) for visual in ET.fromstring(model.description).iter("visual") if (uri := visual.findtext(".//mesh/uri"))]
-    return []
+async def _converted(meshes: Iterable[Path], actors: Iterable[Path], report: Callable[[str], object], stopped: Callable[[], bool]) -> None:
+    from arena_mujoco.prepare import prepare
+
+    await asyncio.to_thread(prepare, [path for path in meshes if path.is_file()], [path for path in actors if path.is_file()], report, stopped)
 
 
-def _spawn_timeout(mesh_paths: Iterable[str]) -> float:
-    """Seconds a spawn may take when the server has to cut the collision hulls of every mesh file in it first."""
-    return _SPAWN_ASSETS_TIMEOUT_S * max(len(set(mesh_paths)), 1)
+def _urdf_meshes(description: str) -> list[Path]:
+    return [Path(name.removeprefix("file://")) for name in dict.fromkeys(_URDF_MESH.findall(description))]
 
 
 def material_to_msg(material: arena_simulation_setup.tree.assets.Material.Material) -> arena_mujoco_msgs.msg.Material:
@@ -338,6 +336,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
             SpawnUrdf=self.node.create_client_wrapper(SpawnUrdf, "/mujoco/SpawnUrdf"),
             SpawnWalls=self.node.create_client_wrapper(SpawnWalls, "/mujoco/SpawnWalls"),
         )
+        self._late_cuts = ThreadPoolExecutor(max_workers=1, thread_name_prefix="late_cuts")
         self._prim_batch = _PrimBatch(self._clients.SpawnPrims, self._env_id)
         self._peds_publisher = self.node.create_publisher(PedestrianFrame, "/mujoco/arena_peds", 10)
 
@@ -357,6 +356,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
             try:
                 robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
                 served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='')
+                await _converted(_urdf_meshes(served.description), (), self._logger.info, self._stopped)
                 rendered = rendered_sensors(served.description, self.RENDERED_SENSORS)
 
                 robot_params = robot_config.model_params
@@ -505,26 +505,31 @@ class MujocoSimulator(BaseSim, NodeInterface):
     async def obstacle_spawn(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
         level = obstacles_optim_level(self.node)
 
-        async def plan(obstacle: Obstacle) -> tuple[list[tuple[str, str]], tuple | None]:
-            """(visual name, mesh file) list and bbox to spawn from, both empty without a usable asset."""
+        async def plan(obstacle: Obstacle) -> tuple[list[tuple[str, Path]], dict[Path, hulls.Shape], tuple | None]:
+            """(visual name, mesh file) list, shape per collision mesh and bbox to spawn from, all empty without a usable asset."""
             box = await resolve_obstacle_box(obstacle)
             if level is ObstaclesOptim.BBOX and box is not None:
-                return [], box
+                return [], {}, box
             try:
-                meshes = _mesh_files(await (await obstacle.model.resolve()).model.get(_MESH_MODEL_TYPES))
+                view = await obstacle.model.resolve()
+                model = await view.model.get(MESH_MODEL_TYPES)
+                meshes = visual_meshes(model)
+                solids = dict.fromkeys(collision_meshes(model), view.collision)
             except Exception:
                 self._logger.debug(traceback.format_exc())
-                meshes = []
-            return (meshes, None) if meshes else ([], box)
+                meshes, solids = [], {}
+            return (meshes, solids, None) if meshes else ([], {}, box)
 
         plans = await asyncio.gather(*map(plan, obstacles))
+        pieces = await self._cut({path: shape for _, solids, _ in plans for path, shape in solids.items()})
+        await self._convert(path for meshes, _, _ in plans for _, path in meshes)
         masses = await asyncio.gather(*map(self._loose_mass, obstacles))
 
         req = SpawnPrims.Request(env_id=self._env_id)
         indices: list[int] = []
         skipped: list[str] = []
         centers: dict[int, tuple[float, float, float]] = {}
-        for i, (obstacle, (meshes, box)) in enumerate(zip(obstacles, plans, strict=True)):
+        for i, (obstacle, (meshes, solids, box)) in enumerate(zip(obstacles, plans, strict=True)):
             scale = (1.0, 1.0, 1.0) if obstacle.scale is None else (obstacle.scale.x, obstacle.scale.y, obstacle.scale.z)
             pose = self._placed(obstacle.pose)
             if not meshes:
@@ -540,8 +545,9 @@ class MujocoSimulator(BaseSim, NodeInterface):
                     name=self._NS_PRIM(obstacle.name),
                     pose=pose.to_msg(),
                     scale=Scale(x=scale[0], y=scale[1], z=scale[2]),
-                    mesh_path=meshes[0][1] if meshes else "",
-                    visuals=[PrimVisual(name=name, mesh_path=path) for name, path in meshes[1:]],
+                    mesh_path=str(meshes[0][1]) if meshes else "",
+                    visuals=[PrimVisual(name=name, mesh_path=str(path)) for name, path in meshes[1:]],
+                    colliders=[pieces[path] for path in solids],
                     is_static=True,
                     dynamic=masses[i] is not None,
                     mass=masses[i] or 0.0,
@@ -552,7 +558,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
             self._logger.warning(f"no mesh or bounding box for {len(skipped)} obstacle(s), not spawned: {skipped[:5]}")
 
         results: list[bool] = [False] * len(obstacles)
-        if req.prims and (response := await self._clients.SpawnPrims.call_timeout(req, _spawn_timeout(path for meshes, _ in plans for _, path in meshes))) is not None:
+        if req.prims and (response := await self._clients.SpawnPrims.call_timeout(req)) is not None:
             for i, ok in zip(indices, response.ret, strict=True):
                 results[i] = bool(ok)
                 name = self._NS_PRIM(obstacles[i].name)
@@ -564,16 +570,55 @@ class MujocoSimulator(BaseSim, NodeInterface):
                     self._track_physics(obstacles[i])
         return tuple(results)
 
+    def _stopped(self) -> bool:
+        return self.node.stopping
+
+    async def _cut(self, meshes: Mapping[Path, hulls.Shape]) -> dict[Path, str]:
+        """File each mesh collides with: its convex pieces, cut now when nothing kept them. A running episode takes the hull of an uncut mesh, its pieces wait for the next one."""
+
+        def cut() -> dict[Path, str]:
+            readable = {path: shape for path, shape in meshes.items() if path.is_file()}
+            found: dict[Path, Path | None] = {}
+            if MID_EPISODE.get():
+                found = {path: hulls.find(path, shape) for path, shape in readable.items()}
+                late = [path for path, kept in found.items() if kept is None]
+                if late:
+                    self._logger.warning(f"{', '.join(path.name for path in late)} collide(s) as one hull in this episode, the exact shape is cut for the next one")
+                    for shape in hulls.Shape:
+                        self._late_cuts.submit(hulls.prepare, [path for path in late if meshes[path] is shape], shape, self._logger.info, stopped=self._stopped)
+                    hulls.prepare(late, hulls.Shape.HULL, self._logger.debug, stopped=self._stopped)
+                found = {path: kept or hulls.find(path, hulls.Shape.HULL) for path, kept in found.items()}
+            else:
+                for shape in hulls.Shape:
+                    hulls.prepare([path for path, wanted in readable.items() if wanted is shape], shape, self._logger.warning, retry=False, stopped=self._stopped)
+                if not self._stopped():
+                    found = {path: hulls.find(path, shape) or hulls.fallback(path, shape) for path, shape in readable.items()}
+            return {path: str(kept if (kept := found.get(path)) is not None and kept.is_file() else path) for path in meshes}
+
+        return await asyncio.to_thread(cut) if meshes else {}
+
+    async def _convert(self, meshes: Iterable[Path] = (), actors: Iterable[Path] = ()) -> None:
+        """Have the meshes and pedestrian rigs the server loads converted in processes of their own, so that it does not stop for them."""
+        await _converted(meshes, actors, self._logger.info, self._stopped)
+
     async def _articulated_spawn(self, objects: Sequence[ArticulatedObject]) -> Sequence[bool]:
-        async def request(runtime: ArticulatedObject) -> SpawnArticulated.Request:
+        async def models(runtime: ArticulatedObject) -> dict[str, Model]:
+            return {link: await view.model.get(MESH_MODEL_TYPES) for link, view in runtime.links.items()}
+
+        linked = await asyncio.gather(*map(models, objects))
+        shapes = [(await runtime.obstacle.model.resolve()).collision for runtime in objects]
+        pieces = await self._cut({path: shape for models_, shape in zip(linked, shapes, strict=True) for model in models_.values() for path in collision_meshes(model)})
+        await self._convert(path for models_ in linked for model in models_.values() for _, path in visual_meshes(model))
+
+        def request(runtime: ArticulatedObject, models: Mapping[str, Model]) -> SpawnArticulated.Request:
             obstacle = runtime.obstacle
             links: list[ArticulatedLink] = []
             for link, joint in runtime.tree():
-                view = runtime.links.get(link)
-                meshes = _mesh_files(await view.model.get(_MESH_MODEL_TYPES)) if view is not None else []
+                meshes = visual_meshes(models[link]) if link in models else []
                 message = link_message(ArticulatedLink(), runtime, link, joint, JointDynamics)
-                message.mesh_path = meshes[0][1] if meshes else ""
-                message.visuals = [PrimVisual(name=name, mesh_path=path) for name, path in meshes[1:]]
+                message.mesh_path = str(meshes[0][1]) if meshes else ""
+                message.visuals = [PrimVisual(name=name, mesh_path=str(path)) for name, path in meshes[1:]]
+                message.colliders = [pieces[path] for path in collision_meshes(models[link])] if link in models else []
                 links.append(message)
             scale = obstacle.scale
             return SpawnArticulated.Request(
@@ -584,9 +629,8 @@ class MujocoSimulator(BaseSim, NodeInterface):
                 links=links,
             )
 
-        requests = await asyncio.gather(*map(request, objects))
-        timeout = _spawn_timeout(path for spawn in requests for link in spawn.links for path in (link.mesh_path, *(visual.mesh_path for visual in link.visuals)))
-        responses = await asyncio.gather(*(self._clients.SpawnArticulated.call_timeout(spawn, timeout) for spawn in requests))
+        requests = [request(runtime, models_) for runtime, models_ in zip(objects, linked, strict=True)]
+        responses = await asyncio.gather(*(self._clients.SpawnArticulated.call_timeout(spawn) for spawn in requests))
         return [response is not None and bool(response.ret) for response in responses]
 
     async def _articulated_drive(self, commands: Sequence[ArticulatedCommand]) -> Sequence[Values | None]:
@@ -716,10 +760,14 @@ class MujocoSimulator(BaseSim, NodeInterface):
 
         async def create_obstacle(prim_name: str, obstacle: ObstacleDefinition, model: Model) -> Prim | None:
             try:
-                meshes = _mesh_files(model)
+                meshes = visual_meshes(model)
+                solids = collision_meshes(model)
+                pieces = await self._cut(dict.fromkeys(solids, hulls.Shape.EXACT))
+                await self._convert(path for _, path in meshes)
                 prim = Prim(is_static=True)
-                prim.mesh_path = meshes[0][1] if meshes else ""
-                prim.visuals = [PrimVisual(name=name, mesh_path=path) for name, path in meshes[1:]]
+                prim.mesh_path = str(meshes[0][1]) if meshes else ""
+                prim.visuals = [PrimVisual(name=name, mesh_path=str(path)) for name, path in meshes[1:]]
+                prim.colliders = [pieces[path] for path in solids]
                 prim.name = prim_name
                 prim.pose = self._placed(obstacle.pose).to_msg()
                 prim.scale = Scale(x=1.0, y=1.0, z=1.0)
@@ -730,7 +778,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
                 return None
 
         async def create_wall(wall: WallDefinition) -> tuple[typing.Iterator[object], typing.Iterator[object]]:
-            segments, obstacles = await realize_renderable(wall, _MESH_MODEL_TYPES)
+            segments, obstacles = await realize_renderable(wall, MESH_MODEL_TYPES)
             shift = self._shift((wall.start.x + wall.end.x) / 2.0, (wall.start.y + wall.end.y) / 2.0)
             name = self._NS_WALL(self._realizer.realize(f"wall_{next(self.wall_counter)}"))
             return (
@@ -895,7 +943,15 @@ class MujocoSimulator(BaseSim, NodeInterface):
         del n
         raise NotImplementedError('use sim_lifecycle/step')
 
+    async def _actor_file(self, pedestrian: DynamicObstacle) -> Path | None:
+        try:
+            return (await (await pedestrian.model.resolve()).model.get(ModelType.SDF)).path
+        except Exception:
+            self._logger.debug(traceback.format_exc())
+            return None
+
     async def pedestrian_spawn(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
+        await self._convert(actors=filter(None, await asyncio.gather(*map(self._actor_file, pedestrians))))
         req = SpawnPedestrians.Request(
             pedestrians=[
                 SpawnPedestrian(
@@ -1032,6 +1088,7 @@ class MujocoRenderer(Renderer, MujocoSimulator):
         async def impl(robot: Robot) -> bool:
             robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
             served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='')
+            await _converted(_urdf_meshes(served.description), (), self._logger.info, self._stopped)
             rendered = rendered_sensors(served.description, self.SENSORS)
             response = await self._clients.SpawnUrdf.call_timeout(
                 SpawnUrdf.Request(

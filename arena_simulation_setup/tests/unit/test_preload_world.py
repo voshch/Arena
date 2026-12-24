@@ -5,6 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'preload_world'
@@ -84,3 +85,20 @@ def test_a_named_scenario_leaves_the_other_scenarios_out(tmp_path: Path) -> None
     unknown = _preload(tmp_path, 'preload_pick', '--scenario', 'dusk', '--dry-run')
     assert unknown.returncode == 1
     assert 'has no scenario dusk, only day, night' in unknown.stderr
+
+
+def test_the_record_names_every_cut_mesh_and_leaves_its_pieces_alone(tmp_path: Path) -> None:
+    pytest.importorskip('arena_mujoco')
+    house = _world(tmp_path / 'preload_record', {'id': '0', 'zones': [], 'objects': [{'name': 'crate', 'model': 'Preload_Record_Crate', 'pose': [2.0, 2.0]}]})
+    folder = _model(house, 'Preload_Record_Crate') / 'Preload_Record_Crate.sdf'
+    folder.mkdir()
+    corners = [(x, y, z) for x in (0, 1) for y in (0, 1) for z in (0, 1)]
+    faces = [(1, 3, 4, 2), (5, 6, 8, 7), (1, 2, 6, 5), (3, 7, 8, 4), (1, 5, 7, 3), (2, 4, 8, 6)]
+    (folder / 'crate.obj').write_text(''.join(f'v {x} {y} {z}\n' for x, y, z in corners) + ''.join(f'f {a} {b} {c}\nf {a} {c} {d}\n' for a, b, c, d in faces))
+    (folder / 'Preload_Record_Crate.sdf').write_text('<sdf version="1.7"><model name="crate"><link name="link"><collision name="c"><geometry><mesh><uri>crate.obj</uri></mesh></geometry></collision></link></model></sdf>')
+    record = tmp_path / 'records' / 'house.yaml'
+    env = {**os.environ, 'ARENA_WORLD_PATH': str(tmp_path), 'ARENA_BUCKETS': ',', 'ARENA_DATA_DIR': str(tmp_path / 'data')}
+    outputs = [subprocess.run([sys.executable, str(SCRIPT), 'preload_record', '--no-scenarios', '--record', str(record)], env=env, capture_output=True, text=True, timeout=300, check=True).stdout for _ in range(2)]
+    assert [(mesh['mesh'], mesh['method'], mesh['pieces']) for mesh in yaml.safe_load(record.read_text())['meshes']] == [('crate.obj', 'cut', 1)]
+    assert 'cutting the collision shapes of 1 mesh(es)' in outputs[0]
+    assert 'cutting' not in outputs[1]

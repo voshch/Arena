@@ -586,15 +586,17 @@ def lockstep(args: list[str]) -> None:
                 "--object": "also this object, repeatable",
                 "--dry-run": "report what is missing without downloading",
                 "--sounds": "also preload the default sound of every sound kind",
+                "--no-pieces": "skip the collision pieces and converted meshes MuJoCo needs",
+                "--record": "write how each collision mesh was cut to this YAML file",
             },
-            valued=("--scenario", "--human", "--object"),
+            valued=("--scenario", "--human", "--object", "--record"),
         ),
     ),
 )
 def preload(args: list[str]) -> None:
     """Preload a world's assets ahead of launch. `arena launch` and the benchmark runner do this for you.
 
-    `arena preload [<world_name>] [--no-scenarios | --scenario NAME] [--human NAME] [--object NAME] [--dry-run] [--sounds]`.
+    `arena preload [<world_name>] [--no-scenarios | --scenario NAME] [--human NAME] [--object NAME] [--dry-run] [--sounds] [--no-pieces] [--record FILE]`.
     """
     if not args:
         raise CLIError("missing argument WORLD (or --sounds)")

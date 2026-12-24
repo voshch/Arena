@@ -41,6 +41,7 @@ from arena_runtime.shared import (
     Wall,
 )
 from arena_runtime.sim import BaseSim, ObjectPose
+from arena_runtime.sim._interface import MID_EPISODE
 from arena_runtime.sim._semantics import _SEMANTIC_KINDS
 
 EntityT = typing.TypeVar('EntityT', bound=Entity)
@@ -580,7 +581,11 @@ class EnvironmentManager(NodeInterface):
             await self._human_simulator.withdraw_obstacles(withdrawn)
             self._sync_static_polygons()
         await self._cache_polygons([*own, *worn])
-        await self._human_simulator.spawn_obstacles(own)
+        running = MID_EPISODE.set(self._held is None)
+        try:
+            await self._human_simulator.spawn_obstacles(own)
+        finally:
+            MID_EPISODE.reset(running)
         if worn:
             await self._human_simulator.spawn_obstacles(worn, layer=ObstacleLayer.WORLD)
         worn_names = {obstacle.name.removeprefix(WORLD_ENTITY_PREFIX) for obstacle in worn}

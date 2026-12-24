@@ -340,6 +340,7 @@ class Supervisor:
 
 
 from arena_bringup import viz_backends
+from arena_bringup.constants import SimSimulator
 from arena_bringup.defaults import default_human, gz_discovery_env
 from arena_bringup.substitutions import DEPRECATED_LAUNCH_ARGS, resolve_deprecated_args
 
@@ -452,7 +453,9 @@ def preload_world(args: argparse.Namespace, sup: Supervisor) -> int | None:
     sounds = 'acoustics:=arena' in args.env_args
     if not world and not sounds:
         return None
-    preload = sup.spawn('preload', ['ros2', 'run', 'arena_simulation_setup', 'preload_world', *([world] if world else []), *(['--sounds'] if sounds else [])])
+    physics = sup.get_param_string('/arena', 'sim.physics') or sup.get_param_string('/arena', 'sim')
+    pieces = physics in (None, SimSimulator.MUJOCO.value)
+    preload = sup.spawn('preload', ['ros2', 'run', 'arena_simulation_setup', 'preload_world', *([world] if world else []), *(['--sounds'] if sounds else []), *([] if pieces else ['--no-pieces'])])
     if (rc := wait_until(lambda: preload.poll() is not None, sup=sup, runtime_proc=sup.runtime(), label='the assets', period_s=0.1)) is not None:
         return rc
     if preload.returncode != 0:
