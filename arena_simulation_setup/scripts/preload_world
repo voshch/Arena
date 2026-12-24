@@ -4,24 +4,32 @@
 Resolves every identifier that the world description and its scenarios reference,
 with --sounds also the default sound asset of every sound kind.
 The normal resolver chain (world-local → shared local → network provider) downloads
-any missing assets to disk under ``ARENA_ASSETS_DIR/<provider>``.
+any missing assets to disk under ``ARENA_ASSETS_DIR/<provider>``. With MuJoCo installed
+it also cuts the collision pieces and converts the meshes and rigs it has none of yet.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 import contextlib
+import importlib.util
+import os
 import sys
 import traceback
 from pathlib import Path
 
+import numpy as np
 import yaml
+from arena_assets import hulls
+from arena_assets.hulls import Shape
 
 from arena_simulation_setup.tree import Identifier, Verdict
 from arena_simulation_setup.tree.assets.Human import HumanIdentifier
 from arena_simulation_setup.tree.assets.Object import ObjectIdentifier
 from arena_simulation_setup.tree.assets.Sound import SoundIdentifier
 from arena_simulation_setup.tree.assets.sound_catalog import SoundLibrary
+from arena_simulation_setup.utils.models import ModelType
+from arena_simulation_setup.utils.models.meshes import MESH_MODEL_TYPES, collision_meshes, visual_meshes
 from arena_simulation_setup.tree.World import WorldIdentifier, WorldView, world_assets
 
 
@@ -65,6 +73,68 @@ async def _probe_all(identifiers: list[Identifier]) -> tuple[int, int]:
     return n_ok, total
 
 
+async def _solids(identifiers: list[Identifier]) -> dict[Shape, list[Path]]:
+    """Meshes the objects among identifiers collide with, by the shape their pieces take."""
+    found: dict[Shape, list[Path]] = {shape: [] for shape in Shape}
+    for ident in identifiers:
+        if not isinstance(ident, ObjectIdentifier):
+            continue
+        with contextlib.suppress(Exception):
+            view = await ident.resolve()
+            links = [view.link(name) for name in view.articulation.links] if view.articulation is not None else []
+            for bundle in links or [view]:
+                with contextlib.suppress(FileNotFoundError):
+                    found[view.collision] += collision_meshes(await bundle.model.get(MESH_MODEL_TYPES))
+    return found
+
+
+async def _drawn(identifiers: list[Identifier]) -> tuple[list[Path], list[Path]]:
+    """Mesh files the objects and actor SDFs the humans among identifiers are drawn with."""
+    meshes: list[Path] = []
+    actors: list[Path] = []
+    for ident in identifiers:
+        with contextlib.suppress(Exception):
+            if isinstance(ident, ObjectIdentifier):
+                meshes += [path for _, path in visual_meshes(await (await ident.resolve()).model.get(MESH_MODEL_TYPES))]
+            elif isinstance(ident, HumanIdentifier) and (path := (await (await ident.resolve()).model.get(ModelType.SDF)).path) is not None:
+                actors.append(path)
+    return meshes, actors
+
+
+def _write_record(path: Path, solids: dict[Shape, list[Path]]) -> None:
+    """Write the cutter version and how each mesh of solids was cut to path."""
+    from arena_mujoco.mesh_mat import refused
+
+    meshes = []
+    for shape, sources in solids.items():
+        for source in dict.fromkeys(sources):
+            kept = hulls.pieces(source, shape) if source.is_file() else None
+            pieces_file = hulls.find(source, shape) if kept else None
+            if pieces_file is not None and refused(str(pieces_file)):
+                kept = hulls.Hulls((np.concatenate(kept.pieces),), 'fallback hull, MuJoCo refuses a piece')
+            meshes.append({'mesh': source.name, 'key': hulls.key(source, shape) if source.is_file() else None, 'shape': shape.value, 'method': kept.method if kept else 'none', 'pieces': len(kept.pieces) if kept else 0})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stage = path.with_name(f'.{path.name}.{os.getpid()}')
+    stage.write_text(yaml.safe_dump({'cutter': hulls.VERSION, 'meshes': meshes}, sort_keys=False))
+    stage.replace(path)
+
+
+def _prepare(identifiers: list[Identifier], dry_run: bool, record: Path | None) -> None:
+    """Cut the collision pieces and convert the meshes and rigs of identifiers MuJoCo does not have yet."""
+    from arena_mujoco.prepare import prepare
+
+    solids = asyncio.run(_solids(identifiers))
+    for shape, meshes in solids.items():
+        if dry_run:
+            print(f'{len(hulls.missing(meshes, shape))} mesh(es) without {shape.value} collision pieces')
+        else:
+            hulls.prepare(meshes, shape, lambda line: print(line, flush=True))
+    if record is not None:
+        _write_record(record, solids)
+    if not dry_run:
+        prepare(*asyncio.run(_drawn(identifiers)), report=lambda line: print(line, flush=True))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('world_name', nargs='?', help='Name of the world to preload, optional with --sounds.')
@@ -75,6 +145,8 @@ def main() -> int:
     parser.add_argument('--object', action='append', default=[], metavar='NAME', type=ObjectIdentifier.parse, help='Also this object, repeatable.')
     parser.add_argument('--dry-run', action='store_true', help='Report what is missing without downloading.')
     parser.add_argument('--sounds', action='store_true', help='Also preload the default sound asset of every sound kind.')
+    parser.add_argument('--no-pieces', action='store_true', help='Skip the collision pieces and converted meshes MuJoCo needs.')
+    parser.add_argument('--record', type=Path, metavar='FILE', help='Write how each collision mesh was cut to this YAML file.')
     args = parser.parse_args()
     if args.world_name is None and not args.sounds:
         parser.error('give a world name, --sounds, or both')
@@ -117,9 +189,14 @@ def main() -> int:
         print(f'world {args.world_name or "(none)"}: {len(identifiers)} unique asset(s)')
 
         n_ok, n_total = asyncio.run(_probe_all(identifiers) if args.dry_run else _resolve_all(identifiers))
-    print(f'resolved {n_ok}/{n_total}')
+        print(f'resolved {n_ok}/{n_total}')
+        if not args.no_pieces and importlib.util.find_spec('arena_mujoco') is not None:
+            _prepare(identifiers, args.dry_run, args.record)
     return 0 if n_ok == n_total else 1
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None

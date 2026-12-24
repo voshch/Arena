@@ -12,7 +12,7 @@ from arena_cli.complete import Context, _expand
 
 
 def parse(argv: list[str]) -> list[str]:
-    pos, opts = _parse(argv, ("KIND", "SOURCE"), flags=("--all", "--json"), valued=("--out",), optional=2, variadic=True)
+    pos, opts = _parse(argv, ("KIND", "SOURCE"), flags=("--all", "--json", "--no-pieces"), valued=("--out",), optional=2, variadic=True)
     return _import_args(pos, opts)
 
 
@@ -30,6 +30,10 @@ def test_kind_and_source_list_items() -> None:
 
 def test_items_and_out_forward_in_order() -> None:
     assert parse(["object", "gso", "a", "b", "--out", "/tmp/x"]) == ["object", "gso", "a", "b", "--out", "/tmp/x"]
+
+
+def test_no_pieces_forwards() -> None:
+    assert parse(["object", "gso", "a", "--no-pieces"]) == ["object", "gso", "a", "--no-pieces"]
 
 
 def test_all_forwards_flag() -> None:
@@ -76,7 +80,7 @@ def test_out_needs_a_value() -> None:
 
 
 def test_unknown_option_lists_options() -> None:
-    with pytest.raises(CLIError, match="--all, --json, --out"):
+    with pytest.raises(CLIError, match="--all, --json, --no-pieces, --out"):
         parse(["object", "gso", "--bogus"])
 
 

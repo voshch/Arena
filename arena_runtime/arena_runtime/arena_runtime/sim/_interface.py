@@ -2,6 +2,7 @@
 
 import abc
 import asyncio
+import contextvars
 import typing
 from collections.abc import Collection, Iterable, Mapping, Sequence
 
@@ -143,6 +144,10 @@ class SimLifecycle(abc.ABC):
         """Advance the held sim by an exact sim-time delta. Returns sim time actually advanced."""
         del seconds
         raise NotImplementedError('lockstep stepping unsupported')
+
+
+MID_EPISODE: contextvars.ContextVar[bool] = contextvars.ContextVar('mid_episode', default=False)
+"""True while obstacles spawn into a running episode, which must not wait for anything slow."""
 
 
 class ObstacleITF(abc.ABC):

@@ -6,6 +6,7 @@ from pathlib import Path
 import attrs
 import yaml
 
+from arena_assets.hulls import Shape
 from arena_simulation_setup.tree import (
     DomainAssetIdentifier,
     DynamicPaths,
@@ -48,6 +49,11 @@ class ObjectView(PathView):
         if not ann_path.exists():
             return None
         return yaml.safe_load(ann_path.read_text())
+
+    @cached_property
+    def collision(self) -> Shape:
+        """How closely the pieces it collides as follow its mesh, `collision:` in the annotation, exact by default."""
+        return Shape((self.annotation or {}).get('collision', Shape.EXACT))
 
     @cached_property
     def affordances(self) -> list[AffordanceSlot]:
