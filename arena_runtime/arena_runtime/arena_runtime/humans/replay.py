@@ -47,6 +47,10 @@ class ReplayHumanSimulator(DummyHumanSimulator):
         self._episode_start = 0.0
         self._replay_task: asyncio.Task = asyncio.create_task(self._replay_loop())
 
+    async def shutdown(self) -> None:
+        await super().shutdown()
+        await self._end(self._replay_task)
+
     def _sim_seconds(self) -> float:
         return self.node.sim_time.to_seconds()
 

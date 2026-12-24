@@ -1572,6 +1572,18 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
     async def unpause(self):
         pass
 
+    async def shutdown(self) -> None:
+        """End every loop, so none reaches the physics sim while it shuts down."""
+        await self.pause()
+
+    @staticmethod
+    async def _end(*tasks: asyncio.Task | None) -> None:
+        """Cancel the tasks and wait until they are gone."""
+        running = [task for task in tasks if task is not None]
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+
     async def notify_stimulus(self, agent: int | str, stimulus: str, intensity: float) -> bool:
         """True when the engine took the stimulus for `agent`, an engine agent id or a spawned agent's name or ``sim_path``."""
         return False

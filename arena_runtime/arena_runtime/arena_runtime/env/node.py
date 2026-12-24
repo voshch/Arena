@@ -7,7 +7,7 @@ import threading
 import time
 import traceback
 import typing
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 import arena_runtime_msgs.msg
 import arena_runtime_msgs.srv
@@ -101,6 +101,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
     _prespawn_offset: tuple[float, float]
     _world_manager: WorldManager
     _human_simulator: BaseHumanSimulator
+    _stop_humans: Callable[[], Awaitable[None]] | None = None
     _acoustics_simulator: BaseAcousticsSimulator
     _hearing: BaseHearing
     _environment_manager: EnvironmentManager
@@ -334,6 +335,8 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._judge_gated = False
         await drop_channels(self, self.get_fully_qualified_name(), timeout=1.0)
         await self._teardown_episode()
+        if self._stop_humans is not None:
+            await self._stop_humans()
         if self._robots_manager is not None:
             await self._robots_manager.teardown()
         if self._simulator is not None:
@@ -499,6 +502,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
 
         self._logger.info("Setting up human simulator")
         self._human_simulator = await self._build_human_simulator(realizer)
+        self._stop_humans = self._human_simulator.shutdown
         self._simulator.set_semantics_callback(self._on_semantics_changed)
         self._human_simulator.set_incident_callback(self._compromise)
 

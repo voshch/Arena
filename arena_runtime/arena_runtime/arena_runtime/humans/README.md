@@ -41,6 +41,7 @@ human-sim `_*_impl` methods:
 | `check_stimuli(scenario, humans, timeline)` | raise `ValueError` at scenario load for any timeline stimulus on a backend whose `TAKES_STIMULI` is False (only arena sets it), and for one whose target's agent type does not act on it, judged by `stimuli_taken(obstacle)` (None by default, arena: the type's needs and autonomous step `until` events) |
 | `notify_semantic_change(entity, field, value)` | sync, called by the node for every discrete/predicate `SemanticChange` (authored entity name). Delivered in order, in the background, as the broadcast stimuli `<entity>.<field>==<old>` at 0 and `<entity>.<field>==<new>` at 1, so it is inert on backends without stimuli |
 | `set_mechanism_walls(key, segments)` | sync, no-op by default. Named wall set for pedestrian navigation (map frame), `None` removes it. Called by the mechanism runtime with `elevator:<name>` (cabin back and side walls) and `door:<name>` (doorway while the door cannot open for peds) |
+| `shutdown()` | end every loop before the physics sim shuts down, `pause()` by default. A subclass whose loops outlive `pause()` overrides it, calls the parent and hands its tasks to `_end` |
 | `authored_name(realized)` | env prefix and trailing `/<level_id>` stripped |
 
 ### `HumanSimulator` Protocol surface
