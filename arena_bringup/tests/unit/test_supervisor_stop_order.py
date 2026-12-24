@@ -121,3 +121,53 @@ def test_what_an_exited_launch_left_running_is_interrupted(tmp_path: Path) -> No
     subprocess.run([sys.executable, "-c", _ORPHAN_SUPERVISOR, _ORPHANING, _CHILD, str(log)], env=_env(), timeout=25, check=True)
 
     assert log.read_text().splitlines() == ["orphan int", "orphan exit"]
+
+
+_RUNTIME = """
+import os, signal, subprocess, sys
+import rclpy, rclpy.qos
+from arena_runtime_msgs.msg import EnvRecord, EnvRegistry
+from arena_runtime_msgs.srv import DespawnEnv
+log = sys.argv[1]
+def note(line):
+    with open(log, "a") as f:
+        f.write(line + "\\n")
+env = subprocess.Popen([sys.executable, "-c", "import rclpy\\nrclpy.init()\\nrclpy.spin(rclpy.create_node('env', namespace='arena/env_3'))"])
+rclpy.init()
+def interrupted(*_):
+    note("runtime int, env " + ("gone" if env.poll() is not None else "up"))
+    os._exit(0)
+signal.signal(signal.SIGINT, interrupted)
+node = rclpy.create_node("arena")
+def despawn(request, response):
+    note(f"despawn {request.env_id}")
+    node.create_timer(0.5, env.terminate)
+    response.success = True
+    return response
+node.create_service(DespawnEnv, "/arena/despawn_env", despawn)
+latched = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
+envs = node.create_publisher(EnvRegistry, "/arena/state/envs", latched)
+envs.publish(EnvRegistry(envs=[EnvRecord(env_id=3, fqn="/arena/env_3/env"), EnvRecord(env_id=4, fqn="/arena/env_4/gone")]))
+rclpy.spin(node)
+"""
+
+_RUNTIME_SUPERVISOR = """
+import sys, time
+import rclpy
+from arena_bringup.supervisor import Supervisor
+rclpy.init(args=[])
+node = rclpy.create_node("stop_order_test_supervisor")
+sup = Supervisor(node)
+sup.spawn("runtime", [sys.executable, "-c", sys.argv[1], sys.argv[2]])
+while not (node.count_publishers("/arena/state/envs") and ("env", "/arena/env_3") in node.get_node_names_and_namespaces()):
+    time.sleep(0.05)
+sup.cleanup()
+sup.release()
+"""
+
+
+def test_the_envs_of_the_runtime_leave_before_it_is_interrupted(tmp_path: Path) -> None:
+    log = tmp_path / "signals"
+    subprocess.run([sys.executable, "-c", _RUNTIME_SUPERVISOR, _RUNTIME, str(log)], env=_env(), timeout=60, check=True)
+
+    assert log.read_text().splitlines() == ["despawn 3", "runtime int, env gone"]
