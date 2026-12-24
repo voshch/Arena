@@ -58,6 +58,41 @@ def test_malformed_on_is_refused(entry: dict, message: str):
         _scenario({"name": "cube", "model": "place_cube", **entry})
 
 
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"near": ""}, "near names an object or a robot"),
+        ({"near": 3, "offset": [1.0, 0.0, 0.0]}, "near names an object or a robot"),
+        ({"near": "desk", "on": "shelf", "offset": [1.0, 0.0, 0.0]}, "takes on or near, not both"),
+        ({"offset": [1.0, 0.0, 0.0]}, "offset or spread without near"),
+        ({"spread": [0.5, 0.5, 0.0]}, "offset or spread without near"),
+        ({"near": "desk"}, "needs an offset or a spread"),
+    ],
+)
+def test_malformed_near_is_refused_on_an_object_built_in_code(fields: dict, message: str):
+    with pytest.raises(ValueError, match=message):
+        Obstacle(name="cube", model="place_cube", **fields)
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"pose": [0.0, 0.0], "offset": [1.0, 0.0, 0.0]}, "offset or spread without near"),
+        ({"near": "desk", "offset": "room"}, "not a zone"),
+        ({"near": "desk", "pose": [0.0, 0.0], "offset": [1.0, 0.0, 0.0]}, "takes one of pose, on and near, got pose and near"),
+    ],
+)
+def test_malformed_near_is_refused_in_a_scenario(entry: dict, message: str):
+    with pytest.raises(ValueError, match=message):
+        _scenario({"name": "cube", "model": "place_cube", **entry})
+
+
+def test_an_object_built_in_code_near_another_keeps_its_offset_and_spread():
+    cube = Obstacle(name="cube", model="place_cube", near="desk", offset=[1.0, 0.5, 0.0], spread={"x": 0.2, "y": 0.1, "yaw": 0.3})
+    assert (cube.near, cube.offset.position.x, cube.offset.position.y, cube.spread.position.x) == ("desk", 1.0, 0.5, 0.2)
+    assert cube.spread.orientation.to_yaw() == pytest.approx(0.3)
+
+
 def test_the_error_names_the_object_and_its_index():
     with pytest.raises(ValueError, match=r"objects\[1\].*cube"):
         _scenario({"name": "desk", "model": "place_table", "pose": [0.0, 0.0]}, {"name": "cube", "model": "place_cube", "on": "desk", "pose": [0.0, 0.0]})
