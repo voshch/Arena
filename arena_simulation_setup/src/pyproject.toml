@@ -12,7 +12,7 @@ authors = [
 requires-python = ">=3.8"
 license = { text = "MIT" }
 dependencies = [
-    "shapely>=2.0.6",
+    "shapely>=2.1",
     "numpy>=1.24",
     "attrs>=24.2.0",
     "PyYAML>=6.0",

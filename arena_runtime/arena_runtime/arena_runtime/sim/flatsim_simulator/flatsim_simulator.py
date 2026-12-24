@@ -204,11 +204,11 @@ def _doubles(values: Iterable[float] | np.ndarray) -> array.array:
     return array.array('d', np.asarray(values, dtype=np.float64).tobytes())
 
 
-def _disc_frame(names: Sequence[str], x: np.ndarray, y: np.ndarray, z: np.ndarray, vx: np.ndarray | None = None, vy: np.ndarray | None = None) -> DiscFrame:
+def _disc_frame(names: Sequence[str], x: np.ndarray, y: np.ndarray, z: np.ndarray, vx: np.ndarray | None = None, vy: np.ndarray | None = None, radius: np.ndarray | None = None) -> DiscFrame:
     zeros = np.zeros(len(names))
     return DiscFrame(
         name=list(names),
-        radius=_doubles(np.full(len(names), PED_RADIUS)),
+        radius=_doubles(np.full(len(names), PED_RADIUS) if radius is None else np.where(radius > 0.0, radius, PED_RADIUS)),
         x=_doubles(x),
         y=_doubles(y),
         vx=_doubles(zeros if vx is None else vx),
@@ -382,7 +382,7 @@ class FlatsimSimulator(BaseSim):
             await self._release(robot.sim_path)
 
             robot_config = arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync()
-            served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, sensor_prefix='', effort=False)
+            served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='', effort=False)
             description = mock_arm_hardware(served.path.read_text())
 
             caps = robot.caps_of(robot_config)
@@ -403,6 +403,7 @@ class FlatsimSimulator(BaseSim):
                 footprint=body_ring(caps, robot.name, self._logger),
                 radius=robot_footprint_radius(caps),
                 drive=drive_model(mobile.planar, holonomic=mobile.is_holonomic, min_turning_radius=mobile.min_turning_radius),
+                true_odom=self.ideal.odom,
                 urdf=description,
                 sensors=self._sensors(robot, robot_config, rendered_sensors(description, self.RENDERED_SENSORS)),
             )
@@ -522,8 +523,9 @@ class FlatsimSimulator(BaseSim):
         count = len(names)
         position = np.frombuffer(frame.position, dtype=np.float64).reshape(count, 3)
         linear = np.frombuffer(frame.linear, dtype=np.float64).reshape(count, 3)
+        radius = np.frombuffer(frame.radius, dtype=np.float32).astype(np.float64)
         self._pedestrians.update(names)
-        self._discs.publish(_disc_frame(names, position[:, 0], position[:, 1], position[:, 2], linear[:, 0], linear[:, 1]))
+        self._discs.publish(_disc_frame(names, position[:, 0], position[:, 1], position[:, 2], linear[:, 0], linear[:, 1], radius))
         return tuple(True for _ in names)
 
     async def spawn_walls(self, walls: Sequence[Wall], clear_existing: bool = True) -> bool:

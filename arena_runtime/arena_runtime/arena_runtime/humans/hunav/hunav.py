@@ -7,7 +7,6 @@ import typing
 from collections.abc import Sequence
 
 import attrs
-import geometry_msgs.msg
 import numpy as np
 import rclpy.client
 import rclpy.node
@@ -16,6 +15,7 @@ import rclpy.time
 from arena_bringup.constants import SimSimulator
 from arena_people_msgs.msg import Pedestrian, Pedestrians
 from arena_rclpy_mixins.Async import ClientWrapper
+from arena_rclpy_mixins.Time import Time
 from arena_runtime_msgs.msg import LockstepChannel, RobotFleet
 from geometry_msgs.msg import Point
 from hunav_msgs.msg import Agent, AgentBehavior, Agents, WallSegment
@@ -157,6 +157,10 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
         self._update_loop_task = asyncio.create_task(self._move_entity_loop())
         self._publish_loop_task = asyncio.create_task(self._publish_arena_peds_loop())
 
+    async def shutdown(self) -> None:
+        await super().shutdown()
+        await self._end(self._update_loop_task, self._publish_loop_task)
+
     @classmethod
     async def create(cls, **kwargs: typing.Unpack[HumanSimulatorOptions]) -> "HunavHumanSimulator":
         self = cls(**kwargs)
@@ -284,7 +288,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
         """Pedestrian Move Entity Callback for non gazebo simulators"""
 
         try:
-            with self.node.sim_time_rate(10.0) as (done, rate):
+            with self.node.sim_time_rate(10.0, catch_up=False) as (done, rate):
                 while not done.is_set():
                     await rate.get()
                     async with self._agents_lock:
@@ -572,6 +576,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
         arena_ped.pose.position.z = 1.25
 
         arena_ped.pose.orientation = Orientation.from_yaw(hunav_obstacle.yaw).to_msg()
+        arena_ped.radius = hunav_obstacle.radius
 
         # Initial twist (zero at spawn)
         arena_ped.twist.linear.x = 0.0
@@ -604,10 +609,11 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
         try:
             with self.node.sim_time_rate(10.0) as (done, rate):  # 10 Hz
                 while not done.is_set():
-                    await rate.get()
+                    at = (await rate.get()).at
                     async with self._agents_lock:
                         self._logger.debug(f"arena_peds_callback: publishing {len(self._arena_pedestrians_container.pedestrians)} pedestrians")
                         if not self._arena_pedestrians_container.pedestrians:
+                            self._send_roster(at)
                             continue
 
                         # Use last updated agents as current agents
@@ -618,7 +624,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
 
                         # Ensure frame_id is set
                         current_agents.header.frame_id = "map"
-                        current_agents.header.stamp = self.node.sim_time.to_msg()
+                        current_agents.header.stamp = at.to_msg()
 
                         # Update obstacles BEFORE sending to HuNav
                         current_agents = self._update_agent_obstacles(current_agents)
@@ -635,7 +641,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
                         if response and response.updated_agents:
                             # Fix frame_id
                             response.updated_agents.header.frame_id = "map"
-                            response.updated_agents.header.stamp = self.node.sim_time.to_msg()
+                            response.updated_agents.header.stamp = at.to_msg()
 
                             self._last_updated_agents = response.updated_agents
 
@@ -645,9 +651,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
                             for arena_ped in self._arena_pedestrians_container.pedestrians:
                                 for updated_agent in response.updated_agents.agents:
                                     if updated_agent.id == arena_ped.id:
-                                        calculated_vel_x, calculated_vel_y = self._calculate_velocity_from_position_change(updated_agent, arena_ped)
-
-                                        arena_ped.pose = self._round_coordinates(updated_agent.position, 2)
+                                        arena_ped.pose = updated_agent.position
 
                                         arena_ped.twist.linear.x = updated_agent.velocity.linear.x
                                         arena_ped.twist.linear.y = updated_agent.velocity.linear.y
@@ -657,24 +661,13 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
                                         arena_ped.twist.angular.y = 0.0
                                         arena_ped.twist.angular.z = 0.0
 
-                                        import math
-
-                                        # Orientation through CALCULATED VELOCITY!
-                                        vel_x = calculated_vel_x
-                                        vel_y = calculated_vel_y
-                                        velocity_magnitude = math.sqrt(vel_x**2 + vel_y**2)
-
-                                        if velocity_magnitude > 0.05:
-                                            target_yaw = math.atan2(vel_y, vel_x)
-                                        else:
-                                            target_yaw = updated_agent.yaw
+                                        movement_yaw = self._calculate_movement_yaw(updated_agent)
+                                        target_yaw = updated_agent.yaw if movement_yaw is None else movement_yaw
 
                                         smoothed_yaw = self._smooth_yaw_slerp(target_yaw, arena_ped.id)
 
                                         arena_ped.pose.orientation = Orientation.from_yaw(smoothed_yaw).to_msg()
 
-                                        updated_agent.velocity.linear.x = calculated_vel_x
-                                        updated_agent.velocity.linear.y = calculated_vel_y
                                         updated_agent.yaw = smoothed_yaw
                                         updated_agent.position.orientation = Orientation.from_yaw(smoothed_yaw).to_msg()
 
@@ -684,8 +677,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
                         for ped in self._arena_pedestrians_container.pedestrians:
                             self._logger.debug(f"Publishing pedestrian {ped.name} at ({ped.pose.position.x}, {ped.pose.position.y}) with velocity ({ped.twist.linear.x}, {ped.twist.linear.y})")
 
-                        self._arena_pedestrians_container.header.stamp = self.node.sim_time.to_msg()
-                        self.publish_arena_peds(self._arena_pedestrians_container)
+                        self._send_roster(at)
                         self._publish_wall_markers()
 
         except asyncio.CancelledError:
@@ -693,6 +685,11 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
 
         except Exception as e:
             self._logger.error(f"Error in arena_peds loop: {e}\n{traceback.format_exc()}")
+
+    def _send_roster(self, at: Time) -> None:
+        """Publish the crowd as it stands at sim time `at`."""
+        self._arena_pedestrians_container.header.stamp = at.to_msg()
+        self.publish_arena_peds(self._arena_pedestrians_container)
 
     def _publish_wall_markers(self):
         """Publish wall segments as visualization markers"""
@@ -741,13 +738,6 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
             self._last_smooth_yaws[agent.id] = agent.yaw
         return agents
 
-    def _round_coordinates(self, pose: geometry_msgs.msg.Pose, decimals: int = 2) -> geometry_msgs.msg.Pose:
-        """Round coordinates to avoid floating point errors"""
-        pose.position.x = round(pose.position.x, decimals)
-        pose.position.y = round(pose.position.y, decimals)
-        pose.position.z = round(pose.position.z, decimals)
-        return pose
-
     def _calculate_movement_yaw(self, agent: Agent) -> float | None:
         import math
 
@@ -763,30 +753,6 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
         else:
             # If no Movement, use same Orientation dont change it
             return None
-
-    def _calculate_velocity_from_position_change(self, updated_agent: Agent, arena_ped: Pedestrian, dt: float = 0.1) -> tuple[float, float]:
-        """Calculate Position from the velocity change"""
-        import math
-
-        # Previous position
-        prev_x = arena_ped.pose.position.x
-        prev_y = arena_ped.pose.position.y
-
-        # Current position
-        curr_x = updated_agent.position.position.x
-        curr_y = updated_agent.position.position.y
-
-        vel_x = (curr_x - prev_x) / dt
-        vel_y = (curr_y - prev_y) / dt
-
-        # Speed limiting
-        velocity_magnitude = math.sqrt(vel_x**2 + vel_y**2)
-        if velocity_magnitude > updated_agent.desired_velocity:
-            scale_factor = updated_agent.desired_velocity / velocity_magnitude
-            vel_x *= scale_factor
-            vel_y *= scale_factor
-
-        return vel_x, vel_y
 
     def _slerp_quaternions(self, q1_list: list[float], q2_list: list[float], t: float) -> list[float]:
         """Spherical linear interpolation between two quaternions"""

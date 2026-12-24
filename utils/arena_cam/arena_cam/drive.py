@@ -37,7 +37,7 @@ from viewport_control_msgs.srv import (
 
 from . import curves, faces, record, surfaces
 from .camera import Camera
-from .client import CamNode, Steered
+from .client import CamNode, Steered, default_reference
 from .fly import Fly, Intent, Mode, View
 
 if typing.TYPE_CHECKING:
@@ -243,6 +243,7 @@ class Driver:
         """Take the camera, adopting wherever the user left it."""
         if self.engaged:
             return
+        self._claim_world()
         if not self.anchor:
             pose = self.world_pose()
             if pose is not None:
@@ -415,7 +416,10 @@ class Driver:
         req.world_orientation = False
         req.fov = float(fov)
         req.clip_near = self._clip_near
-        surface.capture.call_async(req).add_done_callback(self._on_still)
+        if self._referenced:
+            surface.capture.call_async(req).add_done_callback(self._on_still)
+        else:
+            surface.set_reference.call_async(default_reference()).add_done_callback(lambda _: surface.capture.call_async(req).add_done_callback(self._on_still))
 
     # recording ------------------------------------------------------------
 
@@ -435,6 +439,7 @@ class Driver:
         except FileNotFoundError as e:
             self.status = str(e)
             return
+        self._claim_world()
         self._stopping = False
         self.status = f"recording to {self._recording.path.parent}, R stops"
 
@@ -475,6 +480,14 @@ class Driver:
         path = record.next_still(self._stills)
         path.write_bytes(record.encode_ppm(result.image))
         self.status = f"captured {path}"
+
+    def _claim_world(self) -> None:
+        """Drop the reference an earlier client left, poses are world ones until this driver sets its own."""
+        if self._referenced:
+            return
+        for surface in self._surfaces.values():
+            if surface.set_reference.service_is_ready():
+                surface.set_reference.call_async(default_reference())
 
     def _call_reference(self, entity: str, pose: tuple[Vec3, Quat] | None, mode: str) -> None:
         for surface in self._surfaces.values():

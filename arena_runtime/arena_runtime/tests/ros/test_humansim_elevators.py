@@ -79,7 +79,9 @@ def test_linked_levels_ring_names_each_next_realized_cabin_as_destination(rig: B
 
 
 def test_teleport_reaches_the_engine_by_agent_id_in_the_engine_frame(rig: BridgeRig) -> None:
-    from arena_people_msgs.msg import Pedestrian, Pedestrians
+    from arena_people_msgs.msg import Pedestrian
+    from arena_runtime.humans.wire import pedestrian_frame
+    from std_msgs.msg import Header
 
     walker = DynamicObstacle(name="walker", model="arenian", pose=Pose(Position(0.0, 0.0)), waypoints=[])
     walker.sim_path = "/env_0/walker"
@@ -89,7 +91,7 @@ def test_teleport_reaches_the_engine_by_agent_id_in_the_engine_frame(rig: Bridge
     ped = Pedestrian(name="/env_0/walker")
     ped.pose.orientation.z = math.sin(math.pi / 4)
     ped.pose.orientation.w = math.cos(math.pi / 4)
-    rig.bridge._on_arena_peds(Pedestrians(pedestrians=[ped]))
+    rig.bridge._on_arena_peds(pedestrian_frame([ped], Header()))
 
     assert rig.run(rig.bridge.pedestrian_teleport({"/env_0/walker": (131.0, 52.0), "12": (100.5, 49.0)}))
 

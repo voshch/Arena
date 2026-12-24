@@ -9,6 +9,8 @@ animated skeletons.
 from __future__ import annotations
 
 import math
+import time
+from collections import deque
 
 import numpy as np
 import rclpy
@@ -38,6 +40,8 @@ from rviz_utils.hri.face import GAZE_IN_FACE, FaceChain, matrix_from_pose, pinho
 from rviz_utils.hri.rig import ped_positions, semantic_positions
 
 _VIEW_SIZE = 512
+_SKIP_REPORT_S = 10.0
+_MAX_WAITING = 10
 
 _PEDS_QOS = QoSProfile(
     reliability=QoSReliabilityPolicy.BEST_EFFORT,
@@ -98,6 +102,8 @@ class HriProducer(TimeNode):
         self._face_view_pub: dict[str, LazyPublisher[FaceView]] = {}
         self._face_chain: dict[str, FaceChain] = {}
         self._root_drop: dict[str, float] = {}
+        self._roots: dict[str, TransformStamped] = {}
+        self._aliases: dict[str, TransformStamped] = {}
         self._tf_static_pub = self.create_publisher(TFMessage, "/tf_static", _LATCHED_QOS)
         self._frames = BodyFrames(max_bodies=max_bodies)
         self._gait = GaitGenerator()
@@ -110,15 +116,21 @@ class HriProducer(TimeNode):
         self._body_urdf_pub: dict[str, rclpy.publisher.Publisher] = {}
         self._person_body_id_pub: dict[str, rclpy.publisher.Publisher] = {}
         self._person_anon_pub: dict[str, rclpy.publisher.Publisher] = {}
-        self._person_conf_pub: dict[str, rclpy.publisher.Publisher] = {}
-        self._person_eng_pub: dict[str, rclpy.publisher.Publisher] = {}
+        self._person_conf_pub: dict[str, LazyPublisher[Float32]] = {}
+        self._person_eng_pub: dict[str, LazyPublisher[EngagementLevel]] = {}
+
+        self._waiting: deque[PedestrianFrame] = deque(maxlen=_MAX_WAITING)
+        self._drawing = False
+        self._received = 0
+        self._skipped = 0
+        self._report_due = time.monotonic() + _SKIP_REPORT_S
 
         self._peds_sub = LazySubscription(
             self,
             (self._tf_pub, self._faces_tracked_pub),
             PedestrianFrame,
             f"{self._ns}/arena_peds",
-            self._on_peds,
+            self._on_frame,
             _PEDS_QOS,
         )
 
@@ -153,17 +165,17 @@ class HriProducer(TimeNode):
             self._body_urdf_pub,
             self._person_body_id_pub,
             self._person_anon_pub,
-            self._person_conf_pub,
-            self._person_eng_pub,
         ):
             pub = registry.pop(body_id, None)
             if pub is not None:
                 self.destroy_publisher(pub)
-        for lazy in (self._body_js_pub, self._face_view_pub):
+        for lazy in (self._body_js_pub, self._face_view_pub, self._person_conf_pub, self._person_eng_pub):
             pub = lazy.pop(body_id, None)
             if pub is not None:
                 self.destroy_publisher(pub.publisher)
         self._face_chain.pop(body_id, None)
+        self._roots.pop(body_id, None)
+        self._aliases.pop(body_id, None)
 
     def _ensure_person_publishers(self, person_id: str) -> None:
         if person_id in self._person_body_id_pub:
@@ -171,13 +183,40 @@ class HriProducer(TimeNode):
         base = f"{self._humans_ns}/persons/{person_id}"
         self._person_body_id_pub[person_id] = self.create_publisher(String, f"{base}/body_id", _LATCHED_QOS)
         self._person_anon_pub[person_id] = self.create_publisher(Bool, f"{base}/anonymous", _LATCHED_QOS)
-        self._person_conf_pub[person_id] = self.create_publisher(Float32, f"{base}/location_confidence", _LIVE_QOS)
-        self._person_eng_pub[person_id] = self.create_publisher(EngagementLevel, f"{base}/engagement_status", _LIVE_QOS)
+        self._person_conf_pub[person_id] = LazyPublisher(self.create_publisher(Float32, f"{base}/location_confidence", _LIVE_QOS))
+        self._person_eng_pub[person_id] = LazyPublisher(self.create_publisher(EngagementLevel, f"{base}/engagement_status", _LIVE_QOS))
         self._person_body_id_pub[person_id].publish(String(data=person_id))
         self._person_anon_pub[person_id].publish(Bool(data=False))
 
-    def _on_peds(self, msg: PedestrianFrame) -> None:
-        stamp = self.sim_time.to_msg()
+    def _on_frame(self, msg: PedestrianFrame) -> None:
+        """Queue a crowd frame in place of the oldest one waiting once the queue is full."""
+        self._received += 1
+        self._skipped += len(self._waiting) == _MAX_WAITING
+        self._waiting.append(msg)
+        if not self._drawing:
+            self._schedule_draw()
+
+    def _schedule_draw(self) -> None:
+        assert self.executor is not None
+        self._drawing = True
+        self.executor.create_task(self._draw_next)
+
+    def _draw_next(self) -> None:
+        """Draw the oldest waiting frame and leave the next one to a later turn of the executor."""
+        self._drawing = False
+        self._draw(self._waiting.popleft())
+        if self._waiting:
+            self._schedule_draw()
+        now = time.monotonic()
+        if now < self._report_due:
+            return
+        if self._skipped:
+            self.get_logger().warning(f"cannot keep up with the crowd: skipped {self._skipped} of the last {self._received} frames")
+        self._received = self._skipped = 0
+        self._report_due = now + _SKIP_REPORT_S
+
+    def _draw(self, msg: PedestrianFrame) -> None:
+        stamp = msg.header.stamp
         parent_frame = msg.header.frame_id
 
         ids = list(msg.id)
@@ -217,10 +256,11 @@ class HriProducer(TimeNode):
             self._ensure_body_publishers(bid)
             self._ensure_person_publishers(bid)
 
-            tf = TransformStamped()
+            tf = self._roots.get(bid)
+            if tf is None:
+                tf = self._roots[bid] = TransformStamped(child_frame_id=f"body_{bid}")
             tf.header.stamp = stamp
             tf.header.frame_id = parent_frame
-            tf.child_frame_id = f"body_{bid}"
             tf.transform.translation.x = float(position[i, 0])
             tf.transform.translation.y = float(position[i, 1])
             if model_uri not in self._root_drop:
@@ -230,14 +270,20 @@ class HriProducer(TimeNode):
             transforms.append(tf)
 
             if names[i]:
-                alias = TransformStamped()
+                alias = self._aliases.get(bid)
+                if alias is None:
+                    alias = self._aliases[bid] = TransformStamped()
+                    alias.header.frame_id = tf.child_frame_id
                 alias.header.stamp = stamp
-                alias.header.frame_id = f"body_{bid}"
                 alias.child_frame_id = names[i]
-                alias.transform.rotation.w = 1.0
                 transforms.append(alias)
 
-            if has_body[i]:
+            view, joint_states = self._face_view_pub[bid], self._body_js_pub[bid]
+            view_wanted, joints_wanted = view.wanted, joint_states.wanted
+            bones_due = self._tf_pub.wanted and self._frames.due(bid, stamp)
+            if not (bones_due or view_wanted or joints_wanted):
+                positions = {}
+            elif has_body[i]:
                 positions = ped_positions(joints, rotations[i], root_offset[i], bid)
             else:
                 now_sec = stamp.sec + stamp.nanosec * 1e-9
@@ -246,21 +292,21 @@ class HriProducer(TimeNode):
                 self._prev_stamp_sec[bid] = now_sec
                 speed = math.hypot(linear[i, 0], linear[i, 1])
                 positions = semantic_positions(self._gait.compute(ped_id, animation_state, speed, dt), model_uri, bid)
-            self._body_js_pub[bid].publish(lambda positions=positions: JointState(header=Header(stamp=stamp), name=list(positions), position=list(positions.values())))
-            if self._tf_pub.wanted:
+            if joints_wanted:
+                joint_states.publisher.publish(JointState(header=Header(stamp=stamp), name=list(positions), position=list(positions.values())))
+            if bones_due:
                 bones = self._frames.moving_transforms(bid, positions, stamp)
                 if bones is not None:
                     self._tf_pub.publisher.publish(bones)
 
-            view = self._face_view_pub[bid]
-            if view.wanted:
+            if view_wanted:
                 face = self._face_tf(bid, tf, positions)
                 if face is not None:
                     faces.extend(face)
-                    view.publish(lambda bid=bid: FaceView(info=self._camera_info(bid, stamp), clip_near=self._view_clip_near))
+                    view.publisher.publish(FaceView(info=self._camera_info(bid, stamp), clip_near=self._view_clip_near))
 
-            self._person_conf_pub[bid].publish(Float32(data=1.0))
-            self._person_eng_pub[bid].publish(_engagement_level(animation_state))
+            self._person_conf_pub[bid].publish(lambda: Float32(data=1.0))
+            self._person_eng_pub[bid].publish(lambda animation_state=animation_state: _engagement_level(animation_state))
 
         self._tf_pub.publish(lambda: TFMessage(transforms=transforms + faces if self._env_tf_remapped else transforms))
         if faces:

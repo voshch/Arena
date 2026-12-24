@@ -43,6 +43,10 @@ class RosnavRlAdapter(MobileAdapter):
     kind: ClassVar[str] = "rosnav_rl"
     bringup: RosnavRlBringup
 
+    @property
+    def streams_commands(self) -> bool:
+        return not self._bringup_kwargs.get("train_mode", False)
+
     async def dispatch_phase(
         self,
         phase: TaskPhase,
@@ -57,6 +61,10 @@ class RosnavRlAdapter(MobileAdapter):
         if self.client.is_done() is False:
             self.client.cancel()
         await self._send_goal(phase, robot)
+
+    async def hold_start(self) -> None:
+        if self.client.is_done() is False:
+            self.client.cancel()
 
     async def on_reset(self, robot: RobotManager, ctx: ResetContext) -> None:
         if self.client.is_done() is False:

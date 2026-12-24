@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import cmath
+import copy
 import functools
 import math
 from collections.abc import Callable, Mapping, Sequence
@@ -474,6 +475,13 @@ def _agent_type_raw(agent_type: str, builtin_dir: Path | None) -> dict[str, Any]
         return None
     if not path.is_file():
         return None
+    stat = path.stat()
+    return copy.deepcopy(_read_agent_type(path, (stat.st_mtime_ns, stat.st_size)))
+
+
+@functools.lru_cache(maxsize=256)
+def _read_agent_type(path: Path, version: tuple[int, int]) -> dict[str, Any]:
+    del version
     with open(path) as fh:
         return yaml.safe_load(fh) or {}
 

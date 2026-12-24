@@ -179,6 +179,13 @@ async def _drives_and_scans(bench: typing.Any, sim: typing.Any, robot: typing.An
     walker.pose.position.y = 4.0
     await sim.pedestrian_update(pedestrian_frame([walker], Header()))
     await bench.seen(sim, lambda: _ahead(bench.scans[-1]) == pytest.approx(gap, abs=1e-3), "scan back on the wall")
+    walker.pose.position.y = 0.0
+    walker.radius = 0.25
+    await sim.pedestrian_update(pedestrian_frame([walker], Header()))
+    await bench.seen(sim, lambda: _ahead(bench.scans[-1]) == pytest.approx(gap - (WALL_X - 0.05) + 1.5 - 0.25, abs=1e-3), "scan hitting the adult's disc")
+    walker.pose.position.y = 4.0
+    await sim.pedestrian_update(pedestrian_frame([walker], Header()))
+    await bench.seen(sim, lambda: _ahead(bench.scans[-1]) == pytest.approx(gap, abs=1e-3), "scan back on the wall")
 
     speed, travelled = 0.0, 0.0
     steps = 45

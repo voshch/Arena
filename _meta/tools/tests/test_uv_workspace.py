@@ -807,6 +807,23 @@ def test_lock_writes_manifests_and_derives_repo_locks_that_pass_check(tmp_path: 
     assert (code, out) == (0, "")
 
 
+@pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv on PATH")
+def test_relock_with_a_cold_uv_cache_rewrites_no_lock(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "ws"
+    write(root / "pyproject.toml", SUPER_ROOT)
+    make_package(root, "pkg_a", pyproject=project_toml("pkg_a", deps='"attrs"'))
+    make_submodule(root, "solo")
+    make_package(root, "solo/pkg_s", pyproject=project_toml("pkg_s", deps='"attrs"'))
+    write(root / ".gitmodules", '[submodule "solo"]\n\tpath = solo\n')
+    code, _, err = run(capsys, root, "lock")
+    assert code == 0, err
+    locks = {path: path.read_bytes() for path in (root / "uv.lock", root / "solo/pkg_s/uv.lock")}
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "cold-cache"))
+    code, _, err = run(capsys, root, "lock")
+    assert code == 0, err
+    assert {path: path.read_bytes() for path in locks} == locks
+
+
 def single_repo(root: pathlib.Path) -> pathlib.Path:
     """Superproject plus a submodule with one member, manifests and locks fresh."""
     write(root / "pyproject.toml", SUPER_ROOT)

@@ -272,6 +272,43 @@ def test_authored_wall_under_the_footprint_is_a_wall_collision(on_stage):
     on_stage(body)
 
 
+def test_wall_contact_lasts_until_the_robot_is_clear_of_the_wall(on_stage):
+    face = ON_WALL[1] - 0.025 - HALF_WIDTH
+    gaps = [0.01, 0.002, -0.001, 0.005, -0.001, 0.009, 0.011, 0.005, -0.001]
+
+    async def body(stage: Stage):
+        rm, tracker = stage.robot_manager()
+        received = await stage.listen(tracker)
+        await stage.arm(tracker)
+        contacts = []
+        for index, gap in enumerate(gaps):
+            stage.place(rm, ON_WALL[0], face - gap, after=1.0 + 0.1 * index)
+            contacts.append(bool(await stage.tick(tracker, received)))
+        assert contacts == [False, False, True, True, True, True, False, False, True]
+
+    on_stage(body)
+
+
+def test_reset_end_releases_the_contact_of_the_previous_episode(on_stage):
+    import std_msgs.msg
+
+    face = ON_WALL[1] - 0.025 - HALF_WIDTH
+
+    async def body(stage: Stage):
+        rm, tracker = stage.robot_manager()
+        received = await stage.listen(tracker)
+        await stage.arm(tracker)
+        stage.place(rm, ON_WALL[0], face + 0.001)
+        assert await stage.tick(tracker, received)
+        stage.reset_start.publish(std_msgs.msg.Empty())
+        await _until(lambda: tracker._valid_after is None, "reset_start to disarm the tracker")
+        await stage.arm(tracker)
+        stage.place(rm, ON_WALL[0], face - 0.005, after=2.0)
+        assert await stage.tick(tracker, received) == []
+
+    on_stage(body)
+
+
 def test_static_obstacle_collision_reports_the_obstacle_centroid(on_stage):
     import arena_robots_msgs.msg
 

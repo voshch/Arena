@@ -40,6 +40,13 @@ stationary base) there itself before the adapter hooks run. Subclass overrides c
 any post-teleport work. The episode's first phase is dispatched before `on_reset`
 runs, so an override that cancels the in-flight action sends `robot.active_dispatch_phase()`
 again after the teleport (rosnav_rl, external, drl) or redispatches it on a later tick (Nav2).
+`before_start()` runs last in the reset, the sim still held, before the episode's
+start time is taken. `DrlAdapter` steps the sim there to the next sample of the
+sensor its planner ticks with, so the episode starts on that beat whatever number
+of steps the reset took. In a fleet every such step moves the sim for all robots:
+`hold_start()` runs on every robot before the first is reset and `on_start()` on
+every robot after the last `before_start()`, and `DrlAdapter` keeps its planner
+from acting in between and has it count its ticks from the start.
 `cancel_goals()` cancels every client's in-flight goal, `RobotManager.stop_task` calls it on
 each bound adapter. `await cancel_and_wait(kinds)` cancels the in-flight goals of the clients
 of those task kinds (all by default) and waits for the servers to answer, at most 5 s.
@@ -305,11 +312,15 @@ tick (sim-time gated):
 | Topic | Type | Content |
 |---|---|---|
 | `<robot_ns>/collision_monitor_state` | `nav2_msgs/CollisionMonitorState` | Scalar `polygon_name` + `action_type` for the most severe active polygon. Drop-in for the same observation nav2's `collision_monitor` emits, training consumers don't care which produced it. |
-| `<robot_ns>/collision_events` | `arena_robots_msgs/CollisionEvents` | Footprint contacts, the single definition of a collision: at most one `CollisionEvent` for the top-ranked grid cell under the footprint plus one per pedestrian disc it intersects. `kind` is one of the `KIND_*` constants; `obstacle_id` is the static name, `<wall>` for an authored wall, `<map>` for map occupancy with nothing authored behind it, or the pedestrian name. `distance` is reserved for future signed-clearance reporting; v1 is intersect-only and always emits `0.0`. Under `fail_on_collision` a non-empty message ends the episode with outcome `collision`, so that outcome implies a non-empty message in the bag. Without a `footprint` the topic is not published. |
+| `<robot_ns>/collision_events` | `arena_robots_msgs/CollisionEvents` | Footprint contacts, the single definition of a collision: at most one `CollisionEvent` for the top-ranked static geometry the footprint touches (held until the footprint is 1 cm clear of it, so a slide along a wall is one contact) plus one per pedestrian disc it intersects. `kind` is one of the `KIND_*` constants; `obstacle_id` is the static name, `<wall>` for an authored wall, the door's name for a door leaf (kind `wall`), `<map>` for map occupancy with nothing authored behind it, or the pedestrian name. `distance` is reserved for future signed-clearance reporting; v1 is intersect-only and always emits `0.0`. Under `fail_on_collision` a non-empty message ends the episode with outcome `collision`, so that outcome implies a non-empty message in the bag. Without a `footprint` the topic is not published. |
 
-Static geometry is one window read on `EnvironmentManager.collision_grid`
+Static geometry is one query of `EnvironmentManager.collision_grid`
 (see [env/README.md](../README.md)), kept in sync by the
 spawn/respawn pipeline, so the tracker needs no per-episode refresh hook.
+Door leaves join that query on every tick from `EnvironmentManager.door_leaves`,
+each at its current plan position (closed, part open or open) and ranked as a
+wall. A lifting or teleporting leaf counts until it is fully open, and only
+doors on the robot's floor count.
 `EnvironmentManager.static_polygons` only supplies the reported centroid.
 Pedestrians are read from the `arena_peds` topic (`PedestrianFrame`).
 

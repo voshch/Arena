@@ -17,7 +17,7 @@ class _Fleet:
     def __init__(self, rig: Rig) -> None:
         import rclpy.qos
         from arena_runtime_msgs.msg import EnvRegistry, HoldRegistry, ShutdownRequest
-        from arena_runtime_msgs.srv import DespawnEnv, RegisterEnv
+        from arena_runtime_msgs.srv import DespawnEnv, LockstepRegister, RegisterEnv
 
         self.rig = rig
         self.envs: list = []
@@ -30,6 +30,7 @@ class _Fleet:
         probe.create_subscription(ShutdownRequest, "/arena/shutdown_request", self.shutdowns.append, 10)
         self._register = probe.create_client_wrapper(RegisterEnv, "/arena/register_env", timeout=30.0)
         self._despawn = probe.create_client_wrapper(DespawnEnv, "/arena/despawn_env", timeout=30.0)
+        self._lockstep = probe.create_client_wrapper(LockstepRegister, "/arena/sim_lifecycle/lockstep/register", timeout=30.0)
 
     def _on_envs(self, msg) -> None:
         self.envs = list(msg.envs)
@@ -53,6 +54,15 @@ class _Fleet:
         from arena_runtime_msgs.srv import DespawnEnv
 
         response = await self._despawn.call_timeout(DespawnEnv.Request(env_id=env_id))
+        assert response is not None
+        return response
+
+    async def register_channel(self, caller: str, env: str, *, hard: bool = True):
+        from arena_runtime_msgs.msg import LockstepChannel, LockstepRegistration
+        from arena_runtime_msgs.srv import LockstepRegister
+
+        channels = [LockstepChannel(name="late", topic=f"{caller}/beat", type="arena_runtime_msgs/msg/LockstepHeartbeat", period_s=0.1, hard=True)] if hard else []
+        response = await self._lockstep.call_timeout(LockstepRegister.Request(registration=LockstepRegistration(caller=caller, env=env, channels=channels)))
         assert response is not None
         return response
 
@@ -178,6 +188,33 @@ async def _registered_env_whose_node_left_before_its_first_heartbeat_is_swept(ri
     await _evicted(rig, fleet, env, "process_exited")
 
 
+async def _channels_of_an_evicted_env_are_refused(rig: Rig) -> None:
+    from lifecycle_msgs.msg import State
+
+    fleet = _Fleet(rig)
+    await fleet.ready()
+    env = await fleet.register()
+    caller = f"/{env.ns}/jackal/lockstep/nav"
+    assert (await fleet.register_channel(caller, f"/{env.ns}")).success
+    await fleet.report_state(env.ns, State.PRIMARY_STATE_FINALIZED)
+    await rig.until(lambda: fleet.envs == [], 30.0, "evicted env")
+    late = await fleet.register_channel(caller, f"/{env.ns}")
+    assert (late.success, late.error_msg) == (False, f"env /{env.ns} was evicted")
+    assert (await fleet.register_channel(caller, f"/{env.ns}", hard=False)).success
+    assert (await fleet.register_channel("/train", "")).success
+    assert (await fleet.register_channel("/train", "", hard=False)).success
+    assert (await fleet.register_channel("/never/beat", "/arena/env_99/arena_env_node")).success
+    assert (await fleet.register_channel("/never/beat", "/arena/env_99/arena_env_node", hard=False)).success
+    for _ in range(50):
+        reborn = await fleet.register(env_id=env.env_id)
+        if reborn.success:
+            break
+        await asyncio.sleep(0.2)
+    assert (reborn.success, reborn.ns) == (True, env.ns)
+    assert (await fleet.register_channel(caller, f"/{env.ns}")).success
+    assert (await fleet.register_channel(caller, f"/{env.ns}", hard=False)).success
+
+
 async def _holds_pause_until_the_last_release(rig: Rig) -> None:
     fleet = _Fleet(rig)
     first = await fleet.hold("/a", "test", acquire=True)
@@ -201,6 +238,7 @@ async def _holds_pause_until_the_last_release(rig: Rig) -> None:
         _finalized_env_is_evicted_and_loses_its_holds,
         _silent_ready_env_is_swept,
         _registered_env_whose_node_left_before_its_first_heartbeat_is_swept,
+        _channels_of_an_evicted_env_are_refused,
         _holds_pause_until_the_last_release,
     ],
     ids=lambda scenario: scenario.__name__.lstrip("_"),

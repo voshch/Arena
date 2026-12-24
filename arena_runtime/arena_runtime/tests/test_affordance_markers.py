@@ -82,6 +82,23 @@ def test_open_top_volume_draws_its_floor_and_rising_edges_only():
     assert {round(point.z, 6) for point in outline.points} == {0.75, 1.05}
 
 
+def test_polygon_volume_draws_one_edge_per_corner_at_floor_ceiling_and_side():
+    volume = PlacedVolume(owner="corner", index=0, pose=TURNED, bbox=((0.0, 0.6), (0.0, 0.6), (0.7, 1.0)), polygon=((0.0, 0.0), (0.6, 0.0), (0.0, 0.6)))
+    (outline,) = volume_markers(volume, Time())
+    assert len(outline.points) == 18
+    assert {round(point.z, 6) for point in outline.points} == {0.7, 1.0}
+
+
+def test_holed_polygon_volume_draws_its_hole_ring_at_floor_ceiling_and_side():
+    square = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+    hole = ((0.4, 0.4), (0.4, 0.6), (0.6, 0.6), (0.6, 0.4))
+    solid = PlacedVolume(owner="frame", index=0, pose=TURNED, bbox=((0.0, 1.0), (0.0, 1.0), (0.7, 1.0)), polygon=square)
+    holed = PlacedVolume(owner="frame", index=0, pose=TURNED, bbox=((0.0, 1.0), (0.0, 1.0), (0.7, 1.0)), polygon=square, holes=(hole,))
+    (without,) = volume_markers(solid, Time())
+    (outline,) = volume_markers(holed, Time())
+    assert (len(without.points), len(outline.points)) == (24, 48)
+
+
 def test_overlay_draws_volumes_after_the_slots_with_ids_per_owner_and_index():
     volumes = [PlacedVolume(owner="shelf", index=index, pose=TURNED, bbox=((-0.4, 0.4), (-0.2, 0.2), (0.4 * index, 0.4 * index + 0.3))) for index in range(2)]
     markers = affordance_markers([("sofa", TURNED, SLOTS, [])], Time(), volumes)

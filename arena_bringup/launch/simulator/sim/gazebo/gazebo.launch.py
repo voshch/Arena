@@ -4,6 +4,7 @@ import itertools
 import os
 import pathlib
 import re
+import select
 import shlex
 import shutil
 import subprocess
@@ -36,7 +37,7 @@ _VIEWPORT_GUI_PLUGIN = """\
 """
 
 
-_PHYSICS_SYSTEMS = ('CarryWeld', 'ClockPublisher', 'ObjectPoses', 'gz-sim-physics-system', 'gz-sim-contact-system', 'gz-sim-imu-system')
+_PHYSICS_SYSTEMS = ('CarryWeld', 'ClockPublisher', 'ObjectPoses', 'RobotTeleport', 'gz-sim-physics-system', 'gz-sim-contact-system', 'gz-sim-imu-system')
 
 
 def _prune_dead_ament_prefixes() -> None:
@@ -61,6 +62,7 @@ def _prune_dead_ament_prefixes() -> None:
 _VGLRUN = '/opt/VirtualGL/bin/vglrun'
 _GLXINFO = '/opt/VirtualGL/bin/glxinfo'
 _VGL = [_VGLRUN, '-d', 'egl']
+_XVFB_TIMEOUT = 10.0
 _SOFTWARE_RENDERERS = ('llvmpipe', 'softpipe', 'swrast')
 
 
@@ -86,6 +88,22 @@ def _gpu_renderer() -> str:
         return ''
     renderer = _renderer(_VGL)
     return '' if _software(renderer) else renderer
+
+
+def _private_display() -> str:
+    """A display of an Xvfb this launch starts and ends at exit."""
+    xvfb = shutil.which('Xvfb')
+    if xvfb is None:
+        raise RuntimeError("headless gazebo renders with ogre and needs an X display, but DISPLAY is empty and Xvfb is not installed")
+    read, write = os.pipe()
+    server = subprocess.Popen([xvfb, '-displayfd', str(write), '-screen', '0', '640x480x24', '-nolisten', 'tcp'], pass_fds=(write,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.close(write)
+    atexit.register(server.terminate)
+    with os.fdopen(read) as announced:
+        number = announced.readline().strip() if select.select([announced], [], [], _XVFB_TIMEOUT)[0] else ''
+    if not number:
+        raise RuntimeError(f"Xvfb served no display within {_XVFB_TIMEOUT:.0f} s")
+    return f":{number}"
 
 
 def _select_render_engine() -> str:
@@ -240,7 +258,7 @@ def generate_launch_description():
         tree.write(world_sdf_path, xml_declaration=True, encoding='utf-8')
 
     def _inject_world_plugins(world_sdf_path: str, enabled: bool) -> str:
-        """Path of a temp copy of the world SDF with ClockPublisher, CarryWeld, ObjectPoses and, when enabled, PedSkeletonPlugin in its <world>."""
+        """Path of a temp copy of the world SDF with ClockPublisher, CarryWeld, ObjectPoses, RobotTeleport and, when enabled, PedSkeletonPlugin in its <world>."""
         tree = ET.parse(world_sdf_path)
         root = tree.getroot()
         world_el = root.find('world')
@@ -254,6 +272,7 @@ def generate_launch_description():
         carry_el.set('filename', 'CarryWeld')
         carry_el.set('name', 'arena_gz_plugins::CarryWeld')
         ET.SubElement(world_el, 'plugin', filename='ObjectPoses', name='arena_gz_plugins::ObjectPoses')
+        ET.SubElement(world_el, 'plugin', filename='RobotTeleport', name='arena_gz_plugins::RobotTeleport')
         if enabled:
             plugin_el = ET.SubElement(world_el, 'plugin')
             plugin_el.set('filename', 'PedSkeletonPlugin')
@@ -346,10 +365,13 @@ def generate_launch_description():
         engine = _select_render_engine()
         gz_args = resolved_world + f" -r --render-engine {engine}"
         gpu = ''
+        display = ''
         if headless_val.lower() in ("true", "1"):
             gz_args += " -s"
             if engine == "ogre2":
                 gz_args += " --headless-rendering"
+            elif not os.environ.get('DISPLAY'):
+                display = _private_display()
         else:
             gz_args += f" --gui-config {_render_gui_config(engine, context.perform_substitution(viewport_resolution.substitution))}"
             if engine == "ogre2":
@@ -366,6 +388,7 @@ def generate_launch_description():
                 [os.environ.get('GZ_SIM_SYSTEM_PLUGIN_PATH', ''), os.environ.get('LD_LIBRARY_PATH', ''), plugin_paths]
             ),
             'GZ_SIM_RESOURCE_PATH': os.pathsep.join([os.environ.get('GZ_SIM_RESOURCE_PATH', ''), model_paths]),
+            **({'DISPLAY': display} if display else {}),
         }
         gz_bin = shutil.which('gz')
         if gz_bin is None:
@@ -379,6 +402,7 @@ def generate_launch_description():
         return [
             LogInfo(msg=f"gazebo render engine: {engine} (ogre2 = PBR/textures, needs GPU)"),
             *([LogInfo(msg=f"display renders GL in software, gazebo goes through VirtualGL on {gpu}")] if gpu else []),
+            *([LogInfo(msg=f"no display for headless ogre, gazebo renders on Xvfb {display}")] if display else []),
             gz_server,
         ]
 

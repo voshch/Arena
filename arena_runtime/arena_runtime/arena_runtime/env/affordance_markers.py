@@ -97,18 +97,19 @@ def slot_markers(name: str, pose: Pose, slot: AffordanceSlot, stamp: Time, color
 
 
 def volume_markers(volume: PlacedVolume, stamp: Time) -> list[Marker]:
-    """Map-frame outline of one place volume, ids stable per object and volume."""
-    (x_min, x_max), (y_min, y_max), (floor, ceiling) = volume.bbox
+    """Map-frame outline of one place volume's prism, ids stable per object and volume."""
+    floor, ceiling = volume.bbox[2]
     top = floor + _OPEN_TOP_EDGE if math.isinf(ceiling) else ceiling
     outline = _marker(str(AffordanceKind.PLACE), _id(volume.owner, AffordanceKind.PLACE, volume.index, "box"), Marker.LINE_LIST, stamp, _KIND_COLORS[AffordanceKind.PLACE])
     outline.scale.x = 0.02
-    corners = [(x_min, y_min), (x_max, y_min), (x_max, y_max), (x_min, y_max)]
     lines: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
-    for (ax, ay), (bx, by) in zip(corners, corners[1:] + corners[:1], strict=True):
-        lines.append(((ax, ay, floor), (bx, by, floor)))
-        if not math.isinf(ceiling):
-            lines.append(((ax, ay, top), (bx, by, top)))
-    lines += [((x, y, floor), (x, y, top)) for x, y in corners]
+    for ring in (volume.corners, *volume.holes):
+        corners = list(ring)
+        for (ax, ay), (bx, by) in zip(corners, corners[1:] + corners[:1], strict=True):
+            lines.append(((ax, ay, floor), (bx, by, floor)))
+            if not math.isinf(ceiling):
+                lines.append(((ax, ay, top), (bx, by, top)))
+        lines += [((x, y, floor), (x, y, top)) for x, y in corners]
     outline.points = [_point(volume.pose, *end) for line in lines for end in line]
     return [outline]
 

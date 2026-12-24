@@ -504,15 +504,23 @@ class CamNode(ArenaMixinNode):
     async def _start_state(self, timeline: Camera) -> None:
         """Everything a take needs from the running sim before a hold freezes it."""
         if self.ride_only:
-            for endpoint in self._endpoints:
-                endpoint.reference = default_reference()
-                await self.call(endpoint.set_reference, endpoint.reference)
+            await self._to_world(self._endpoints)
+        elif not self.shared:
+            for take in self._takes:
+                if timeline.starts_in_world(take.camera):
+                    await self._to_world(take.endpoints)
         if timeline.projection:
             await self.set_projection(timeline.projection, self._endpoints)
         for take in self._takes:
             if take.camera.mount is not None:
                 await take.prepare_mount(take.camera.mount)
             await timeline.prepare(take)
+
+    async def _to_world(self, endpoints: Sequence[_Endpoint]) -> None:
+        """Drop the reference an earlier client left on `endpoints`."""
+        for endpoint in endpoints:
+            endpoint.reference = default_reference()
+            await self.call(endpoint.set_reference, endpoint.reference)
 
     async def _hand_back(self) -> None:
         """Leave each surface on the first camera's reference, not on whichever filmed last."""

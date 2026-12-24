@@ -41,6 +41,7 @@ human-sim `_*_impl` methods:
 | `check_stimuli(scenario, humans, timeline)` | raise `ValueError` at scenario load for any timeline stimulus on a backend whose `TAKES_STIMULI` is False (only arena sets it), and for one whose target's agent type does not act on it, judged by `stimuli_taken(obstacle)` (None by default, arena: the type's needs and autonomous step `until` events) |
 | `notify_semantic_change(entity, field, value)` | sync, called by the node for every discrete/predicate `SemanticChange` (authored entity name). Delivered in order, in the background, as the broadcast stimuli `<entity>.<field>==<old>` at 0 and `<entity>.<field>==<new>` at 1, so it is inert on backends without stimuli |
 | `set_mechanism_walls(key, segments)` | sync, no-op by default. Named wall set for pedestrian navigation (map frame), `None` removes it. Called by the mechanism runtime with `elevator:<name>` (cabin back and side walls) and `door:<name>` (doorway while the door cannot open for peds) |
+| `shutdown()` | end every loop before the physics sim shuts down, `pause()` by default. A subclass whose loops outlive `pause()` overrides it, calls the parent and hands its tasks to `_end` |
 | `authored_name(realized)` | env prefix and trailing `/<level_id>` stripped |
 
 ### `HumanSimulator` Protocol surface
@@ -53,6 +54,9 @@ specialized teleport semantics (e.g. resetting an internal agent list).
 | --- | --- |
 | `pedestrian_discs()` | `() -> Iterable[tuple[str, tuple[float, float], float]]` (sync, reads `_ped_positions_xy`, radius is `PED_RADIUS`) |
 | `pedestrian_clips()` | `() -> Mapping[str, frozenset[str]]` (sync, the gesture clips each ped is playing, from the same `arena_peds` message) |
+| `pedestrians_at(at_ns)` | `(int) -> tuple[list, Mapping]` (sync, discs and clips of the newest roster stamped up to `at_ns`, the latest when none is that old) |
+| `newest_pedestrians_ns()` | `() -> int \| None` (sync, stamp of the newest roster) |
+| `pedestrian_history_from_ns()` | `() -> int \| None` (sync, stamp of the oldest roster held once older ones were dropped, the history reaches at least 10 s back) |
 | `pedestrian_teleport(destinations)` | `(Mapping[str, tuple[float, float]]) -> bool` (async, dispatches via `relay_pedestrian_update`, `ArenaHumanSimulator` teleports in the engine instead, then sends each moved ped its next itinerary leg and the `teleported` stimulus) |
 | `elevator_doors_changed(doors)` | `(Mapping[str, bool]) -> None` (async) |
 | `stairs_changed(running)` | `(Mapping[str, bool]) -> None` (async) |
@@ -78,8 +82,11 @@ pedestrians ride elevators overrides them.
 
 ## GaitGenerator as articulation ground truth
 
-`BaseHumanSimulator.publish_arena_peds` is the single point where skeletal
-joint angles are committed to the `arena_peds` bus.  For each `Pedestrian` in
+`BaseHumanSimulator.publish_arena_peds` (a `Pedestrians` message) and `publish_crowd` (a [`Crowd`](crowd.py), the same
+roster as columns, used by `ArenaHumanSimulator`) are the two points where skeletal joint angles are committed to the
+`arena_peds` bus, with the same result. `publish_crowd` computes everyone who only walks, runs or stands as arrays
+(`GaitGenerator.compute_many`, `wire.gait_bodies`) and makes a `Pedestrian` message only for a ped with a gesture, a
+seat, a device, a held prop, driven joints or a stream of its own. For each `Pedestrian` in
 the outgoing message it checks `ped.joint_state.name`:
 
 - **non-empty**: upstream backend supplied its own joint state (override path: an upstream producer that already computes joint angles).
@@ -102,7 +109,8 @@ joints section of [`JOINTS.md`](JOINTS.md).
 The same `PedestrianFrame` (parallel arrays, `humans/wire.py` `pedestrian_frame` and `frame_pedestrians`) goes out again on `<namespace>/sim_peds`, which the Gazebo pedestrian plugin reads: unchanged in a spread
 world, every ped moved into the simulator frame by `Realizer.placement()` when the levels are stacked (`world.levels`).
 Each roster published on `arena_peds` is also broadcast to TF, one transform per ped from the message frame to
-`<name>/base_link` at its pose.
+`<name>/base_link` at its pose, in one `/tf` message written through a prepared layout ([`tf_wire.py`](../tf_wire.py)).
+`<namespace>/animation_states` is built only while it has a subscriber.
 
 ## Resting on furniture
 
@@ -299,7 +307,9 @@ unregistered.
 `ArenaHumanSimulator` derives pedestrian parameters from the `agent:` block of
 each `humans:` scenario entry (`ArenaHumanDynamicObstacle`,
 [`arena_humansim/agent.py`](arena_humansim/agent.py)). `agent:` accepts
-either a bare string or a dict:
+either a bare string or a dict. An entry without `agent:`, and every
+pedestrian of the random and environment modes and of a parametrized entry
+without `type`, walks as `adult`:
 
 ```yaml
 humans:
@@ -316,7 +326,7 @@ humans:
 
 | Key | Meaning |
 | --- | --- |
-| `agent_type` | Built-in arena_humansim type name (`adult`, `elder`, `robot`, shipped under `arena_humansim/config/agent_types/`) or a scenario-local YAML path resolved relative to the scenario (`./doctor.yaml`). Default `adult`. See [config/agent_types/README.md](../../../../humansim/arena_humansim/config/agent_types/README.md) for the file schema. |
+| `agent_type` | Built-in arena_humansim type name (`adult`, `elder`, `robot`, shipped under `arena_humansim/config/agent_types/`) or a scenario-local type, given as a YAML path resolved relative to the scenario (`./doctor.yaml`) or as the `name` of a type that a YAML file beside the scenario defines. A name that resolves to neither is logged as an error with the known types and spawns as `adult`. Default `adult`. See [config/agent_types/README.md](../../../../humansim/arena_humansim/config/agent_types/README.md) for the file schema. |
 | `desired_velocity` | Either a scalar (m/s), or `{min, max}`: a uniform range this instance's velocity is drawn from. Overrides (does not compose with) the sampled `AgentType.desired_velocity`, and a value above the sampled `max_velocity` raises it to match. Unset, the sampled value stays. |
 | `radius` | Agent collision radius (m), overrides the sampled `AgentType.agent_radius`. Unset, the sampled value stays. |
 
@@ -536,7 +546,12 @@ mechanisms):
   `semantic_alias: {elevator: elev_a}` receives `elevator.<field>==<value>` for `elev_a`, replayed from
   the current values when the ped spawns.
 - `spawn_delay` holds a scenario ped out of the engine (and so out of the roster and the physics sim)
-  until that many sim seconds after the spawn call. Its engine id is taken from a range above `1 << 24`.
+  until that many sim seconds after the spawn call. A spawn call with any delayed ped numbers all of its peds itself,
+  in scenario order from humansim's `RESERVED_AGENT_ID_FLOOR`, a range the engine never numbers its own agents in. A
+  spawn call without delays leaves the numbering to the engine.
+- `lifetime` removes a scenario ped from the engine that many sim seconds after its own spawn (the spawn call plus
+  its `spawn_delay`), on the same feedback step that releases delayed peds and after them. A reset drops the pending
+  removals, and removing a ped its own sequence already despawned is a no-op.
 - A ped whose waypoints carry `dwell` or `{elevator: <name>}` rides (`extra["itinerary"]`, written by the
   scenario task) gets its waypoints one leg at a time (`itinerary.py`): up to the next dwell stop, where it
   stands for `dwell` seconds, or up to the named cabin, where it selects its destination and waits until the

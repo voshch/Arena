@@ -7,6 +7,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 
 import rclpy.subscription
 import rclpy.time
+import shapely
 import tf2_ros
 from arena_people_msgs.msg import PedestrianFrame
 from arena_rclpy_mixins.Time import Time
@@ -29,6 +30,7 @@ from arena_runtime.shared import (
     Wall,
 )
 from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
+from arena_runtime.tf_wire import BatchTransformListener
 
 if typing.TYPE_CHECKING:
     import arena_robots.caps
@@ -331,7 +333,7 @@ class MechanismITF:
         _semantics: SemanticsManager
         _agent_robots: dict[str, tuple[str, float]]
         _mechanism_tf_buffer: tf2_ros.Buffer | None
-        _mechanism_tf_listener: tf2_ros.TransformListener | None
+        _mechanism_tf_listener: BatchTransformListener | None
         _lights: dict[str, Light]
         _light_outputs: dict[str, tuple[float, float]]
         _light_poses: dict[str, tuple[Position, float]]
@@ -364,6 +366,7 @@ class MechanismITF:
     SIM_NAME: typing.ClassVar[str]
     STACKS_LEVELS: typing.ClassVar[bool] = False
     ARTICULATED_PHYSICS: typing.ClassVar[bool] = False
+    MOVES_ROBOTS: typing.ClassVar[bool] = True
     OBJECT_POSES_TOPIC: typing.ClassVar[str | None] = None
 
     def __init__(self, *args: object, **kwargs: object) -> None:
@@ -404,7 +407,7 @@ class MechanismITF:
         """Track a spawned robot for disc and pose reads, bringing up the TF machinery on first use."""
         if self._mechanism_tf_buffer is None:
             self._mechanism_tf_buffer = tf2_ros.Buffer()
-            self._mechanism_tf_listener = tf2_ros.TransformListener(self._mechanism_tf_buffer, self.node)
+            self._mechanism_tf_listener = BatchTransformListener(self._mechanism_tf_buffer, self.node)
         self._agent_robots[robot.sim_path] = (
             robot.frame.tf(robot.body_of(view).base_frame),
             robot_footprint_radius(robot.caps_of(view)),
@@ -419,6 +422,12 @@ class MechanismITF:
     def attach_human_simulator(self, hs: HumanSimulator) -> None:
         """Attach a human simulator for ped position reads and teleport dispatch."""
         self._human_simulator = hs
+
+    def door_leaves(self, floor_z: float) -> dict[str, shapely.Geometry]:
+        """Plan outline of every door leaf that blocks the level at `floor_z` right now, by door name."""
+        from ._mechanism_shim import door_leaf_footprints
+
+        return door_leaf_footprints(self, floor_z)
 
     def stair_travel(self) -> dict[str, float]:
         """How far the treads of each spawned stair half have moved, by stair name."""

@@ -6,6 +6,7 @@ import asyncio
 import itertools
 import typing
 
+import numpy as np
 import pytest
 
 pytest.importorskip("rclpy")
@@ -14,10 +15,12 @@ pytest.importorskip("arena_humansim_msgs.srv")
 from arena_humansim_msgs.msg import AgentFrame, AgentMeta
 from arena_people_msgs.msg import Pedestrian, PedestrianFrame, Pedestrians
 from humansim_bridge_rig import BridgeRig
+from arena_runtime.humans.crowd import Crowd
 from arena_runtime.humans.gait import GaitGenerator
 from arena_runtime.humans.wire import frame_pedestrians
 from arena_runtime.shared import DynamicObstacle, Pose, Position
 from arena_runtime.sim.dummy_simulator import DummySimulator
+from std_msgs.msg import Header
 
 
 class _Simulator(DummySimulator):
@@ -42,8 +45,8 @@ class _Simulator(DummySimulator):
         return await super().pedestrian_update(frame)
 
 
-def _walker(name: str) -> DynamicObstacle:
-    walker = DynamicObstacle(name=name, model="arenian", pose=Pose(Position(0.0, 0.0)), waypoints=[])
+def _walker(name: str, spawn_delay: float = 0.0) -> DynamicObstacle:
+    walker = DynamicObstacle(name=name, model="arenian", pose=Pose(Position(0.0, 0.0)), waypoints=[], spawn_delay=spawn_delay)
     walker.sim_path = f"env_0/{name}"
     return walker
 
@@ -107,16 +110,20 @@ def test_the_bodies_go_even_when_the_engine_reports_a_failed_removal() -> None:
         assert rig.simulator.deleted == [[rig.realizer.prefix("flow_4")]]
 
 
+def _crowd(*peds: tuple[int, str]) -> Crowd:
+    n = len(peds)
+    ids, names = [agent_id for agent_id, _ in peds], [name for _, name in peds]
+    flat = np.zeros(n)
+    return Crowd(Header(frame_id="map"), ids, names, [""] * n, [None] * n, np.zeros((n, 3)), np.zeros((n, 4)), np.zeros((n, 3)), [0] * n, flat, flat, flat, [-1] * n, [0] * n)
+
+
 def _ped(agent_id: int, name: str) -> Pedestrian:
     return Pedestrian(id=agent_id, name=name)
 
 
 def test_the_simulator_gets_a_walker_only_under_the_name_of_its_body(rig: BridgeRig) -> None:
     _walkers(rig, flow={7}, bridge={100: "scenario_ped_100"})
-    roster = Pedestrians()
-    roster.header.frame_id = "map"
-    roster.pedestrians = [_ped(7, "env_0/flow_7"), _ped(8, "8"), _ped(7, "7"), _ped(100, "env_0/scenario_ped_100")]
-    named = rig.bridge._named(roster)
+    named = rig.bridge._named(_crowd((7, "env_0/flow_7"), (8, "8"), (7, "7"), (100, "env_0/scenario_ped_100")))
     assert [ped.name for ped in named.pedestrians] == ["env_0/flow_7", "env_0/scenario_ped_100"]
     assert named.header.frame_id == "map"
 
@@ -182,3 +189,60 @@ def test_the_published_roster_holds_only_walkers_named_by_their_body(rig: Bridge
     rig.wait_for(lambda: bool(received), "the published roster")
     assert list(received[0].name) == ["env_0/ped_7"]
     assert [ped.name for ped in rig.bridge._arena_pedestrians.pedestrians] == ["env_0/ped_7", "8"]
+
+
+_STAMPS = itertools.count(1)
+
+
+def _listed(rig: BridgeRig, *agent_ids: int) -> None:
+    frame = _frame(*agent_ids)
+    frame.header.stamp.sec = next(_STAMPS)
+    rig.bridge._agent_states_callback(frame)
+    rig.run(rig.bridge._delete_departed())
+
+
+def test_a_delayed_walker_gets_its_body_when_the_engine_takes_it_in(rig: BridgeRig) -> None:
+    rig.run(rig.bridge.spawn_dynamic_obstacles([_walker("late", spawn_delay=3.0), _walker("now")]))
+    assert rig.simulator.spawned == [["env_0/now"]]
+    rig.run(rig.bridge._step_peds(2.9))
+    assert rig.simulator.spawned == [["env_0/now"]]
+    rig.run(rig.bridge._step_peds(3.0))
+    assert rig.simulator.spawned == [["env_0/now"], ["env_0/late"]]
+
+
+def test_a_delayed_walker_the_engine_refuses_gets_no_body(rig: BridgeRig) -> None:
+    rig.run(rig.bridge.spawn_dynamic_obstacles([_walker("late", spawn_delay=3.0)]))
+    rig.engine.spawns = False
+    rig.run(rig.bridge._step_peds(3.0))
+    assert rig.simulator.spawned == []
+
+
+def test_a_walker_the_engine_drops_loses_its_body_once(rig: BridgeRig) -> None:
+    _walkers(rig, flow=set(), bridge={5: "ped_5", 6: "ped_6"})
+    _listed(rig, 6)
+    assert rig.simulator.deleted == []
+    _listed(rig, 5, 6)
+    _listed(rig, 6)
+    _listed(rig, 6)
+    assert rig.simulator.deleted == [["env_0/ped_5"]]
+    assert rig.bridge._named(_crowd((5, "env_0/ped_5"), (6, "env_0/ped_6"))).name == ["env_0/ped_6"]
+
+
+def test_a_body_its_walker_lost_comes_back_at_the_next_episode(rig: BridgeRig) -> None:
+    _walkers(rig, flow=set(), bridge={5: "ped_5"})
+    _listed(rig, 5)
+    _listed(rig)
+    rig.run(rig.bridge.unuse_obstacles())
+    rig.simulator.spawned.clear()
+    rig.run(rig.bridge.spawn_dynamic_obstacles([_walker("ped_5")]))
+    assert rig.simulator.spawned == [["env_0/ped_5"]]
+
+
+def test_a_reused_walker_that_now_waits_loses_its_old_body_until_it_enters(rig: BridgeRig) -> None:
+    rig.run(rig.bridge.spawn_dynamic_obstacles([_walker("ped")]))
+    rig.run(rig.bridge.unuse_obstacles())
+    rig.simulator.spawned.clear()
+    rig.run(rig.bridge.spawn_dynamic_obstacles([_walker("ped", spawn_delay=2.0)]))
+    assert (rig.simulator.deleted, rig.simulator.spawned) == ([["env_0/ped"]], [])
+    rig.run(rig.bridge._step_peds(2.0))
+    assert rig.simulator.spawned == [["env_0/ped"]]

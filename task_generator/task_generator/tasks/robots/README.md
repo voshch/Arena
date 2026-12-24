@@ -94,7 +94,10 @@ goal across it is an ordinary goto, though nav2 can stall on the slope
 
 `TM_Robots` ([`__init__.py`](__init__.py)) is the base: one instance drives
 all robots in its scope, exposing `reset`, `tick`, `set_position`, `set_goal`,
-and an async `done` flag. Shipped modes:
+and an async `done` flag. A robot gets only the phases it supports: `Task.reset_robots` passes each
+planned task through `RobotManager.supported`, and modes submit through `submit_supported`, which
+leave out every phase no bound adapter of the robot accepts (a hold needs none), so an armless robot
+gets no reach phase. Shipped modes:
 
 | Kind | File | Behavior |
 | --- | --- | --- |

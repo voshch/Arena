@@ -68,10 +68,13 @@ def test_check_stimuli_rejects_a_need_the_agent_type_does_not_act_on(rig: Bridge
         rig.bridge.check_stimuli("sc", scenario.humans, scenario.timeline)
 
 
-def test_check_stimuli_skips_an_agent_without_an_agent_type(rig: BridgeRig, tmp_path: Path) -> None:
+def test_check_stimuli_holds_an_agent_without_an_agent_type_to_the_adult_type(rig: BridgeRig, tmp_path: Path) -> None:
     scenario = _scenario(tmp_path / "sc", [{"at": 1.0, "stimulus": [{"agents": ["bystander"], "need": "run"}]}])
-    assert rig.bridge.stimuli_taken(scenario.humans[1]) is None
-    rig.bridge.check_stimuli("sc", scenario.humans, scenario.timeline)
+    adult = agent_type_def("adult")
+    assert adult is not None
+    assert rig.bridge.stimuli_taken(scenario.humans[1]) == ("adult", agent_type_stimuli(adult))
+    with pytest.raises(ValueError, match=r"scenario 'sc': stimulus 'run' for 'bystander' is neither a need nor a step `until` event of its agent type 'adult'"):
+        rig.bridge.check_stimuli("sc", scenario.humans, scenario.timeline)
 
 
 @pytest.mark.parametrize("backend", ["dummy", "noop"])

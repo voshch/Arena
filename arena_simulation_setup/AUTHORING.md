@@ -1131,15 +1131,20 @@ A scenario object stands on another with `on: <object name>` in place of
 `pose:`, and `volume: <index>` picks one of the target's place volumes (the
 `affordances.place` entries of its annotation, counted from 0, unbuilt ones
 included in the count), else a random one with room. The target is an earlier
-object of the scenario or a world object, and the item stands on its level.
-At each reset the task layer draws the item's yaw and position from the
-seeded stream so that it lies inside the volume, rests 5 mm above the volume
-floor or above the top of the items already placed in that volume (an item
-stacks only where its center lies on every item below it) and, in a closed volume,
-stays below the ceiling. Items are placed in listing order. An unknown or
-later target, a target without built volumes, a bad `volume` or an item that
-does not fit fails the reset naming the object. `on` and `pose` exclude each
-other, `volume` needs `on`, and world objects take no `on`.
+object of the scenario or a world object, and the item stands on its level. At
+each reset the task layer draws the item's yaw from the seeded stream, then
+its position uniformly over the region where the turned item lies 1 cm inside
+the volume's footprint, and the item rests 5 mm above the volume floor or
+above the top of the items already placed in that volume (an item stacks only
+where its center lies on every item below it) and, in a closed volume, stays
+below the ceiling. Items are placed in listing order. An unknown or later
+target, a target without built volumes, a bad `volume` or an item that does
+not fit fails the reset naming the object. `on` and `pose` exclude each other,
+`volume` needs `on`, and world objects take no `on`.
+
+A place volume's `polygon` may be concave and is sampled uniformly over its
+area, 1 cm inside its edges. Its `holes: [[[x, y], ...], ...]` list rings
+inside the polygon that stay empty, and go only with `polygon`.
 
 ```yaml
 objects:
@@ -1293,6 +1298,9 @@ humans:
 
 `spawn_delay: <s>` (default 0) keeps the ped out of the simulation (engine,
 roster, physics sim) until that many sim seconds after the episode's spawn.
+`lifetime: <s>` (default unset) removes the ped that many sim seconds after its
+own spawn, delayed or not. Unset, it stays until the episode ends or its own
+sequence despawns it.
 
 **Mechanism state as stimuli.** Every discrete or predicate change of a door,
 elevator, signal, schedule, gate, pressure plate or sound reaches every ped as

@@ -1,5 +1,6 @@
 import atexit
 import contextlib
+import json
 import os
 import tempfile
 import time
@@ -18,10 +19,13 @@ from arena_bringup.substitutions import deprecated_launch_args
 from arena_rclpy_mixins import launch_str_to_value
 from arena_rclpy_mixins.launch_argument import LaunchArgument, forwarded
 from arena_rclpy_mixins.shared import FrameNamespace
+from arena_rclpy_mixins.stop_budget import launch_sigterm_timeout
 from arena_runtime.env.constants.runtime import EPISODE_PARAMS, ArenaParams, EpisodeParams, HumanParams, RobotParams
 from arena_runtime.env.task_layer import TASK_PARAM_PREFIX, mode_param
 from arena_runtime.flags import expand_flag_namespace, truthy
 from arena_runtime.hearing import nav2_overlay
+from arena_runtime.ideal import IDEAL, IdealParams
+from arena_runtime.ideal import resolve as resolve_ideal
 from arena_runtime.node_params import TASK_LAYER, NodeParams
 from arena_runtime.planner_selection import select_planner
 from arena_runtime.sim.loop_rates import DEFAULT_ROS
@@ -35,7 +39,7 @@ from launch.actions import (
 from launch.event_handlers import OnProcessExit
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.parameter_descriptions import ParameterValue
-from launch_ros.substitutions import FindPackageShare
+from launch_ros.substitutions import ExecutableInPackage, FindPackageShare
 
 _REGISTER_RETRY_SEC = 1.0
 _REGISTER_LOG_INTERVAL_SEC = 10.0
@@ -241,11 +245,30 @@ def generate_launch_description() -> launch.LaunchDescription:
         description="Spawn the data recorder when record.dir is set.",
     )
     LaunchArgument(
+        name="record.mode",
+        default_value="",
+        description="Recording mode override: parquet, hybrid, or mcap (empty = data_recorder_config.yaml).",
+    )
+    LaunchArgument(
+        name="record.mcap_on_failure",
+        default_value="",
+        description="Keep the raw recording of episodes that did not end in SUCCESS or SKIPPED, in parquet and hybrid mode (true/false; empty = data_recorder_config.yaml).",
+    )
+    LaunchArgument(
+        name="record.topics",
+        default_value="",
+        description="Rules choosing the recorded topics, separated by commas, the last match deciding: '^' excludes, then a topic glob and/or a [type] glob, such as '^[*Image],**/scan'. Quote the value. Presets: metrics, all (empty = all, the default topics).",
+    )
+    LaunchArgument(
         name="debug",
         default_value="",
         description="Comma-separated debug tokens.",
     )
+    LaunchArgument.from_param(IDEAL, keep_default=True)
+    for param in IdealParams.params():
+        LaunchArgument.from_param(param)
     train_mode = LaunchArgument.from_param(NodeParams.ROBOT_TRAIN, keep_default=True)
+    headless = LaunchArgument.from_param(NodeParams.HEADLESS, keep_default=True)
     parameter_file = LaunchArgument(
         name="task.params",
         default_value="",
@@ -440,12 +463,17 @@ def generate_launch_description() -> launch.LaunchDescription:
             fh.close()
             overrides_files.append(fh.name)
 
+        ideal_parts = resolve_ideal(context)
+        if active := [part for part, on in ideal_parts.items() if on]:
+            launch.logging.get_logger("arena_runtime.env.launch").info(f"env_{allocated_id} is ideal in: {', '.join(active)}")
+
         arena_env_node = launch_ros.actions.Node(
             package="arena_runtime",
             executable="arena_env_node",
             namespace=os.path.dirname(allocated_ns),
             name=os.path.basename(allocated_ns),
             output="screen",
+            sigterm_timeout=launch_sigterm_timeout(),
             parameters=[
                 {
                     "use_sim_time": True,
@@ -471,6 +499,8 @@ def generate_launch_description() -> launch.LaunchDescription:
                     "kg.derive": kg_derive.param_value(str),
                     "auditory.static_sounds": auditory_static_sounds.param_value(str),
                     "robot.train": train_mode.param_value(bool),
+                    "headless": headless.param_value(bool),
+                    **ideal_parts,
                     "env_id": allocated_id,
                     "prefix": prefix_val,
                     "tf_namespace": tf_namespace,
@@ -499,12 +529,16 @@ def generate_launch_description() -> launch.LaunchDescription:
             ],
         )
 
+        topic_rules = context.launch_configurations["record.topics"]
+        if topic_rules:
+            from arena_evaluation.ingestion.rule_check import refuse_rules
+
+            for line in refuse_rules(topic_rules, context.launch_configurations["robot"], allocated_ns):
+                launch.logging.get_logger("env.launch").warning(line)
+
         data_recorder_process = launch.actions.ExecuteProcess(
             cmd=[
-                'ros2',
-                'run',
-                'arena_evaluation',
-                'record',
+                ExecutableInPackage('record', 'arena_evaluation'),
                 '--ros-args',
                 '-p',
                 'use_sim_time:=true',
@@ -518,6 +552,9 @@ def generate_launch_description() -> launch.LaunchDescription:
                 ['world.lighting:=', world_lighting.substitution],
                 '-p',
                 ['kg.derive:=', kg_derive.substitution],
+                *(['-p', f'record.mode:={json.dumps(recording_mode)}'] if (recording_mode := context.launch_configurations['record.mode']) else []),
+                *(['-p', f'record.mcap_on_failure:={on_failure.lower()}'] if (on_failure := context.launch_configurations['record.mcap_on_failure']) else []),
+                *(['-p', f'record.topics:={json.dumps(topic_rules)}'] if topic_rules else []),
                 '-r',
                 ['__ns:=/', allocated_ns],
                 *(arg for topic in ("/tf", "/tf_static") if tf_namespace for arg in ('-r', f'{topic}:={tf_namespace}{topic}')),

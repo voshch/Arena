@@ -12,6 +12,7 @@ successfully consumed the URDF and initialized its ResourceManager.
 import rclpy
 from arena_rclpy_mixins.params import Param, declare
 from controller_manager_msgs.srv import ListControllers
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 from std_msgs.msg import String
@@ -50,9 +51,11 @@ def main() -> None:
     node = UrdfPublisher()
     try:
         rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

@@ -465,6 +465,7 @@ scenario ([shared/track.py](../src/arena_simulation_setup/shared/track.py)), whi
 place of simulating the pedestrian, and `prespawn: true` stands it on its first pose until the track begins.
 Its `stays:` list the timed legs of each continuous stay of that track (`start`, entry `pose` and `velocity`,
 `legs: [[x, y, speed, dwell], ...]`), which the scenario importers write for a path follower.
+Under `human:=arena_humansim` the pedestrian enters with its first stay's `velocity`, at rest without stays.
 Any other key fails the load. A waypoint is `[x, y[, z]]`,
 `{x, y[, z][, level]}` or a zone name.
 
@@ -607,7 +608,9 @@ robots:
 ```
 
 Clauses take an optional `on_failure` (`continue` by default, `stop_task`,
-`abort_episode`). Conditions are judged online at the node tick and replayed
+`abort_episode`). An episode condition decided only when the episode ends, such as an
+`eventually` that never held, fails the episode under `abort_episode` unless the episode
+already failed for another reason. Conditions are judged online at the node tick and replayed
 offline by arena_evaluation with the same code.
 Schema: [shared/conditions.py](../src/arena_simulation_setup/shared/conditions.py).
 

@@ -8,6 +8,7 @@ from arena_runtime.shared import Pose
 from visualization_msgs.msg import Marker
 
 from task_generator.tasks.mode import TaskModeKwargs
+from task_generator.tasks.robots import submit_supported
 from task_generator.tasks.robots.guided import chain
 from task_generator.tasks.robots.random.impl import TM_RandomBase
 
@@ -67,7 +68,7 @@ class TM_Guided(TM_RandomBase):
         self._show_chain()
         for robot in self._ctx.robots.values():
             start = self._starts.get(robot.name, robot.start_pos)
-            await robot.submit_task(self._request(start), start if from_start else None)
+            await submit_supported(robot, self._request(start), start if from_start else None)
 
     async def _reset_waypoints(self, *args: object, **kwargs: object) -> None:
         del args, kwargs

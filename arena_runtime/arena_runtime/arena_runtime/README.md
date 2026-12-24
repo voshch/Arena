@@ -135,7 +135,7 @@ the lockstep scheduler. Restarting the runtime is the benchmark runner's job.
 - One runtime drives one simulator, so a hold, a step, an unpause window or a lockstep run pauses or advances every env at once.
 - The server's holds are the entries of `state/holders` under its node's `caller_id` (`/arena_mcp_<pid>`), counted per reason and released on request or when the server exits. Releasing never touches another caller's holds.
 - `runtime_spawn_env` waits for the env to reach ACTIVE, or with `wait_ready: false` returns a job (see the `jobs` domain) that finishes once it does. The env's output lands in the returned `log_path`.
-- Lockstep follows `arena lockstep`: `runtime_lockstep_start` with `seconds` is `run for:=` (a job that pauses the run when it ends or is cancelled), without it is `on`. `runtime_lockstep_gate` runs `arena lockstep gate` with the given presets or raw `name|topic|type|period_s|role` specs, an empty list clears the `cli` registration. `runtime_lockstep_start` with `driven` starts a run that steps only on `runtime_lockstep_advance` requests.
+- Lockstep follows `arena lockstep`: `runtime_lockstep_start` with `seconds` is `run for:=` (a job that pauses the run when it ends or is cancelled), without it is `on`. `runtime_lockstep_gate` sends the `cli` registration `arena lockstep gate` sends, from the given presets or raw `name|topic|type|period_s|role` specs, through the server's own node, an empty list clears it. `runtime_lockstep_start` with `driven` starts a run that steps only on `runtime_lockstep_advance` requests.
 
 ## MCP domain `entities`
 
@@ -154,6 +154,15 @@ sources and sinks, stimuli, agents, profile). `python3 -m arena_mcp ls entities`
 keeps one transform per child frame and a resend replaces it, so the
 `map -> env_<n>/map` anchor follows a world swap (the tf2_ros broadcaster
 keeps the first transform it sent for a child frame).
+
+## `tf_wire.py`
+
+[`tf_wire.py`](tf_wire.py)
+
+`TransformBatch`: the serialized layout of a `TFMessage` over fixed frames,
+encoding or decoding only stamps and poses. `BatchTransformListener`: a
+`tf2_ros.TransformListener` that reads repeated `/tf` messages of 8 or more
+transforms through such a layout and every other message as it comes.
 
 ## See also
 

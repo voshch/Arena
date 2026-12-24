@@ -20,7 +20,7 @@ from task_generator.tasks.robots.composite import (
 from task_generator.tasks.robots.fleet_manager import FleetManager, TaskModeSpec, load_task_config
 
 from .obstacles import TM_Obstacles
-from .robots import TM_Robots
+from .robots import TM_Robots, submit_supported
 
 if typing.TYPE_CHECKING:
     from arena_rclpy_mixins import ArenaMixinNode
@@ -192,6 +192,9 @@ class Task(NodeInterface["ArenaMixinNode"]):
         plan = await self.tm_robots.reset()
         for module in self.__modules:
             module.on_reset_plan(plan)
+        for name, reset in plan.robots.items():
+            if reset.task is not None:
+                reset.task = self._ctx.robots[name].supported(reset.task)
         return plan
 
     async def fleet_for(self, record: EpisodeRecord, params: Mapping[str, str]) -> Sequence[FleetEntry] | None:
@@ -241,5 +244,4 @@ class Task(NodeInterface["ArenaMixinNode"]):
 
     async def submit_task(self, request: TaskRequest, robot_name: str) -> None:
         """Submit a typed task request to a specific robot; bypasses TM_Robots."""
-        robot = self._ctx.robots[robot_name]
-        await robot.submit_task(request)
+        await submit_supported(self._ctx.robots[robot_name], request)
