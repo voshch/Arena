@@ -836,4 +836,5 @@ class EnvironmentManager(NodeInterface):
         try:
             return await self._simulator.after_reset_episode()
         finally:
-            await self._human_simulator.unpause()
+            if not self.node.stopping:
+                await self._human_simulator.unpause()
