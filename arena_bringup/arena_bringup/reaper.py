@@ -62,6 +62,15 @@ def group_alive(pgid: int) -> bool:
     return False
 
 
+def process_alive(pid: int) -> bool:
+    """Whether a process runs and is no zombie."""
+    try:
+        with open(f'/proc/{pid}/stat', 'rb') as stat:
+            return stat.read().rpartition(b')')[2].split()[0] not in (b'Z', b'X')
+    except OSError:
+        return False
+
+
 def _signal(pgids: Iterable[int], sig: int) -> None:
     for pgid in pgids:
         with contextlib.suppress(ProcessLookupError, PermissionError):
