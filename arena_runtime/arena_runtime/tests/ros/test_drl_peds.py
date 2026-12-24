@@ -23,11 +23,11 @@ def _manifest() -> dict:
 def test_perceived_moves_only_the_pedestrian_source_to_perceived_peds():
     manifest = _manifest()
 
-    changed = use_perceived_peds(manifest, NS)
+    changed = use_perceived_peds(manifest, NS, 0.1)
 
     sources = manifest["observations"]["datasources"]
     assert changed == ["pedestrians"]
-    assert sources["pedestrians"]["params"] == {"topic": f"{NS}/perceived_peds", "max_age": 0.5}
+    assert sources["pedestrians"]["params"] == {"topic": f"{NS}/perceived_peds", "max_age": 0.5, "period_s": 0.1, "lag_s": 0.0, "first_within_s": 2.0}
     assert sources["laser_scan"]["params"] == {"topic": f"{NS}/lidar"}
 
 

@@ -39,6 +39,8 @@ _BEAT_STEP_TIMEOUT_S = 0.5
 
 PEDS_CHOICES = ("truth", "perceived")
 PEDESTRIANS_TYPE = "arena_people_msgs/PedestrianFrame"
+_PERCEPTION_START_S = 120.0
+_FIRST_PEOPLE_S = 2.0
 
 
 def perceived_peds_topic(namespace: str) -> str:
@@ -47,16 +49,15 @@ def perceived_peds_topic(namespace: str) -> str:
     return "/" + namespace.strip("/") + "/perceived_peds"
 
 
-def use_perceived_peds(manifest: dict, namespace: str) -> list[str]:
-    """Point the manifest's pedestrian datasources at the robot's perceived_peds topic and return their names."""
+def use_perceived_peds(manifest: dict, namespace: str, period_s: float | None = None) -> list[str]:
+    """Point the manifest's pedestrian datasources at the robot's perceived_peds topic, a message every `period_s`, and return their names."""
     topic = perceived_peds_topic(namespace)
     datasources = manifest.get("observations", {}).get("datasources", {})
     changed = []
     for name, source in datasources.items():
         if source.get("type") == PEDESTRIANS_TYPE:
             params = source.get("params") or {}
-            params["topic"] = topic
-            source["params"] = params
+            source["params"] = {**params, "topic": topic, "period_s": period_s, "lag_s": 0.0, "first_within_s": _FIRST_PEOPLE_S}
             changed.append(name)
     return changed
 
@@ -103,8 +104,8 @@ class DrlAdapter(MobileAdapter):
             raise ValueError(f"robot.mobile.peds must be one of {PEDS_CHOICES}, got {peds!r}")
         self._peds = peds
         self._detector = detector
-        if peds == "perceived":  # fail at startup, not at launch, if the detector is not installed
-            load_detector(detector)
+        if peds == "perceived":
+            _require_perception(detector)
         config_override: dict = dict(config) if config else {}
         for key in [k for k in bringup_kwargs if k.startswith("config.")]:
             config_override[key.removeprefix("config.")] = bringup_kwargs.pop(key)
@@ -351,7 +352,8 @@ class DrlAdapter(MobileAdapter):
         _scan_period = 1.0 / _laser.update_rate if _laser is not None and _laser.update_rate > 0 else 0.0
         _manifest = self._bind_sensor_topics(_sensors, ns, robot.node.get_logger(), urdf=robot.caps.rendered_urdf, base_frame=base_frame, scan_period=_scan_period)
         if self._peds == "perceived":
-            changed = use_perceived_peds(_manifest, ns)
+            _wanted = str(load_detector(self._detector)[1]["sensor"])
+            changed = use_perceived_peds(_manifest, ns, _scan_period or None if _wanted == "laserscan" else None)
             if changed:
                 robot.node.get_logger().info(f"arena: planner={self._planner_name!r} reads pedestrians {changed} from perceived_peds")
             else:
@@ -409,6 +411,21 @@ class DrlAdapter(MobileAdapter):
         self._run_loop_task.add_done_callback(_on_run_loop_done)
 
         await super().wait_until_ready(robot, node_paths)
+        if self._peds == "perceived":
+            await self._await_perception(robot, ns)
+
+    async def _await_perception(self, robot: RobotManager, namespace: str) -> None:
+        """Wait for the first message of the robot's own people perception."""
+        import asyncio  # noqa: PLC0415
+
+        from arena_people_msgs.msg import PedestrianFrame  # noqa: PLC0415
+
+        topic = perceived_peds_topic(namespace)
+        try:
+            async with asyncio.timeout(_PERCEPTION_START_S):
+                await robot.node.arrives(topic, PedestrianFrame)
+        except TimeoutError:
+            raise RuntimeError(f"nothing on {topic} after {_PERCEPTION_START_S:.0f}s, the detector {self._detector!r} or the perception node of robot {robot.name!r} does not run, see their logs") from None
 
     async def teardown(self) -> None:
         import asyncio  # noqa: PLC0415
@@ -597,6 +614,21 @@ class DrlAdapter(MobileAdapter):
 # ------------------------------------------------------------------
 # Helpers
 # ------------------------------------------------------------------
+
+
+def _require_perception(detector: str) -> None:
+    """Refuse robot.mobile.peds:=perceived while the detector, its weights or the tracker is not installed."""
+    import importlib.util  # noqa: PLC0415
+
+    from arena_planners import registry, weights  # noqa: PLC0415
+
+    load_detector(detector)
+    directory = registry.detector_dir(detector, registry.workspace_root())
+    gaps = weights.missing(directory) if directory is not None else []
+    if gaps:
+        raise RuntimeError(f"robot.mobile.detector:={detector} lacks its weights {', '.join(gaps)}: run 'python3 -m arena_planners fetch {detector}'")
+    if importlib.util.find_spec("trackers") is None:
+        raise RuntimeError("robot.mobile.peds:=perceived needs the perception extra: run 'uv pip install --python /opt/venv/bin/python -r arena_planners/arena_planners/pyproject.toml --extra perception' from the Arena root")
 
 
 def _bind_plan(manifest: dict) -> None:
