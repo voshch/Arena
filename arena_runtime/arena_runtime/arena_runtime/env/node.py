@@ -4,6 +4,7 @@ import abc
 import asyncio
 import contextlib
 import threading
+import time
 import traceback
 import typing
 from collections.abc import Callable, Mapping, Sequence
@@ -16,6 +17,7 @@ import rclpy
 import rclpy.duration
 import rclpy.lifecycle
 import rclpy.qos
+import rclpy.time
 import tf2_ros
 from arena_bringup.constants import SimSimulator
 from arena_rclpy_mixins import ArenaMixinNode
@@ -49,6 +51,7 @@ from arena_runtime.env.world_manager.world_manager_ros import WorldManagerROS as
 from arena_runtime.flags import flag_enabled
 from arena_runtime.hearing import BaseHearing, HearingRegistry
 from arena_runtime.humans import BaseHumanSimulator, HumanSimulatorRegistry
+from arena_runtime.lockstep import register_channels
 from arena_runtime.node_params import NodeParams
 from arena_runtime.safe_callback import SafeCallbackNode
 from arena_runtime.shared import Orientation, Pose, Position
@@ -77,6 +80,8 @@ _TICK_NS = round(1e9 / _SIM_TICK_RATE)
 _TICK_CATCH_UP_NS = 1_000_000_000
 _TICK_TF_LAG_NS = 500_000_000
 _TF_CACHE_NS = 10_000_000_000
+_JUDGE_GRACE_S = 2.0
+_JUDGE_KEEPALIVE_S = 0.2
 UNJUDGED_PREFIX = "unjudged "
 _CLOCK_POLL_S = 0.002
 _ONE_TICK = 1e-6
@@ -199,6 +204,15 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
 
         self._arena_seen = False
         self._arena_watchdog_timer = self.wall_timer(1.0, self._cb_arena_watchdog)
+
+        self._pub_judge = self.create_publisher(arena_runtime_msgs.msg.LockstepHeartbeat, self.service_namespace("state", "judge"), 10)
+        self._judge_gated = False
+        self._judge_gate_task: asyncio.Task[bool] | None = None
+        self._judge_pulse_wall = time.monotonic()
+        self._judge_keepalive_wall = self._judge_pulse_wall
+        self._judge_horizon_ns: int | None = None
+        self._judge_covered_ns = 0
+        self.wall_timer(_JUDGE_KEEPALIVE_S, self._judge_keepalive)
 
         self._sub_shutdown_request = self.create_subscription(
             arena_runtime_msgs.msg.ShutdownRequest,
@@ -780,6 +794,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                     raise
                 while not rate.empty():
                     rate.get_nowait()
+                seen_ns = self.sim_time.to_nanoseconds()
                 try:
                     poses = self._environment_manager.object_poses()
                     self._object_frames.tick({**poses, **self._environment_manager.link_poses(poses)}, self.sim_time)
@@ -795,6 +810,57 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                     raise
                 except Exception as exc:
                     self.get_logger().warning(f"sim tick failed: {exc!r}")
+                self._gate_judge()
+                self._pulse_judge(seen_ns)
+
+    def _gate_judge(self) -> None:
+        """Hold the lockstep on this env's judge while it has a placed robot, release it when it has none."""
+        if self._judge_gate_task is not None and not self._judge_gate_task.done():
+            return
+        placed = self._robots_manager is not None and any(manager.placed for manager in self._robots_manager.managers.values())
+        if placed == self._judge_gated:
+            return
+        self._judge_gated = placed
+        self._judge_pulse_wall = time.monotonic()
+        channels = [
+            arena_runtime_msgs.msg.LockstepChannel(
+                name="judge",
+                topic=str(self.service_namespace("state", "judge")),
+                type="arena_runtime_msgs/msg/LockstepHeartbeat",
+                period_s=1.0 / _SIM_TICK_RATE,
+                hard=True,
+            )
+        ]
+        self._judge_gate_task = asyncio.create_task(register_channels(self, channels if placed else [], env=str(self._namespace), caller=f"{self.get_fully_qualified_name()}/judge"))
+
+    def _pulse_judge(self, covered_ns: int) -> None:
+        """Tell the lockstep the sim time a pass of the tick loop covered."""
+        self._judge_pulse_wall = time.monotonic()
+        self._judge_horizon_ns = None
+        self._judge_covered_ns = covered_ns
+        msg = arena_runtime_msgs.msg.LockstepHeartbeat()
+        msg.header.stamp = rclpy.time.Time(nanoseconds=covered_ns).to_msg()
+        self._pub_judge.publish(msg)
+
+    def _judge_keepalive(self) -> None:
+        """Pace the sim at wall rate with keepalive stamps once the gated tick loop left the sim's newest time uncovered for `_JUDGE_GRACE_S`."""
+        if not self._judge_gated:
+            return
+        wall = time.monotonic()
+        silent = wall - self._judge_pulse_wall
+        sim_ns = self.sim_time.to_nanoseconds()
+        if silent < _JUDGE_GRACE_S or sim_ns <= self._judge_covered_ns:
+            return
+        period_ns = _TICK_NS
+        if self._judge_horizon_ns is None:
+            self._judge_horizon_ns = sim_ns
+            self._judge_keepalive_wall = wall - _JUDGE_KEEPALIVE_S
+            self.get_logger().warning(f"sim tick silent for {silent:.1f} s, pacing the lockstep at wall rate")
+        self._judge_horizon_ns = min(self._judge_horizon_ns, sim_ns + period_ns) + round((wall - self._judge_keepalive_wall) * 1e9)
+        self._judge_keepalive_wall = wall
+        msg = arena_runtime_msgs.msg.LockstepHeartbeat()
+        msg.header.stamp = rclpy.time.Time(nanoseconds=max(self._judge_horizon_ns - period_ns, 0)).to_msg()
+        self._pub_judge.publish(msg)
 
     def _sample_horizon_ns(self) -> int | None:
         """Oldest sim time the TF of every placed robot and the pedestrian history still cover, None when neither dropped a sample."""
