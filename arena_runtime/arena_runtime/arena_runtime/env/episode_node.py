@@ -82,6 +82,7 @@ from arena_runtime.env.task_layer import (
     task_layer_name,
 )
 from arena_runtime.env.task_markers import task_markers
+from arena_runtime.lockstep import UNCONFIRMED_CHANNEL_PREFIX, unconfirmed_channels
 from arena_runtime.node_params import TASK_LAYER
 from arena_runtime.registry import _SLOT_IDS
 from arena_runtime.shared import DynamicObstacle, Obstacle, Orientation, Pose, Position, Robot, footprint_radius
@@ -907,6 +908,12 @@ class EpisodeNode(EnvNode):
             if missed is not None and (reason := f"robot {manager.name!r}: {missed}") not in record.integrity:
                 record.integrity.append(reason)
 
+    def _note_unconfirmed_channels(self, record: EpisodeRecord) -> None:
+        """Add an integrity reason for each hard lockstep channel of this env whose registration went unanswered."""
+        for name in unconfirmed_channels(self):
+            if (reason := f"{UNCONFIRMED_CHANNEL_PREFIX}{name}") not in record.integrity:
+                record.integrity.append(reason)
+
     def _report_stale_plans(self) -> bool:
         """Warn of each robot whose planner ended the episode without its global plans, True when that failed the episode."""
         assert self._robots_manager is not None
@@ -1631,6 +1638,7 @@ class EpisodeNode(EnvNode):
             if record is not None:
                 if episode_id > 0:
                     self._note_missed_inputs(record)
+                    self._note_unconfirmed_channels(record)
                 record.outcome_state = outcome_state
                 record.outcome_info = outcome_info
                 self._publish_episode_state()

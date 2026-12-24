@@ -326,7 +326,9 @@ every manual mutation (`runtime/spawn_*`, `runtime/move`, `runtime/despawn_robot
 every failure the simulator adapter cannot recover from (`set_incident_callback`)
 adds a reason, and so does a DRL planner that ticked without an input it was owed,
 at the end of the episode, as `robot '<name>': planner ticks without inputs:
-<input> <ticks>, ...`.
+<input> <ticks>, ...`, and each hard lockstep channel of the env whose
+registration went unanswered three times, as `lockstep channel unconfirmed:
+<channel>`.
 Consumers treat `not record.integrity` as intact.
 
 ### MCP domain `episode`
