@@ -1,5 +1,6 @@
 # Perception break-it: the robot turning on the spot (every goal lies behind it) with people 2-8 m around.
 # Targets: positions smeared while turning, ghost velocity and id switches from pose timing errors.
+format: arena-scenario/2
 robots:
 - start: [21.0, 9.5, 0.0]
   phases:
@@ -9,7 +10,7 @@ robots:
     - {goto: [22.0, 11.0, 1.5708], tolerance_radius: 0.4}
     - {goto: [22.0, 8.0, -1.5708], tolerance_radius: 0.4}
 
-dynamic:
+humans:
 - {name: ring_n, model: Common/worker_male_caucasian_young, pose: [16.0, 13.5, 0.0], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[16.0, 13.5], [28.0, 13.5]]}
 - {name: ring_s, model: Common/casual_female_caucasian_young, pose: [28.0, 5.5, 3.1416], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[28.0, 5.5], [16.0, 5.5]]}
 - {name: ring_e, model: Office/office_male_african_young, pose: [26.5, 3.0, 1.5708], agent: {agent_type: adult, desired_velocity: 1.1}, waypoints: [[26.5, 3.0], [26.5, 17.0]]}

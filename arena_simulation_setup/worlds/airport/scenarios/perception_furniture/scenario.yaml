@@ -1,6 +1,7 @@
 # Perception break-it: people standing and walking next to walls, chairs and the information island.
 # Targets: a person merging with furniture in the scan, furniture legs taken for people.
 # Furniture: chair rows x 30-40 at y 4.6/5.6 and 14.6/15.6, island x 20-23.5 y 12-18.
+format: arena-scenario/2
 robots:
 - start: [18.0, 10.0, 0.0]
   phases:
@@ -10,7 +11,7 @@ robots:
     - {goto: [18.0, 2.5, 3.1416], tolerance_radius: 1.0}
     - {goto: [18.0, 10.0, 1.5708], tolerance_radius: 1.0}
 
-dynamic:
+humans:
 # Standing right beside the chairs, facing the aisle.
 - {name: chair_a, model: Common/worker_male_caucasian_young, pose: [31.25, 6.0, 1.5708], agent: {agent_type: adult}, waypoints: [[31.25, 6.0]]}
 - {name: chair_b, model: Office/office_female_asian_young, pose: [36.25, 14.1, -1.5708], agent: {agent_type: adult}, waypoints: [[36.25, 14.1]]}

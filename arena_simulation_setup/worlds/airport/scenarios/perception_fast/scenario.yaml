@@ -1,5 +1,6 @@
 # Perception break-it: fast crossings (1.7-2.8 m/s) a few metres ahead of the robot.
 # Targets: people seen in too few frames to be confirmed, velocity lagging behind.
+format: arena-scenario/2
 robots:
 - start: [15.0, 9.5, 0.0]
   phases:
@@ -7,7 +8,7 @@ robots:
     - {goto: [28.0, 9.5, 0.0], tolerance_radius: 1.0}
     - {goto: [15.0, 9.5, 3.1416], tolerance_radius: 1.0}
 
-dynamic:
+humans:
 - {name: hurried_1, model: Office/office_male_african_young, pose: [17.5, 22.0, -1.5708], agent: {agent_type: hurried}, waypoints: [[17.5, 22.0], [17.5, 1.0]]}
 - {name: hurried_2, model: Common/casual_female_caucasian_young, pose: [20.5, 1.0, 1.5708], agent: {agent_type: hurried}, waypoints: [[20.5, 1.0], [20.5, 22.0]]}
 - {name: hurried_3, model: Common/worker_male_asian_middleage, pose: [25.0, 22.0, -1.5708], agent: {agent_type: hurried}, waypoints: [[25.0, 22.0], [25.0, 1.0]]}

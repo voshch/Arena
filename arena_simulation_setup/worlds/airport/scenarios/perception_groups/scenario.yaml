@@ -1,6 +1,7 @@
 # Perception break-it: groups. g1 three abreast crossing, g2 a pair shoulder to shoulder,
 # g3 four standing in a circle, g4 a 2 x 2 block crossing.
 # Targets: neighbours merged into one person, ids swapped between neighbours.
+format: arena-scenario/2
 robots:
 - start: [15.0, 9.5, 0.0]
   phases:
@@ -8,7 +9,7 @@ robots:
     - {goto: [28.0, 9.5, 0.0], tolerance_radius: 1.0}
     - {goto: [15.0, 9.5, 3.1416], tolerance_radius: 1.0}
 
-dynamic:
+humans:
 - {name: g1_a, model: Common/worker_male_caucasian_young, pose: [20.3, 22.0, -1.5708], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[20.3, 22.0], [20.3, 2.0]]}
 - {name: g1_b, model: Common/casual_female_caucasian_young, pose: [21.0, 22.0, -1.5708], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[21.0, 22.0], [21.0, 2.0]]}
 - {name: g1_c, model: Office/office_male_african_young, pose: [21.7, 22.0, -1.5708], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[21.7, 22.0], [21.7, 2.0]]}
