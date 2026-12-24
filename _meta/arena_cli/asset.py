@@ -57,6 +57,8 @@ KINDS = {
     "query": Kind("stored SQL queries", _BENCH, "QueryIdentifier", "BENCHMARK_PROVIDERS", bundle=True),
 }
 
+_WITH_PIECES = ("object", "world")
+
 DESCRIPTION = """Inspect and move resolvable arena data.
 
 `ls` alone lists the kinds, `browse` alone the store sources and which kinds use them.
@@ -415,7 +417,8 @@ def push(argv: list[str]) -> int:
 
     `arena asset push KIND NAME|--all [--only GLOB[,GLOB]] [--dry-run] [--bucket B] [--force] [--yes]`.
     Kinds carrying a closure are checked first, and publishing is refused if any reference
-    would not resolve for someone else. A flat benchmark config is wrapped into the
+    would not resolve for someone else. Objects and worlds get the collision pieces MuJoCo needs
+    with their meshes. A flat benchmark config is wrapped into the
     directory bundle the bucket requires. --all publishes every local asset of the kind in
     one upload. --only keeps the files matching a glob, so the bucket's other files stay as
     they are. --dry-run lists the files and uploads nothing.
@@ -450,6 +453,8 @@ def push(argv: list[str]) -> int:
         for source, relpath in zip(sources, relpaths, strict=True):
             assert source is not None
             _stage(kind, source, root / os.path.relpath(relpath, prefix), only)
+        if kind in _WITH_PIECES and not only and "--dry-run" not in opts:
+            subprocess.run(["ros2", "run", "arena_assets", "arena_assets", "pieces", str(root)], stdout=subprocess.DEVNULL, check=False)
         files = sorted(f for f in root.rglob("*") if f.is_file())
         size = sum(f.stat().st_size for f in files)
         if not files:
@@ -558,13 +563,15 @@ def _import_args(pos: list[str], opts: dict[str, str | bool]) -> list[str]:
         args.append("--all")
     if "--out" in opts:
         args += ["--out", str(opts["--out"])]
+    if "--no-pieces" in opts:
+        args.append("--no-pieces")
     return args
 
 
 def import_(argv: list[str]) -> int:
     """Import items of one kind from an upstream dataset as local items the resolvers read.
 
-    `arena asset import [KIND] [SOURCE] [ITEM...] [--all] [--out DIR] [--json]`. Bare, it lists the
+    `arena asset import [KIND] [SOURCE] [ITEM...] [--all] [--out DIR] [--no-pieces] [--json]`. Bare, it lists the
     registered sources by kind with their license verdict (yes: public bucket with attribution,
     nc: NC prefix only, sa: SA prefix only, no: local use only, unclear), host and granularity
     (item, chunk, bulk). `import KIND` lists the sources of that kind, `import KIND SOURCE` lists
@@ -572,18 +579,19 @@ def import_(argv: list[str]) -> int:
     for good for pinned sources). ITEM... or --all converts those items into the imported root
     ($ARENA_ASSETS_DIR_IMPORTED, worlds under its worlds/), which every resolver reads after the
     curated local root, or --out DIR, each with an ATTRIBUTION.yaml beside it, and prints every
-    item's path. One source can serve several kinds: `import world barn 17` is one challenge
+    item's path. --no-pieces leaves out the collision pieces MuJoCo needs, they are cut at the first
+    use instead. One source can serve several kinds: `import world barn 17` is one challenge
     world, `import suite barn barn` the whole benchmark. --json prints a source or item listing
     as JSON.
     """
-    pos, opts = _parse(argv, ("KIND", "SOURCE"), flags=("--all", "--json"), valued=("--out",), optional=2, variadic=True)
+    pos, opts = _parse(argv, ("KIND", "SOURCE"), flags=("--all", "--json", "--no-pieces"), valued=("--out",), optional=2, variadic=True)
     return _assets("import", *_import_args(pos, opts))
 
 
 IMPORT_KINDS = ("animation", "episode", "material", "object", "scenario", "sound", "suite", "world")
 
 _KIND = Sub({kind: Manifest(f"asset.{kind}") for kind in KINDS})
-_IMPORT_FLAGS = Flags({"--all": "import every item of the source", "--out": "target root instead of $ARENA_ASSETS_DIR_IMPORTED", "--json": "machine-readable source or item listing"}, valued=("--out",))
+_IMPORT_FLAGS = Flags({"--all": "import every item of the source", "--out": "target root instead of $ARENA_ASSETS_DIR_IMPORTED", "--no-pieces": "leave out the collision pieces MuJoCo needs", "--json": "machine-readable source or item listing"}, valued=("--out",))
 ITEM_CANDIDATES = 500
 REFRESH_LOCK_MAX_AGE_S = 300.0
 
