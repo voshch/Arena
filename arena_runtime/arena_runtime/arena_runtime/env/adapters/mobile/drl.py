@@ -353,6 +353,9 @@ class DrlAdapter(MobileAdapter):
         _manifest = self._bind_sensor_topics(_sensors, ns, robot.node.get_logger(), urdf=robot.caps.rendered_urdf, base_frame=base_frame, scan_period=_scan_period)
         if self._peds == "perceived":
             _wanted = str(load_detector(self._detector)[1]["sensor"])
+            _read = [s.name for s in _sensors if str(s.type) == _wanted]
+            if len(_read) > 1:
+                robot.node.get_logger().warn(f"arena: robot.mobile.detector:={self._detector} reads only {_read[0]!r} of the {_wanted!r} sensors {_read}; people only the others see are missed")
             changed = use_perceived_peds(_manifest, ns, _scan_period or None if _wanted == "laserscan" else None)
             if changed:
                 robot.node.get_logger().info(f"arena: planner={self._planner_name!r} reads pedestrians {changed} from perceived_peds")
