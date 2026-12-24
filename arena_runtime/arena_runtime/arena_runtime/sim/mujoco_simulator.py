@@ -1027,8 +1027,11 @@ class MujocoSimulator(BaseSim, NodeInterface):
         return (await self._delete_entities([name]))[0]
 
     async def _delete_entities(self, names: Sequence[str]) -> Sequence[bool]:
+        """Delete prims of the env. A stopping env leaves them to the runtime, which removes the whole env once its node is gone."""
         if not names:
             return ()
+        if self._stopped():
+            return (True,) * len(names)
         res = await self._clients.DeletePrims.call_timeout(DeletePrims.Request(env_id=self._env_id, names=list(names)))
         if res is None:
             return (False,) * len(names)
