@@ -17,7 +17,9 @@ and the services that need no episode: `lifecycle/wait_for_world`, the asset
 [`testing/env_host.py`](../testing/env_host.py) hosts an `EnvNode` without a task layer
 for tests that need a live node to run managers on. `episode_on_dummy` there runs a real
 `EpisodeNode` on the dummy simulator, `spawn_robot` gives it a robot and `NodeLog` reads
-what it logs.
+what it logs. A SIGINT or SIGTERM to the test process while a rig runs tears the rig down,
+reaps every process the test started (robot bringups included) and then ends the process with
+that signal.
 
 ## `EpisodeNode`
 
@@ -102,7 +104,10 @@ While the env has a placed robot, it registers a hard lockstep channel `judge`
 time each pass of the tick loop covered, so under lockstep the sim never runs
 ahead of the judge. The channel is cleared once no robot is placed, and an env
 that shuts down drops all its lockstep channels before it cancels the goals of
-its robots, which need sim time to end. When the tick loop stays silent for
+its robots, which need sim time to end. The pedestrian simulator's loops end
+before the robots and the simulator shut down. Once the goals ended,
+navigation, map server and robot nodes stop together, under Gazebo one after the
+other. When the tick loop stays silent for
 2 s while the sim is ahead of it, the node stamps keepalive heartbeats that pace
 the sim at wall rate, with one warning, so a stalled env slows the lockstep but
 never deadlocks it.
@@ -324,7 +329,11 @@ NEXT reset. `integrity` lists why the episode is compromised and starts empty:
 every manual mutation (`runtime/spawn_*`, `runtime/move`, `runtime/despawn_robot`,
 `set_robot_position`, `set_robot_goal`, task parameters changed mid-episode) and
 every failure the simulator adapter cannot recover from (`set_incident_callback`)
-adds a reason.
+adds a reason, and so does a DRL planner that ticked without an input it was owed,
+at the end of the episode, as `robot '<name>': planner ticks without inputs:
+<input> <ticks>, ...`, and each hard lockstep channel of the env whose
+registration went unanswered three times, as `lockstep channel unconfirmed:
+<channel>`.
 Consumers treat `not record.integrity` as intact.
 
 ### MCP domain `episode`

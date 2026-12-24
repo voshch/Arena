@@ -921,11 +921,14 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         *,
         grace_seconds: float,
     ) -> None:
-        """Reap a wrapper-python pgid, members outliving the wrapper included: optional grace, SIGTERM-pgid, SIGKILL-pgid.
+        """Reap a wrapper-python pgid: SIGINT-pgid at once for members outliving the wrapper, optional grace, SIGTERM-pgid, SIGKILL-pgid.
 
         The wrapper is started with start_new_session=True so killpg targets its
         own group, not arena_runtime_node's.
         """
+        if popen.poll() is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(popen.pid, signal.SIGINT)
         if await _group_gone(popen, grace_seconds):
             return
         if grace_seconds > 0:

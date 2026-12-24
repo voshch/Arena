@@ -403,7 +403,9 @@ a `caller` replaces its set, an empty `channels[]` clears it, per-env
 registrations drop when their env despawns (the channels of an evicted env are refused until a new env takes its namespace), every registration under a
 robot's namespace drops when the robot is torn down (`lockstep/drop`, the
 task_server beats of a robot despawned mid-goal), and registrations merge into a
-running lockstep live. The arena_humansim adapter self-registers `engine`
+running lockstep live. `register_channels` asks again up to three times while a
+request goes unanswered, and an env whose hard channel stays unanswered records
+it in each episode's integrity. The arena_humansim adapter self-registers `engine`
 (one engine dt) and `peds` (`RENDER_LAG_FRAMES` + 1 engine dt, both hard). Every
 `arena_peds` is stamped `RENDER_LAG_FRAMES` engine dt behind the sim clock, and
 removing all agents publishes an empty roster at the engine's last stamp, so

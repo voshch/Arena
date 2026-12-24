@@ -121,3 +121,83 @@ def test_what_an_exited_launch_left_running_is_interrupted(tmp_path: Path) -> No
     subprocess.run([sys.executable, "-c", _ORPHAN_SUPERVISOR, _ORPHANING, _CHILD, str(log)], env=_env(), timeout=25, check=True)
 
     assert log.read_text().splitlines() == ["orphan int", "orphan exit"]
+
+
+_RUNTIME = """
+import os, signal, subprocess, sys
+import rclpy, rclpy.qos
+from arena_runtime_msgs.msg import EnvRecord, EnvRegistry
+from arena_runtime_msgs.srv import DespawnEnv
+log = sys.argv[1]
+def note(line):
+    with open(log, "a") as f:
+        f.write(line + "\\n")
+env = subprocess.Popen([sys.executable, "-c", "import rclpy\\nrclpy.init()\\nrclpy.spin(rclpy.create_node('env', namespace='arena/env_3'))"])
+rclpy.init()
+def interrupted(*_):
+    note("runtime int, env " + ("gone" if env.poll() is not None else "up"))
+    os._exit(0)
+signal.signal(signal.SIGINT, interrupted)
+node = rclpy.create_node("arena")
+def despawn(request, response):
+    note(f"despawn {request.env_id}")
+    node.create_timer(0.5, env.terminate)
+    response.success = True
+    return response
+node.create_service(DespawnEnv, "/arena/despawn_env", despawn)
+latched = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
+envs = node.create_publisher(EnvRegistry, "/arena/state/envs", latched)
+envs.publish(EnvRegistry(envs=[EnvRecord(env_id=3, fqn="/arena/env_3/env"), EnvRecord(env_id=4, fqn="/arena/env_4/gone")]))
+rclpy.spin(node)
+"""
+
+_RUNTIME_SUPERVISOR = """
+import sys, time
+import rclpy
+from arena_bringup.supervisor import Supervisor
+rclpy.init(args=[])
+node = rclpy.create_node("stop_order_test_supervisor")
+sup = Supervisor(node)
+sup.spawn("runtime", [sys.executable, "-c", sys.argv[1], sys.argv[2]])
+while not (node.count_publishers("/arena/state/envs") and ("env", "/arena/env_3") in node.get_node_names_and_namespaces()):
+    time.sleep(0.05)
+sup.cleanup()
+sup.release()
+"""
+
+
+def test_the_envs_of_the_runtime_leave_before_it_is_interrupted(tmp_path: Path) -> None:
+    log = tmp_path / "signals"
+    subprocess.run([sys.executable, "-c", _RUNTIME_SUPERVISOR, _RUNTIME, str(log)], env=_env(), timeout=60, check=True)
+
+    assert log.read_text().splitlines() == ["despawn 3", "runtime int, env gone"]
+
+
+def test_a_killed_env_still_in_the_graph_is_not_waited_for(tmp_path: Path) -> None:
+    log = tmp_path / "signals"
+    supervisor = _RUNTIME_SUPERVISOR.replace(
+        "sup.cleanup()",
+        """import os, signal
+os.kill(int(open(sys.argv[2] + ".env").read()), signal.SIGKILL)
+time.sleep(0.5)
+assert ("env", "/arena/env_3") in node.get_node_names_and_namespaces()
+begin = time.monotonic()
+sup.cleanup()
+print(time.monotonic() - begin)""",
+    )
+    runtime = _RUNTIME.replace("rclpy.init()\ndef interrupted", "open(log + '.env', 'w').write(str(env.pid))\nrclpy.init()\ndef interrupted").replace("rclpy.spin(node)", "node.create_timer(0.1, lambda: None)\nrclpy.spin(node)")
+    done = subprocess.run([sys.executable, "-c", supervisor, runtime, str(log)], env=_env(), timeout=60, check=True, stdout=subprocess.PIPE, text=True)
+
+    assert log.read_text().splitlines() == ["runtime int, env gone"]
+    assert float(done.stdout.split()[-1]) < 5.0
+
+
+_SILENT_ENV = """env = subprocess.Popen([sys.executable, "-c", "import rclpy, time; rclpy.init(); node = rclpy.create_node('env', namespace='arena/env_3'); time.sleep(60)", "--ros-args", "-r", "__node:=env", "-r", "__ns:=/arena/env_3"])"""
+
+
+def test_a_silent_env_is_waited_for_while_its_process_runs(tmp_path: Path) -> None:
+    log = tmp_path / "signals"
+    runtime = "\n".join(_SILENT_ENV if line.startswith("env = ") else line.replace("create_timer(0.5, env.terminate)", "create_timer(2.5, env.kill)") for line in _RUNTIME.splitlines())
+    subprocess.run([sys.executable, "-c", _RUNTIME_SUPERVISOR, runtime, str(log)], env=_env(), timeout=60, check=True)
+
+    assert log.read_text().splitlines() == ["despawn 3", "runtime int, env gone"]

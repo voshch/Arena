@@ -39,7 +39,7 @@ from launch.actions import (
 from launch.event_handlers import OnProcessExit
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.parameter_descriptions import ParameterValue
-from launch_ros.substitutions import FindPackageShare
+from launch_ros.substitutions import ExecutableInPackage, FindPackageShare
 
 _REGISTER_RETRY_SEC = 1.0
 _REGISTER_LOG_INTERVAL_SEC = 10.0
@@ -538,10 +538,7 @@ def generate_launch_description() -> launch.LaunchDescription:
 
         data_recorder_process = launch.actions.ExecuteProcess(
             cmd=[
-                'ros2',
-                'run',
-                'arena_evaluation',
-                'record',
+                ExecutableInPackage('record', 'arena_evaluation'),
                 '--ros-args',
                 '-p',
                 'use_sim_time:=true',

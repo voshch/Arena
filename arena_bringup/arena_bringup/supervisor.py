@@ -2,7 +2,8 @@
 
 Spawns arena_runtime + N envs (+ viz / human panel per env),
 discovers readiness via rclpy graph queries, and stops them in order: lockstep,
-then the envs and viewers, then the runtime with its simulator, escalating to
+then the envs and viewers, those the runtime spawned included, then the runtime with
+its simulator, escalating to
 the entire process tree of each child via process-group signaling.
 """
 
@@ -18,19 +19,29 @@ import sys
 import threading
 import time
 import types
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 
 import rclpy
+import rclpy.client
 import rclpy.node
+import rclpy.qos
+import rclpy.task
+from arena_runtime_msgs.msg import EnvRegistry
+from arena_runtime_msgs.srv import DespawnEnv
 from rcl_interfaces.srv import GetParameters
 from std_srvs.srv import Trigger
 
-from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper, group_alive, stop
+from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper, group_alive, process_alive, stop
 
 REGISTER_ENV_SERVICE = '/arena/register_env'
 LOCKSTEP_STOP_SERVICE = '/arena/sim_lifecycle/lockstep/stop'
 LOCKSTEP_STOP_TIMEOUT_S = 2.0
+ENVS_TOPIC = '/arena/state/envs'
+DESPAWN_ENV_SERVICE = '/arena/despawn_env'
+ENVS_READ_S = 1.0
 ENV_STOP_S = 20.0
+ENV_ANSWER_S = 1.0
+ORPHAN_SIGNALS = ((0.0, signal.SIGINT), (5.0, signal.SIGTERM), (8.0, signal.SIGKILL))
 LAUNCH = ('ros2', 'launch', '--noninteractive')
 VIZ_MANIFEST_SUFFIX = '/state/viz_manifest'
 
@@ -73,6 +84,27 @@ def runtime_up() -> bool:
         rclpy.shutdown(context=context)
 
 
+def node_processes() -> dict[str, int]:
+    """Pid of each process on this machine and ROS domain that got a node name and namespace on its command line, by the node's full name."""
+    domain = os.environ.get('ROS_DOMAIN_ID', '0')
+    found: dict[str, int] = {}
+    for entry in os.scandir('/proc'):
+        if not entry.name.isdigit():
+            continue
+        try:
+            with open(f'{entry.path}/cmdline', 'rb') as f:
+                remaps = dict(arg.split(':=', 1) for arg in f.read().decode(errors='replace').split('\0') if arg.startswith(('__node:=', '__ns:=')))
+            if len(remaps) < 2:
+                continue
+            with open(f'{entry.path}/environ', 'rb') as f:
+                environ = dict(item.split('=', 1) for item in f.read().decode(errors='replace').split('\0') if '=' in item)
+        except OSError:
+            continue
+        if environ.get('ROS_DOMAIN_ID', '0') == domain:
+            found[f'{remaps["__ns"].rstrip("/")}/{remaps["__node"]}'] = int(entry.name)
+    return found
+
+
 class Supervisor:
     def __init__(self, node: rclpy.node.Node) -> None:
         self._node = node
@@ -81,7 +113,7 @@ class Supervisor:
         self._reaper = Reaper()
         self._swept: set[str] = set()
         self._interrupted: set[int] = set()
-        self._orphaned: set[int] = set()
+        self._orphaned: dict[int, tuple[float, int]] = {}
         self._woken, self._wake = os.pipe()
         self.stopping = False
 
@@ -140,7 +172,7 @@ class Supervisor:
         self._reaper.release()
 
     def cleanup(self) -> None:
-        """Stop lockstep, then the envs and viewers while the simulator runs, then the runtime, then SIGTERM and SIGKILL what is left."""
+        """Stop lockstep, then the envs and viewers and the envs the runtime spawned while the simulator runs, then the runtime, then SIGTERM and SIGKILL what is left."""
         runtime = [(r, p) for r, p in self.alive() if r == 'runtime']
         others = [(r, p) for r, p in self.alive() if r != 'runtime']
         if runtime and others:
@@ -149,6 +181,7 @@ class Supervisor:
             self._interrupt(others)
             self._wait(others, min(ENV_STOP_S, GRACE_INT_S))
         if runtime:
+            self.despawn_envs(min(ENV_STOP_S, GRACE_INT_S))
             self._interrupt(runtime)
             self._wait(runtime, GRACE_INT_S)
         snap = self.alive()
@@ -172,6 +205,75 @@ class Supervisor:
         finally:
             self._node.destroy_client(cli)
 
+    def _registered_envs(self) -> dict[str, int]:
+        """Env id of each env the runtime lists whose node is still up, by the node's name."""
+        if not self._node.count_publishers(ENVS_TOPIC):
+            return {}
+        received: list[EnvRegistry] = []
+        latched = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
+        subscription = self._node.create_subscription(EnvRegistry, ENVS_TOPIC, received.append, latched)
+        try:
+            deadline = time.monotonic() + ENVS_READ_S
+            while not received and time.monotonic() < deadline:
+                rclpy.spin_once(self._node, timeout_sec=0.05)
+        finally:
+            self._node.destroy_subscription(subscription)
+        up = self._nodes()
+        return {record.fqn: record.env_id for record in received[-1].envs if record.fqn in up} if received else {}
+
+    def _nodes(self) -> set[str]:
+        return {f'{namespace.rstrip("/")}/{name}' for name, namespace in self._node.get_node_names_and_namespaces()}
+
+    def despawn_envs(self, timeout: float) -> None:
+        """Stop lockstep, despawn the envs the runtime still lists and wait until their processes ended, or until a second signal. An env without a process on this machine counts while its node answers."""
+        envs = self._registered_envs()
+        processes = {name: pid for name, pid in node_processes().items() if name in envs}
+        probes = {name: self._node.create_client(GetParameters, f'{name}/get_parameters') for name in envs.keys() - processes.keys()}
+
+        def up(names: Iterable[str]) -> set[str]:
+            local = {name for name in names if name in processes and process_alive(processes[name])}
+            return local | self._answering({name: probes[name] for name in names if name in probes})
+
+        try:
+            waiting = up(envs)
+            if not waiting:
+                return
+            sys.stderr.write(f'arena launch: stopping {len(waiting)} env(s) of the runtime\n')
+            self.stop_lockstep()
+            self._request_despawn([envs[name] for name in waiting])
+            deadline = time.monotonic() + timeout
+            while waiting and self._signal_count < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+                waiting = up(waiting)
+        finally:
+            for probe in probes.values():
+                self._node.destroy_client(probe)
+
+    def _request_despawn(self, env_ids: Iterable[int]) -> None:
+        cli = self._node.create_client(DespawnEnv, DESPAWN_ENV_SERVICE)
+        try:
+            if cli.wait_for_service(timeout_sec=ENVS_READ_S):
+                for env_id in env_ids:
+                    rclpy.spin_until_future_complete(self._node, cli.call_async(DespawnEnv.Request(env_id=env_id)), timeout_sec=ENVS_READ_S)
+        finally:
+            self._node.destroy_client(cli)
+
+    def _answering(self, probes: Mapping[str, rclpy.client.Client]) -> set[str]:
+        """The nodes that answer their probe within ENV_ANSWER_S. A killed node stays in the graph without answering."""
+        calls: dict[str, rclpy.task.Future] = {}
+        answered: set[str] = set()
+        deadline = time.monotonic() + ENV_ANSWER_S
+        while time.monotonic() < deadline:
+            pending = (probes.keys() - answered) & self._nodes()
+            if not pending:
+                break
+            for name in pending - calls.keys():
+                if probes[name].service_is_ready():
+                    calls[name] = probes[name].call_async(GetParameters.Request())
+            rclpy.spin_once(self._node, timeout_sec=0.02)
+            answered |= {name for name, call in calls.items() if call.done()}
+        return answered
+
     def _interrupt(self, children: Iterable[tuple[str, subprocess.Popen]]) -> None:
         """SIGINT each child once: a launch through its leader, which stops its own processes, any other child and an orphaned group through the group."""
         for role, proc in children:
@@ -183,7 +285,7 @@ class Supervisor:
                     os.kill(proc.pid, signal.SIGINT)
                 else:
                     if proc.poll() is not None:
-                        self._orphaned.add(proc.pid)
+                        self._orphaned[proc.pid] = (time.monotonic(), 1)
                     os.killpg(proc.pid, signal.SIGINT)
 
     @staticmethod
@@ -192,17 +294,20 @@ class Supervisor:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, sig)
 
-    def _interrupt_orphans(self, children: Iterable[tuple[str, subprocess.Popen]]) -> None:
-        """SIGINT once what an exited leader left running."""
+    def _stop_orphans(self, children: Iterable[tuple[str, subprocess.Popen]]) -> None:
+        """Signal what an exited leader left running, each of ORPHAN_SIGNALS once its delay has passed."""
         for _, proc in children:
-            if proc.poll() is not None and proc.pid not in self._orphaned and group_alive(proc.pid):
-                self._orphaned.add(proc.pid)
-                self._signal_pgs([('', proc)], signal.SIGINT)
+            if proc.poll() is None or not group_alive(proc.pid):
+                continue
+            since, sent = self._orphaned.setdefault(proc.pid, (time.monotonic(), 0))
+            if sent < len(ORPHAN_SIGNALS) and time.monotonic() - since >= ORPHAN_SIGNALS[sent][0]:
+                self._orphaned[proc.pid] = (since, sent + 1)
+                self._signal_pgs([('', proc)], ORPHAN_SIGNALS[sent][1])
 
     def _wait(self, children: Iterable[tuple[str, subprocess.Popen]], timeout: float) -> bool:
         deadline = time.monotonic() + timeout
         while any(p.poll() is None or group_alive(p.pid) for _, p in children):
-            self._interrupt_orphans(children)
+            self._stop_orphans(children)
             if time.monotonic() >= deadline:
                 return False
             time.sleep(0.02)

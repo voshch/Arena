@@ -1322,6 +1322,10 @@ class RobotManager(NodeInterface):
                 return stale
         return next((fault for adapter in self._adapter_instances if (fault := adapter.fault(now, limit, ended=ended)) is not None), None)
 
+    def missed_inputs(self) -> str | None:
+        """The inputs a planner of the robot ticked without in this episode, None when every tick had them."""
+        return next((missed for adapter in self._adapter_instances if (missed := adapter.missed_inputs()) is not None), None)
+
     def stale_plan(self) -> str | None:
         """What a planner of the robot drives without at the end of an episode, None while its plans keep coming."""
         if not self._environment_manager.moves_robots:
@@ -1511,6 +1515,10 @@ class RobotManager(NodeInterface):
         while self._publishers:
             self.node.destroy_publisher(self._publishers.pop())
 
+    async def end_goals(self) -> None:
+        self._cancel_send()
+        await asyncio.gather(*(a.end_goals() for a in self._adapter_instances), return_exceptions=True)
+
     async def destroy(self):
         self._cancel_send()
         if self._publish_goal_task is not None:
@@ -1519,7 +1527,7 @@ class RobotManager(NodeInterface):
         if self._fall_tracker is not None:
             self._fall_tracker.destroy()
             self._fall_tracker = None
-        await asyncio.gather(*(a.end_goals() for a in self._adapter_instances), return_exceptions=True)
+        await self.end_goals()
         results = await asyncio.gather(
             *(a.teardown() for a in self._adapter_instances),
             return_exceptions=True,

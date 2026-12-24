@@ -59,6 +59,14 @@ def test_a_member_outliving_its_exited_wrapper_is_reaped(tmp_path):
     assert not _running(member)
 
 
+def test_a_member_outliving_its_exited_wrapper_is_interrupted_within_the_grace(tmp_path):
+    popen, member = _wrapper(tmp_path, f"import time; open({str(tmp_path / 'member.ready')!r}, 'w').write('1'); time.sleep(60)", exit_wrapper=True)
+    popen.wait(timeout=20.0)
+    warnings = _shut_down(popen, 15.0)
+    assert not _running(member)
+    assert warnings == []
+
+
 def test_a_member_ignoring_sigterm_is_killed(tmp_path):
     popen, member = _wrapper(tmp_path, f"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); open({str(tmp_path / 'member.ready')!r}, 'w').write('1'); time.sleep(60)", exit_wrapper=False)
     warnings = _shut_down(popen, 0.5)

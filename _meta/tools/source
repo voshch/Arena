@@ -23,7 +23,19 @@ if [ "$current_stack" != "unlimited" ] && [ "$current_stack" -lt 65536 ]; then
 fi
 unset current_stack
 
-ARENA_WS_DIR="${ARENA_WS_DIR:-$(pwd)}"
+if [ -z "${ARENA_WS_DIR:-}" ]; then
+    for arena_ws_candidate in "$(pwd)" "$(dirname -- "$THIS_FILE")" "${THIS_FILE%/src/Arena/_meta/tools/source}" "${SOURCE_FILE%/src/Arena/_meta/tools/source}"; do
+        if [ -d "$arena_ws_candidate/src/Arena" ]; then
+            ARENA_WS_DIR=$(cd "$arena_ws_candidate" && pwd)
+            break
+        fi
+    done
+    unset arena_ws_candidate
+    if [ -z "${ARENA_WS_DIR:-}" ]; then
+        echo "arena: no Arena workspace at $(pwd) or next to $THIS_FILE, source it from the workspace or set ARENA_WS_DIR" >&2
+        return 1 2>/dev/null || exit 1
+    fi
+fi
 
 export ARENA_WS_DIR
 export ARENA_DIR="$ARENA_WS_DIR/src/Arena"

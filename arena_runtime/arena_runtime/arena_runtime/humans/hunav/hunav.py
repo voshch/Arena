@@ -157,6 +157,10 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
         self._update_loop_task = asyncio.create_task(self._move_entity_loop())
         self._publish_loop_task = asyncio.create_task(self._publish_arena_peds_loop())
 
+    async def shutdown(self) -> None:
+        await super().shutdown()
+        await self._end(self._update_loop_task, self._publish_loop_task)
+
     @classmethod
     async def create(cls, **kwargs: typing.Unpack[HumanSimulatorOptions]) -> "HunavHumanSimulator":
         self = cls(**kwargs)

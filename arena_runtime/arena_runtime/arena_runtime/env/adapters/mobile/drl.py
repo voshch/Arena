@@ -14,7 +14,7 @@ from arena_robots.task_kinds import TaskKind
 from arena_robots_msgs.action import GotoPose
 from launch.actions import GroupAction
 
-from arena_runtime.env.adapters import AdapterCtx, AdapterMeta
+from arena_runtime.env.adapters import MISSED_INPUTS_PREFIX, AdapterCtx, AdapterMeta
 from arena_runtime.env.adapters.mobile import MobileAdapter
 from arena_runtime.env.request import FollowPhase, GoToPhase, TaskPhase
 
@@ -164,6 +164,12 @@ class DrlAdapter(MobileAdapter):
         if self._edge_node is not None and self._edge_node.lost_inputs:
             return f"its planner gets no {', '.join(sorted(self._edge_node.lost_inputs))} samples any more"
         return super().fault(now, limit, ended=ended)
+
+    def missed_inputs(self) -> str | None:
+        if self._edge_node is None or not self._edge_node.missed_inputs:
+            return None
+        counts = ", ".join(f"{name} {count}" for name, count in sorted(self._edge_node.missed_inputs.items()))
+        return f"{MISSED_INPUTS_PREFIX}{counts}"
 
     @property
     def _planner_label(self) -> str:

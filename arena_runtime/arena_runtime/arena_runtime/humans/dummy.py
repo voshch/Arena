@@ -59,6 +59,10 @@ class DummyHumanSimulator(NoopHumanSimulator):
 
         self._keepalive_task: asyncio.Task = asyncio.create_task(self._keepalive_loop())
 
+    async def shutdown(self) -> None:
+        await super().shutdown()
+        await self._end(self._keepalive_task)
+
     # possession hooks
 
     def _on_stream_merged(self, names: Sequence[str]) -> None:

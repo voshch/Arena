@@ -920,12 +920,13 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         return self
 
     async def pause(self):
-        tasks = [t for t in (self._tick_loop_task, self._update_loop_task, self._feedback_loop_task) if t is not None]
+        tasks = (self._tick_loop_task, self._update_loop_task, self._feedback_loop_task)
         self._tick_loop_task = self._update_loop_task = self._feedback_loop_task = None
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        await self._end(*tasks)
+
+    async def shutdown(self) -> None:
+        await super().shutdown()
+        await self._end(self._world_state_loop_task, self._viz_config_task)
 
     async def _enable_start_on_request(self) -> None:
         """Hold engine ticks across reset and bringup until unpause() starts the clock."""

@@ -16,6 +16,7 @@ from arena_cli import features as _features
 from arena_cli import fork as _fork_mod
 from arena_cli import healthcheck as _healthcheck_mod
 from arena_cli import human as _human_mod
+from arena_cli import lockstep_gate as _lockstep_gate
 from arena_cli import mcp as _mcp_mod
 from arena_cli import robot as _robot_mod
 from arena_cli import semantics as _semantics_mod
@@ -429,30 +430,6 @@ def cam(args: list[str]) -> None:
     _exec("ros2", "run", "arena_cam", "cam", *args)
 
 
-_LOCKSTEP_PRESETS = {
-    "engine": {"name": "engine", "topic": "/arena/{env}/arena_env_node/agent_states", "type": "arena_humansim_msgs/msg/AgentFrame", "period_s": 0.05, "hard": True},
-    "peds": {"name": "peds", "topic": "/arena/{env}/arena_peds", "type": "arena_people_msgs/msg/PedestrianFrame", "period_s": 0.15, "hard": True},
-}
-
-
-def _lockstep_parse_channel(spec: str) -> dict:
-    if spec in _LOCKSTEP_PRESETS:
-        return _LOCKSTEP_PRESETS[spec]
-    fields = spec.split("|")
-    if len(fields) != 5:
-        raise CLIError(f"bad channel spec '{spec}', want name|topic|type|period_s|role")
-    name, topic, type_, period_s, role = fields
-    try:
-        period = float(period_s)
-    except ValueError:
-        raise CLIError(f"bad channel spec '{spec}', period_s must be a number") from None
-    if period <= 0:
-        raise CLIError(f"bad channel spec '{spec}', period_s must be > 0")
-    if role not in ("hard", "soft"):
-        raise CLIError(f"bad channel spec '{spec}', role must be hard or soft")
-    return {"name": name, "topic": topic, "type": type_, "period_s": period, "hard": role == "hard"}
-
-
 def _lockstep_yq(s: str) -> str:
     """YAML single-quoted scalar, safe for a bash double-quoted string."""
     return "'" + s.replace("'", "''") + "'"
@@ -470,7 +447,7 @@ _LOCKSTEP_SPEC = Sub(
         "pause": Nothing(),
         "resume": Nothing(),
         "status": Nothing(),
-        "gate": Static({k: v["topic"] for k, v in _LOCKSTEP_PRESETS.items()}),
+        "gate": Static({k: v["topic"] for k, v in _lockstep_gate.PRESETS.items()}),
     }
 )
 
@@ -561,10 +538,10 @@ def lockstep(args: list[str]) -> None:
             f"{srv_guard(action)}; {_srv_call(f"/arena/sim_lifecycle/lockstep/{action}", "std_srvs/srv/Trigger")}; grep -q \"success=True\" <<< \"$R\" && echo \"lockstep {action}d\" || {{ echo \"lockstep not running\"; exit 1; }}",
         )
     if action == "gate":
-        channels = [_lockstep_parse_channel(a) for a in rest]
+        channels = [_lockstep_gate.parse_channel(a) for a in rest]
         reg = "registration: {caller: 'cli', env: ''" + f", channels: [{', '.join(_lockstep_channel_yaml(c) for c in channels)}]}}"
         register = f"{srv_guard('register')}; {_srv_call("/arena/sim_lifecycle/lockstep/register", f'arena_runtime_msgs/srv/LockstepRegister "{reg}"')}; grep -q \"success=True\" <<< \"$R\" || {{ grep -oE \"error_msg=.*\" <<< \"$R\"; exit 1; }}"
-        msg = "cli gates: " + ", ".join(c["name"] for c in channels) if channels else "cli gates cleared"
+        msg = _lockstep_gate.summary(channels)
         _exec("bash", "-c", f'{register} && echo "{msg}"')
 
     rtf = duration = None
