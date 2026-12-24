@@ -377,6 +377,8 @@ class Level:
         for obj in self.objects:
             if obj.on is not None:
                 raise ValueError(f'level {self.id!r} object {obj.name!r} is on {obj.on!r}, only a scenario places objects on others')
+            if obj.near is not None:
+                raise ValueError(f'level {self.id!r} object {obj.name!r} is near {obj.near!r}, only a scenario places objects near others')
 
     @property
     def all_walls(self) -> list[Wall]:

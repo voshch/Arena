@@ -140,6 +140,8 @@ def _world_object(path: str, raw: object, c: ArenaConverter) -> Obstacle:
     obstacle = _named(path, raw, Obstacle, c)
     if obstacle.on is not None:
         raise WorldFormatError(f'{path}: on {obstacle.on!r} is resolved per episode by a scenario, world objects take a pose')
+    if obstacle.near is not None:
+        raise WorldFormatError(f'{path}: near {obstacle.near!r} is resolved per episode by a scenario, world objects take a pose')
     return obstacle
 
 

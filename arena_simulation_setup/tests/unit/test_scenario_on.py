@@ -43,10 +43,10 @@ def test_volume_zero_is_an_index():
 @pytest.mark.parametrize(
     ("entry", "message"),
     [
-        ({"on": "desk", "pose": [0.0, 0.0]}, "takes on or pose, not both"),
+        ({"on": "desk", "pose": [0.0, 0.0]}, "takes one of pose, on and near, got pose and on"),
         ({"volume": 1, "pose": [0.0, 0.0]}, "volume without on"),
         ({"volume": 1}, "volume without on"),
-        ({}, "needs a pose or an on"),
+        ({}, "needs a pose, an on or a near"),
         ({"on": ""}, "on names the object"),
         ({"on": "desk", "volume": -1}, "non-negative index"),
         ({"on": "desk", "volume": 1.5}, "non-negative index"),
@@ -56,6 +56,41 @@ def test_volume_zero_is_an_index():
 def test_malformed_on_is_refused(entry: dict, message: str):
     with pytest.raises(ValueError, match=message):
         _scenario({"name": "cube", "model": "place_cube", **entry})
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"near": ""}, "near names an object or a robot"),
+        ({"near": 3, "offset": [1.0, 0.0, 0.0]}, "near names an object or a robot"),
+        ({"near": "desk", "on": "shelf", "offset": [1.0, 0.0, 0.0]}, "takes on or near, not both"),
+        ({"offset": [1.0, 0.0, 0.0]}, "offset or spread without near"),
+        ({"spread": [0.5, 0.5, 0.0]}, "offset or spread without near"),
+        ({"near": "desk"}, "needs an offset or a spread"),
+    ],
+)
+def test_malformed_near_is_refused_on_an_object_built_in_code(fields: dict, message: str):
+    with pytest.raises(ValueError, match=message):
+        Obstacle(name="cube", model="place_cube", **fields)
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"pose": [0.0, 0.0], "offset": [1.0, 0.0, 0.0]}, "offset or spread without near"),
+        ({"near": "desk", "offset": "room"}, "not a zone"),
+        ({"near": "desk", "pose": [0.0, 0.0], "offset": [1.0, 0.0, 0.0]}, "takes one of pose, on and near, got pose and near"),
+    ],
+)
+def test_malformed_near_is_refused_in_a_scenario(entry: dict, message: str):
+    with pytest.raises(ValueError, match=message):
+        _scenario({"name": "cube", "model": "place_cube", **entry})
+
+
+def test_an_object_built_in_code_near_another_keeps_its_offset_and_spread():
+    cube = Obstacle(name="cube", model="place_cube", near="desk", offset=[1.0, 0.5, 0.0], spread={"x": 0.2, "y": 0.1, "yaw": 0.3})
+    assert (cube.near, cube.offset.position.x, cube.offset.position.y, cube.spread.position.x) == ("desk", 1.0, 0.5, 0.2)
+    assert cube.spread.orientation.to_yaw() == pytest.approx(0.3)
 
 
 def test_the_error_names_the_object_and_its_index():
@@ -73,8 +108,13 @@ def test_world_object_with_volume_is_refused():
         _world({"name": "cube", "model": "place_cube", "pose": [1.0, 1.0], "volume": 1})
 
 
+def test_world_object_with_near_is_refused():
+    with pytest.raises(WorldFormatError, match="near 'desk' is resolved per episode by a scenario"):
+        _world({"name": "cube", "model": "place_cube", "near": "desk", "offset": [1.0, 0.0, 0.0]})
+
+
 def test_world_object_still_needs_a_pose():
-    with pytest.raises(WorldFormatError, match="needs a pose or an on"):
+    with pytest.raises(WorldFormatError, match="needs a pose, an on or a near"):
         _world({"name": "cube", "model": "place_cube"})
 
 
@@ -82,7 +122,7 @@ def test_world_object_keeps_its_recorded_extra():
     box = [[-0.2, 0.2], [-0.8, 0.8], [0.0, 1.8]]
     (cabinet,) = _world({"name": "cabinet", "model": "place_cube", "pose": [1.0, 1.0], "extra": {"bbox": box}}).levels["0"].objects
     assert cabinet.extra == {"bbox": box}
-    with pytest.raises(WorldFormatError, match="needs a pose or an on"):
+    with pytest.raises(WorldFormatError, match="needs a pose, an on or a near"):
         _world({"name": "cabinet", "model": "place_cube", "extra": {"bbox": box}})
     with pytest.raises(WorldFormatError, match="unknown keys"):
         _world({"name": "cabinet", "model": "place_cube", "pose": [1.0, 1.0], "extra": {}, "colour": "red"})

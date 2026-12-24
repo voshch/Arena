@@ -21,6 +21,7 @@ from task_generator.tasks.mode import TaskModeKwargs
 from task_generator.tasks.obstacles import (
     DynamicObstacle,
     Obstacle,
+    RobotStarts,
     TM_Obstacles,
 )
 from task_generator.tasks.obstacles.prompt import PromptParams
@@ -301,7 +302,7 @@ class TM_Prompt(TM_Obstacles):
 
         return parse_scenario(config)
 
-    async def reset(self, *, seed: int) -> tuple[list[Obstacle], list[DynamicObstacle]]:
+    async def reset(self, *, seed: int, robots: RobotStarts | None = None) -> tuple[list[Obstacle], list[DynamicObstacle]]:
         scenario = await self._parse_prompt(
             self._config.USER_PROMPT.value,
             self._config.TOP_P.value,
