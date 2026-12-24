@@ -17,7 +17,9 @@ and the services that need no episode: `lifecycle/wait_for_world`, the asset
 [`testing/env_host.py`](../testing/env_host.py) hosts an `EnvNode` without a task layer
 for tests that need a live node to run managers on. `episode_on_dummy` there runs a real
 `EpisodeNode` on the dummy simulator, `spawn_robot` gives it a robot and `NodeLog` reads
-what it logs.
+what it logs. A SIGINT or SIGTERM to the test process while a rig runs tears the rig down,
+reaps every process the test started (robot bringups included) and then ends the process with
+that signal.
 
 ## `EpisodeNode`
 
