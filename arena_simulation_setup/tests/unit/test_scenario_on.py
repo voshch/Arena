@@ -43,10 +43,10 @@ def test_volume_zero_is_an_index():
 @pytest.mark.parametrize(
     ("entry", "message"),
     [
-        ({"on": "desk", "pose": [0.0, 0.0]}, "takes on or pose, not both"),
+        ({"on": "desk", "pose": [0.0, 0.0]}, "takes one of pose, on and near, got pose and on"),
         ({"volume": 1, "pose": [0.0, 0.0]}, "volume without on"),
         ({"volume": 1}, "volume without on"),
-        ({}, "needs a pose or an on"),
+        ({}, "needs a pose, an on or a near"),
         ({"on": ""}, "on names the object"),
         ({"on": "desk", "volume": -1}, "non-negative index"),
         ({"on": "desk", "volume": 1.5}, "non-negative index"),
@@ -73,8 +73,13 @@ def test_world_object_with_volume_is_refused():
         _world({"name": "cube", "model": "place_cube", "pose": [1.0, 1.0], "volume": 1})
 
 
+def test_world_object_with_near_is_refused():
+    with pytest.raises(WorldFormatError, match="near 'desk' is resolved per episode by a scenario"):
+        _world({"name": "cube", "model": "place_cube", "near": "desk", "offset": [1.0, 0.0, 0.0]})
+
+
 def test_world_object_still_needs_a_pose():
-    with pytest.raises(WorldFormatError, match="needs a pose or an on"):
+    with pytest.raises(WorldFormatError, match="needs a pose, an on or a near"):
         _world({"name": "cube", "model": "place_cube"})
 
 
@@ -82,7 +87,7 @@ def test_world_object_keeps_its_recorded_extra():
     box = [[-0.2, 0.2], [-0.8, 0.8], [0.0, 1.8]]
     (cabinet,) = _world({"name": "cabinet", "model": "place_cube", "pose": [1.0, 1.0], "extra": {"bbox": box}}).levels["0"].objects
     assert cabinet.extra == {"bbox": box}
-    with pytest.raises(WorldFormatError, match="needs a pose or an on"):
+    with pytest.raises(WorldFormatError, match="needs a pose, an on or a near"):
         _world({"name": "cabinet", "model": "place_cube", "extra": {"bbox": box}})
     with pytest.raises(WorldFormatError, match="unknown keys"):
         _world({"name": "cabinet", "model": "place_cube", "pose": [1.0, 1.0], "extra": {}, "colour": "red"})

@@ -543,7 +543,7 @@ class TM_Prompt(TM_Obstacles):
             self._config.GENERATION_MODE.value,
         )
 
-        return scenario.resolved_objects, scenario.humans
+        return scenario.objects, scenario.humans
 
     def __init__(self, **kwargs: typing.Unpack[TaskModeKwargs]) -> None:
         TM_Obstacles.__init__(self, **kwargs)

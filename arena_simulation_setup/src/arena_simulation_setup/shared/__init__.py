@@ -1,9 +1,8 @@
 from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
 
 from .conditions import EpisodeCondition
-from .entities import CustomDynamicObstacle, DynamicObstacle, Entity, Obstacle, ObstacleSpec
+from .entities import CustomDynamicObstacle, DynamicObstacle, Entity, Obstacle
 from .light_state import ObjectLightSettings
-from .placement import PlacementSpec
 from .semantics import SemanticCfg
 from .task import FollowPhase, GoToPhase, GraspPhase, PlayGesturePhase, ReachPhase, TaskPhase, TaskRequest
 from .walls import Wall
@@ -15,8 +14,6 @@ __all__ = [
     "Orientation",
     "Entity",
     "Obstacle",
-    "ObstacleSpec",
-    "PlacementSpec",
     "DynamicObstacle",
     "CustomDynamicObstacle",
     "Wall",

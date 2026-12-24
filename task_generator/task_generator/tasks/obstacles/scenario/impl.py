@@ -1,24 +1,22 @@
 import asyncio
-import math
 import typing
 
 import attrs
 import numpy as np
 from arena_rclpy_mixins.params import ParamHandle
 from arena_runtime.env.task_api import Stop
-from arena_runtime.shared import WORLD_ENTITY_PREFIX, DynamicObstacle, Obstacle, Position, Region
+from arena_runtime.shared import WORLD_ENTITY_PREFIX, DynamicObstacle, Obstacle, Pose, Position, Region
 from arena_simulation_setup.shared.lane import shift_lane_points
 from arena_simulation_setup.tree.assets.Animation import AnimationIdentifier
 from arena_simulation_setup.tree.World import WorldIdentifier, anchor_light, point_scenario_assets
 from arena_simulation_setup.tree.World.Scenario import Scenario, ScenarioView, articulation_problems
-from arena_simulation_setup.utils.articulation import Box
 
 from task_generator.tasks.mode import TaskModeKwargs
 from task_generator.tasks.obstacles import Obstacles, RobotStarts, TM_Obstacles
 from task_generator.tasks.obstacles._itinerary import attach_itinerary
-from task_generator.tasks.obstacles._validation import make_is_valid
+from task_generator.tasks.obstacles._validation import IsValid, make_is_valid
 from task_generator.tasks.obstacles.scenario import ScenarioParams
-from task_generator.tasks.placement import resolve_on
+from task_generator.tasks.placement import RobotStart, resolve_on
 
 
 class TM_Scenario(TM_Obstacles):
@@ -39,15 +37,7 @@ class TM_Scenario(TM_Obstacles):
         scenario_view = WorldIdentifier(self._ctx.world_manager.loaded_world).resolve_sync().scenario(scenario_name).resolve_sync()
         point_scenario_assets(scenario_view.path)
         scenario = scenario_view.load(converter=zone_conv)
-
-        placement_rng = self._ctx.conf.RNG.stream("obstacles", "scenario", "placement")
-        scenario.resolve_placements(
-            rng=placement_rng,
-            robots=robots,
-            zones=world_description.point_resolver(placement_rng, is_valid=is_valid).resolve,
-            is_valid=self._placement_validator(robots),
-        )
-        scenario.objects = await self._place_on_volumes(scenario.objects, rng)
+        scenario.objects = await self._place_on_volumes(scenario.objects, rng, robots or {}, is_valid)
         self.scenario = scenario
         self.lights = [anchor_light(light, scenario.objects) for light in scenario.lights]
         await self._check_clips(scenario_view, scenario)
@@ -71,65 +61,28 @@ class TM_Scenario(TM_Obstacles):
         height = self._params.SEES_OCCLUDER_HEIGHT.value
         self._ctx.episode.register_occluder_height(height if height >= 0.0 else None)
 
-        return scenario.resolved_objects, [self._with_itinerary(obstacle) for obstacle in scenario.humans]
+        return scenario.objects, [self._with_itinerary(obstacle) for obstacle in scenario.humans]
 
-    def _placement_validator(self, robots: RobotStarts | None) -> typing.Callable[[Obstacle, typing.Sequence[Obstacle]], bool]:
-        """Reject a candidate whose footprint overlaps a robot or an earlier placement.
-
-        Two placements overlap only if their XY discs and their map-frame z
-        ranges both overlap: a cube resting on a tabletop is clear, two cubes
-        on the same floor are not. Robots are checked in XY only; a robot
-        manager has no height, and these placements are floor objects. An
-        asset without an annotated extent keeps the old XY-only verdict.
-        """
-        starts = robots or {}
-        extents: dict[str, Box | None] = {}
-
-        def extent(obstacle: Obstacle) -> Box | None:
-            name = obstacle.model.name
-            if name not in extents:
-                extents[name] = obstacle.model.resolve_sync().extent
-            return extents[name]
-
-        def radius(obstacle: Obstacle) -> float:
-            box = extent(obstacle)
-            return 0.0 if box is None else max(math.hypot(x, y) for x in box[0] for y in box[1])
-
-        def z_span(obstacle: Obstacle) -> tuple[float, float] | None:
-            box = extent(obstacle)
-            if box is None:
-                return None
-            heights = [(obstacle.pose * Position(x, y, z)).z for x in box[0] for y in box[1] for z in box[2]]
-            return min(heights), max(heights)
-
-        def overlaps(a: Obstacle, b: Obstacle) -> bool:
-            pa, pb = a.pose.position, b.pose.position
-            if math.hypot(pa.x - pb.x, pa.y - pb.y) >= radius(a) + radius(b):
-                return False
-            a_span, b_span = z_span(a), z_span(b)
-            if a_span is None or b_span is None:
-                return True
-            return min(a_span[1], b_span[1]) - max(a_span[0], b_span[0]) > 1e-6
-
-        def is_valid(obstacle: Obstacle, placed: typing.Sequence[Obstacle]) -> bool:
-            if any(overlaps(obstacle, earlier) for earlier in placed):
-                return False
-            position = obstacle.pose.position
-            for name, pose in starts.items():
-                manager = self._ctx.robots.get(name)
-                if manager is not None and math.hypot(position.x - pose.position.x, position.y - pose.position.y) < manager.radius + radius(obstacle):
-                    return False
-            return True
-
-        return is_valid
-
-    async def _place_on_volumes(self, objects: list[Obstacle], rng: np.random.Generator) -> list[Obstacle]:
-        """The scenario objects with each `on` one resting on a place volume of its target."""
-        if all(obj.on is None for obj in objects):
+    async def _place_on_volumes(self, objects: list[Obstacle], rng: np.random.Generator, robots: RobotStarts, is_valid: IsValid | None) -> list[Obstacle]:
+        """The scenario objects with each `on` one resting on a place volume of its target and each `near` one beside its object or robot."""
+        if all(obj.on is None and obj.near is None for obj in objects):
             return objects
         realizer = self._ctx.realizer
         world_objects = [attrs.evolve(obj, name=obj.name.removeprefix(WORLD_ENTITY_PREFIX), level=realizer.placement_level(obj.placement_zone, obj.level, level_id)) for level_id, level in self._ctx.world_manager.world.levels.items() for obj in level.objects]
-        return await resolve_on(objects, world_objects, rng, lambda obj: realizer.placement_level(obj.placement_zone, obj.level))
+
+        def level_of(obj: Obstacle) -> str:
+            return realizer.placement_level(obj.placement_zone, obj.level)
+
+        def robot_starts(obj: Obstacle) -> dict[str, RobotStart]:
+            ox, oy = realizer.get_level_origin(level_of(obj))
+            return {name: RobotStart(Pose(Position(pose.position.x - ox, pose.position.y - oy, pose.position.z), pose.orientation), self._ctx.robots[name].radius) for name, pose in robots.items()}
+
+        def is_free(position: Position, level: str) -> bool:
+            ox, oy = realizer.get_level_origin(level)
+            return is_valid is None or is_valid(Position(position.x + ox, position.y + oy, position.z))
+
+        near_rng = self._ctx.conf.RNG.stream("obstacles", "scenario", "near")
+        return await resolve_on(objects, world_objects, rng, level_of, near_rng=near_rng, robots=robot_starts, is_free=is_free)
 
     def _region_config(self, config: dict, polygon: typing.Sequence[Position]) -> dict:
         """Region config with its lane points moved from level-local to the map frame."""

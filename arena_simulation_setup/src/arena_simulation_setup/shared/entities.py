@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import typing
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import NotImplementedType
 from typing import TYPE_CHECKING, Union
@@ -23,7 +23,6 @@ from arena_simulation_setup.utils.geometry import Pose, Position, Scale, Vector3
 from arena_simulation_setup.utils.resolution import resolve_zone_point
 
 from .light_state import ObjectLightSettings
-from .placement import MAP_FRAME, PlacementSpec
 from .track import Stay, parse_stays
 
 if TYPE_CHECKING:
@@ -153,11 +152,11 @@ class Named(Parseable, Serializable):
 
 
 @attrs.define(kw_only=True)
-class ObjectDefinition(Named):
-    """Everything an object is before it has a pose: identity, asset and placement metadata."""
-
+class Entity(Named, Parseable, Serializable):
+    pose: Pose = attrs.field(converter=Pose.converter)
     model: ObjectIdentifier = attrs.field(converter=ObjectIdentifier.converter)
     level: str = ''
+
     included_from: Path | None = attrs.field(default=None, repr=False)
 
     @classmethod
@@ -165,11 +164,6 @@ class ObjectDefinition(Named):
         if isinstance(value, Mapping) and 'included_from' in value:
             raise ValueError(f"{cls.__name__.lower()} {value.get('name')!r} has unknown keys ['included_from']")
         return super().parse(value)
-
-
-@attrs.define(kw_only=True)
-class Entity(ObjectDefinition):
-    pose: Pose = attrs.field(converter=Pose.converter)
 
 
 HUMANSIM_OBJECT_KEYS = frozenset({'type', 'capacity', 'satisfies', 'interaction_radius', 'formation', 'seats'})
@@ -227,42 +221,57 @@ def _index(value: object) -> int | None:
 
 
 def _standing(value: Mapping) -> dict:
-    """The raw object with a bare YAML `on` key restored, refused unless it gives a pose or stands on another object."""
+    """The raw object with a bare YAML `on` key restored, refused unless it gives exactly one of a pose, an on or a near."""
     result = {'on' if key is True else key: item for key, item in value.items()}
     name = result.get('name')
     _index(result.get('volume'))
-    if result.get('on') is None:
-        if 'volume' in result:
-            raise ValueError(f'object {name!r} gives volume without on')
-        if 'pose' not in result:
-            raise ValueError(f'object {name!r} needs a pose or an on')
-    elif 'pose' in result:
-        raise ValueError(f'object {name!r} takes on or pose, not both')
+    if result.get('on') is None and 'volume' in result:
+        raise ValueError(f'object {name!r} gives volume without on')
+    if result.get('near') is None and ('offset' in result or 'spread' in result):
+        raise ValueError(f'object {name!r} gives offset or spread without near')
+    if any(isinstance(result.get(key), str) for key in ('offset', 'spread')):
+        raise ValueError(f'object {name!r} offset and spread are [x, y, yaw] or a pose mapping, not a zone')
+    given = [key for key in ('pose', 'on', 'near') if result.get(key) is not None]
+    if not given:
+        raise ValueError(f'object {name!r} needs a pose, an on or a near')
+    if len(given) > 1:
+        raise ValueError(f'object {name!r} takes one of pose, on and near, got {" and ".join(given)}')
     return result
 
 
-@attrs.define(slots=False)
-class SpawnProperties:
-    """Optional values applied when the object is spawned. Fields only, no behaviour."""
+def _optional_pose(value: Pose | Sequence[float] | Mapping[str, float] | None) -> Pose | None:
+    if value is None:
+        return None
+    return value if isinstance(value, Pose) else Pose.parse(value)
 
+
+@attrs.define
+class Obstacle(Entity):
+    pose: Pose = attrs.field(converter=Pose.converter, factory=Pose, kw_only=True)
+    on: str | None = attrs.field(default=None, kw_only=True)
+    volume: int | None = attrs.field(default=None, converter=_index, kw_only=True)
+    near: str | None = attrs.field(default=None, kw_only=True)
+    offset: Pose | None = attrs.field(default=None, converter=_optional_pose, kw_only=True)
+    spread: Pose | None = attrs.field(default=None, converter=_optional_pose, kw_only=True)
     scale: Scale | None = None
     light: ObjectLightSettings | None = None
     humansim: dict = attrs.field(factory=dict, converter=_humansim_object)
     joints: Joints = attrs.field(default=None, converter=_joints)
     interest: bool = False
 
-
-@attrs.define
-class Obstacle(SpawnProperties, Entity):
-    pose: Pose = attrs.field(converter=Pose.converter, factory=Pose, kw_only=True)
-    on: str | None = attrs.field(default=None, kw_only=True)
-    volume: int | None = attrs.field(default=None, converter=_index, kw_only=True)
-
     def __attrs_post_init__(self) -> None:
         if self.on is not None and (not isinstance(self.on, str) or not self.on):
             raise ValueError(f'object {self.name!r} on names the object it stands on, got {self.on!r}')
         if self.volume is not None and self.on is None:
             raise ValueError(f'object {self.name!r} gives volume {self.volume} without on')
+        if self.near is not None and (not isinstance(self.near, str) or not self.near):
+            raise ValueError(f'object {self.name!r} near names an object or a robot, got {self.near!r}')
+        if self.near is not None and self.on is not None:
+            raise ValueError(f'object {self.name!r} takes on or near, not both')
+        if self.near is None and (self.offset is not None or self.spread is not None):
+            raise ValueError(f'object {self.name!r} gives offset or spread without near')
+        if self.near is not None and self.offset is None and self.spread is None:
+            raise ValueError(f'object {self.name!r} near {self.near!r} needs an offset or a spread')
 
     @classmethod
     def parse(cls, value: dict) -> Self:
@@ -270,7 +279,7 @@ class Obstacle(SpawnProperties, Entity):
 
     def serialize(self) -> dict:
         result = super().serialize()
-        if self.on is None:
+        if self.on is None and self.near is None:
             result['pose'] = converter.unstructure(self.pose)
         return result
 
@@ -323,35 +332,6 @@ class Obstacle(SpawnProperties, Entity):
         if any(volume.link is not None for volume in volumes) and view.articulation is not None:
             link_poses = view.articulation.link_poses(view.articulation.resolve(self.joints))
         return posed_volumes(self.name, volumes, self.pose, self.scale, link_poses)
-
-
-@attrs.define
-class ObstacleSpec(SpawnProperties, ObjectDefinition):
-    """An authoring object whose pose comes from a `place` instruction at reset."""
-
-    place: PlacementSpec = attrs.field(kw_only=True)
-
-    @classmethod
-    def check_placement_keys(cls, value: Mapping) -> None:
-        """Refuse the inline pose keys and level a `place` instruction replaces."""
-        for key in ('pose', 'position', 'pos'):
-            if key in value:
-                raise ValueError(f"placed object {value.get('name')!r} takes `place`, not {key!r}")
-        if 'level' in value:
-            raise ValueError(f"placed object {value.get('name')!r} takes no level; `place` resolves in the map frame")
-
-    @classmethod
-    def parse(cls, value: dict) -> Self:
-        if isinstance(value, Mapping):
-            cls.check_placement_keys(value)
-        return super().parse(value)
-
-    def realize(self, pose: Pose) -> Obstacle:
-        """The spawn-ready obstacle for this recipe and a resolved map-frame pose."""
-        values = {field.name: getattr(self, field.name) for field in attrs.fields(type(self)) if field.name != 'place'}
-        values['level'] = ''
-        values['extra'] = {**values['extra'], 'placement_zone': MAP_FRAME}
-        return Obstacle(pose=pose, **values)
 
 
 _structure_obstacle = converter.get_structure_hook(Obstacle)

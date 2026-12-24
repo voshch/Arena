@@ -1156,6 +1156,28 @@ objects:
 The `place_gallery` scenario of `map_empty` shows a table, a shelf, a counter
 and an open drawer with stacked items.
 
+`near: <name>` places a scenario object beside an earlier object of the
+scenario, a world object or a robot's start pose. It replaces `pose`.
+
+| Key | Meaning |
+| --- | --- |
+| `offset: [x, y, yaw]` | Pose relative to `near`, in its frame |
+| `spread: [x, y, yaw]` | Largest random deviation per axis, drawn from the seed at every reset |
+
+At least one of the two is required. The object stays clear of other objects
+and robots, with its center on free floor. The reset fails when no draw finds
+such a spot, 50 draws with a `spread`, one without.
+
+```yaml
+robots:
+- {name: jackal, model: jackal, start: [0.0, 0.0, 0.0]}
+objects:
+- {name: crate, model: place_cube, near: jackal, offset: [1.5, 0.0, 0.0], spread: [0.3, 0.3, 0.5]}
+- {name: book, model: place_book, near: crate, offset: [0.0, 0.6, 0.0]}
+```
+
+See the `near_demo` scenario of `map_empty`.
+
 For HumanSim (arena_humansim) pedestrians include an `agent:` block. The
 `agent_type` is either a built-in type (`adult`, `elder`) or a path-relative
 agent-type YAML file (`./doctor.yaml`) defining scripted behavior
