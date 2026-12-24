@@ -899,6 +899,14 @@ class EpisodeNode(EnvNode):
             manager.restart_watch()
         return False
 
+    def _note_missed_inputs(self, record: EpisodeRecord) -> None:
+        """Add an integrity reason for each robot whose planner ticked without an input it was owed."""
+        assert self._robots_manager is not None
+        for manager in self._robots_manager.managers.values():
+            missed = manager.missed_inputs()
+            if missed is not None and (reason := f"robot {manager.name!r}: {missed}") not in record.integrity:
+                record.integrity.append(reason)
+
     def _report_stale_plans(self) -> bool:
         """Warn of each robot whose planner ended the episode without its global plans, True when that failed the episode."""
         assert self._robots_manager is not None
@@ -1621,6 +1629,8 @@ class EpisodeNode(EnvNode):
                 outcome_info = f"{verb} after {elapsed:.1f}s"
 
             if record is not None:
+                if episode_id > 0:
+                    self._note_missed_inputs(record)
                 record.outcome_state = outcome_state
                 record.outcome_info = outcome_info
                 self._publish_episode_state()

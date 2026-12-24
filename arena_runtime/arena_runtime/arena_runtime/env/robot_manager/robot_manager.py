@@ -1322,6 +1322,10 @@ class RobotManager(NodeInterface):
                 return stale
         return next((fault for adapter in self._adapter_instances if (fault := adapter.fault(now, limit, ended=ended)) is not None), None)
 
+    def missed_inputs(self) -> str | None:
+        """The inputs a planner of the robot ticked without in this episode, None when every tick had them."""
+        return next((missed for adapter in self._adapter_instances if (missed := adapter.missed_inputs()) is not None), None)
+
     def stale_plan(self) -> str | None:
         """What a planner of the robot drives without at the end of an episode, None while its plans keep coming."""
         if not self._environment_manager.moves_robots:

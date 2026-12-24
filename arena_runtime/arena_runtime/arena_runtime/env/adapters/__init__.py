@@ -35,6 +35,7 @@ CANCEL_TIMEOUT = 5.0
 END_GOALS_TIMEOUT = 1.5
 
 INTEGRITY_REASON = "scripted_driver"
+MISSED_INPUTS_PREFIX = "planner ticks without inputs: "
 
 
 TASK_PHASE_TOPIC = RecordedTopic(
@@ -405,6 +406,10 @@ class Adapter(ABC):
 
     def stale_plan(self, now: Now) -> str | None:
         """What the planner drives without at the end of an episode, None while its plans keep coming."""
+        return None
+
+    def missed_inputs(self) -> str | None:
+        """The inputs the planner ticked without in this episode, None when every tick had them."""
         return None
 
     def release(self) -> None:

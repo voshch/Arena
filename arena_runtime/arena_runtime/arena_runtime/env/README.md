@@ -324,7 +324,9 @@ NEXT reset. `integrity` lists why the episode is compromised and starts empty:
 every manual mutation (`runtime/spawn_*`, `runtime/move`, `runtime/despawn_robot`,
 `set_robot_position`, `set_robot_goal`, task parameters changed mid-episode) and
 every failure the simulator adapter cannot recover from (`set_incident_callback`)
-adds a reason.
+adds a reason, and so does a DRL planner that ticked without an input it was owed,
+at the end of the episode, as `robot '<name>': planner ticks without inputs:
+<input> <ticks>, ...`.
 Consumers treat `not record.integrity` as intact.
 
 ### MCP domain `episode`
