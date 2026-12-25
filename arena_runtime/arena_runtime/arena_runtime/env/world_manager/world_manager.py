@@ -130,6 +130,19 @@ def _zone_mask(world_map: WorldMap, polygons: Sequence[shapely.Polygon]) -> np.n
     return mask
 
 
+def _merged(polygons: Sequence[shapely.Polygon], resolution: float) -> list[shapely.Polygon]:
+    """The parts of the union of polygons, the seams and gaps narrower than one cell between them closed."""
+    closed = shapely.union_all(polygons).buffer(resolution / 2).buffer(-resolution / 2)
+    return [part for part in shapely.get_parts(closed) if isinstance(part, shapely.Polygon)]
+
+
+def _distance_inside(mask: np.ndarray) -> np.ndarray:
+    """Each cell's distance in cells to the nearest cell outside mask, 0 outside it."""
+    distance = scipy.ndimage.distance_transform_edt(mask)
+    assert isinstance(distance, np.ndarray)
+    return distance
+
+
 def _sample_from_candidates(
     available: np.ndarray,
     n: int,
@@ -191,14 +204,14 @@ class WorldManager(NodeInterface):
     _world: World
     _map: WorldMap  # main map used that has all of the levels
     _multi_map: MultiLevelMap | None  # utility reference maps for level-specific get position operations; actual occupancy is managed by _map
-    _zone_masks: dict[str, np.ndarray]  # per level, cells inside that level's zones on map_for_floor(level)
+    _zone_clearances: dict[str, np.ndarray]  # per level, each cell's distance in cells to the nearest cell outside that level's zones on map_for_floor(level)
     _stair_masks: dict[str, np.ndarray]  # per level and '' for the whole map, cells on a stair half
     _clearances: dict[str, _ClearanceCache]  # per level and '' for the whole map
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)
         self._multi_map = None
-        self._zone_masks = {}
+        self._zone_clearances = {}
         self._stair_masks = {}
         self._clearances = {}
 
@@ -497,14 +510,20 @@ class WorldManager(NodeInterface):
 
         self._world = world_description
 
-        self._zone_masks = {}
+        self._zone_clearances = {}
         self._stair_masks = {}
         self._clearances = {}
         whole_map_stairs: list[shapely.Polygon] = []
+        whole_map_zones: list[shapely.Polygon] = []
+        zoneless = False
         for level_id, level in self.world.levels.items():
             polygons = [shapely.Polygon([(corner.x, corner.y) for corner in zone.polygon]) for zone in level.zones if len(zone.polygon) >= 3]
             if polygons:
-                self._zone_masks[level_id] = _zone_mask(self.map_for_floor(level_id), polygons)
+                self._zone_clearances[level_id] = _distance_inside(_zone_mask(self.map_for_floor(level_id), _merged(polygons, self.resolution)))
+                ox, oy = self.map.level_origins.get(level_id, (0.0, 0.0))
+                whole_map_zones.extend(shapely.affinity.translate(polygon, xoff=ox, yoff=oy) for polygon in polygons)
+            else:
+                zoneless = True
             stairs = [shapely.Polygon([(corner.x, corner.y) for corner in stair.corners()]) for stair in level.stairs if stair.kind != 'ramp']
             if stairs:
                 self._stair_masks[level_id] = _zone_mask(self.map_for_floor(level_id), stairs)
@@ -512,6 +531,8 @@ class WorldManager(NodeInterface):
                 whole_map_stairs.extend(shapely.affinity.translate(stair, xoff=ox, yoff=oy) for stair in stairs)
         if whole_map_stairs:
             self._stair_masks[''] = _zone_mask(self.map, whole_map_stairs)
+        if whole_map_zones and not zoneless:
+            self._zone_clearances[''] = _distance_inside(_zone_mask(self.map, _merged(whole_map_zones, self.resolution)))
 
         footprints = itertools.repeat(None) if static_footprints is None else static_footprints
         placed = ((level_id, obstacle) for level_id, level in self.world.levels.items() for obstacle in level.all_static_entities)
@@ -543,10 +564,11 @@ class WorldManager(NodeInterface):
         forbid: bool = True,
         polygon: shapely.Geometry | None = None,
         level_id: str = "",
+        clearance: float | None = None,
     ) -> list[Position]:
-        """Sample n map positions with Euclidean safe_dist (metres) clearance from obstacles and from each other.
+        """Sample n map positions `clearance` metres (safe_dist when None) from obstacles and safe_dist metres from each other.
 
-        If `polygon` is given, candidate cells are restricted to those whose world coords lie inside it.
+        If `polygon` is given, candidate cells are restricted to those whose world coords lie inside it, and with an explicit `clearance` to those that far from the zones' outer edge when the polygon reaches into the zones.
         If level_id is specified, return the local coordinate of the spawn position specific to that level.
         If not, return the position in the global (all-level) context.
 
@@ -555,9 +577,9 @@ class WorldManager(NodeInterface):
         if forbidden_zones is None:
             forbidden_zones = []
 
-        # For level-specific queries, default to sampling inside that level's zones
+        # Without a polygon, default to sampling inside the zones, clear of their outer edge
         # (map rasters include padding around geometry, which is otherwise spawnable).
-        zone_mask = self._zone_masks.get(level_id) if polygon is None and level_id else None
+        zone_clearance = self._zone_clearances.get(level_id)
 
         select_from_whole_map = level_id == ""
         level_map = self.map if select_from_whole_map or self._multi_map is None else self._multi_map.select_map(level_id)
@@ -568,16 +590,21 @@ class WorldManager(NodeInterface):
             fork.occupy(*level_map.tf_posr2rect(zone))
 
         safe_dist_cells = safe_dist / self.resolution
+        clearance_cells = (safe_dist if clearance is None else clearance) / self.resolution
         rng = self.node.conf.General.RNG.stream("world", "positions")
-        available = self._clearances.setdefault(level_id, _ClearanceCache()).available(fork.grid, safe_dist_cells)
+        available = self._clearances.setdefault(level_id, _ClearanceCache()).available(fork.grid, clearance_cells)
 
         stair_mask = self._stair_masks.get(level_id)
         if len(available) and stair_mask is not None:
             available = available[~stair_mask[available[:, 0], available[:, 1]]]
         if len(available) and polygon is not None:
             available = available[shapely.contains_xy(polygon, *level_map.tf_grid2xy(available[:, 0], available[:, 1]))]
-        elif len(available) and zone_mask is not None:
-            available = available[zone_mask[available[:, 0], available[:, 1]]]
+            if len(available) and clearance is not None and zone_clearance is not None:
+                floor = zone_clearance[available[:, 0], available[:, 1]]
+                if (floor > 0).any():
+                    available = available[floor > clearance_cells]
+        elif len(available) and zone_clearance is not None:
+            available = available[zone_clearance[available[:, 0], available[:, 1]] > clearance_cells]
 
         cells = _sample_from_candidates(available, n, safe_dist_cells, rng)
 

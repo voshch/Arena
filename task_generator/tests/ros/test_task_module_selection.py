@@ -29,8 +29,8 @@ class _World:
     def forbid_clear(self) -> None:
         self.forbidden.clear()
 
-    def get_positions_on_map(self, *, n: int, safe_dist: float, forbidden_zones: object = None, forbid: bool = True, polygon: object = None) -> list[Position]:
-        del safe_dist, forbidden_zones, forbid, polygon
+    def get_positions_on_map(self, *, n: int, safe_dist: float, forbidden_zones: object = None, forbid: bool = True, polygon: object = None, clearance: float | None = None) -> list[Position]:
+        del safe_dist, forbidden_zones, forbid, polygon, clearance
         return [Position(float(i), 0.0, 0.0) for i in range(n)]
 
 

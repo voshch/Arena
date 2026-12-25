@@ -41,7 +41,7 @@ class TM_RandomBase(TM_Robots):
         rng = self._ctx.conf.RNG.stream("robots", "random")
         n = len(self._ctx.robots)
 
-        goal_positions = self._place(n, what="goal", safe_dist=0, polygon=self._goal_area())
+        goal_positions = self._place(n, what="goal", safe_dist=0, clearance=biggest_robot, polygon=self._goal_area())
         tolerance = self._ctx.conf.GOAL_TOLERANCE_RADIUS.value
         start_positions = self._place(n, what="start", safe_dist=biggest_robot, polygon=self._start_area(), forbidden_zones=goal_clearance(goal_positions, tolerance))
 
@@ -58,10 +58,10 @@ class TM_RandomBase(TM_Robots):
             plan.robots[robot.name] = RobotReset(start_pose=start, task=TaskRequest(phases=phases))
         return plan
 
-    def _place(self, n: int, *, what: str, safe_dist: float, polygon: shapely.Geometry | None, forbidden_zones: list[PositionRadius] | None = None) -> list[Position]:
+    def _place(self, n: int, *, what: str, safe_dist: float, polygon: shapely.Geometry | None, forbidden_zones: list[PositionRadius] | None = None, clearance: float | None = None) -> list[Position]:
         """n positions inside polygon; when they do not fit, the error names the parameters that set the area."""
         try:
-            return self._ctx.world_manager.get_positions_on_map(n=n, safe_dist=safe_dist, polygon=polygon, forbidden_zones=forbidden_zones)
+            return self._ctx.world_manager.get_positions_on_map(n=n, safe_dist=safe_dist, polygon=polygon, forbidden_zones=forbidden_zones, clearance=clearance)
         except RuntimeError as error:
             if polygon is None:
                 raise

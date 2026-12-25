@@ -57,8 +57,9 @@ class World:
         forbid: bool = True,
         polygon: shapely.Polygon | None = None,
         level_id: str = "",
+        clearance: float | None = None,
     ) -> list[Position]:
-        del safe_dist, forbidden_zones, forbid, level_id
+        del safe_dist, forbidden_zones, forbid, level_id, clearance
         if polygon is None:
             return [Position(-5.0 - index, -5.0) for index in range(n)]
         stream = self._rng.stream("world", "positions")

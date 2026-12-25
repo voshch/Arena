@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ try:
     from arena_runtime.env.world_manager.world_manager import (
         WorldManager,
         _ClearanceCache,
+        _merged,
         _occupancy_to_available,
         _sample_grid_positions,
         _zone_mask,
@@ -292,6 +294,56 @@ class TestRenderedSampling:
         for p in out:
             assert 10 <= p.x <= 30, f"x={p.x} outside rendered zone [10,30]"
             assert 5 <= p.y <= 15, f"y={p.y} outside rendered zone [5,15]"
+
+
+class TestFloorClearance:
+    RES = 0.05
+
+    @staticmethod
+    def square(x0: float, y0: float, x1: float, y1: float) -> Zone:
+        return Zone(name=f"z{x0}", polygon=[GeoPosition(x0, y0), GeoPosition(x1, y0), GeoPosition(x1, y1), GeoPosition(x0, y1)])
+
+    def make_wm(self, *zones: Zone) -> WorldManager:
+        wm = new_world_manager()
+        wm.update_world(make_map(empty_grid(100, 100), resolution=self.RES), World(levels={"0": Level(id="0", zones=list(zones))}))
+        return wm
+
+    def test_whole_map_positions_keep_their_clearance_from_the_floor_edge(self):
+        wm = self.make_wm(self.square(1.0, 1.0, 4.0, 4.0))
+        out = wm.get_positions_on_map(n=60, safe_dist=0.0, clearance=0.5, forbid=False)
+        assert all(1.5 - self.RES <= p.x <= 3.5 + self.RES and 1.5 - self.RES <= p.y <= 3.5 + self.RES for p in out)
+
+    def test_an_opening_between_two_zones_stays_open(self):
+        wm = self.make_wm(self.square(0.5, 1.0, 2.5, 4.0), self.square(2.5, 1.0, 4.5, 4.0))
+        out = wm.get_positions_on_map(n=300, safe_dist=0.0, clearance=0.5, forbid=False)
+        assert any(abs(p.x - 2.5) < 0.2 for p in out)
+
+    def test_positions_may_lie_closer_together_than_their_clearance(self):
+        wm = self.make_wm(self.square(1.0, 1.0, 4.0, 4.0))
+        first, second = wm.get_positions_on_map(n=2, safe_dist=0.0, clearance=1.4, forbid=False)
+        assert math.hypot(first.x - second.x, first.y - second.y) < 1.4
+
+    def test_a_goal_zone_keeps_an_explicit_clearance_from_the_floor_edge(self):
+        wm = self.make_wm(self.square(1.0, 1.0, 4.0, 4.0))
+        out = wm.get_positions_on_map(n=60, safe_dist=0.0, clearance=0.5, forbid=False, polygon=shapely.box(1.0, 1.0, 4.0, 4.0))
+        assert all(1.5 - self.RES <= p.x <= 3.5 + self.RES and 1.5 - self.RES <= p.y <= 3.5 + self.RES for p in out)
+
+    def test_a_polygon_outside_every_zone_keeps_working(self):
+        wm = self.make_wm(self.square(1.0, 1.0, 4.0, 4.0))
+        out = wm.get_positions_on_map(n=3, safe_dist=0.0, clearance=0.2, forbid=False, polygon=shapely.box(0.05, 0.05, 0.9, 0.9))
+        assert all(p.x < 0.9 and p.y < 0.9 for p in out)
+
+    def test_a_ring_of_zones_keeps_its_hole_off_the_floor(self):
+        ring = [self.square(1.0, 1.0, 4.0, 2.0), self.square(1.0, 3.0, 4.0, 4.0), self.square(1.0, 2.0, 2.0, 3.0), self.square(3.0, 2.0, 4.0, 3.0)]
+        merged = _merged([shapely.Polygon([(c.x, c.y) for c in zone.polygon]) for zone in ring], self.RES)
+        assert len(merged) == 1 and len(merged[0].interiors) == 1
+        out = self.make_wm(*ring).get_positions_on_map(n=300, safe_dist=0.0, clearance=0.2, forbid=False)
+        assert not any(2.0 < p.x < 3.0 and 2.0 < p.y < 3.0 for p in out)
+
+    def test_a_level_without_zones_keeps_the_whole_map(self):
+        wm = self.make_wm()
+        out = wm.get_positions_on_map(n=200, safe_dist=0.0, clearance=0.5, forbid=False)
+        assert any(p.x < 1.0 or p.x > 4.0 for p in out)
 
 
 class TestStairsExclusion:

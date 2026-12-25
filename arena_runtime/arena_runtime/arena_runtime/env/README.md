@@ -573,7 +573,7 @@ obstacle and robot placement.
 | `world` | `World`: levels with their zones, walls, doors and objects, world-scope schedules and signals, the KG |
 | `map` | `WorldMap`: occupancy grid + resolution + origin |
 | `update_world(world_map, world_description)` | replace the active world; marks world-entity cells as occupied |
-| `get_positions_on_map(n, safe_dist, ...)` | sample `n` free positions with mutual safe distance. The obstacle clearance is cached per level, patched around newly blocked cells and recomputed in full once a cell frees |
+| `get_positions_on_map(n, safe_dist, ...)` | sample `n` free positions with mutual safe distance, `clearance` (`safe_dist` when not given) from obstacles and, without a `polygon`, inside the zones and as far from their outer edge (on every level, or on the whole map when every level has zones), and with a `polygon` and an explicit `clearance` as far from that edge where the polygon reaches into the zones. The obstacle clearance is cached per level, patched around newly blocked cells and recomputed in full once a cell frees |
 | `get_position_on_map(safe_dist, ...)` | single-position convenience wrapper |
 | `forbid(zones)` | mark `PositionRadius` zones as forbidden for subsequent sampling |
 | `forbid_clear()` | clear all dynamically forbidden cells |
