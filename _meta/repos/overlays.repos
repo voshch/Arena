@@ -7,6 +7,10 @@ repositories:
     type: git
     url: https://github.com/ros-controls/gz_ros2_control.git
     version: lyrical
+  deps/launch_ros:
+    type: git
+    url: https://github.com/ros2/launch_ros.git
+    version: lyrical
   deps/LMS1xx:
     type: git
     url: https://github.com/clearpathrobotics/LMS1xx.git
