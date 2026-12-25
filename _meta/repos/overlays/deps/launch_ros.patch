@@ -1,0 +1,43 @@
+diff --git a/launch_ros/launch_ros/actions/load_composable_nodes.py b/launch_ros/launch_ros/actions/load_composable_nodes.py
+index e16e392..5a3b49c 100644
+--- a/launch_ros/launch_ros/actions/load_composable_nodes.py
++++ b/launch_ros/launch_ros/actions/load_composable_nodes.py
+@@ -39,6 +39,7 @@ from launch.utilities import perform_substitutions
+ from launch_ros.parameter_descriptions import ParameterFile
+ 
+ import lifecycle_msgs.msg
++from rclpy.exceptions import InvalidHandle
+ 
+ from .composable_node_container import ComposableNodeContainer
+ from .lifecycle_transition import LifecycleTransition
+@@ -119,14 +120,24 @@ class LoadComposableNodes(Action):
+         :param request: service request to load a node
+         :param context: current launch context
+         """
+-        while not self.__rclpy_load_node_client.wait_for_service(timeout_sec=1.0):
+-            if context.is_shutdown:
+-                self.__logger.warning(
+-                    "Abandoning wait for the '{}' service, due to shutdown.".format(
+-                        self.__rclpy_load_node_client.srv_name
++        try:
++            while not self.__rclpy_load_node_client.wait_for_service(timeout_sec=1.0):
++                if context.is_shutdown:
++                    self.__logger.warning(
++                        "Abandoning wait for the '{}' service, "
++                        'due to shutdown.'.format(
++                            self.__rclpy_load_node_client.srv_name
++                        )
+                     )
++                    return
++        except InvalidHandle:
++            self.__logger.warning(
++                "Abandoning wait for the '{}' service, "
++                'due to invalid rclpy handle.'.format(
++                    self.__rclpy_load_node_client.srv_name
+                 )
+-                return
++            )
++            return
+ 
+         # Asynchronously wait on service call so that we can periodically check for shutdown
+         event = threading.Event()
