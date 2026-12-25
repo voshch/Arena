@@ -23,6 +23,7 @@ import tf2_ros
 from arena_runtime_msgs.msg import PhaseObject, TaskPhase
 from control_msgs.msg import GripperCommand
 from geometry_msgs.msg import PoseStamped, TransformStamped, Twist
+from rclpy.duration import Duration
 from rclpy.executors import SingleThreadedExecutor
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import JointState
@@ -108,6 +109,21 @@ class Rig:
         for _ in range(rounds):
             self.executor.spin_once(timeout_sec=0.005)
 
+    def _drain(self) -> None:
+        """Take in every command and status the driver has published so far."""
+        topics = {str(self.params["command_topic"]), str(self.params["status_topic"])}
+        for publisher in self.driver.publishers:
+            if publisher.topic_name in topics:
+                assert publisher.wait_for_all_acked(Duration(seconds=5.0)), f"the test node did not acknowledge {publisher.topic_name} within 5 s"
+        self.executor.remove_node(self.driver)
+        try:
+            received = -1
+            while received != len(self.commands) + len(self.statuses):
+                received = len(self.commands) + len(self.statuses)
+                self.executor.spin_once(timeout_sec=0.05)
+        finally:
+            self.executor.add_node(self.driver)
+
     def _connect(self) -> None:
         deadline = time.monotonic() + 15.0
         wanted: list[Callable[[], int]] = [
@@ -158,7 +174,9 @@ class Rig:
         for _ in range(round(seconds / DT)):
             self.step()
             if until is not None and until():
+                self._drain()
                 return True
+        self._drain()
         return until is None
 
     @property
@@ -167,15 +185,6 @@ class Rig:
 
     def reaches(self, state: str, seconds: float = 20.0) -> bool:
         return self.run(seconds, lambda: self.status["state"] == state)
-
-    def receives(self, until: Callable[[], bool], seconds: float = 5.0) -> bool:
-        """Spin without advancing the clock until `until` holds."""
-        deadline = time.monotonic() + seconds
-        while not until():
-            if time.monotonic() > deadline:
-                return False
-            self.pump(2)
-        return True
 
     def close(self) -> None:
         self.executor.shutdown()
@@ -214,7 +223,6 @@ def test_gripper_driver_sends_each_set_at_its_time_and_reports_done(rig: Callabl
     block = {"events": [{"at": 0.5, "do": [{"set": "close"}]}, {"at": 1.0, "do": [{"set": 0.02}]}]}
     r.send_phase(phase_message(1, 0, "hold", ref={"gripper": block}))
     assert r.reaches("done", 5.0)
-    assert r.receives(lambda: len(r.commands) >= 2)
     assert [round(command.position, 3) for command in r.commands] == [0.01, 0.02]
     assert all(command.max_effort == 20.0 for command in r.commands)
     assert (r.status["episode"], r.status["phase"], r.status["default"], r.status["error"]) == (1, 0, False, "")
@@ -235,7 +243,6 @@ def test_reach_without_an_arm_block_moves_to_its_named_pose(rig: Callable[..., R
     assert r.reaches("done", 8.0)
     assert r.status["default"] is True
     assert 1.5 < r.t < 4.0
-    assert r.receives(lambda: list(r.commands[-1].points[0].positions) == pytest.approx([1.0, 1.0]))
     last = r.commands[-1]
     assert list(last.joint_names) == CHAIN
     assert list(last.points[0].positions) == pytest.approx([1.0, 1.0])
@@ -247,7 +254,7 @@ def test_gesture_without_an_arm_block_plays_the_overridden_keyframes(rig: Callab
     r.send_phase(phase_message(1, 0, "play_gesture", ref=None, target="wave"))
     assert r.reaches("done", 10.0)
     assert r.status["default"] is True
-    assert r.receives(lambda: list(r.commands[-1].points[0].positions) == pytest.approx([1.0, 1.0]))
+    assert list(r.commands[-1].points[0].positions) == pytest.approx([1.0, 1.0])
     assert any(list(command.points[0].positions) == pytest.approx([0.0, 1.0], abs=0.05) for command in r.commands)
 
 
@@ -292,7 +299,7 @@ def test_listed_arm_blocks_go_to_the_driver_of_their_mount(rig: Callable[..., Ri
     assert r.reaches("done", 6.0)
     assert r.status["default"] is False
     assert r.status["instance"] == "right"
-    assert r.receives(lambda: list(r.commands[-1].points[0].positions) == pytest.approx([0.0, 1.0]))
+    assert list(r.commands[-1].points[0].positions) == pytest.approx([0.0, 1.0])
 
 
 def test_block_without_an_instance_fails_when_several_mounts_exist(rig: Callable[..., Rig]) -> None:
