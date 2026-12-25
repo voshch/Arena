@@ -260,3 +260,15 @@ def test_object_view_mass_of_an_articulated_object_is_its_total_and_weighs_the_r
     (bundle / "annotation.yaml").write_text(yaml.safe_dump({**annotation, "mass": 6.0}))
     with pytest.raises(ValueError, match="must be larger than its links' masses"):
         _ = ObjectView(bundle).articulation
+
+
+def test_an_edited_annotation_is_read_again_and_callers_do_not_share_it(tmp_path: Path) -> None:
+    annotation = tmp_path / "annotation.yaml"
+    assert ObjectView(tmp_path).annotation is None
+    annotation.write_text("mass: 2.0\ntags: [chair]\n")
+    first = ObjectView(tmp_path).annotation
+    assert first == {"mass": 2.0, "tags": ["chair"]}
+    first["tags"].append("mine")
+    assert ObjectView(tmp_path).annotation == {"mass": 2.0, "tags": ["chair"]}
+    annotation.write_text("mass: 30.0\n")
+    assert ObjectView(tmp_path).mass == 30.0

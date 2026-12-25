@@ -670,7 +670,8 @@ None of these verbs killall anything. `arena launch` checks for an existing
 runtime via `/arena/register_env`: if present, it attaches additively
 (spawning `env.n` more envs against the existing runtime) and errors out
 only if `sim:=` on the command line mismatches the running runtime's `sim`
-parameter. `arena runtime` will fail if another `/arena` node is already
+parameter. The search for one takes 5 s when none runs, the assets of `world:=` are
+checked and fetched meanwhile. `arena runtime` will fail if another `/arena` node is already
 registered (ROS doesn't allow duplicate node names); kill the prior one
 manually or call `arena cleanup` on its envs first.
 
@@ -682,7 +683,8 @@ The message names the packages and the `arena rebuild <package>` that
 cleans and rebuilds them and their dependents, since a definition older than
 its generated code does not regenerate under `arena build`. `arena fork new`
 rebuilds them the same way. `ARENA_ALLOW_STALE=1` turns the refusal
-into a warning. Python sources follow the symlink install, generated message
+into a warning. A check that passed is repeated once a file it read has another
+size or date. Python sources follow the symlink install, generated message
 code does not.
 
 ### Shell completion
