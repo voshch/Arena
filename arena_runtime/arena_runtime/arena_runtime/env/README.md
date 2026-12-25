@@ -436,9 +436,9 @@ starts with `env fault`, which the benchmark runner counts as the systemic step 
 never move, there is no check.
 
 An episode that ends on a `drl` planner without an answer to its plan requests for more than 3 sim s
-logs a warning with the robot, that time and whether the last request failed or has no answer.
-`task.episode.stale_plan:=fail`, which `arena planners test --preflight` and `arena feature robots check --sim`
-set, ends it FATAL as an `env fault` instead.
+ends FATAL as an `env fault` with the robot, that time and whether the last request failed or has no
+answer. With `task.episode.stale_plan:=warn` or `task.episode.auto_reset` on (standalone) it only logs
+that as a warning.
 
 ## Map generator
 
