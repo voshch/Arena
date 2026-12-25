@@ -96,6 +96,32 @@ def test_an_ended_fast_episode_needs_one_answer(heard: bool, faulted: bool) -> N
     assert (watch.fault(Now(24.0, 3.0), LIMIT, ended=True) is not None) is faulted
 
 
+def test_the_only_plan_of_a_robot_that_plans_once_counts_when_it_comes_before_the_goal_is_aimed_at() -> None:
+    watch = PlanWatch(replans=False)
+    watch.restart(Now(0.0, 0.0))
+    watch.plan((5.1, 0.0), Now(0.1, 0.1))
+    watch.aim((5.0, 0.0), Now(0.2, 0.2))
+    assert watch.fault(Now(30.0, 30.0), LIMIT) is None
+    assert watch.fault(Now(30.0, 30.0), LIMIT, ended=True) is None
+
+
+def test_a_plan_from_before_the_restart_does_not_count_for_the_next_goal() -> None:
+    watch = PlanWatch(replans=False)
+    watch.plan((5.0, 0.0), Now(0.0, 0.0))
+    watch.restart(Now(1.0, 1.0))
+    watch.aim((5.0, 0.0), Now(1.1, 1.1))
+    assert watch.fault(Now(30.0, 30.0), LIMIT) is not None
+
+
+def test_a_goal_without_a_plan_does_not_blame_the_plan_of_the_goal_before() -> None:
+    watch = PlanWatch(replans=False)
+    watch.restart(Now(0.0, 0.0))
+    watch.aim((5.0, 0.0), Now(0.0, 0.0))
+    watch.plan((5.0, 0.0), Now(0.1, 0.1))
+    watch.aim((-5.0, 0.0), Now(2.0, 2.0))
+    assert watch.fault(Now(30.0, 30.0), LIMIT) == f"no global plan to its goal for {LIMIT:.0f} sim s"
+
+
 def test_one_plan_is_enough_without_replanning() -> None:
     watch = PlanWatch(replans=False)
     watch.aim((5.0, 0.0), Now(0.0, 0.0))
