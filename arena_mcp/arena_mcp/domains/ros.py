@@ -19,6 +19,12 @@ if TYPE_CHECKING:
     class FeedbackMessage(Protocol):
         feedback: object
 
+    class LoadedService(Protocol):
+        Request: type[RosMessage]
+
+    class LoadedAction(Protocol):
+        Goal: type[RosMessage]
+
 
 domain = Domain(
     "ros",
@@ -147,7 +153,7 @@ async def ros_call(
     """Call any service and return every field of its response."""
     full, srv_cls = await _typed("services", "srv", service, type_name)
     srv = cast("ServiceType[RosMessage, object]", srv_cls)
-    response = await ROS.call(srv, service, msgs.fill(srv.Request, request), timeout=timeout_s, hint="ros_graph lists the services that are up")
+    response = await ROS.call(srv, service, msgs.fill(cast("LoadedService", srv_cls).Request, request), timeout=timeout_s, hint="ros_graph lists the services that are up")
     return {"service": service, "type": full, "response": msgs.to_dict(response)}
 
 
@@ -256,7 +262,7 @@ async def ros_action(
 
     full, action_cls = await _typed("actions", "action", action, type_name)
     action_type = cast("ActionType[RosMessage]", action_cls)
-    goal_msg = msgs.fill(action_type.Goal, goal)
+    goal_msg = msgs.fill(cast("LoadedAction", action_cls).Goal, goal)
     loop = asyncio.get_running_loop()
     seen: dict[str, Any] = {"count": 0}
     handles: list[JobHandle] = []

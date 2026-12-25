@@ -70,7 +70,6 @@ services:
       - GZ_IP=127.0.0.1
       - CYCLONEDDS_URI=file:///opt/arena_ws/src/Arena/_meta/docker/cyclonedds.${ARENA_NET:-local}.xml
       - FASTDDS_DEFAULT_PROFILES_FILE=/opt/arena_ws/src/Arena/_meta/docker/fastdds.${ARENA_NET:-local}.xml
-      - FASTRTPS_DEFAULT_PROFILES_FILE=/opt/arena_ws/src/Arena/_meta/docker/fastdds.${ARENA_NET:-local}.xml
     env_file:
       - ${ARENA_WS_DIR}/.env
     user: "${ARENA_CONTAINER_USER:-${HOST_UID}}"

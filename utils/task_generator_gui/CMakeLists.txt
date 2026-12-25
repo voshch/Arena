@@ -12,12 +12,7 @@ find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(rviz_common REQUIRED)
-if(TARGET Qt6::Core)
-  set(QT_VERSION_MAJOR 6)
-else()
-  set(QT_VERSION_MAJOR 5)
-endif()
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
 find_package(rviz_default_plugins REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(arena_runtime_msgs REQUIRED)
@@ -27,7 +22,7 @@ find_package(rcl_interfaces REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 
 set(CMAKE_AUTOMOC ON)
-cmake_language(CALL qt${QT_VERSION_MAJOR}_wrap_cpp MOC_FILES
+qt6_wrap_cpp(MOC_FILES
   include/task_generator_gui/task_generator_panel.hpp
   include/task_generator_gui/spawn_pedestrian_tool.hpp
   include/task_generator_gui/world_generator_panel.hpp
@@ -65,7 +60,7 @@ target_link_libraries(task_generator_panel
   ${std_srvs_TARGETS}
   ${rcl_interfaces_TARGETS}
   ${diagnostic_msgs_TARGETS}
-  Qt${QT_VERSION_MAJOR}::Widgets
+  Qt6::Widgets
 )
 
 install(TARGETS task_generator_panel

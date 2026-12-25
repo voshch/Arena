@@ -1,4 +1,4 @@
-"""A real RobotManager in a running EpisodeNode on the dummy simulator, and a scripted GripperCommand server for it."""
+"""A real RobotManager in a running EpisodeNode on the dummy simulator, and a scripted ParallelGripperCommand server for it."""
 
 from __future__ import annotations
 
@@ -60,19 +60,19 @@ def place(manager: RobotManager, x: float, y: float, yaw: float = 0.0, frame: st
 
 
 class GripperServer:
-    """A GripperCommand action server whose goals end when the test says so."""
+    """A ParallelGripperCommand action server whose goals end when the test says so."""
 
     def __init__(self, probe: typing.Any, endpoint: str) -> None:
-        self.goals: list[control_msgs.action.GripperCommand.Goal] = []
+        self.goals: list[control_msgs.action.ParallelGripperCommand.Goal] = []
         self.cancelled: list[int] = []
         self._ends: list[rclpy.task.Future] = []
-        self._server = rclpy.action.ActionServer(probe, control_msgs.action.GripperCommand, endpoint, self._execute, cancel_callback=self._cancel, callback_group=ReentrantCallbackGroup())
+        self._server = rclpy.action.ActionServer(probe, control_msgs.action.ParallelGripperCommand, endpoint, self._execute, cancel_callback=self._cancel, callback_group=ReentrantCallbackGroup())
 
     def _cancel(self, handle: typing.Any) -> rclpy.action.CancelResponse:
         self.cancelled.append(next(index for index, goal in enumerate(self.goals) if goal is handle.request))
         return rclpy.action.CancelResponse.ACCEPT
 
-    async def _execute(self, handle: typing.Any) -> control_msgs.action.GripperCommand.Result:
+    async def _execute(self, handle: typing.Any) -> control_msgs.action.ParallelGripperCommand.Result:
         end = rclpy.task.Future()
         self.goals.append(handle.request)
         self._ends.append(end)
@@ -83,7 +83,7 @@ class GripperServer:
             handle.canceled()
         else:
             handle.abort()
-        return control_msgs.action.GripperCommand.Result(**fields)
+        return control_msgs.action.ParallelGripperCommand.Result(**fields)
 
     def finish(self, goal: int, status: int, **result: typing.Any) -> None:
         self._ends[goal].set_result((status, result))

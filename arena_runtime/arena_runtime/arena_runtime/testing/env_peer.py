@@ -5,7 +5,7 @@ import threading
 import time
 import types
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from arena_runtime.env.constants import Constants
 
@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     import rclpy.qos
     from geometry_msgs.msg import Pose
     from rclpy.action.server import ServerGoalHandle
+    from rclpy.type_support import Msg, Srv
 
 ENV = 7
 REFERENCE = (5.0, 4.0)
@@ -25,11 +26,6 @@ SCENARIOS = {"map_empty": ["crowd", "default"], "small_warehouse": ["aisles"]}
 
 def fqn(env_id: int) -> str:
     return f"/arena/env_{env_id}/{Constants.ENV_NODE_NAMESPACE}"
-
-
-class _RecordedResponse(Protocol):
-    success: bool
-    name: str
 
 
 @dataclasses.dataclass(frozen=True)
@@ -120,7 +116,7 @@ def _peer_class(modes: TaskModes) -> type:
             self.pub_queue.publish(self.record(EpisodeRecord.QUEUED, episode_id=0))
             self.publish_record(EpisodeRecord.RUNNING, 1)
 
-            def service(srv_type: type, name: str, callback: Callable[..., object]) -> None:
+            def service[RequestT: Msg, ResponseT: Msg](srv_type: type[Srv[RequestT, ResponseT]], name: str, callback: Callable[[RequestT, ResponseT], ResponseT]) -> None:
                 self.create_service(srv_type, f"{self.fqn}/{name}", callback, callback_group=self.group)
 
             service(srv.ResetEpisode, "lifecycle/reset_episode", self.on_reset)
@@ -223,8 +219,8 @@ def _peer_class(modes: TaskModes) -> type:
             response.success = True
             return response
 
-        def on_spawn(self, kind: str) -> Callable[..., object]:
-            def callback(request: srv.SpawnStatic.Request | srv.SpawnDynamic.Request, response: srv.SpawnStatic.Response | srv.SpawnDynamic.Response) -> srv.SpawnStatic.Response | srv.SpawnDynamic.Response:
+        def on_spawn[ResponseT: (srv.SpawnStatic.Response, srv.SpawnDynamic.Response)](self, kind: str) -> Callable[[srv.SpawnStatic.Request | srv.SpawnDynamic.Request, ResponseT], ResponseT]:
+            def callback(request: srv.SpawnStatic.Request | srv.SpawnDynamic.Request, response: ResponseT) -> ResponseT:
                 self.spawns.append((kind, request))
                 response.success = request.model != "missing"
                 response.error_msg = "" if response.success else "model missing is not resolvable"
@@ -326,13 +322,12 @@ def _peer_class(modes: TaskModes) -> type:
                 self.running_goal = False
 
         def serve_humansim(self, humansim_srv: types.ModuleType, agent_meta: type) -> None:
-            def recorder(name: str, srv_type: type) -> None:
-                def callback(request: object, response: _RecordedResponse) -> _RecordedResponse:
+            def recorder(name: str, srv_type: type[Srv[Msg, Msg]]) -> None:
+                def callback(request: Msg, response: Msg) -> Msg:
                     self.humansim.append((name, request))
-                    if "success" in srv_type.Response.get_fields_and_field_types():
-                        response.success = True
-                    if "name" in srv_type.Response.get_fields_and_field_types():
-                        response.name = f"{name}_1"
+                    for field, value in (("success", True), ("name", f"{name}_1")):
+                        if field in response.get_fields_and_field_types():
+                            setattr(response, field, value)
                     return response
 
                 self.create_service(srv_type, f"{self.fqn}/{name}", callback, callback_group=self.group)

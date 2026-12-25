@@ -116,8 +116,8 @@ def test_direct_gripper_sends_a_clamped_goal_to_the_controller_action(fake_task_
         publisher.publish(control_msgs.msg.GripperCommand(position=0.5, max_effort=100.0))
         await until(lambda: len(server.goals) == 1 and applied, "the goal and the applied command")
         goal = server.goals[0]
-        assert isinstance(goal, control_msgs.action.GripperCommand.Goal)
-        assert (goal.command.position, goal.command.max_effort) == (0.044, 16.0)
+        assert isinstance(goal, control_msgs.action.ParallelGripperCommand.Goal)
+        assert (list(goal.command.name), list(goal.command.position), list(goal.command.effort)) == ([adapting.rig.manager.caps.gripper["gripper"].joint], [0.044], [16.0])
         assert (applied[0].position, applied[0].max_effort) == (0.044, 16.0)
 
     _on_adapter(fake_task_layer, "gripper", "direct", body)

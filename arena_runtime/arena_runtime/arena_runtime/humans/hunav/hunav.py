@@ -358,12 +358,12 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
 
                     agent_msg = hunav_obstacle.to_msg()
 
-                    self._get_agents_container.agents.append(agent_msg)  # type: ignore
-                    self._agents_container.agents.append(agent_msg)  # type: ignore
+                    self._get_agents_container.agents.append(agent_msg)
+                    self._agents_container.agents.append(agent_msg)
                     new_agent_msgs.append(agent_msg)
 
                     arena_pedestrian = self._create_arena_pedestrian(hunav_obstacle, unique_id)
-                    self._arena_pedestrians_container.pedestrians.append(arena_pedestrian)  # type: ignore
+                    self._arena_pedestrians_container.pedestrians.append(arena_pedestrian)
 
                     self._pedestrians[agent_msg.id] = {
                         "last_update": time.time(),
@@ -416,7 +416,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
                     full.linear_vel = live.linear_vel
                     full.angular_vel = live.angular_vel
                     full.behavior.state = live.behavior.state
-                merged.agents.append(full)  # type: ignore
+                merged.agents.append(full)
 
             if not await self._reset_hunav():
                 self._logger.error("clear_agents failed; new pedestrian(s) will not move")
@@ -553,8 +553,8 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
         self._pedestrians.clear()
 
         # Clear agents container (if not already done)
-        self._agents_container.agents.clear()  # type: ignore
-        self._arena_pedestrians_container.pedestrians.clear()  # type: ignore
+        self._agents_container.agents.clear()
+        self._arena_pedestrians_container.pedestrians.clear()
         self._ped_model_uris.clear()
 
         self._last_updated_agents = None
@@ -711,7 +711,7 @@ class HunavHumanSimulator(BaseHumanSimulator if typing.TYPE_CHECKING else NoopHu
             # Add start and end points of the wall segment
             marker.points = [wall.start, wall.end]
 
-            marker_array.markers.append(marker)  # pyright: ignore[reportAttributeAccessIssue]
+            marker_array.markers.append(marker)
 
         self.publish_static_markers(marker_array)
 

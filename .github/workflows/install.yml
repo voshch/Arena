@@ -1,0 +1,87 @@
+name: install
+
+on:
+  push:
+    branches: [lyrical]
+    paths:
+      - install.sh
+      - .ros-distro
+      - _meta/docker/**
+      - _meta/repos/**
+      - _meta/tools/source
+      - _meta/arena_cli/pull.py
+      - _meta/arena_cli/depcheck.py
+      - .github/ci/first-boot.sh
+      - .github/workflows/install.yml
+  pull_request:
+    branches: [lyrical]
+    paths:
+      - install.sh
+      - .ros-distro
+      - _meta/docker/**
+      - _meta/repos/**
+      - _meta/tools/source
+      - _meta/arena_cli/pull.py
+      - _meta/arena_cli/depcheck.py
+      - .github/ci/first-boot.sh
+      - .github/workflows/install.yml
+  workflow_dispatch:
+  schedule:
+    - cron: '0 5 * * 1'
+
+concurrency:
+  group: install-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  fresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash {0}
+    env:
+      ARENA_REPO: ${{ github.event.pull_request.head.repo.clone_url || format('{0}/{1}.git', github.server_url, github.repository) }}
+      ARENA_BRANCH: ${{ github.head_ref || github.ref_name }}
+      ARENA_WS_DIR: ${{ github.workspace }}/arena_ws
+      ARENA_GPU: 0
+    steps:
+      - name: free the runner's disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker system prune -af > /dev/null
+          df -h /
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: install.sh
+          sparse-checkout-cone-mode: false
+      - name: install Arena
+        run: bash install.sh < /dev/null
+      - name: judge the first boot
+        if: ${{ !cancelled() }}
+        working-directory: ${{ env.ARENA_WS_DIR }}
+        run: |
+          docker logs "$(docker ps -aq --filter label=com.docker.compose.service=arena | head -n 1)" > log/first-boot.log 2>&1
+          source ./arena <<< 'cd "$ARENA_WS_DIR" && src/Arena/.github/ci/first-boot.sh log/first-boot.log'
+      - name: check the installed versions against the locks
+        working-directory: ${{ env.ARENA_WS_DIR }}
+        run: source ./arena <<< 'python "$ARENA_DIR/_meta/tools/uv_workspace.py" pinned'
+      - name: install flatsim
+        working-directory: ${{ env.ARENA_WS_DIR }}
+        run: source ./arena <<< 'arena feature flatsim install'
+      - name: check the health and drive in flatsim
+        working-directory: ${{ env.ARENA_WS_DIR }}
+        run: source ./arena <<< 'arena healthcheck'
+      - name: show the disk left
+        if: always()
+        run: df -h /
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: install
+          path: |
+            ${{ env.ARENA_WS_DIR }}/log/first-boot.log
+            ${{ env.ARENA_WS_DIR }}/log/healthcheck
+            ${{ env.ARENA_WS_DIR }}/data/benchmarks
+          if-no-files-found: ignore
+          overwrite: true

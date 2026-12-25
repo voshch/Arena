@@ -223,7 +223,7 @@ share one definition. [`request.py`](../../../../arena_runtime/arena_runtime/are
   before the next phase is dispatched.
 - `GraspPhase(action, object?, instance?)`: closes or opens a gripper (`action`
   `close` or `open`, YAML `{grasp: close, object: cup_1}`), completed by the
-  `GripperCommand` action result. A close with an `object` is met only once
+  `ParallelGripperCommand` action result. A close with an `object` is met only once
   the `Sample` shows the robot holding it (`Sample.holding`, the `robot holds
   <object>` atom). A sample without `holding` leaves it unmeasured and the
   close is judged on the action alone. An open, or a close without `object`,

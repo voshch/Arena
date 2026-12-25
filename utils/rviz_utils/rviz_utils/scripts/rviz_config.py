@@ -206,7 +206,7 @@ class ConfigFileGenerator(ArenaMixinNode):
             specs.append(DisplaySpec(
                 id=f"env::{d.group}::{d.kind}::{d.topic}",
                 group_path=d.group,
-                class_id=full_dict["Class"],
+                class_id=str(full_dict["Class"]),
                 config=yaml.dump(full_dict),
                 require_topic=d.topic if d.topic_must_exist else "",
             ))
@@ -228,7 +228,7 @@ class ConfigFileGenerator(ArenaMixinNode):
                 specs.append(DisplaySpec(
                     id=f"robot::{entry.robot_ns}::{d.kind}::{d.topic}",
                     group_path=f"Robot: {robot.name}",
-                    class_id=full_dict["Class"],
+                    class_id=str(full_dict["Class"]),
                     config=yaml.dump(full_dict),
                     require_topic=d.topic if d.topic_must_exist else "",
                 ))

@@ -4,7 +4,7 @@ FROM docker.io/osrf/ros:${ROS_DISTRO}-desktop AS base
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get update && apt-get install -y \
+    apt-get update && apt-get upgrade -y && apt-get install -y \
     build-essential \
     cmake \
     git \

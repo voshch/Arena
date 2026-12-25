@@ -61,7 +61,7 @@ from arena_runtime.tf_wire import BatchTransformListener
 
 if typing.TYPE_CHECKING:
     from arena_rclpy_mixins.node import AiomonitorConfig
-    from std_srvs.srv import Trigger
+    from std_srvs.srv import Empty, Trigger
 
     from arena_runtime.env.adapters import AdapterDisplayHint
     from arena_runtime.env.robot_manager import RobotManager
@@ -1234,9 +1234,9 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
 
     async def _cb_wait_for_world(
         self,
-        request: object,
-        response: object,
-    ) -> object:
+        request: Empty.Request,
+        response: Empty.Response,
+    ) -> Empty.Response:
         await self._world_manager.sync()
         return response
 

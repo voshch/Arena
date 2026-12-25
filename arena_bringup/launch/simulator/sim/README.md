@@ -68,7 +68,7 @@ package fails at launch with the install hint.
 The real bringup files live wherever the feature owns them:
 
 ```
-arena_bringup: launch/simulator/sim/gazebo/gazebo.launch.py   (gz-sim 8)
+arena_bringup: launch/simulator/sim/gazebo/gazebo.launch.py   (gz-sim 10)
 arena_isaac:   run_isaacsim.launch.py                         (Isaac Sim app)
 flatsim:       launch/flatsim.launch.py                       (flatsim server)
 arena_mujoco:  run_mujoco.launch.py                           (MuJoCo server)
@@ -84,12 +84,12 @@ arena_mujoco:  run_mujoco.launch.py                           (MuJoCo server)
 - Resolves the world SDF: looks for
   `arena_simulation_setup/worlds/<world>/worlds/<world>.world`; falls back to
   `arena_bringup/configs/gazebo/empty.sdf` if the file is absent.
-- Launches `ros_gz_sim gz_sim.launch.py` (gz-sim 8, dart physics, ogre
+- Launches `ros_gz_sim gz_sim.launch.py` (gz-sim 10, dart physics, ogre
   renderer). When `headless=True`, passes `-s` (server-only), with
   `--headless-rendering` under ogre2. Under ogre with `DISPLAY` empty it starts an
   Xvfb for gz to render on and ends it with the launch, and without Xvfb it fails
   with one line.
-- Renders the GUI's `--gui-config` from `~/.gz/sim/8/gui.config` or the checked-in
+- Renders the GUI's `--gui-config` from `~/.gz/sim/10/gui.config` or the checked-in
   `configs/gazebo/gui.config` with the ViewportCamera plugin added. A
   `viewport.resolution:=WxH` swaps the docked panels for a hidden ViewportCamera and
   sizes the window so the 3D view is exactly `WxH` ([gazebo_gui.py](../../../arena_bringup/gazebo_gui.py)).
@@ -107,13 +107,17 @@ arena_mujoco:  run_mujoco.launch.py                           (MuJoCo server)
 
 - Reached via `arena feature isaac launch` (which, in docker, brings up the
   separate `isaac` compose service first).
-- In docker the launch first builds `isaacsim_msgs` and `arena_people_msgs` from
-  the workspace without symlinks into `install/.isaac_bridge`, which the `isaac`
+- In docker the launch first builds `isaacsim_msgs`, `arena_people_msgs`,
+  `arena_runtime_msgs` and `viewport_control_msgs` from the workspace for Isaac's
+  Python 3.12 without symlinks into `install/.isaac_bridge`, which the `isaac`
   service mounts, so Isaac speaks the workspace's message definitions instead of
-  the ones baked into the image. Before Isaac Sim starts,
-  `arena_isaac/bridge_check.py` loads every type of both packages from that tree
+  the ones baked into the image. Where the workspace builds for another Python,
+  uv provides a 3.12 interpreter for this build. Before Isaac Sim starts,
+  `arena_isaac/bridge_check.py` loads every type of these packages from that tree
   with Isaac's Python and compares the rclpy, rcl and Fast DDS versions of the
-  two containers. Any failure or version mismatch stops the launch with the list.
+  two containers. A type that fails to load, a missing component or another
+  `major.minor` stops the launch with the list, another patch release of the same
+  series only prints a warning.
 
 ## Adding a new simulator
 

@@ -6,8 +6,8 @@ from collections.abc import Mapping
 
 from arena_humansim_msgs.msg import LaneConfig as LaneConfigMsg
 from arena_humansim_msgs.msg import LaneSegment as LaneSegmentMsg
+from arena_humansim_msgs.msg import Pose2D as Pose2DMsg
 from arena_simulation_setup.shared.lane import LaneBlock
-from geometry_msgs.msg import Pose2D as Pose2DMsg
 
 
 def lane_msg_from_config(name: str, cfg: Mapping[str, object]) -> LaneConfigMsg | None:

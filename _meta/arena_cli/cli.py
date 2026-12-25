@@ -15,12 +15,14 @@ from arena_cli import evaluation as _evaluation_mod
 from arena_cli import features as _features
 from arena_cli import fork as _fork_mod
 from arena_cli import healthcheck as _healthcheck_mod
+from arena_cli import host as _host
 from arena_cli import human as _human_mod
 from arena_cli import lockstep_gate as _lockstep_gate
 from arena_cli import mcp as _mcp_mod
 from arena_cli import robot as _robot_mod
 from arena_cli import semantics as _semantics_mod
 from arena_cli import settings as _settings_mod
+from arena_cli import upgrade as _upgrade_mod
 from arena_cli import viz as _viz_mod
 from arena_cli.build import require_built_interfaces
 from arena_cli.common import (
@@ -47,7 +49,7 @@ the underlying launch file or tool."""
 SECTIONS = {
     "Simulation": ["runtime", "env", "viz", "cleanup", "launch", "train", "demo", "lockstep"],
     "Attach": ["human", "robot", "cam", "web", "mcp"],
-    "Workspace": ["healthcheck", "build", "rebuild", "test", "deps", "update", "preload", "uninstall", "settings", "fork"],
+    "Workspace": ["healthcheck", "build", "rebuild", "test", "deps", "update", "upgrade", "preload", "uninstall", "settings", "fork"],
     "Data": ["asset", "evaluation"],
     "Features": ["feature", "registry"],
     "Shell": ["deactivate", "resource", "repair"],
@@ -125,6 +127,7 @@ def _root_help() -> str:
             rows.append((name, v.short))
         if rows:
             out += ["", f"{title}:", _listing(rows)]
+    out += ["", "Run outside the container, from any shell (the container is recreated, 'source arena' enters the new one):", _listing(_host.listing())]
     return "\n".join(out)
 
 
@@ -144,6 +147,9 @@ def main(prog_name: str = "arena") -> None:
         if not argv or argv[0] in ("-h", "--help"):
             print(_root_help())
             sys.exit(0)
+        escaped = _host.intercept(argv)
+        if escaped is not None:
+            sys.exit(escaped)
         name, rest = argv[0], argv[1:]
         v = _VERBS.get(name)
         if v is None:
@@ -168,9 +174,12 @@ def _select_args(args: list[str], above: bool = False) -> list[str]:
     return argv
 
 
+FASTDDS_SHM_GLOB = "/dev/shm/fastdds_*"
+
+
 def clean_fastdds_shm() -> None:
     """Remove the Fast DDS shared-memory segments of dead processes when a stack on Fast DDS left any."""
-    if os.environ.get("RMW_IMPLEMENTATION") != "rmw_fastrtps_cpp" or not glob.glob("/dev/shm/fastrtps_*"):
+    if os.environ.get("RMW_IMPLEMENTATION") != "rmw_fastrtps_cpp" or not glob.glob(FASTDDS_SHM_GLOB):
         return
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
         subprocess.run(["fastdds", "shm", "clean"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
@@ -326,6 +335,7 @@ _register(
         complete=Sub(_asset_mod.COMMANDS),
     )
 )
+_register(make_verb("upgrade", _upgrade_mod.run, passthrough=True, help_text=_upgrade_mod.HELP))
 _register(
     make_verb(
         "settings",

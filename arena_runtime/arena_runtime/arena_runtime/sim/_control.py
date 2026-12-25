@@ -141,8 +141,8 @@ def _with_policy_controller(control: dict, spec: "PolicyAssemblySpec") -> dict:
     cm = out['controller_manager']
     return {
         **out,
-        'controller_manager': {**cm, 'ros__parameters': {**cm['ros__parameters'], POLICY_CONTROLLER: {'type': 'position_controllers/JointGroupPositionController'}}},
-        POLICY_CONTROLLER: {'ros__parameters': {'use_sim_time': True, 'joints': list(spec.initial_positions)}},
+        'controller_manager': {**cm, 'ros__parameters': {**cm['ros__parameters'], POLICY_CONTROLLER: {'type': 'forward_command_controller/ForwardCommandController'}}},
+        POLICY_CONTROLLER: {'ros__parameters': {'use_sim_time': True, 'interface_name': 'position', 'joints': list(spec.initial_positions)}},
     }
 
 

@@ -1,0 +1,55 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 75d0442..55e3a07 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,9 +1,8 @@
+-cmake_minimum_required(VERSION 3.8)
++cmake_minimum_required(VERSION 3.8...3.10)
+ project(lms1xx)
+ 
+-# Default to C++14
+ if(NOT CMAKE_CXX_STANDARD)
+-  set(CMAKE_CXX_STANDARD 14)
++  set(CMAKE_CXX_STANDARD 17)
+ endif()
+ 
+ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+@@ -23,14 +22,13 @@ add_executable(${PROJECT_NAME}
+   src/LMS1xx_node.cpp
+   src/LMS1xx.cpp)
+ 
+-ament_target_dependencies(
+-  ${PROJECT_NAME}
+-  geometry_msgs
+-  laser_geometry
+-  rclcpp
+-  sensor_msgs
+-  tf2
+-  tf2_ros
++target_link_libraries(${PROJECT_NAME} PUBLIC
++  laser_geometry::laser_geometry
++  rclcpp::rclcpp
++  tf2::tf2
++  tf2_ros::tf2_ros
++  ${geometry_msgs_TARGETS}
++  ${sensor_msgs_TARGETS}
+ )
+ 
+ target_include_directories(${PROJECT_NAME} PUBLIC
+diff --git a/include/LMS1xx/LMS1xx_node.hpp b/include/LMS1xx/LMS1xx_node.hpp
+index 56fd482..982f129 100644
+--- a/include/LMS1xx/LMS1xx_node.hpp
++++ b/include/LMS1xx/LMS1xx_node.hpp
+@@ -12,9 +12,9 @@
+ #include "sensor_msgs/msg/laser_scan.hpp"
+ #include "sensor_msgs/msg/point_cloud2.hpp"
+ #include "std_msgs/msg/header.hpp"
+-#include "tf2/exceptions.h"
+-#include "tf2_ros/buffer.h"
+-#include "tf2_ros/transform_listener.h"
++#include "tf2/exceptions.hpp"
++#include "tf2_ros/buffer.hpp"
++#include "tf2_ros/transform_listener.hpp"
+ 
+ 
+ namespace LMS1xx_node

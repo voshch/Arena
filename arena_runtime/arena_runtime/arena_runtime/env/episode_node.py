@@ -130,8 +130,8 @@ def stamp_task_event(event: TaskEvent, t: float) -> dict[str, object]:
     return {"task": event.task, "kind": event.kind, "robot": event.robot, "t": t, "detail": dict(event.detail)}
 
 
-def task_event_msg(stamped: Mapping[str, object]) -> arena_runtime_msgs.msg.TaskEvent:
-    return arena_runtime_msgs.msg.TaskEvent(task=stamped["task"], kind=stamped["kind"], robot=stamped["robot"], t=stamped["t"], detail=json.dumps(stamped["detail"]))
+def task_event_msg(event: TaskEvent, t: float) -> arena_runtime_msgs.msg.TaskEvent:
+    return arena_runtime_msgs.msg.TaskEvent(task=event.task, kind=event.kind, robot=event.robot, t=t, detail=json.dumps(dict(event.detail)))
 
 
 def _is_map_frame(frame_id: str) -> bool:
@@ -479,9 +479,10 @@ class EpisodeNode(EnvNode):
     def task_event(self, event: TaskEvent) -> None:
         """Record a task layer's event against the current episode, stamped with sim seconds since its start, and publish it on task_events."""
         record = self._episodes.current
-        stamped = stamp_task_event(event, (self.sim_time - record.start_time).to_seconds() if record.start_time.to_nanoseconds() else 0.0)
+        t = (self.sim_time - record.start_time).to_seconds() if record.start_time.to_nanoseconds() else 0.0
+        stamped = stamp_task_event(event, t)
         record.tasks.append(stamped)
-        self._pub_task_events.publish(task_event_msg(stamped))
+        self._pub_task_events.publish(task_event_msg(event, t))
         self._task_board.apply(stamped)
 
     @staticmethod

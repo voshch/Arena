@@ -8,6 +8,7 @@ from types import ModuleType
 from arena_cli import features
 from arena_cli.common import CLIError, _env, _env_file, _env_set, _host_path, _reg_list, _reg_require, _row, make_verb
 from arena_cli.complete import Static
+from arena_cli.features import docker as _docker
 
 DESCRIPTION = "Workspace settings, persisted in .env.\n\nEvery `source arena` reads them, on the host and in the container. A bare command shows the current value."
 
@@ -124,7 +125,7 @@ def net(argv: list[str]) -> None:
     alone sets the scope.
     """
     _set_mode("ARENA_NET", NET_MODES, argv)
-    _mode_status("net", "ARENA_NET", NET_MODES, "FASTRTPS_DEFAULT_PROFILES_FILE", _net_of, hint=not argv)
+    _mode_status("net", "ARENA_NET", NET_MODES, "FASTDDS_DEFAULT_PROFILES_FILE", _net_of, hint=not argv)
 
 
 def rmw(argv: list[str]) -> None:
@@ -182,4 +183,12 @@ def sim(argv: list[str]) -> None:
     _sim_status(hint=not argv)
 
 
-COMMANDS = {v.name: v for v in (make_verb("net", net, complete=Static(NET_MODES)), make_verb("rmw", rmw, complete=Static(RMW_MODES)), make_verb("sim", sim, complete=Static(_sim_modes)))}
+COMMANDS = {
+    v.name: v
+    for v in (
+        make_verb("net", net, complete=Static(NET_MODES)),
+        make_verb("rmw", rmw, complete=Static(RMW_MODES)),
+        make_verb("sim", sim, complete=Static(_sim_modes)),
+        make_verb("gpu", _docker.gpu, complete=Static({"on": "enable gpu passthrough", "off": "disable gpu passthrough"})),
+    )
+}

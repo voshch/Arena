@@ -87,7 +87,7 @@ arena launch \
 
 | Arg | Implication |
 |---|---|
-| `sim:=gazebo` | Starts gz-sim 8 (ogre renderer), on MuJoCo physics when installed, else its own dart physics. `human` defaults to `arena` (arena_humansim) |
+| `sim:=gazebo` | Starts gz-sim 10 (ogre renderer), on MuJoCo physics when installed, else its own dart physics. `human` defaults to `arena` (arena_humansim) |
 | `world:=map_empty` | Resolved to `arena_simulation_setup/worlds/map_empty/worlds/map_empty.world`; falls back to `configs/gazebo/empty.sdf` if absent |
 | `robot.mobile.controller:=teb` | TEB controller; `mobile` adapter defaults to `nav2` for gazebo, the override lands as ROS param `robot.mobile.controller` and is forwarded to nav2's bringup |
 | `headless` | Omitted → `false` (sim GUI visible, rviz shown). Pass `headless:=true` to hide the sim GUI (viz also suppressed unless `viz:=true` is set explicitly) |
@@ -405,7 +405,7 @@ Default is `arena settings sim [auto|dummy|<simulator>]`, read by every launch w
 
 | Value | Meaning |
 |---|---|
-| `gazebo` | gz-sim 8, ogre renderer, on MuJoCo physics when installed, else dart (`sim.physics:=gazebo` always takes dart). `human` defaults to `arena` (arena_humansim). |
+| `gazebo` | gz-sim 10, ogre renderer, on MuJoCo physics when installed, else dart (`sim.physics:=gazebo` always takes dart). `human` defaults to `arena` (arena_humansim). |
 | `isaac` | Isaac Sim via `arena feature isaac launch`. `mobile` defaults to `nav2`. |
 | `flatsim` | [flatsim](../flatsim/README.md) server, 2D Box2D with no renderer, one world for every env. Needs `arena feature flatsim install`. Odom, tf, laserscans, point clouds, IMU and contacts are computed from geometry, it shows nothing, so `sim:=isaac sim.physics:=flatsim` (or another simulator to see) gives it camera images. `human` defaults to `arena`, `mobile` to `nav2`. |
 | `dummy` | No physics engine; a static `map->dummy` TF is published. For plumbing-only checks (no GPU, no controllers). The default when no simulator is installed. |

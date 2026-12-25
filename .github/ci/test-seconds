@@ -19,9 +19,17 @@ arena_planners 17
 arena_bringup 15
 rviz_utils 14
 rerun_utils 10
+arena_omni_drive_controller 6
+arena_swerve_controller 6
+viewport_control_msgs 4
+arena_mujoco_msgs 3
 human_steering 3
+rviz_display_control_msgs 3
+hri_rviz 2
+isaacsim_msgs 2
 arena_social_cost_layer 1
 arena_viz 1
+nav2_mask_overlay_layer 1
 arena_auditory_msgs 0
 arena_humansim_viz 0
 arena_runtime_msgs 0

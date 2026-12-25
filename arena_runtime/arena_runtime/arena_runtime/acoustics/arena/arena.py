@@ -22,7 +22,11 @@ if typing.TYPE_CHECKING:
     from arena_runtime.humans import BaseHumanSimulator
 
 CONTINUOUS_QOS_DEPTH = 64
-_RECORDED_TOPIC_FIELDS = ("key", "topic", "msg_type", "robot_scoped", "throttled", "qos_transient_local", "reliable", "depth", "recorded")
+
+
+def _recorded_topic(row: tuple[str, str, str, bool, bool, bool, bool, int, bool]) -> RecordedTopic:
+    key, topic, msg_type, robot_scoped, throttled, qos_transient_local, reliable, depth, recorded = row
+    return RecordedTopic(key=key, topic=topic, msg_type=msg_type, robot_scoped=robot_scoped, throttled=throttled, qos_transient_local=qos_transient_local, reliable=reliable, depth=depth, recorded=recorded)
 
 
 def _numeric_id(source_id: str) -> int:
@@ -102,7 +106,7 @@ class ArenaAcousticsSimulator(BaseAcousticsSimulator):
     def recorded_topics(self) -> tuple[RecordedTopic, ...]:
         from arena_auditory.api import recorded_topics
 
-        return tuple(RecordedTopic(**dict(zip(_RECORDED_TOPIC_FIELDS, row, strict=True))) for row in recorded_topics())
+        return tuple(_recorded_topic(row) for row in recorded_topics())
 
     def pedestrian_hearing(self, human: BaseHumanSimulator) -> PedestrianHearing:
         from arena_auditory_msgs.msg import ContinuousReceptions

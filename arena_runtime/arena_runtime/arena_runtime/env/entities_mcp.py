@@ -7,10 +7,10 @@ from pydantic import BaseModel, Field
 from arena_mcp.core import LATCHED, RELIABLE, ROS, Domain, ToolError, env_ns, env_reference, msgs, tg
 
 if TYPE_CHECKING:
-    from arena_humansim_msgs.msg import AgentMeta, SourceConfig
+    from arena_humansim_msgs.msg import AgentMeta, Pose2D, SourceConfig
     from arena_people_msgs.msg import Pedestrian
     from arena_runtime_msgs.msg import SemanticEntityState
-    from geometry_msgs.msg import Pose2D, PoseStamped
+    from geometry_msgs.msg import PoseStamped
 
 domain = Domain(
     "entities",
@@ -173,7 +173,7 @@ async def entities_require_map(env_id: EnvId = None) -> dict[str, object]:
     from std_srvs.srv import Trigger
 
     node = await tg(env_id)
-    response = await ROS.call(Trigger, f"{node}/runtime/require_map", timeout=60.0)
+    response = await ROS.call(Trigger, f"{node}/runtime/require_map", Trigger.Request(), timeout=60.0)
     if not response.success:
         raise ToolError(f"require_map failed: {response.message}")
     return {"env": node, "map_server": True}
@@ -399,10 +399,9 @@ async def entities_ped_waypoints(
     mode: Literal["repeat", "reverse", "once", "random"] = "repeat",
 ) -> dict[str, object]:
     """Replace a humansim agent's waypoint list and cycling mode."""
+    from arena_humansim_msgs.msg import Pose2D, Waypoints
     from arena_humansim_msgs.msg import Waypoint as WaypointMsg
-    from arena_humansim_msgs.msg import Waypoints
     from arena_humansim_msgs.srv import SetWaypoints
-    from geometry_msgs.msg import Pose2D
 
     node = await _humansim(env_id)
     ref_x, ref_y = await env_reference(env_id)

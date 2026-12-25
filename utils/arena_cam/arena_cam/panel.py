@@ -58,8 +58,8 @@ _COMMON_ROWS = (
 
 _LEAD_RANGE_MS = (10, 200)
 _HEADER_STYLE = "color: #7a7a7a;"
-_ACTIVATE_EVENTS = (QEvent.ApplicationActivate, QEvent.WindowActivate)
-_DEACTIVATE_EVENTS = (QEvent.ApplicationDeactivate, QEvent.WindowDeactivate)
+_ACTIVATE_EVENTS = (QEvent.Type.ApplicationActivate, QEvent.Type.WindowActivate)
+_DEACTIVATE_EVENTS = (QEvent.Type.ApplicationDeactivate, QEvent.Type.WindowDeactivate)
 
 
 class Panel(QWidget):
@@ -102,7 +102,7 @@ class Panel(QWidget):
         self.speed.setSuffix(" m/s")
         self.speed.valueChanged.connect(self._on_speed)
 
-        self.lead = QSlider(Qt.Horizontal)
+        self.lead = QSlider(Qt.Orientation.Horizontal)
         self.lead.setRange(*_LEAD_RANGE_MS)
         self.lead.setValue(int(drive.DRIVE_LEAD * 1000))
         self.lead.valueChanged.connect(self._on_lead)
@@ -185,9 +185,9 @@ class Panel(QWidget):
         if kind in _ACTIVATE_EVENTS or kind in _DEACTIVATE_EVENTS:
             self._set_active(kind in _ACTIVATE_EVENTS)
             return False
-        if kind == QEvent.KeyPress:
+        if kind == QEvent.Type.KeyPress:
             return self._on_key(event, pressed=True)
-        if kind == QEvent.KeyRelease:
+        if kind == QEvent.Type.KeyRelease:
             return self._on_key(event, pressed=False)
         return False
 
@@ -197,8 +197,8 @@ class Panel(QWidget):
         if event.isAutoRepeat():
             return True
         mods = event.modifiers()
-        self._boost = bool(mods & Qt.ShiftModifier)
-        self._crawl = bool(mods & Qt.ControlModifier)
+        self._boost = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        self._crawl = bool(mods & Qt.KeyboardModifier.ControlModifier)
         label = keys.label(event)
         if label is None:
             return False
@@ -209,7 +209,7 @@ class Panel(QWidget):
                 self._keys.discard(label)
             return True
         if pressed:
-            self.command("shift+f" if label == "f" and mods & Qt.ShiftModifier else label)
+            self.command("shift+f" if label == "f" and mods & Qt.KeyboardModifier.ShiftModifier else label)
         return True
 
     def _typing(self) -> bool:

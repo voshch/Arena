@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("arena_runtime.sim.gazebo_simulator.gazebo_simulator")
-light_pb2 = pytest.importorskip("gz.msgs10.light_pb2")
+light_pb2 = pytest.importorskip("gz.msgs.light_pb2")
 
 from arena_runtime.sim.gazebo_simulator.gazebo_simulator import (  # noqa: E402
     _default_light_request,

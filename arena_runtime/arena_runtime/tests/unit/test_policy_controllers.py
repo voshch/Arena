@@ -30,7 +30,7 @@ LEG_JOINTS = (
 )
 
 
-def _control(view: RobotView, entry: str, name: str) -> tuple[InstanceRequest, dict]:
+def _control(view: RobotView, entry: str, name: str) -> tuple[InstanceRequest, dict, str]:
     (cfg,) = Config.parse(desugar_robot_entry(entry))
     req = InstanceRequest.of(view, cfg)
     caps = req.caps_of(view)
@@ -46,23 +46,23 @@ def _control(view: RobotView, entry: str, name: str) -> tuple[InstanceRequest, d
         drives=caps.drives.all() if caps.drives else {},
         policy=req.policy,
     )
-    return req, yaml.safe_load(Path(path).read_text())
+    return req, yaml.safe_load(Path(path).read_text()), path
 
 
 def test_rl_gym_drives_the_legs_and_holds_the_upper_body() -> None:
     pytest.importorskip("xacro", reason="xacro CLI required to render URDF")
     view = RobotIdentifier("g1").resolve_sync()
-    req, control = _control(view, "g1[policy=rl_gym]", "test_gym/g1")
+    req, control, path = _control(view, "g1[policy=rl_gym]", "test_gym/g1")
     assert robot_controllers(view, None, policy=req.policy) == ["joint_state_broadcaster", "upper_body_controller", "policy_controller"]
     assert not set(control["/**/upper_body_controller"]["ros__parameters"]["joints"]) & set(LEG_JOINTS)
     assert control["/**/policy_controller"]["ros__parameters"]["joints"] == list(LEG_JOINTS)
-    assert control["/**/controller_manager"]["ros__parameters"]["policy_controller"] == {"type": "position_controllers/JointGroupPositionController"}
+    assert control["/**/controller_manager"]["ros__parameters"]["policy_controller"] == {"type": "forward_command_controller/ForwardCommandController", "params_file": path}
 
 
 def test_rl_lab_v0_drives_every_joint_of_its_contract() -> None:
     pytest.importorskip("xacro", reason="xacro CLI required to render URDF")
     view = RobotIdentifier("g1").resolve_sync()
-    req, control = _control(view, "g1[policy=rl_lab_v0]", "test_lab/g1")
+    req, control, _path = _control(view, "g1[policy=rl_lab_v0]", "test_lab/g1")
     assert robot_controllers(view, None, policy=req.policy) == ["joint_state_broadcaster", "policy_controller"]
     assert "/**/upper_body_controller" not in control
     spec = view.resolve_policy(req.policy)

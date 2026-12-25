@@ -70,7 +70,7 @@ def in_container() -> bool:
 
 def available() -> tuple[str, ...]:
     """Feature names that exist in the current context."""
-    return CONTAINER_FEATURES if in_container() else HOST_FEATURES
+    return CONTAINER_FEATURES if in_container() or os.environ.get("ARENA_HOST_HELPER") else HOST_FEATURES
 
 
 def load(name: str) -> ModuleType | None:

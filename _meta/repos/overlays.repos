@@ -2,8 +2,20 @@ repositories:
   deps/nav2/navigation2:
     type: git
     url: https://github.com/ros-navigation/navigation2.git
-    version: jazzy
+    version: lyrical
   deps/gz_ros2_control:
     type: git
     url: https://github.com/ros-controls/gz_ros2_control.git
-    version: jazzy
+    version: lyrical
+  deps/LMS1xx:
+    type: git
+    url: https://github.com/clearpathrobotics/LMS1xx.git
+    version: 1.0.1
+  deps/velodyne_simulator:
+    type: git
+    url: https://bitbucket.org/DataspeedInc/velodyne_simulator.git
+    version: 2.0.4
+  deps/create3_sim:
+    type: git
+    url: https://github.com/iRobotEducation/create3_sim.git
+    version: 3.0.4

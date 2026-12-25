@@ -10,7 +10,7 @@ if [ $# -lt 1 ] || [ $# -gt 2 ] || [[ $1 == -* ]]; then
 fi
 sim=$1
 planner=${2:-default}
-export ARENA_DIR=$PWD ARENA_WS_DIR=${ARENA_WS_DIR:-$PWD} ARENA_DATA_DIR=${ARENA_DATA_DIR:-$PWD/data}
+export ARENA_DIR=$PWD ARENA_WS_DIR=${ARENA_WS_DIR:-$PWD} ARENA_DATA_DIR=${ARENA_DATA_DIR:-$PWD/data} FASTDDS_DEFAULT_PROFILES_FILE=${FASTDDS_DEFAULT_PROFILES_FILE:-$PWD/_meta/docker/fastdds.local.xml}
 run=e2e-$sim-$planner
 mapfile -t args < <(python - "$planner" <<'PY'
 import json

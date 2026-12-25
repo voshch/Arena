@@ -10,7 +10,7 @@ import pytest
 ARENA = Path(__file__).resolve().parents[3]
 NS = "{http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles}"
 SOURCE = ARENA / "_meta" / "tools" / "source"
-PRINT = 'printf "%s\\n" "$ROS_AUTOMATIC_DISCOVERY_RANGE" "$FASTDDS_DEFAULT_PROFILES_FILE" "$FASTRTPS_DEFAULT_PROFILES_FILE" "$CYCLONEDDS_URI"'
+PRINT = 'printf "%s\\n" "$ROS_AUTOMATIC_DISCOVERY_RANGE" "$FASTDDS_DEFAULT_PROFILES_FILE" "$CYCLONEDDS_URI"'
 DOMAIN = 'printf "%s\\n" "$ROS_DOMAIN_ID" "$GZ_PARTITION" "$GZ_DISCOVERY_MSG_PORT"'
 
 
@@ -31,12 +31,12 @@ def _sourced(tmp_path: Path, env: dict[str, str], show: str = PRINT) -> list[str
 @pytest.mark.parametrize("inherited", ["LOCALHOST", "SYSTEM_DEFAULT", ""])
 def test_inherited_discovery_range_is_reset_to_subnet(tmp_path: Path, inherited: str) -> None:
     out = _sourced(tmp_path, {"ROS_AUTOMATIC_DISCOVERY_RANGE": inherited} if inherited else {})
-    assert out == ["SUBNET", *[f"{tmp_path}/src/Arena/_meta/docker/fastdds.local.xml"] * 2, f"file://{tmp_path}/src/Arena/_meta/docker/cyclonedds.local.xml"]
+    assert out == ["SUBNET", f"{tmp_path}/src/Arena/_meta/docker/fastdds.local.xml", f"file://{tmp_path}/src/Arena/_meta/docker/cyclonedds.local.xml"]
 
 
 def test_lan_net_keeps_subnet_with_the_lan_profiles(tmp_path: Path) -> None:
     out = _sourced(tmp_path, {"ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST", "ARENA_NET": "lan"})
-    assert out == ["SUBNET", *[f"{tmp_path}/src/Arena/_meta/docker/fastdds.lan.xml"] * 2, f"file://{tmp_path}/src/Arena/_meta/docker/cyclonedds.lan.xml"]
+    assert out == ["SUBNET", f"{tmp_path}/src/Arena/_meta/docker/fastdds.lan.xml", f"file://{tmp_path}/src/Arena/_meta/docker/cyclonedds.lan.xml"]
 
 
 @pytest.mark.parametrize(
@@ -65,6 +65,12 @@ def test_fastdds_profiles_probe_more_than_32_participant_ids(net: str) -> None:
     transport = ET.parse(ARENA / "_meta" / "docker" / f"fastdds.{net}.xml").getroot().find(f"{NS}transport_descriptors/{NS}transport_descriptor")
     assert transport is not None
     assert int(transport.findtext(f"{NS}maxInitialPeersRange", "0")) == 120
+
+
+@pytest.mark.parametrize("net", ["local", "lan"])
+def test_fastdds_profiles_disable_type_propagation(net: str) -> None:
+    properties = ET.parse(ARENA / "_meta" / "docker" / f"fastdds.{net}.xml").getroot().findall(f"{NS}participant/{NS}rtps/{NS}propertiesPolicy/{NS}properties/{NS}property")
+    assert {(entry.findtext(f"{NS}name"), entry.findtext(f"{NS}value")) for entry in properties} == {("fastdds.type_propagation", "disabled")}
 
 
 def test_local_fastdds_profile_sizes_socket_buffers_to_4_mb() -> None:
@@ -123,3 +129,9 @@ def test_sourcing_outside_any_workspace_refuses_and_creates_nothing(tmp_path: Pa
     assert result.stdout.splitlines() == [""]
     assert "no Arena workspace" in (tmp_path / "err").read_text()
     assert list(elsewhere.iterdir()) == []
+
+
+def test_update_sources_the_environment_again(tmp_path: Path) -> None:
+    (tmp_path / "install").mkdir()
+    show = '_arena_cli(){ printf "export SET_BY_THE_UPDATE=1\\n" > "$ARENA_WS_DIR/install/local_setup.bash"; }; arena update >/dev/null 2>&1; printf "%s\\n" "$SET_BY_THE_UPDATE"'
+    assert _sourced(tmp_path, {}, show) == ["1"]

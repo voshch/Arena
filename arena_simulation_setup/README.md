@@ -135,7 +135,7 @@ lidar perceives a moving, articulated body, not a static box or capsule, making
 the in-sim animation perceptually load-bearing in headless RL training, not only
 cosmetic.
 
-`PedSkeletonPlugin` (package `arena_gz_plugins`) is the gz-sim 8 C++ plugin that
+`PedSkeletonPlugin` (package `arena_gz_plugins`) is the gz-sim 10 C++ plugin that
 subscribes `arena_peds`, positions each actor via `TrajectoryPose`, and poses its
 skeleton per bone via `BoneTransforms` from the wire `body` pose, through the
 bundle's `rig/<name>.rig` like the Isaac and MuJoCo renderers, so all simulators render the

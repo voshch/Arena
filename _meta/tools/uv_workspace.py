@@ -765,6 +765,76 @@ def run_venv(args: argparse.Namespace) -> int:
     return 1 if any(report.values()) else 0
 
 
+def composed_pins(out: pathlib.Path) -> dict[str, str]:
+    """Exact pins of the composed pyproject in out, by canonical name."""
+    data = load_toml(out / "pyproject.toml")
+    if data is None:
+        raise WorkspaceError(f"{out / 'pyproject.toml'} not found, run python3 _meta/tools/uv_workspace.py compose")
+    pins = {}
+    for text in data.get("tool", {}).get("uv", {}).get("constraint-dependencies", []):
+        name, exact, version = text.partition("==")
+        if exact and not set(version) & set(" ,;*"):
+            pins[canonical(name.strip())] = version.strip()
+    return pins
+
+
+def unread_locks(root: pathlib.Path) -> list[str]:
+    """uv.lock files over workspace members that no repo of the tree reads its pins from."""
+    repos = repo_members(root)
+    read = {lock_home(repo, members, root) for repo, members in repos.items()}
+    members = [member for group in repos.values() for member in group]
+    unread = []
+    for here, files in walk(root, strict=True):
+        home = rel_posix(here, root) if here != root else SUPERPROJECT
+        if "uv.lock" in files and home not in read and any(member == home or member.startswith(home + "/") for member in members):
+            unread.append(lock_label(home))
+    return sorted(unread)
+
+
+def pinned_report(root: pathlib.Path, out: pathlib.Path, sites: list[pathlib.Path]) -> list[str]:
+    """Packages in the site-packages directories off their composed pin, and locks the pins leave out."""
+    from importlib import metadata
+
+    try:
+        from packaging.version import InvalidVersion, Version
+    except ImportError as exc:
+        raise WorkspaceError(f"packaging is not installed in {sys.prefix}") from exc
+    pins = composed_pins(out)
+    problems = [f"{label} is not read into the pins, its directory is no git checkout" for label in unread_locks(root)]
+    if not pins:
+        problems.append(f"{out / 'pyproject.toml'} carries no pins")
+    installed: dict[str, str] = {}
+    for dist in metadata.distributions(path=[str(site) for site in sites]):
+        name = dist.metadata["Name"]
+        if name is not None:
+            installed.setdefault(canonical(name), dist.version)
+    for name, version in sorted(installed.items()):
+        pin = pins.get(name)
+        if pin is None:
+            continue
+        try:
+            same = Version(version.partition("+")[0]) == Version(pin.partition("+")[0])
+        except InvalidVersion:
+            same = version == pin
+        if not same:
+            problems.append(f"{name} installed {version} pinned {pin}")
+    covered = sum(name in pins for name in installed)
+    print(f"{covered} of {len(installed)} installed packages are pinned, {len(pins)} pins", file=sys.stderr)
+    if pins and not covered:
+        problems.append("no pinned package is installed in " + " ".join(str(site) for site in sites))
+    return problems
+
+
+def run_pinned(args: argparse.Namespace) -> int:
+    import sysconfig
+
+    sites = args.site or sorted({pathlib.Path(sysconfig.get_path(key)) for key in ("purelib", "platlib")})
+    problems = pinned_report(args.root, (args.root / args.out).resolve(), sites)
+    for problem in problems:
+        print(problem)
+    return 1 if problems else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", type=pathlib.Path, default=argparse.SUPPRESS, help="repo root (default: parent of _meta)")
@@ -786,6 +856,10 @@ def build_parser() -> argparse.ArgumentParser:
     verify.set_defaults(run=run_check)
     venv = sub.add_parser("venv", parents=[common], help="check the running interpreter against the requirements the tree declares, print JSON, exit 1 on problems")
     venv.set_defaults(run=run_venv)
+    pinned = sub.add_parser("pinned", parents=[common], help="check the running interpreter's own site-packages against the composed pins (the venv's packages, not the system ones it sees), print each package off its pin as name, installed, pinned, and each uv.lock the pins leave out, exit 1 on problems")
+    add_out(pinned)
+    pinned.add_argument("--site", action="append", type=pathlib.Path, default=[], metavar="DIR", help="site-packages directory to check instead of the running interpreter's own (repeatable)")
+    pinned.set_defaults(run=run_pinned)
     return parser
 
 

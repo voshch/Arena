@@ -143,7 +143,7 @@ class SelectAction(launch.Action):
     def keys(self) -> list[str]:
         return list(self._actions.keys())
 
-    def execute(self, context: launch.LaunchContext) -> list[launch.Action]:  # type: ignore
+    def execute(self, context: launch.LaunchContext) -> list[launch.Action]:
         key = launch.utilities.perform_substitutions(context, self._selector)
         return self._actions.get(key, [])
 

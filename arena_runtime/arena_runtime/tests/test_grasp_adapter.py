@@ -97,7 +97,7 @@ def test_grasp_sends_the_specs_position_to_the_controller(fake_task_layer: FakeT
         await grasp.adapter.dispatch_phase(GraspPhase(action=action), grasp.manager)
         await until(lambda: len(grasp.server.goals) == 1 and len(applied) == 1, "the goal and the applied command")
         goal = grasp.server.goals[0]
-        assert (goal.command.position, goal.command.max_effort) == (position, 16.0)
+        assert (list(goal.command.name), list(goal.command.position), list(goal.command.effort)) == ([grasp.manager.caps.gripper["gripper"].joint], [position], [16.0])
         assert (applied[0].position, applied[0].max_effort) == (position, 16.0)
         assert grasp.adapter.client_for(TaskKind.GRASP).is_done() is False
 

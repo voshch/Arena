@@ -260,7 +260,7 @@ async def episode_wait_for_world(
     from std_srvs.srv import Empty
 
     node = await tg(env_id)
-    await ROS.call(Empty, f"{node}/lifecycle/wait_for_world", timeout=timeout_s)
+    await ROS.call(Empty, f"{node}/lifecycle/wait_for_world", Empty.Request(), timeout=timeout_s)
     world = cast("String | None", await _first(await _latched(String, f"{node}/state/world")))
     return {"env": node, "world": world.data if world is not None else None}
 
@@ -304,7 +304,7 @@ async def _queue(node: str) -> TopicCache:
 async def _active(node: str) -> TaskModes:
     from arena_runtime_msgs.srv import GetTaskModes
 
-    return decode_modes((await ROS.call(GetTaskModes, f"{node}/config/get_task_modes")).modes)
+    return decode_modes((await ROS.call(GetTaskModes, f"{node}/config/get_task_modes", GetTaskModes.Request())).modes)
 
 
 async def _declared(node: str, prefixes: list[str]) -> list[str]:

@@ -540,7 +540,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
                 centers[i] = (center[0] * scale[0], center[1] * scale[1], center[2] * scale[2])
                 pose = offset_pose(pose, centers[i])
                 scale = tuple(d * f for d, f in zip(size, scale, strict=True))
-            req.prims.append(  # pyright: ignore[reportAttributeAccessIssue]
+            req.prims.append(
                 Prim(
                     name=self._NS_PRIM(obstacle.name),
                     pose=pose.to_msg(),

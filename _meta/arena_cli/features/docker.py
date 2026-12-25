@@ -3,7 +3,7 @@
 import os
 import sys
 
-from arena_cli import features
+from arena_cli import features, host
 from arena_cli.common import CLIError, Verb, _env_set, _host_path, _row, make_verb
 from arena_cli.complete import Static
 
@@ -19,17 +19,20 @@ def build(argv: list[str]) -> None:
     sys.exit(features.build(["arena"]))
 
 
+def commit_to(container_id: str, image: str) -> int:
+    """Commit a container to an image, with its compose labels emptied."""
+    labels = features.engine_output(["inspect", "--format", "{{range $k, $v := .Config.Labels}}{{println $k}}{{end}}", container_id]) or ""
+    changes = [arg for key in labels.split() if key.startswith("com.docker.compose.") for arg in ("--change", f"LABEL {key}=")]
+    print(f"committing container {container_id} to image {image}...")
+    return features.engine(["commit", "--no-pause", *changes, container_id, image])
+
+
 def commit(argv: list[str]) -> None:
     """Commit the running arena container back to its image, with its compose labels emptied."""
     if argv:
         raise CLIError("unexpected arguments")
     ids = features.containers("arena", all_states=True)
-    container_id = ids[0] if ids else ""
-    image = os.environ.get("ARENA_IMAGE", "")
-    labels = features.engine_output(["inspect", "--format", "{{range $k, $v := .Config.Labels}}{{println $k}}{{end}}", container_id]) or ""
-    changes = [arg for key in labels.split() if key.startswith("com.docker.compose.") for arg in ("--change", f"LABEL {key}=")]
-    print(f"committing container {container_id} to image {image}...")
-    rc = features.engine(["commit", "--no-pause", *changes, container_id, image])
+    rc = commit_to(ids[0] if ids else "", os.environ.get("ARENA_IMAGE", ""))
     if rc:
         sys.exit(rc)
     print("done")
@@ -135,7 +138,7 @@ def _gpu_status(hint: bool) -> None:
 
 
 def gpu(argv: list[str]) -> None:
-    """Show or set NVIDIA GPU passthrough for the arena container."""
+    """Show or set NVIDIA GPU passthrough, recreating the arena container from outside when it differs."""
     if len(argv) > 1:
         raise CLIError(f"expected at most one argument, got {len(argv)}")
     if not argv:
@@ -145,6 +148,11 @@ def gpu(argv: list[str]) -> None:
     if action not in ("on", "off"):
         raise CLIError(f"unknown argument '{action}', expected one of: on, off")
     _env_set("ARENA_GPU", "1" if action == "on" else "0")
+    if host.outside() and _container_gpu() == ("no" if action == "on" else "yes"):
+        print("recreating the arena container...")
+        rc = host.recreate()
+        if rc:
+            sys.exit(rc)
     _gpu_status(hint=False)
 
 

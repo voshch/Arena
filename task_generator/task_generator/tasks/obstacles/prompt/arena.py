@@ -257,7 +257,7 @@ class TM_Prompt(TM_Obstacles):
 
         answer = response.text
         self._logger.debug(f"LLM raw output for the prompt: {prompt}")
-        self._logger.debug(answer)
+        self._logger.debug(str(answer))
         end = time.time()
         self._logger.info(f"Inference done, took: {end - start:.1f}s")
 

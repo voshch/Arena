@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 import control_msgs.action
 import control_msgs.msg
+import sensor_msgs.msg
 from arena_robots.actuators import clamp_gripper, gripper_topic
 from arena_robots.bringup.gripper.direct import DirectGripperBringup
 from arena_robots.task_kinds import TaskKind
@@ -34,7 +35,7 @@ _LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durabilit
 
 @AdapterMeta.attach(accepts={TaskKind.GRASP}, bringup=DirectGripperBringup, clients={}, cap="gripper")
 class DirectGripperAdapter(Adapter):
-    """Forwards GripperCommand messages on <ns>/gripper/<instance>/command, clamped to the open and close positions, to the gripper's GripperCommand action, and runs grasp phases as open and close goals on it."""
+    """Forwards GripperCommand messages on <ns>/gripper/<instance>/command, clamped to the open and close positions, to the gripper's ParallelGripperCommand action, and runs grasp phases as open and close goals on it."""
 
     kind: ClassVar[str] = "direct"
 
@@ -50,7 +51,7 @@ class DirectGripperAdapter(Adapter):
         self._subscriptions = []
         self._attach_task: asyncio.Task[None] | None = None
         for name, spec in self._specs.items():
-            self._actions[name] = node.create_action_client_wrapper(control_msgs.action.GripperCommand, str(robot_manager.namespace(spec.controller, "gripper_cmd")))
+            self._actions[name] = node.create_action_client_wrapper(control_msgs.action.ParallelGripperCommand, str(robot_manager.namespace(spec.controller, "gripper_cmd")))
             self._applied[name] = node.create_publisher(control_msgs.msg.GripperCommand, gripper_topic(namespace, name, "applied"), _LATCHED)
             self._subscriptions.append(node.create_subscription(control_msgs.msg.GripperCommand, gripper_topic(namespace, name), self._handler(name, spec), 10))
         self._clients[TaskKind.GRASP] = GripperGraspClient(
@@ -87,13 +88,11 @@ class DirectGripperAdapter(Adapter):
     async def set_gripper(self, name: str, spec: GripperSpec, position: float, max_effort: float) -> tuple[float, float]:
         goal = self._command(name, spec, position, max_effort)
         await self._actions[name].send_goal_timeout(goal, _SEND_TIMEOUT_S)
-        return goal.command.position, goal.command.max_effort
+        return goal.command.position[0], goal.command.effort[0]
 
-    def _command(self, name: str, spec: GripperSpec, position: float, max_effort: float) -> control_msgs.action.GripperCommand.Goal:
+    def _command(self, name: str, spec: GripperSpec, position: float, max_effort: float) -> control_msgs.action.ParallelGripperCommand.Goal:
         applied, effort = clamp_gripper(spec, position, max_effort)
-        goal = control_msgs.action.GripperCommand.Goal()
-        goal.command.position = applied
-        goal.command.max_effort = effort
+        goal = control_msgs.action.ParallelGripperCommand.Goal(command=sensor_msgs.msg.JointState(name=[spec.joint], position=[applied], effort=[effort]))
         self._applied[name].publish(control_msgs.msg.GripperCommand(position=applied, max_effort=effort))
         return goal
 

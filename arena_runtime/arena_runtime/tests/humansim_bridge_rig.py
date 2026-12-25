@@ -99,11 +99,14 @@ class Host(EnvHost):
 
     def __init__(self, *args: typing.Any, **kwargs: typing.Any) -> None:
         self.log_lines: list[str] = []
+        self._recording: RecordingLogger | None = None
         self.semantic_writes: list[tuple[str, str, str]] = []
         super().__init__(*args, **kwargs)
 
     def get_logger(self) -> RecordingLogger:
-        return RecordingLogger(super().get_logger(), self.log_lines)
+        if self._recording is None:
+            self._recording = RecordingLogger(super().get_logger(), self.log_lines)
+        return self._recording
 
     def _set_semantic(self, entity: str, field: str, value: str) -> bool:
         self.semantic_writes.append((entity, field, value))

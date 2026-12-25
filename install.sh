@@ -2,7 +2,7 @@
 set -e
 
 export ARENA_REPO=${ARENA_REPO:-https://github.com/voshch/Arena.git}
-export ARENA_BRANCH=${ARENA_BRANCH:-jazzy}
+export ARENA_BRANCH=${ARENA_BRANCH:-lyrical}
 
 read_default(){
     local prompt=$1
@@ -48,6 +48,10 @@ if [ ! -d src/Arena ]; then
     git clone "$ARENA_REPO" -b "$ARENA_BRANCH" src/Arena
 fi
 
+if [ ! -f src/Arena/.ros-distro ]; then
+    echo "$ARENA_WS_DIR/src/Arena has no .ros-distro, so its branch names no ROS 2 distro: install a branch that has one (ARENA_BRANCH=lyrical)" >&2
+    exit 1
+fi
 ARENA_ROS_DISTRO=$(cat src/Arena/.ros-distro)
 export ARENA_ROS_DISTRO
 

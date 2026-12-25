@@ -469,7 +469,7 @@ class TM_Prompt(TM_Obstacles):
 
             answer = response.text
             self._logger.debug(f"LLM raw output for the prompt: {prompt}")
-            self._logger.debug(answer)
+            self._logger.debug(str(answer))
             end = time.time()
             self._logger.info(f"Inference done, took: {end - start:.1f}s")
 
@@ -619,5 +619,5 @@ class TM_Prompt(TM_Obstacles):
                 self.inference_client.caches.delete(name=cache_name)
             self.cached_context_name = {}
         except Exception as e:
-            self._logger.error(e)
+            self._logger.error(str(e))
             self._logger.error("Can not delete cache! Maybe it was deleted earlier.")

@@ -2,7 +2,7 @@
 set -e
 
 export ARENA_REPO=${ARENA_REPO:-https://github.com/voshch/Arena.git}
-export ARENA_BRANCH=${ARENA_BRANCH:-jazzy}
+export ARENA_BRANCH=${ARENA_BRANCH:-lyrical}
 
 read_default(){
     local prompt=$1

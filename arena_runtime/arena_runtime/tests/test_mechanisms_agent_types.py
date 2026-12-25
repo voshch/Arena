@@ -44,7 +44,8 @@ def manager(rclpy_context: object) -> Iterator[object]:
 def _world(mgr: object) -> None:
     from arena_humansim_msgs.msg import WorldObjectInfo
     from arena_humansim_msgs.srv import AddWalls, AddWorldObjects
-    from geometry_msgs.msg import Point32, Pose2D
+    from arena_humansim_msgs.msg import Pose2D
+    from geometry_msgs.msg import Point32
 
     walls = [((0.0, 0.0), (10.0, 0.0)), ((10.0, 0.0), (10.0, 6.0)), ((10.0, 6.0), (0.0, 6.0)), ((0.0, 6.0), (0.0, 0.0))]
     req = AddWalls.Request()
@@ -75,7 +76,7 @@ def _world(mgr: object) -> None:
 def _spawn(mgr: object, agent_type: str, xy: tuple[float, float], name: str) -> int:
     from arena_humansim_msgs.msg import AgentState
     from arena_humansim_msgs.srv import SpawnAgents
-    from geometry_msgs.msg import Pose2D
+    from arena_humansim_msgs.msg import Pose2D
 
     msg = AgentState(agent_id=0, name=name, pose=Pose2D(x=xy[0], y=xy[1]), desired_velocity=1.2, agent_type=str(AGENT_TYPES / f"{agent_type}.yaml"))
     resp = mgr._spawn_agents_callback(SpawnAgents.Request(agents=[msg]), SpawnAgents.Response())
@@ -133,7 +134,7 @@ def test_elevator_rider_queues_boards_on_open_and_leaves_after_the_ride(manager:
     assert math.dist(_pos(manager, aid), ELEVATOR) < 0.8, "and stays there until teleported"
 
     from arena_humansim_msgs.srv import UpdateRobot
-    from geometry_msgs.msg import Pose2D
+    from arena_humansim_msgs.msg import Pose2D
 
     manager._update_robot_callback(UpdateRobot.Request(name="env_0/rider", pose=Pose2D(x=8.0, y=4.5), radius=0.25), UpdateRobot.Response())
     _notify(manager, aid, "teleported")

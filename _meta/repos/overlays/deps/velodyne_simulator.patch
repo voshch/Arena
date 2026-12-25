@@ -1,0 +1,10 @@
+diff --git a/velodyne_description/CMakeLists.txt b/velodyne_description/CMakeLists.txt
+index 91ebcac..d35f5dd 100644
+--- a/velodyne_description/CMakeLists.txt
++++ b/velodyne_description/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-cmake_minimum_required(VERSION 3.5.0)
++cmake_minimum_required(VERSION 3.5.0...3.10)
+ project(velodyne_description)
+ 
+ find_package(ament_cmake REQUIRED)

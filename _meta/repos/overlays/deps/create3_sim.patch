@@ -1,0 +1,20 @@
+diff --git a/irobot_create_common/irobot_create_control/CMakeLists.txt b/irobot_create_common/irobot_create_control/CMakeLists.txt
+index 3db99c6..bc4bf4f 100644
+--- a/irobot_create_common/irobot_create_control/CMakeLists.txt
++++ b/irobot_create_common/irobot_create_control/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-cmake_minimum_required(VERSION 3.5)
++cmake_minimum_required(VERSION 3.5...3.10)
+ 
+ project(irobot_create_control)
+ 
+diff --git a/irobot_create_common/irobot_create_description/CMakeLists.txt b/irobot_create_common/irobot_create_description/CMakeLists.txt
+index 986638e..947b0de 100644
+--- a/irobot_create_common/irobot_create_description/CMakeLists.txt
++++ b/irobot_create_common/irobot_create_description/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-cmake_minimum_required(VERSION 3.5)
++cmake_minimum_required(VERSION 3.5...3.10)
+ 
+ project(irobot_create_description)
+ 

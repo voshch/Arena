@@ -94,7 +94,7 @@ def task_markers(
         link = _marker("task_links", index, Marker.LINE_LIST, stamp)
         link.scale.x = 0.05
         link.color = color
-        link.points.extend((Point(x=position[0], y=position[1], z=_Z_LINK), Point(x=center[0], y=center[1], z=_Z_LINK)))  # pyright: ignore[reportAttributeAccessIssue]
+        link.points.extend((Point(x=position[0], y=position[1], z=_Z_LINK), Point(x=center[0], y=center[1], z=_Z_LINK)))
         markers.append(link)
 
         outline = _marker("task_zones", index, Marker.LINE_LIST, stamp)
@@ -102,6 +102,6 @@ def task_markers(
         outline.color = color
         for ring in rings:
             for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1], strict=True):
-                outline.points.extend((Point(x=x0, y=y0, z=_Z_ZONE), Point(x=x1, y=y1, z=_Z_ZONE)))  # pyright: ignore[reportAttributeAccessIssue]
+                outline.points.extend((Point(x=x0, y=y0, z=_Z_ZONE), Point(x=x1, y=y1, z=_Z_ZONE)))
         markers.append(outline)
     return markers

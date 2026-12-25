@@ -30,7 +30,7 @@ version = "0.1.0"
 description = ""
 authors = [{ name = "Volodymyr Shcherbyna", email = "dev@voshch.dev" }]
 maintainers = [{ name = "Volodymyr Shcherbyna", email = "dev@voshch.dev" }]
-requires-python = "==3.12.*"
+requires-python = ">=3.12"
 dependencies = [
     "pip",
     "colcon-common-extensions",
@@ -156,7 +156,7 @@ skip-magic-trailing-comma = false
 line-ending = "lf"
 
 [tool.pyright]
-pythonVersion = "3.12"
+pythonVersion = "3.14"
 pythonPlatform = "Linux"
 typeCheckingMode = "standard"
 stubPath = "_meta/typings"
@@ -207,6 +207,7 @@ exclude = [
 ]
 reportMissingModuleSource = "none"
 reportPrivateImportUsage = "none"
+reportUnnecessaryTypeIgnoreComment = "error"
 executionEnvironments = [
     { root = "arena_isaac/arena_isaac", reportMissingImports = "none" },
     { root = "arena_assets/src/arena_assets/utils/ModelConverter", reportMissingImports = "none" },

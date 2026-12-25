@@ -2,9 +2,9 @@ name: tests
 
 on:
   push:
-    branches: [jazzy, lyrical]
+    branches: [lyrical]
   pull_request:
-    branches: [jazzy, lyrical]
+    branches: [lyrical]
   workflow_dispatch:
     inputs:
       pr:
@@ -109,6 +109,8 @@ jobs:
           export VIRTUAL_ENV=/opt/venv
           members=$(python3 -c 'import re, tomllib, pathlib; norm = lambda n: re.sub(r"[-_.]+", "-", n).lower(); ws = pathlib.Path(".uv-workspace"); tested = {norm(n) for n in pathlib.Path("all.txt").read_text().split()}; [print(n) for m in tomllib.load(open(ws / "pyproject.toml", "rb"))["tool"]["uv"]["workspace"]["members"] for n in [tomllib.load(open(ws / m / "pyproject.toml", "rb"))["project"]["name"]] if norm(n) in tested]')
           .github/ci/sync-python.sh --extra perception $(printf -- '--package %s ' arena-rosnav arena_cli $members)
+      - name: check the installed versions against the locks
+        run: /opt/venv/bin/python _meta/tools/uv_workspace.py pinned
       - name: list the message packages
         id: msgs
         run: .github/ci/message-packages.sh $(cat all.txt) >> "$GITHUB_OUTPUT"

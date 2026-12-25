@@ -3,70 +3,70 @@
 [submodule "arena_tools"]
 	path = arena_tools
 	url = https://github.com/voshch/arena-tools.git
-	branch = main
+	branch = lyrical
 	update = checkout
 [submodule "arena_evaluation"]
 	path = arena_evaluation
 	url = https://github.com/voshch/arena-evaluation.git
-	branch = jazzy
+	branch = lyrical
 	update = checkout
 [submodule "arena_isaac"]
 	path = arena_isaac
 	url = https://github.com/Arena-Rosnav/arena-isaac
-	branch = isaac6.1.0
+	branch = lyrical
 	update = checkout
 [submodule "arena_training"]
 	path = arena_training
 	url = https://github.com/Arena-Rosnav/Arena-Training.git
-	branch = jazzy
+	branch = lyrical
 	update = checkout
 [submodule "arena_planners"]
 	path = arena_planners
 	url = https://github.com/arena-planners/arena_planners.git
-	branch = jazzy
+	branch = lyrical
 	update = checkout
 [submodule "arena_robots"]
 	path = arena_robots
 	url = https://github.com/arena-robots/arena_robots.git
-	branch = jazzy
+	branch = lyrical
 	update = checkout
 [submodule "humansim"]
 	path = humansim
 	url = https://github.com/voshch/humansim.git
-	branch = jazzy
+	branch = lyrical
 	update = checkout
 [submodule "arena_auditory"]
 	path = arena_auditory
 	url = https://github.com/voshch/arena-auditory.git
-	branch = jazzy
+	branch = lyrical
 	update = checkout
 [submodule "arena_assets"]
 	path = arena_assets
 	url = https://github.com/voshch/arena-assets.git
-	branch = master
+	branch = lyrical
 	update = checkout
 [submodule "arena_hearing"]
 	path = arena_hearing
 	url = https://github.com/voshch/arena-hearing.git
-	branch = jazzy
+	branch = lyrical
 	update = checkout
 [submodule "arena_mujoco"]
 	path = arena_mujoco
 	url = https://github.com/voshch/arena-mujoco.git
-	branch = jazzy
+	branch = lyrical
 	update = checkout
 [submodule "flatsim"]
 	path = flatsim
 	url = https://github.com/voshch/flatsim.git
-	branch = jazzy
+	branch = lyrical
 	update = checkout
 [submodule "utils/arena_rclpy_mixins"]
 	path = utils/arena_rclpy_mixins
 	url = https://github.com/voshch/arena-rclpy-mixins.git
-	branch = jazzy
+	branch = lyrical
 	update = checkout
 [submodule "task_layers/casper"]
 	path = task_layers/casper
 	url = https://github.com/voshch/arena-casper.git
-	branch = jazzy
+	branch = lyrical
 	update = checkout

@@ -17,6 +17,7 @@ INCOMPLETE = 2
 SUMMARY = "update summary"
 DPKG_CHANGED = "C /var/lib/dpkg/status"
 OVERLAY_STATE = ("arena-overlay.patch", "arena-overlay.source", "arena-overlay.ignores")
+PATCHED = "patched onto "
 
 
 def clear_generated_leftovers(root: str, paths: tuple[str, ...]) -> list[str]:
@@ -161,13 +162,25 @@ def _apt_release(deb: str, env: dict[str, str]) -> str | None:
     return None
 
 
+def overlay_pins(arena_dir: str) -> dict[str, str]:
+    """The version overlays.repos pins for each clone it lists."""
+    import yaml
+
+    repos = Path(arena_dir, "_meta", "repos", "overlays.repos")
+    if not repos.is_file():
+        return {}
+    listed = (yaml.safe_load(repos.read_text()) or {}).get("repositories") or {}
+    return {rel: str(repo["version"]) for rel, repo in listed.items() if repo.get("version")}
+
+
 def overlay_releases(arena_dir: str, ws_src: str, distro: str, env: dict[str, str]) -> dict[str, str | None]:
-    """The apt release each overlay clone follows: that of the first patched package apt knows, None when it knows none."""
+    """The release each overlay clone follows: apt's of the first patched package it knows, else the version overlays.repos pins, None without either."""
+    pins = overlay_pins(arena_dir)
     releases: dict[str, str | None] = {}
     for rel, patch in overlay_patches(arena_dir).items():
         clone = Path(ws_src, rel)
         names = sorted(_patched_packages(clone, patch.read_text()).values()) if clone.is_dir() else []
-        releases[rel] = next((version for name in names if (version := _apt_release(f"ros-{distro}-{name.replace('_', '-')}", env))), None)
+        releases[rel] = next((version for name in names if (version := _apt_release(f"ros-{distro}-{name.replace('_', '-')}", env))), pins.get(rel))
     return releases
 
 
@@ -177,17 +190,22 @@ def overlay_packages(arena_dir: str, ws_src: str) -> list[str]:
     return sorted({name for clone, patch in clones.items() if clone.is_dir() for name in _patched_packages(clone, patch.read_text()).values()})
 
 
-def apply_overlays(arena_dir: str, ws_dir: str, releases: dict[str, str | None], env: dict[str, str]) -> dict[str, tuple[bool, str]]:
-    """Put every overlay clone at its apt release with its patch merged on, returning per clone whether no step failed and its state."""
+def apply_overlays(arena_dir: str, ws_dir: str, releases: dict[str, str | None], env: dict[str, str], ws_src: str | None = None) -> dict[str, tuple[bool, str]]:
+    """Put every overlay clone at its release with its patch merged on, returning per clone whether no step failed and its state."""
     states: dict[str, tuple[bool, str]] = {}
     for rel, patch in overlay_patches(arena_dir).items():
-        clone = Path(ws_dir, "src", rel)
+        clone = Path(ws_src if ws_src is not None else os.path.join(ws_dir, "src"), rel)
         if not clone.is_dir():
             print(f"overlay {rel}: no clone at {clone}", file=sys.stderr)
             states[rel] = (False, "no clone")
             continue
         states[rel] = _apply_overlay(clone, patch, releases.get(rel), Path(ws_dir), env)
     return states
+
+
+def unpatched_overlays(states: dict[str, tuple[bool, str]]) -> list[str]:
+    """Each overlay clone that does not carry its patch, with its state."""
+    return [f"{rel}: {state}" for rel, (ok, state) in states.items() if not ok or not state.startswith(PATCHED)]
 
 
 def _apply_overlay(clone: Path, patch: Path, release: str | None, ws_dir: Path, env: dict[str, str]) -> tuple[bool, str]:
@@ -212,7 +230,7 @@ def _apply_overlay(clone: Path, patch: Path, release: str | None, ws_dir: Path, 
 
     if release and source_copy.is_file() and source_copy.read_text() == source and stored.is_file() and rev(tag) and rev(tag) == rev("HEAD") and git("diff", "--binary", "HEAD").stdout == stored.read_text():
         _ignore_packages(clone, ws_dir, _patched_packages(clone, source), ignores)
-        return True, f"patched onto {release}"
+        return True, f"{PATCHED}{release}"
 
     print(f"applying overlay {clone.name} onto {release or 'no apt release'}...", flush=True)
     if stored.is_file():
@@ -265,7 +283,7 @@ def _apply_overlay(clone: Path, patch: Path, release: str | None, ws_dir: Path, 
         return False, "apt, the merged patch did not apply"
     source_copy.write_text(source)
     _ignore_packages(clone, ws_dir, _patched_packages(clone, source), ignores)
-    return True, f"patched onto {release}"
+    return True, f"{PATCHED}{release}"
 
 
 def _leave_to_apt(clone: Path, ws_dir: Path, ignores: Path) -> None:
@@ -449,18 +467,25 @@ def pull_main(argv: list[str]) -> int:
 
 
 def install_system_deps(ws_dir: Path, env: dict[str, str]) -> str:
-    """rosdep install, then a rosdep check: what is still missing, empty when every package is present."""
+    """rosdep install and a Fast DDS below its floor upgraded, then both checked: what is still wrong, empty when nothing is."""
     subprocess.run(depcheck.rosdep_argv("install", "-r", "-y"), env=env, cwd=ws_dir, check=False)
+    distro = _env("ARENA_ROS_DISTRO")
+    upgrade = depcheck.fastdds_upgrade_argv(distro)
+    if not depcheck.fastdds(distro)[0]:
+        subprocess.run(upgrade, env=env, check=False)
+    failures = []
     try:
         after = depcheck.rosdep_missing(ws_dir)
     except CLIError as exc:
-        print(exc, file=sys.stderr)
-        return str(exc)
-    if after:
-        failure = f"{len(after)} still missing after rosdep install: {depcheck.shown(after)}"
+        failures.append(str(exc))
+    else:
+        if after:
+            failures.append(f"{len(after)} still missing after rosdep install: {depcheck.shown(after)}")
+    if short := depcheck.fastdds_below_floor(depcheck.installed_version(depcheck.fastdds_package(distro))):
+        failures.append(f"{short} after '{' '.join(upgrade)}'")
+    for failure in failures:
         print(failure, file=sys.stderr)
-        return failure
-    return ""
+    return "; ".join(failures)
 
 
 def persist(installed: list[str], commit: bool) -> str:

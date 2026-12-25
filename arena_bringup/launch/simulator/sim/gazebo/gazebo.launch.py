@@ -1,4 +1,5 @@
 import atexit
+import ctypes
 import importlib.util
 import itertools
 import os
@@ -7,6 +8,7 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -63,6 +65,7 @@ _VGLRUN = '/opt/VirtualGL/bin/vglrun'
 _GLXINFO = '/opt/VirtualGL/bin/glxinfo'
 _VGL = [_VGLRUN, '-d', 'egl']
 _XVFB_TIMEOUT = 10.0
+_PR_SET_PDEATHSIG = 1
 _SOFTWARE_RENDERERS = ('llvmpipe', 'softpipe', 'swrast')
 
 
@@ -90,13 +93,19 @@ def _gpu_renderer() -> str:
     return '' if _software(renderer) else renderer
 
 
+def _detach_until_parent_dies() -> None:
+    """Leave the launch's session, so a terminal Ctrl-C passes this process by, and end with the launch."""
+    os.setsid()
+    ctypes.CDLL(None).prctl(_PR_SET_PDEATHSIG, signal.SIGTERM)
+
+
 def _private_display() -> str:
     """A display of an Xvfb this launch starts and ends at exit."""
     xvfb = shutil.which('Xvfb')
     if xvfb is None:
         raise RuntimeError("headless gazebo renders with ogre and needs an X display, but DISPLAY is empty and Xvfb is not installed")
     read, write = os.pipe()
-    server = subprocess.Popen([xvfb, '-displayfd', str(write), '-screen', '0', '640x480x24', '-nolisten', 'tcp'], pass_fds=(write,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    server = subprocess.Popen([xvfb, '-displayfd', str(write), '-screen', '0', '640x480x24', '-nolisten', 'tcp'], pass_fds=(write,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=_detach_until_parent_dies)
     os.close(write)
     atexit.register(server.terminate)
     with os.fdopen(read) as announced:
@@ -168,7 +177,7 @@ def generate_launch_description():
     # Set paths for Gazebo, Physics Engine, and Resource
 
     # GZ_CONFIG_PATHS = [
-    #     # os.path.join(get_package_share_directory('gz-sim8'), "gz"),
+    #     # os.path.join(get_package_share_directory('gz-sim10'), "gz"),
     #     # os.path.join(workspace_root, 'install', 'gz-tools2', 'share', 'gz'),
     # ]
 
@@ -254,6 +263,7 @@ def generate_launch_description():
         physics_el = ET.SubElement(world_el, 'physics', name='physics', type='ignored')
         ET.SubElement(physics_el, 'max_step_size').text = '0.001'
         ET.SubElement(physics_el, 'real_time_factor').text = '0'
+        ET.SubElement(ET.SubElement(world_el, 'gz:policies'), 'include_server_config_plugins').text = 'false'
         ET.SubElement(world_el, 'plugin', filename='RenderPoses', name='arena_gz_plugins::RenderPoses')
         tree.write(world_sdf_path, xml_declaration=True, encoding='utf-8')
 
@@ -328,7 +338,7 @@ def generate_launch_description():
     def _render_gui_config(engine: str, resolution: str) -> str:
         """Render a --gui-config temp file from the user's own ~/.gz layout (else the
         stock config) with the engine pinned and the ViewportCamera plugin ensured."""
-        user_config = os.path.join(os.path.expanduser('~'), '.gz', 'sim', '8', 'gui.config')
+        user_config = os.path.join(os.path.expanduser('~'), '.gz', 'sim', '10', 'gui.config')
         checked_in_config = os.path.join(package_root, 'configs', 'gazebo', 'gui.config')
         base = user_config if os.path.isfile(user_config) else checked_in_config
         try:
@@ -393,6 +403,7 @@ def generate_launch_description():
         gz_bin = shutil.which('gz')
         if gz_bin is None:
             raise RuntimeError("gz not found on PATH")
+        gz_args += ' --wait-for-assets'
         gz_server = ExecuteProcess(
             cmd=[*(_VGL if gpu else []), 'ruby', gz_bin, 'sim', *shlex.split(gz_args)],
             name='gazebo',

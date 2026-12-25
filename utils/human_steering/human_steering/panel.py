@@ -11,9 +11,8 @@ import subprocess
 from typing import TYPE_CHECKING
 
 from python_qt_binding.QtCore import QEvent, QObject, Qt
-from python_qt_binding.QtGui import QColor, QKeyEvent, QPainter, QPen
+from python_qt_binding.QtGui import QAction, QColor, QKeyEvent, QPainter, QPen
 from python_qt_binding.QtWidgets import (
-    QAction,
     QApplication,
     QComboBox,
     QDoubleSpinBox,
@@ -104,7 +103,7 @@ class _JointRow(QWidget):
         self._on_change = on_change
 
         self.name_label = QLabel(joint)
-        self.slider = QSlider(Qt.Horizontal)
+        self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(int(lo * _SLIDER_FACTOR), int(hi * _SLIDER_FACTOR))
         self.slider.valueChanged.connect(self._slider_changed)
         self.value_box = QDoubleSpinBox()
@@ -182,7 +181,7 @@ class _CollapsibleSection(QWidget):
         self._toggle.setText(title)
         self._toggle.setCheckable(False)
         self._toggle.setAutoRaise(True)
-        self._toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self._toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self._toggle.clicked.connect(self._on_clicked)
 
         layout = QVBoxLayout(self)
@@ -197,7 +196,7 @@ class _CollapsibleSection(QWidget):
 
     def _render(self, collapsed: bool) -> None:
         self._content.setVisible(not collapsed)
-        self._toggle.setArrowType(Qt.RightArrow if collapsed else Qt.DownArrow)
+        self._toggle.setArrowType(Qt.ArrowType.RightArrow if collapsed else Qt.ArrowType.DownArrow)
 
 
 class _FKPreviewWidget(QWidget):
@@ -265,7 +264,7 @@ class _RosterRow(QWidget):
         super().__init__(parent)
         self.name_label = QLabel()
         self.pill_label = QLabel()
-        self.pill_label.setAlignment(Qt.AlignCenter)
+        self.pill_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.detail_label = QLabel()
         self.detail_label.setStyleSheet(_DISENGAGED_STYLE)
 
@@ -325,7 +324,7 @@ class Panel(QWidget):
         self._build_status_bar()
 
         self.roster_list.setMinimumWidth(120)
-        self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.canvas.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.canvas.setMinimumWidth(200)
 
         controls = QVBoxLayout()
@@ -341,10 +340,10 @@ class Panel(QWidget):
         controls_scroll = QScrollArea()
         controls_scroll.setWidget(controls_widget)
         controls_scroll.setWidgetResizable(True)
-        controls_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        controls_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         controls_scroll.setMinimumWidth(380)
 
-        splitter = QSplitter(Qt.Horizontal)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.roster_list)
         splitter.addWidget(self.canvas)
         splitter.addWidget(controls_scroll)
@@ -384,7 +383,7 @@ class Panel(QWidget):
 
         self.toolbar.addSeparator()
         self.fit_action = QAction("Fit", self)
-        self.fit_action.setShortcut(Qt.Key_F)
+        self.fit_action.setShortcut(Qt.Key.Key_F)
         self.fit_action.setToolTip("Fit view to content (F)")
         self.fit_action.triggered.connect(lambda: self.canvas.fit_view())
         self.toolbar.addAction(self.fit_action)
@@ -417,13 +416,13 @@ class Panel(QWidget):
     def _build_drive_group(self) -> None:
         self.drive_group = QGroupBox("Drive")
         lo, hi = _SPEED_RANGE_MPS
-        self.speed_slider = QSlider(Qt.Horizontal)
+        self.speed_slider = QSlider(Qt.Orientation.Horizontal)
         self.speed_slider.setRange(int(lo * _SLIDER_FACTOR), int(hi * _SLIDER_FACTOR))
         self.speed_slider.setValue(int(1.2 * _SLIDER_FACTOR))
         self.speed_label = QLabel("1.20 m/s")
         self.speed_slider.valueChanged.connect(self._on_speed_changed)
         lo, hi = _TURN_RANGE_RADPS
-        self.turn_slider = QSlider(Qt.Horizontal)
+        self.turn_slider = QSlider(Qt.Orientation.Horizontal)
         self.turn_slider.setRange(int(lo * _SLIDER_FACTOR), int(hi * _SLIDER_FACTOR))
         self.turn_slider.setValue(int(_TURN_DEFAULT_RADPS * _SLIDER_FACTOR))
         self.turn_label = QLabel(f"{_TURN_DEFAULT_RADPS:.2f} rad/s")
@@ -661,17 +660,17 @@ class Panel(QWidget):
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
         """Swallow every arrow KeyPress/KeyRelease, including auto-repeats, so none reach the canvas."""
-        if event.type() == QEvent.KeyPress and isinstance(event, QKeyEvent) and event.key() in _ARROW_TWIST:
+        if event.type() == QEvent.Type.KeyPress and isinstance(event, QKeyEvent) and event.key() in _ARROW_TWIST:
             if not event.isAutoRepeat():
                 if event.key() in self._teleop_held:
                     self._teleop_held.remove(event.key())
                 self._teleop_held.append(event.key())
             return True
-        if event.type() == QEvent.KeyRelease and isinstance(event, QKeyEvent) and event.key() in _ARROW_TWIST:
+        if event.type() == QEvent.Type.KeyRelease and isinstance(event, QKeyEvent) and event.key() in _ARROW_TWIST:
             if not event.isAutoRepeat() and event.key() in self._teleop_held:
                 self._teleop_held.remove(event.key())
             return True
-        if event.type() == QEvent.WindowDeactivate:
+        if event.type() == QEvent.Type.WindowDeactivate:
             self._teleop_held.clear()
         return super().eventFilter(obj, event)
 
@@ -688,7 +687,7 @@ class Panel(QWidget):
                 kx, ky, kw = _ARROW_TWIST[key]
                 vx, vy, wz = (kx or vx), (ky or vy), (kw or wz)
             speed = self.speed_slider.value() / _SLIDER_FACTOR
-            if QApplication.queryKeyboardModifiers() & Qt.ShiftModifier:
+            if QApplication.queryKeyboardModifiers() & Qt.KeyboardModifier.ShiftModifier:
                 speed = max(2.0 * speed, RUN_THRESHOLD_MPS)
             self._driver.teleop_input(self._selected, vx * speed, vy * speed, wz * self.turn_slider.value() / _SLIDER_FACTOR)
 
@@ -755,13 +754,13 @@ class Panel(QWidget):
 
 
 _ARROW_TWIST: dict[int, tuple[float, float, float]] = {
-    Qt.Key_Up: (1.0, 0.0, 0.0),
-    Qt.Key_Down: (-1.0, 0.0, 0.0),
-    Qt.Key_Left: (0.0, 0.0, 1.0),
-    Qt.Key_Right: (0.0, 0.0, -1.0),
+    Qt.Key.Key_Up: (1.0, 0.0, 0.0),
+    Qt.Key.Key_Down: (-1.0, 0.0, 0.0),
+    Qt.Key.Key_Left: (0.0, 0.0, 1.0),
+    Qt.Key.Key_Right: (0.0, 0.0, -1.0),
     # WASD alternates: arrow pairs (e.g. Left+Down) ghost on many keyboard matrices
-    Qt.Key_W: (1.0, 0.0, 0.0),
-    Qt.Key_S: (-1.0, 0.0, 0.0),
-    Qt.Key_A: (0.0, 0.0, 1.0),
-    Qt.Key_D: (0.0, 0.0, -1.0),
+    Qt.Key.Key_W: (1.0, 0.0, 0.0),
+    Qt.Key.Key_S: (-1.0, 0.0, 0.0),
+    Qt.Key.Key_A: (0.0, 0.0, 1.0),
+    Qt.Key.Key_D: (0.0, 0.0, -1.0),
 }

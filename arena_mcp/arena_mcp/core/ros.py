@@ -8,7 +8,7 @@ import os
 import threading
 import time
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from .errors import ToolError
 
@@ -19,16 +19,12 @@ if TYPE_CHECKING:
     from rclpy.parameter import Parameter
     from rclpy.publisher import Publisher
     from rclpy.qos import QoSProfile
+    from rclpy.type_support import Msg
+    from rosidl_pycommon.interface_base_classes import BaseAction, BaseService
 
 
-class ServiceType[RequestT, ResponseT](Protocol):
-    Request: type[RequestT]
-    Response: type[ResponseT]
-
-
-class ActionType[GoalT](Protocol):
-    __name__: str
-    Goal: type[GoalT]
+type ServiceType[RequestT, ResponseT] = type[BaseService[RequestT, ResponseT]]
+type ActionType[GoalT] = type[BaseAction[GoalT, Any, Any, Any]]
 
 
 LATCHED = "latched"
@@ -239,7 +235,7 @@ class Ros:
         """Whether a server of srv_type for name is up, without creating a client."""
         return await self.served(name, timeout=timeout, srv_type=type_name(srv_type))
 
-    async def call[RequestT, ResponseT](self, srv_type: ServiceType[RequestT, ResponseT], name: str, request: RequestT | None = None, *, timeout: float = 10.0, ready: float = 2.0, hint: str | None = None) -> ResponseT:
+    async def call[RequestT, ResponseT](self, srv_type: ServiceType[RequestT, ResponseT], name: str, request: RequestT, *, timeout: float = 10.0, ready: float = 2.0, hint: str | None = None) -> ResponseT:
         """Call a service, failing at once when no server answers within ready seconds."""
         if not await self.served(name, timeout=ready):
             raise ToolError(f"service {name} is not available", hint=hint or "is the runtime or env that serves it up? runtime_envs lists live envs")
@@ -248,7 +244,7 @@ class Ros:
         try:
             if not wrapper.client.service_is_ready() and not await wrapper.ensure(timeout_sec=max(ready, 2.0)):
                 raise ToolError(f"service {name} is not available", hint=hint or "is the runtime or env that serves it up? runtime_envs lists live envs")
-            response = await wrapper.call_timeout(request if request is not None else srv_type.Request(), timeout_sec=timeout)
+            response = await wrapper.call_timeout(request, timeout_sec=timeout)
         finally:
             node.destroy_client(wrapper.client)
         if response is None:
@@ -287,7 +283,7 @@ class Ros:
             raise ToolError(str(exc), hint=hint) from exc
         return wrapper, handle
 
-    async def cache[MsgT](self, msg_type: type[MsgT], topic: str, *, qos: str = LATCHED, depth: int = 1) -> TopicCache:
+    async def cache[MsgT: Msg](self, msg_type: type[MsgT], topic: str, *, qos: str = LATCHED, depth: int = 1) -> TopicCache:
         node = await self.node()
         entry = self._topics.get(topic)
         if entry is None:
@@ -301,7 +297,7 @@ class Ros:
             entry[1].grow(depth)
         return entry[1]
 
-    async def latest[MsgT](self, msg_type: type[MsgT], topic: str, *, qos: str = LATCHED, timeout: float = 2.0, depth: int = 1, hint: str | None = None) -> MsgT:
+    async def latest[MsgT: Msg](self, msg_type: type[MsgT], topic: str, *, qos: str = LATCHED, timeout: float = 2.0, depth: int = 1, hint: str | None = None) -> MsgT:
         """The last message on topic, waiting up to timeout for the first one, and on a latched topic for the end of its replay."""
         cache = await self.cache(msg_type, topic, qos=qos, depth=depth)
         if qos == LATCHED:
@@ -315,7 +311,7 @@ class Ros:
                 return cast(MsgT, await asyncio.wait_for(cache.next(), timeout))
         raise ToolError(f"nothing received on {topic} within {timeout:.0f}s", hint=hint or "is the node that publishes it up?")
 
-    async def next[MsgT](self, msg_type: type[MsgT], topic: str, *, qos: str = SENSOR, timeout: float = 5.0) -> MsgT:
+    async def next[MsgT: Msg](self, msg_type: type[MsgT], topic: str, *, qos: str = SENSOR, timeout: float = 5.0) -> MsgT:
         """The next message published on topic after this call."""
         cache = await self.cache(msg_type, topic, qos=qos)
         try:
@@ -323,7 +319,7 @@ class Ros:
         except TimeoutError as exc:
             raise ToolError(f"no new message on {topic} within {timeout:.0f}s") from exc
 
-    async def collect[MsgT](self, msg_type: type[MsgT], topic: str, *, qos: str, count: int, timeout: float) -> list[MsgT]:
+    async def collect[MsgT: Msg](self, msg_type: type[MsgT], topic: str, *, qos: str, count: int, timeout: float) -> list[MsgT]:
         """Up to count messages received on topic within timeout, through a subscription that lives only for the call."""
         node = await self.node()
         loop = asyncio.get_running_loop()
@@ -338,7 +334,7 @@ class Ros:
             node.destroy_subscription(subscription)
         return cast(list[MsgT], cache.snapshot())
 
-    async def publisher[MsgT](self, msg_type: type[MsgT], topic: str, *, qos: str = RELIABLE) -> Publisher:
+    async def publisher[MsgT: Msg](self, msg_type: type[MsgT], topic: str, *, qos: str = RELIABLE) -> Publisher:
         """The server's publisher of msg_type on topic with this qos, created on first use."""
         node = await self.node()
         key = (topic, msg_type, qos)
@@ -358,7 +354,7 @@ class Ros:
         if self.settle_discovery:
             await asyncio.sleep(PEER_MATCH_S)
 
-    async def publish[MsgT](self, msg_type: type[MsgT], topic: str, msg: MsgT, *, qos: str = RELIABLE) -> None:
+    async def publish[MsgT: Msg](self, msg_type: type[MsgT], topic: str, msg: MsgT, *, qos: str = RELIABLE) -> None:
         fresh = (topic, msg_type, qos) not in self._publishers
         publisher = await self.publisher(msg_type, topic, qos=qos)
         if fresh:
@@ -383,7 +379,7 @@ class Ros:
         from rclpy.parameter import parameter_value_to_python
 
         if names is None:
-            listed = await self.call(ListParameters, f"{node_name}/list_parameters", hint=f"node {node_name} is not up")
+            listed = await self.call(ListParameters, f"{node_name}/list_parameters", ListParameters.Request(), hint=f"node {node_name} is not up")
             names = sorted(listed.result.names)
         response = await self.call(GetParameters, f"{node_name}/get_parameters", GetParameters.Request(names=names), hint=f"node {node_name} is not up")
         if len(response.values) != len(names):
@@ -393,7 +389,7 @@ class Ros:
     async def _undeclared(self, node_name: str, names: list[str]) -> None:
         from rcl_interfaces.srv import ListParameters
 
-        listed = await self.call(ListParameters, f"{node_name}/list_parameters", hint=f"node {node_name} is not up")
+        listed = await self.call(ListParameters, f"{node_name}/list_parameters", ListParameters.Request(), hint=f"node {node_name} is not up")
         missing = sorted(set(names) - set(listed.result.names))
         raise ToolError(f"{node_name} does not declare {', '.join(missing) or 'some of ' + ', '.join(names)}", hint=f"ros_params {node_name} lists what it declares")
 
@@ -418,6 +414,8 @@ def python_to_param(value: object, declared: int) -> ParameterValue:
     from rcl_interfaces.msg import ParameterType
     from rclpy.parameter import Parameter
 
+    if value is not None and not isinstance(value, (bool, int, float, str, list, tuple)):
+        raise ToolError(f"cannot send {value!r} as a ROS parameter")
     try:
         kind = Parameter.Type.from_parameter_value(value) if declared == ParameterType.PARAMETER_NOT_SET else Parameter.Type(declared)
     except (TypeError, ValueError) as exc:

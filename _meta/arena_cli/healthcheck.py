@@ -192,7 +192,8 @@ def run(argv: list[str]) -> None:
     Container checks, in order and stopping at the first that fails: shell (inside the arena container),
     boot (first boot finished), venv (the python venv is provisioned).
     Then the install checks, each run: python (the venv meets every requirement the tree declares and matches the locks),
-    rosdep (every system package the tree's rosdep keys resolve to is installed), build (no package is stale for `arena build`).
+    rosdep (every system package the tree's rosdep keys resolve to is installed), dds (Fast DDS is at least the release the distro needs),
+    build (no package is stale for `arena build`).
     Then one check per installed feature (its submodules, repos, containers or definitions), each naming the command that fixes it.
     Then, when the install checks pass, two episodes of map_empty's `preflight` scenario in every installed simulator
     through the benchmark runner, verdict wedged/weak/ok, each run logged under log/healthcheck/.
@@ -211,6 +212,7 @@ def run(argv: list[str]) -> None:
     installs: list[tuple[str, Callable[[], Step]]] = [
         ("python", lambda: depcheck.python(Path(common._env("ARENA_DIR")), Path(common._env("ARENA_VENV_DIR")))),
         ("rosdep", lambda: depcheck.rosdep(Path(common._env("ARENA_WS_DIR")))),
+        ("dds", lambda: depcheck.fastdds(common._env("ARENA_ROS_DISTRO"))),
         ("build", lambda: build([package for package, _ in stale_packages(workspace())])),
     ]
     ready = all([step(label, check) for label, check in installs])

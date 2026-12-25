@@ -1,4 +1,4 @@
-"""Grasp client: tracks the GripperCommand goal of the active grasp phase."""
+"""Grasp client: tracks the ParallelGripperCommand goal of the active grasp phase."""
 
 from __future__ import annotations
 
@@ -25,10 +25,10 @@ _SERVER_TIMEOUT_S = 10.0
 
 @attrs.frozen
 class GraspGoal:
-    """A GripperCommand goal for one gripper instance."""
+    """A ParallelGripperCommand goal for one gripper instance."""
 
     instance: str
-    command: control_msgs.action.GripperCommand.Goal
+    command: control_msgs.action.ParallelGripperCommand.Goal
 
 
 class GripperGraspClient(Client):

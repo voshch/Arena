@@ -7,7 +7,7 @@ repositories:
   deps/ament_cmake_venv_uv:
     type: git
     url: https://github.com/voshch/ament_cmake_venv_uv
-    version: jazzy
+    version: lyrical
 
   # upstream PR #28 (slider int() cast) stranded on rolling, never backported
   deps/rqt_robot_steering:
@@ -44,12 +44,12 @@ repositories:
   deps/nav2/nav2_mask_overlay_layer:
     type: git
     url: https://github.com/voshch/nav2_mask_overlay_layer
-    version: jazzy
+    version: lyrical
 
   deps/hunav/hunav_sim:
     type: git
     url: https://github.com/voshch/hunav_sim.git
-    version: jazzy
+    version: lyrical
   deps/hunav/arena_hunav_sim_bridge:
     type: git
     url: https://github.com/ductaingn/arena_hunav_sim_bridge.git
@@ -63,23 +63,23 @@ repositories:
     type: git
     url: https://github.com/ductaingn/arena_text_crowd.git
 
-  # hri_rviz has no jazzy buildfarm binary, vendored + forked
+  # hri_rviz has no buildfarm binary, vendored + forked
   deps/hri/libhri:
     type: git
     url: https://github.com/voshch/libhri.git
-    version: jazzy
+    version: lyrical
   deps/hri/hri_rviz:
     type: git
     url: https://github.com/voshch/hri_rviz.git
-    version: jazzy
+    version: lyrical
   # generic runtime declarative display control for rviz2 (msgs + plugin)
   deps/rviz_display_control:
     type: git
     url: https://github.com/voshch/rviz_display_control.git
-    version: jazzy
+    version: lyrical
 
   # generic viewport/camera control for rviz2 + shared viewport_control_msgs
   deps/rviz_viewport_control:
     type: git
     url: https://github.com/voshch/rviz_viewport_control.git
-    version: jazzy
+    version: lyrical

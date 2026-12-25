@@ -254,7 +254,7 @@ advertising the cap, `adapters: {lift: none}` in a robot setup file overrides on
 (same types, transient-local). A command on the topic is fire and forget: the adapter does not await
 the result. A `GraspPhase` (`close` or `open`) sends the same kind of goal with the instance's
 `positions.close` or `positions.open` and its `max_effort`, the sole gripper unless the phase names an
-`instance`, and the phase ends when the `GripperCommand` action returns: a goal that reaches its position
+`instance`, and the phase ends when the `ParallelGripperCommand` action returns: a goal that reaches its position
 or stalls (a close on an object) is a success, any other abort or cancel fails the phase.
 An `open` first detaches whatever the instance's joint carries. A `close` with an `object` attaches it once the goal succeeds, through `EnvironmentManager.grasp_attach` with the TF frame of the tip of the gripper's arm, and fails the phase when the object is not within reach (every simulator carries the object with the hand, see [attach on grasp](../../sim/README.md#attach-on-grasp)). `gripper: none` has no adapter for the kind, so the phase fails as unsupported. `<instance>` is the instance key of the `lift` / `gripper` section of `caps.yaml`, or the mount name
 for component caps. The `robots_lift` and `robots_gripper` MCP tools publish these commands and

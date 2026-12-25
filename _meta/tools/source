@@ -100,7 +100,6 @@ case "${ARENA_NET:-local}" in
     *) echo "arena: ARENA_NET=${ARENA_NET} is neither local nor lan, using local" >&2; export ARENA_NET=local ;;
 esac
 export FASTDDS_DEFAULT_PROFILES_FILE="$ARENA_DIR/_meta/docker/fastdds.${ARENA_NET}.xml"
-export FASTRTPS_DEFAULT_PROFILES_FILE="$FASTDDS_DEFAULT_PROFILES_FILE"
 export CYCLONEDDS_URI="file://$ARENA_DIR/_meta/docker/cyclonedds.${ARENA_NET}.xml"
 export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
 
@@ -168,6 +167,11 @@ if [ -z ${ARENA_SOURCED+x} ] || ! typeset -f arena > /dev/null 2>&1 ; then
         case "$verb" in
             build)
                 _arena_cli build "$@"
+                result=$?
+                . "$SOURCE_FILE"
+            ;;
+            update)
+                _arena_cli update "$@"
                 result=$?
                 . "$SOURCE_FILE"
             ;;

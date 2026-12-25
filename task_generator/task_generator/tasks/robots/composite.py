@@ -35,7 +35,7 @@ def _scoped_ctx(parent: TaskContext, robot_names: typing.Iterable[str]) -> TaskC
     """Build a TaskContext whose robots expose only the named subset."""
     names = frozenset(robot_names)
     scoped_mgr = _ScopedRobotsView(parent.robots_manager, names)
-    return attrs.evolve(parent, robots_manager=scoped_mgr)  # type: ignore[arg-type]
+    return attrs.evolve(parent, robots_manager=scoped_mgr)
 
 
 class TM_Composite(TM_Robots):

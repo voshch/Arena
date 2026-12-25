@@ -36,11 +36,11 @@ def test_bridge_calls_reads_latched_and_coerces_params():
         await ROS.node()
         node, executor = _peer()
         try:
-            response = await ROS.call(Trigger, "/arena_mcp_test/trigger", ready=10.0)
+            response = await ROS.call(Trigger, "/arena_mcp_test/trigger", Trigger.Request(), ready=10.0)
             latched = await ROS.latest(String, "/arena_mcp_test/latched", timeout=10.0)
             start = time.monotonic()
             with pytest.raises(ToolError, match="not available"):
-                await ROS.call(Trigger, "/arena_mcp_test/nobody_serves_this", ready=0.5)
+                await ROS.call(Trigger, "/arena_mcp_test/nobody_serves_this", Trigger.Request(), ready=0.5)
             fast = time.monotonic() - start
             peer = "/arena_mcp_bridge_peer"
             set_result = await ROS.set_params(peer, {"timeout": 30, "ratio": 2, "label": 7})

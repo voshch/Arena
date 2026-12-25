@@ -2,21 +2,24 @@
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
 from arena_cli.common import CLIError, _env
 
-ROSDEP_SKIP_KEYS = "libignition-gazebo6-dev gazebo_dev gazebo_ros gazebo_plugins gazebo_ros2_control flir_ptu_description"
+ROSDEP_SKIP_KEYS = "libignition-gazebo6-dev gazebo_dev gazebo_ros gazebo_plugins gazebo_ros2_control flir_ptu_description interactive_marker_twist_server"
 SHOWN = 8
 LOG_TAIL = 5
 SATISFIED = "All system dependencies have been satisfied"
 UNINITIALIZED = ("not been initialized", "rosdep update")
+FASTDDS_FLOOR = "3.6.3"
 
 Health = tuple[bool, str]
 
 
 def skip_keys() -> str:
+    """The rosdep keys the workspace never installs, unless ROSDEP_EXCLUDES names them."""
     return os.environ.get("ROSDEP_EXCLUDES", ROSDEP_SKIP_KEYS)
 
 
@@ -46,6 +49,41 @@ def dpkg_packages() -> set[str]:
     except FileNotFoundError:
         return set()
     return {line[3:] for line in proc.stdout.splitlines() if line.startswith("ii ")}
+
+
+def fastdds_package(distro: str) -> str:
+    return f"ros-{distro}-fastdds"
+
+
+def installed_version(package: str) -> str | None:
+    """Upstream version of an installed system package, None when it is not installed or dpkg is missing."""
+    try:
+        proc = subprocess.run(["dpkg-query", "-W", "-f", "${db:Status-Abbrev}${Version}", package], capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False)
+    except FileNotFoundError:
+        return None
+    if not proc.stdout.startswith("ii "):
+        return None
+    return re.sub(r"-[^-]*$", "", proc.stdout[3:].strip().split(":", 1)[-1])
+
+
+def release(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", version))
+
+
+def fastdds_upgrade_argv(distro: str) -> list[str]:
+    return ["sudo", "apt-get", "install", "-y", "--only-upgrade", fastdds_package(distro)]
+
+
+def fastdds_below_floor(version: str | None) -> str:
+    """How the installed Fast DDS falls short of the release Arena needs, empty without Fast DDS."""
+    if version is None or release(version) >= release(FASTDDS_FLOOR):
+        return ""
+    return f"Fast DDS {version} is older than {FASTDDS_FLOOR}"
+
+
+def fastdds(distro: str) -> Health:
+    short = fastdds_below_floor(installed_version(fastdds_package(distro)))
+    return (False, f"{short}, run 'arena update', {persist_hint()}") if short else (True, "ok")
 
 
 def shown(items: list[str]) -> str:

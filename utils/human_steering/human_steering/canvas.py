@@ -75,7 +75,7 @@ class Tool(enum.Enum):
     GAZE = "gaze"
 
 
-_ARROW_KEYS = frozenset({Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right})
+_ARROW_KEYS = frozenset({Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right})
 
 
 def _latched_qos() -> QoSProfile:
@@ -95,7 +95,7 @@ def _occupancy_to_pixmap(grid: OccupancyGrid) -> QPixmap:
     buf = bytearray(width * height)
     for i, cell in enumerate(grid.data):
         buf[i] = 128 if cell < 0 else max(0, min(255, 255 - round(cell * 2.55)))
-    return QPixmap.fromImage(QImage(bytes(buf), width, height, width, QImage.Format_Grayscale8))
+    return QPixmap.fromImage(QImage(bytes(buf), width, height, width, QImage.Format.Format_Grayscale8))
 
 
 class Canvas(QGraphicsView):
@@ -118,7 +118,7 @@ class Canvas(QGraphicsView):
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
         self.scale(1.0, -1.0)  # ROS x-right/y-up -> Qt y-down screen space
-        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
 
         self.tool = Tool.SELECT
         self._selected: str | None = None
@@ -145,7 +145,7 @@ class Canvas(QGraphicsView):
         self._hint_label = QLabel(self.viewport())
         self._hint_label.setStyleSheet(HINT_LABEL_STYLE)
         self._update_hint_label()
-        self.setDragMode(QGraphicsView.ScrollHandDrag)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
 
     def _build_background(self) -> None:
         """Origin crosshair so the canvas is never a blank void."""
@@ -154,7 +154,7 @@ class Canvas(QGraphicsView):
         crosshair_pen.setWidthF(1.5)
         for line_args in ((-CROSSHAIR_PX, 0.0, CROSSHAIR_PX, 0.0), (0.0, -CROSSHAIR_PX, 0.0, CROSSHAIR_PX)):
             cross = QGraphicsLineItem(*line_args)
-            cross.setFlag(QGraphicsItem.ItemIgnoresTransformations, True)
+            cross.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
             cross.setPen(crosshair_pen)
             cross.setZValue(CROSSHAIR_Z)
             self._scene.addItem(cross)
@@ -163,7 +163,7 @@ class Canvas(QGraphicsView):
 
     def set_tool(self, tool: Tool) -> None:
         self.tool = tool
-        self.setDragMode(QGraphicsView.ScrollHandDrag if tool == Tool.SELECT else QGraphicsView.NoDrag)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag if tool == Tool.SELECT else QGraphicsView.DragMode.NoDrag)
 
     def select(self, name: str | None) -> None:
         self._selected = name
@@ -179,7 +179,7 @@ class Canvas(QGraphicsView):
         if rect is None or rect.isEmpty():
             return
         mx, my = rect.width() * FIT_MARGIN_FRAC, rect.height() * FIT_MARGIN_FRAC
-        self.fitInView(rect.adjusted(-mx, -my, mx, my), Qt.KeepAspectRatio)
+        self.fitInView(rect.adjusted(-mx, -my, mx, my), Qt.AspectRatioMode.KeepAspectRatio)
 
     def _content_bounds(self) -> QRectF | None:
         rect: QRectF | None = None
@@ -337,10 +337,10 @@ class Canvas(QGraphicsView):
         for name, (x, y, yaw) in poses.items():
             if name not in self._ped_items:
                 body = QGraphicsEllipseItem(-PED_MARKER_PX, -PED_MARKER_PX, 2 * PED_MARKER_PX, 2 * PED_MARKER_PX)
-                body.setFlag(QGraphicsItem.ItemIgnoresTransformations, True)
+                body.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
                 body.setZValue(1.0)
                 heading = QGraphicsLineItem(0.0, 0.0, PED_MARKER_PX * 1.8, 0.0)
-                heading.setFlag(QGraphicsItem.ItemIgnoresTransformations, True)
+                heading.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
                 heading_pen = QPen(QColor(*PED_PEN_COLOR_RGB), 2.0)
                 heading_pen.setCosmetic(True)
                 heading.setPen(heading_pen)
@@ -386,7 +386,7 @@ class Canvas(QGraphicsView):
         node_pen.setCosmetic(True)
         for x, y in points:
             node = QGraphicsEllipseItem(-WAYPOINT_NODE_PX, -WAYPOINT_NODE_PX, 2 * WAYPOINT_NODE_PX, 2 * WAYPOINT_NODE_PX)
-            node.setFlag(QGraphicsItem.ItemIgnoresTransformations, True)
+            node.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
             node.setPen(node_pen)
             node.setBrush(QBrush(QColor(40, 42, 45)))
             node.setPos(x, y)
@@ -440,10 +440,10 @@ class Canvas(QGraphicsView):
     def mousePressEvent(self, event: QMouseEvent) -> None:
         pos = self.mapToScene(event.pos())
         wx, wy = pos.x(), pos.y()
-        if event.button() == Qt.RightButton:
+        if event.button() == Qt.MouseButton.RightButton:
             ped = self._ped_at(wx, wy)
             if ped is not None:
-                self._open_context_menu(ped, event.globalPos())
+                self._open_context_menu(ped, self.mapToGlobal(event.pos()))
             return
         if self.tool == Tool.SELECT:
             ped = self._ped_at(wx, wy)
@@ -496,4 +496,4 @@ class Canvas(QGraphicsView):
         menu.addAction("Clear joints", lambda: self.clear_joints_requested.emit(name))
         menu.addAction("Clear gaze", lambda: self.clear_gaze_requested.emit(name))
         menu.addAction("Release", lambda: self.release_requested.emit(name))
-        menu.exec_(global_pos)
+        menu.exec(global_pos)

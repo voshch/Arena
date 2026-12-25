@@ -434,7 +434,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
                     hands = {name: before.get(name, 0.0) * (1.0 - fade[1]) + hands.get(name, 0.0) * fade[1] for name in {*before, *hands}}
                 state.name = [*state.name, *hands]
                 state.position = [*state.position, *hands.values()]
-            ped.joint_state = state
+                ped.joint_state = state
             generated.append(ped)
             ped.gait_phase = self._gait.phase(ped.id)
             if (tilt := self._gait.root_tilt(ped.id)) is not None:
@@ -496,7 +496,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             kind, channel, phase, clip = phases.get(slot, ("", "", "", ""))
             if not phase and overlay.releasing:
                 phase = "release"
-            state.slots.append(  # pyright: ignore[reportAttributeAccessIssue]
+            state.slots.append(
                 AnimationSlot(
                     slot=slot,
                     kind=kind,
@@ -806,7 +806,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             if (orientation := self._ped_orientations.get(name)) is not None:
                 o = ped.pose.orientation
                 o.x, o.y, o.z, o.w = orientation
-            peds_msg.pedestrians.append(ped)  # pyright: ignore[reportAttributeAccessIssue]
+            peds_msg.pedestrians.append(ped)
             if cur is not None:
                 self._ped_positions_xy[name] = (x, y)
         results = await self.relay_pedestrian_update(peds_msg)

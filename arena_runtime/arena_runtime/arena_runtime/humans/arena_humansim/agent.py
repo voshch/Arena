@@ -105,7 +105,7 @@ def flow_agent_template(raw: dict, included_from: Path | None) -> AgentTemplateM
     tmpl.behavior_tree = raw.get("behavior_tree", "default")
     tmpl.agent_type = resolve_agent_type_path(raw.get("agent_type", "adult"), included_from)
     for sa in raw.get("sink_affinity", []):
-        tmpl.sink_affinity.append(SinkAffinityMsg(sink_name=sa.get("sink", ""), weight=sa.get("weight", 1.0)))  # pyright: ignore[reportAttributeAccessIssue]
+        tmpl.sink_affinity.append(SinkAffinityMsg(sink_name=sa.get("sink", ""), weight=sa.get("weight", 1.0)))
     return tmpl
 
 

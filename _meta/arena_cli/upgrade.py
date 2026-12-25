@@ -1,0 +1,436 @@
+"""arena upgrade: move a workspace to another distro branch, run outside the dev container."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+from arena_cli import features, host
+from arena_cli.common import CLIError, _env, _reg_list
+
+TARGET = "lyrical"
+STATE_FORMAT = "arena-upgrade/1"
+STATE_FILE = "upgrade.json"
+ARRIVE = "--arrive"
+CLEAN = "--clean"
+UNFINISHED = ("departed", "kept", "aside", "failed")
+
+HELP = f"""Move this workspace to another distro branch of Arena, or drop what an upgrade kept.
+
+`arena upgrade [BRANCH] [--dry-run]`. BRANCH is a distro branch of Arena
+on origin, {TARGET} being the newest. Without BRANCH, or with `--dry-run`,
+it prints the checks and the plan for {TARGET} and changes nothing. Runs
+outside the dev container, whichever shell it is typed in: the shell ends
+when the container is recreated and `source arena` enters the new one by
+itself. It refuses while Arena or one of its submodules holds uncommitted
+changes or commits no remote has, while git fails in one of them, or
+while forks exist. Then it switches Arena to BRANCH, moves the checked-out
+submodules to its pins, commits the old container to <image>-<old distro>
+(never over an image of that name),
+moves build, install, log and the venv to .arena-host/<old distro>-<time>
+in the workspace, builds the image of BRANCH, recreates the container,
+lets its first boot update and build, checks out the submodules the old
+tree had, commits the image and runs `arena healthcheck`. Data, assets,
+.env and the installed features stay. An upgrade that stopped halfway is
+resumed by the same command, from the state in .arena-host/upgrade.json:
+it moves what the stopped attempt built to .arena-host/failed-<time> and
+builds again.
+
+`arena upgrade {CLEAN} [--yes]` lists the trees and images the recorded
+upgrades of this workspace kept and removes them with `--yes`. Anything
+else under .arena-host or named like the image is listed and left alone.
+It refuses to remove what an unfinished upgrade still needs.
+
+The first boot may take ARENA_FIRST_BOOT_TIMEOUT seconds (default 3 h).
+The log is .arena-host/last.log in the workspace.
+"""
+
+
+def _git(rel: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """git in a repo below src, in the dev container while it runs, else on the mounted tree."""
+    ids = features.containers("arena")
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if ids:
+        command = ["bash", "-c", 'arena_docker exec -e GIT_TERMINAL_PROMPT=0 -w "$1" "$2" git "${@:3}"', "git", f"/opt/arena_ws/src/{rel}", ids[0], *args]
+    else:
+        command = ["git", "-C", os.path.join(_env("ARENA_WS_DIR"), "src", rel), *args]
+    return subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+
+
+def _lines(rel: str, *args: str) -> list[str]:
+    return [line for line in _git(rel, *args).stdout.splitlines() if line.strip()]
+
+
+def _checked(rel: str, *args: str) -> list[str]:
+    """Output lines of a git command that must succeed."""
+    done = _git(rel, *args)
+    if done.returncode:
+        raise CLIError(f"{rel}: git {args[0]} failed: {(done.stderr or done.stdout).strip() or f'exit {done.returncode}'}")
+    return [line for line in done.stdout.splitlines() if line.strip()]
+
+
+def submodules() -> list[str]:
+    """Every initialized submodule below Arena, recursively, as paths relative to Arena."""
+    return _checked("Arena", "submodule", "--quiet", "foreach", "--recursive", "echo $displaypath")
+
+
+def pins(subs: list[str]) -> dict[str, str]:
+    """The commit each submodule's parent records for it."""
+    known, out = set(subs), {}
+    for path in subs:
+        parent, _, name = path.rpartition("/")
+        while parent and parent not in known:
+            parent, _, head = parent.rpartition("/")
+            name = f"{head}/{name}"
+        recorded = _lines(f"Arena/{parent}".rstrip("/"), "rev-parse", "--verify", "--quiet", f"HEAD:{name}")
+        if recorded:
+            out[path] = recorded[0]
+    return out
+
+
+def blockers(subs: list[str]) -> list[str]:
+    """One line per repo that would lose work or cannot be read: tracked changes, commits on HEAD that neither a remote nor the parent's pin holds, a failing git."""
+    found = []
+    pinned = pins(subs)
+    for path in ["", *subs]:
+        rel = f"Arena/{path}".rstrip("/")
+        try:
+            changed = _checked(rel, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all")
+            ahead = _checked(rel, "rev-list", "--count", "HEAD", "--not", "--remotes", *([pinned[path]] if path in pinned else []))
+        except CLIError as e:
+            found.append(str(e))
+            continue
+        if changed:
+            found.append(f"{rel}: {len(changed)} uncommitted change(s)")
+        if ahead != ["0"]:
+            found.append(f"{rel}: {ahead[0] if ahead else 'an unknown number of'} commit(s) on no remote")
+    return found
+
+
+def forks() -> list[str]:
+    root = os.path.join(_env("ARENA_WS_DIR"), "build", ".forks")
+    return sorted(name for name in (os.listdir(root) if os.path.isdir(root) else []) if name != "releases" and os.path.isdir(os.path.join(root, name)))
+
+
+def refusals() -> tuple[list[str], list[str]]:
+    """The initialized submodules, and what keeps the checkout from being switched."""
+    try:
+        subs = submodules()
+    except CLIError as e:
+        return [], [str(e)]
+    return subs, blockers(subs) + [f"fork {name} exists, run 'arena fork down {name}' first" for name in forks()]
+
+
+def plan(old: str, branch: str, image: str) -> list[str]:
+    return [
+        f"switch Arena to {branch}",
+        f"commit the container to {image}-{old}, or to {image}-{old}-<time> when that image exists",
+        f"move build, install, log and the venv to {host.STATE_DIR}/{old}-<time>",
+        f"build the image of {branch} and recreate the container",
+        "first boot: arena update and arena build",
+        "check out the submodules the old tree had, commit the image, arena healthcheck",
+    ]
+
+
+def state_path() -> str:
+    return os.path.join(host.state_dir(), STATE_FILE)
+
+
+def write_state(path: str, state: dict) -> None:
+    with open(f"{path}.new", "w") as f:
+        json.dump(state, f, indent=2)
+        f.write("\n")
+    os.replace(f"{path}.new", path)
+
+
+def read_state(path: str) -> dict:
+    try:
+        with open(path) as f:
+            state = json.load(f)
+    except (OSError, ValueError) as e:
+        raise CLIError(f"cannot read the upgrade state {path}: {e}") from e
+    if state.get("format") != STATE_FORMAT:
+        raise CLIError(f"{path} is not an {STATE_FORMAT} file")
+    return state
+
+
+def prior_state(path: str, old: str, branch: str) -> dict | None:
+    """The unfinished upgrade to branch that this run resumes, None for a new one, which keeps a finished state under another name."""
+    if not os.path.exists(path):
+        return None
+    prior = read_state(path)
+    stage = prior.get("stage", "done")
+    if prior.get("to") == branch and stage in UNFINISHED:
+        return prior
+    if prior.get("to") == branch == old and stage == "done":
+        raise CLIError(f"this workspace was upgraded from {prior['from']} to {branch} on {prior['started']} and still keeps the old trees and image. Run 'arena upgrade {CLEAN}' to drop them, then upgrade again")
+    os.replace(path, os.path.join(os.path.dirname(path), f"upgrade.{prior.get('started', 'earlier')}.json"))
+    return None
+
+
+def depart(argv: list[str]) -> int:
+    """Check, record and switch the checkout, then hand over to the upgrade code of the branch switched to."""
+    rest = [arg for arg in argv if arg != "--dry-run"]
+    if len(rest) > 1 or (rest and rest[0].startswith("-")):
+        raise CLIError(f"expected 'arena upgrade [BRANCH] [--dry-run]' or 'arena upgrade {CLEAN}', BRANCH is a distro branch of Arena on origin such as {TARGET}, got: {' '.join(argv)}")
+    dry = "--dry-run" in argv or not rest
+    branch = rest[0] if rest else TARGET
+    old, image = _env("ARENA_ROS_DISTRO"), _env("ARENA_IMAGE")
+    if _git("Arena", "fetch", "origin", branch).returncode or not _lines("Arena", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}"):
+        heads = [line.split("refs/heads/")[-1] for line in _lines("Arena", "ls-remote", "--heads", "origin")]
+        raise CLIError(f"origin has no branch '{branch}' to upgrade to, its branches: {', '.join(heads) or 'none readable'}")
+    path = os.path.join(_env("ARENA_WS_DIR"), host.STATE_DIR, STATE_FILE)
+    prior = read_state(path) if dry and os.path.exists(path) else None if dry else prior_state(path, old, branch)
+    resumed = prior if prior is not None and prior.get("to") == branch and prior.get("stage", "done") in UNFINISHED else None
+    subs, found = refusals()
+    if resumed is not None:
+        print(f"arena upgrade: resuming the upgrade from {resumed['from']} to {branch} started {resumed['started']} (stage {resumed['stage']})")
+    else:
+        print(f"arena upgrade: {old} to {branch}")
+    for step in plan(resumed["from"] if resumed is not None else old, branch, image):
+        print(f"  {step}")
+    if found:
+        raise CLIError("refusing to upgrade, commit and push or remove these first:\n" + "\n".join(f"  {line}" for line in found))
+    if dry:
+        print(f"nothing was changed, run 'arena upgrade {branch}' to do it")
+        return 0
+    current = _lines("Arena", "rev-parse", "--abbrev-ref", "HEAD")
+    if resumed is None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        write_state(path, {"format": STATE_FORMAT, "stage": "departed", "from": old, "from_branch": current[0] if current else "", "to": branch, "image": image, "features": _reg_list(), "submodules": subs, "started": time.strftime("%Y%m%d-%H%M%S")})
+    if current != [branch]:
+        known = _lines("Arena", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+        switched = _git("Arena", "switch", branch) if known else _git("Arena", "switch", "--create", branch, "--track", f"origin/{branch}")
+        if switched.returncode:
+            raise CLIError(f"could not switch Arena to {branch}: {switched.stderr.strip()}")
+    merged = _git("Arena", "merge", "--ff-only", f"origin/{branch}")
+    if merged.returncode:
+        raise CLIError(f"could not fast-forward Arena's {branch} to origin/{branch}: {merged.stderr.strip()}")
+    script = os.path.join(_env("ARENA_DIR"), "_meta", "docker", "source")
+    sys.stdout.flush()
+    os.execvp("bash", ["bash", script, "upgrade", ARRIVE, path])
+
+
+TREES = (("build", "build"), ("install", "install"), ("log", "log"), ("venv", os.path.join("src", "Arena", ".venv")))
+
+
+def _image_exists(name: str) -> bool:
+    return features.engine_output(["image", "inspect", "--format", "{{.Id}}", name]) is not None
+
+
+def free_image_name(image: str, distro: str, stamp: str) -> str:
+    """<image>-<distro>, or <image>-<distro>-<stamp> when an image of that name exists."""
+    name = f"{image}-{distro}"
+    return f"{name}-{stamp}" if _image_exists(name) else name
+
+
+def keep_image(image: str, kept: str) -> None:
+    """Keep the dev container as the image `kept` with what was installed into it, the image alone when no container exists."""
+    from arena_cli.features import docker
+
+    ids = features.containers("arena", all_states=True)
+    if _image_exists(kept):
+        raise CLIError(f"the image {kept} exists, refusing to overwrite it")
+    if ids:
+        if docker.commit_to(ids[0], kept):
+            raise CLIError(f"could not commit the container to {kept}")
+    elif features.engine(["tag", image, kept]):
+        raise CLIError(f"could not keep the image {image} as {kept}")
+
+
+def set_aside(distro: str, stamp: str) -> tuple[str, list[str]]:
+    """Move the trees no other distro can use to .arena-host/<distro>-<stamp>, empty ones in their place, returning the directory and the trees it holds."""
+    ws = _env("ARENA_WS_DIR")
+    aside = os.path.join(host.state_dir(), f"{distro}-{stamp}")
+    os.makedirs(aside, exist_ok=True)
+    for name, path in TREES:
+        source, kept = os.path.join(ws, path), os.path.join(aside, name)
+        if os.path.isdir(source) and os.listdir(source):
+            if os.path.exists(kept):
+                raise CLIError(f"{kept} exists, refusing to move {source} over it")
+            shutil.move(source, kept)
+        os.makedirs(source, exist_ok=True)
+    return aside, [name for name, _ in TREES if os.path.isdir(os.path.join(aside, name))]
+
+
+def sync_submodules() -> None:
+    """Check the initialized submodules out at the pins of the branch switched to."""
+    done = _git("Arena", "submodule", "update", "--recursive", "--checkout")
+    if done.returncode:
+        raise CLIError(f"could not move the submodules to the pins of the new branch: {(done.stderr or done.stdout).strip() or f'exit {done.returncode}'}")
+    print(f"arena upgrade: {done.stdout.count('Submodule path')} checked-out submodule(s) moved to the pins of the new branch")
+
+
+def restore_submodules(state: dict) -> list[str]:
+    """Check out the recorded submodules the new tree declares but did not initialize, returning them."""
+    have = set(submodules())
+    declared = set()
+    for rel in ["", *sorted(have)]:
+        base = f"Arena/{rel}".rstrip("/")
+        declared |= {f"{rel}/{line.split()[-1]}".lstrip("/") for line in _lines(base, "config", "--file", ".gitmodules", "--get-regexp", r"\.path$")}
+    missing = sorted(path for path in state["submodules"] if path in declared and path not in have)
+    known = have | set(missing)
+    for path in missing:
+        parent, _, name = path.rpartition("/")
+        while parent and parent not in known:
+            parent, _, head = parent.rpartition("/")
+            name = f"{head}/{name}"
+        _git(f"Arena/{parent}".rstrip("/"), "submodule", "update", "--init", name)
+    return missing
+
+
+def _size(path: str) -> str:
+    out = subprocess.run(["du", "-sh", path], capture_output=True, text=True, check=False).stdout.split()
+    return out[0] if out else "?"
+
+
+def leftovers(state: dict) -> list[str]:
+    """What is kept of the distro the upgrade left, and the verb that drops it."""
+    aside = os.path.join(_env("ARENA_WS_DIR"), host.STATE_DIR, state["aside"])
+    return [
+        f"kept of {state['from']}: the trees {', '.join(state['trees']) or 'none'} in {os.path.join(host.workspace(), host.STATE_DIR, state['aside'])} ({_size(aside)}) and the image {state['kept_image']}",
+        f"to remove what is kept once this works: arena upgrade {CLEAN}",
+    ]
+
+
+def arrive(path: str) -> int:
+    """Everything after the checkout switched: image, container, first boot, submodules, image commit, healthcheck."""
+    state = read_state(path)
+    image = _env("ARENA_IMAGE")
+    host.mark_reenter()
+    if not state.get("kept_image"):
+        sync_submodules()
+        kept = free_image_name(image, state["from"], state["started"])
+        keep_image(image, kept)
+        state.update(kept_image=kept, stage="kept")
+        write_state(path, state)
+    if features.containers("arena", all_states=True) and features.remove("arena"):
+        raise CLIError("could not remove the arena container")
+    if "aside" not in state:
+        aside, moved = set_aside(state["from"], state["started"])
+        state.update(aside=os.path.basename(aside), trees=moved, stage="aside")
+        write_state(path, state)
+    else:
+        built = [name for name, tree in TREES if os.path.isdir(os.path.join(_env("ARENA_WS_DIR"), tree)) and os.listdir(os.path.join(_env("ARENA_WS_DIR"), tree))]
+        if built:
+            attempt = os.path.basename(set_aside("failed", time.strftime("%Y%m%d-%H%M%S"))[0])
+            state["attempts"] = [*[name for name in state.get("attempts", []) if name != attempt], attempt]
+            write_state(path, state)
+            print(f"arena upgrade: moved what the attempt before built ({', '.join(built)}) to {os.path.join(host.workspace(), host.STATE_DIR, attempt)}, 'arena upgrade {CLEAN}' removes it later")
+    failed = []
+    if features.build(["arena"]):
+        failed.append(f"the image of {state['to']}")
+    elif host.recreate(force=True):
+        failed.append("the first boot of the new container")
+    else:
+        if host.inside("arena", "update"):
+            failed.append("arena update")
+        restored = restore_submodules(state)
+        if restored:
+            print("arena upgrade: checked out again: " + ", ".join(restored))
+            if host.inside("arena", "update"):
+                failed.append("arena update after the submodules")
+        for name in [name for name in state["features"] if name not in _reg_list()]:
+            if host.inside("arena", "feature", name, "install"):
+                failed.append(f"feature {name}")
+        if host.inside("bash", "-c", "BUILD_ALL=1 arena build"):
+            failed.append("arena build")
+        if host.inside("arena", "feature", "docker", "commit") or host.recreate():
+            failed.append("image commit")
+        if host.inside("arena", "healthcheck"):
+            failed.append("arena healthcheck")
+    state.update(stage="failed" if failed else "done", failed=failed)
+    write_state(path, state)
+    print(f"arena upgrade: {state['from']} to {state['to']}: " + (f"failed in {', '.join(failed)}, 'arena upgrade {state['to']}' resumes it" if failed else "done, every healthcheck passed"))
+    for note in leftovers(state):
+        print(f"  {note}")
+    return 1 if failed else 0
+
+
+def recorded_states() -> list[dict]:
+    """The upgrade states of this workspace, the current one and the ones kept under upgrade.<time>.json."""
+    root, out = host.state_dir(), []
+    for name in sorted(os.listdir(root)):
+        if name.startswith("upgrade.") and name.endswith(".json"):
+            try:
+                out.append(read_state(os.path.join(root, name)))
+            except CLIError:
+                continue
+    return out
+
+
+def finishing_verb(state: dict) -> str | None:
+    """The command that finishes the upgrade a state records, None for a finished one."""
+    return f"arena upgrade {state.get('to')}" if state.get("stage", "done") in UNFINISHED else None
+
+
+def kept_things() -> tuple[list[str], list[str], list[str], dict[str, str]]:
+    """The tree directories and images the finished upgrades of this workspace kept and that still exist, what only looks like them, and what an unfinished one still needs with the command that finishes it."""
+    image, root = _env("ARENA_IMAGE"), host.state_dir()
+    listed = set((features.engine_output(["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]) or "").split())
+    dirs: set[str] = set()
+    images: set[str] = set()
+    needed: dict[str, str] = {}
+    for state in recorded_states():
+        verb = finishing_verb(state)
+        kept = state.get("kept_image")
+        for name in (state.get("aside") or "", *state.get("attempts", [])):
+            folder = os.path.join(root, name)
+            if name not in ("", ".", "..") and os.path.basename(name) == name and os.path.isdir(folder):
+                needed.update({folder: verb}) if verb else dirs.add(folder)
+        if kept in listed and kept != image:
+            needed.update({kept: verb}) if verb else images.add(kept)
+    dirs -= set(needed)
+    images -= set(needed)
+    alike = [os.path.join(root, name) for name in sorted(os.listdir(root)) if os.path.isdir(os.path.join(root, name)) and os.path.join(root, name) not in dirs | set(needed)]
+    alike += sorted(name for name in listed if name.startswith(f"{image}-") and name not in images | set(needed))
+    return sorted(dirs), sorted(images), alike, needed
+
+
+def clean(argv: list[str]) -> int:
+    """List what the finished upgrades kept, and remove it with --yes."""
+    if [arg for arg in argv if arg != "--yes"]:
+        raise CLIError(f"expected 'arena upgrade {CLEAN} [--yes]', without --yes it lists what it would remove")
+    dirs, images, alike, needed = kept_things()
+    for path in dirs:
+        print(f"  trees  {os.path.join(host.workspace(), os.path.relpath(path, _env('ARENA_WS_DIR')))} ({_size(path)})")
+    for name in images:
+        print(f"  image  {name}")
+    for name in alike:
+        print(f"  not recorded by an upgrade of this workspace, left alone: {name}")
+    for name in sorted(needed):
+        print(f"  still needed, not removed: {name}")
+    verbs = sorted(set(needed.values()))
+    refusal = f"refusing to remove what an unfinished upgrade still needs, finish it first with '{verbs[0]}'" if verbs else ""
+    if not dirs and not images:
+        if refusal:
+            raise CLIError(refusal)
+        print("arena upgrade: nothing is kept")
+        return 0
+    if "--yes" not in argv:
+        print(f"nothing was removed, run 'arena upgrade {CLEAN} --yes' to remove the trees and images listed.")
+        return 0
+    rc = 0
+    for path in dirs:
+        shutil.rmtree(path)
+    for name in images:
+        rc = features.engine(["image", "rm", name]) or rc
+    path = state_path()
+    if os.path.exists(path) and finishing_verb(read_state(path)) is None:
+        os.replace(path, os.path.join(os.path.dirname(path), f"upgrade.{read_state(path).get('started', 'earlier')}.json"))
+    print("arena upgrade: removed" if rc == 0 else "arena upgrade: an image could not be removed")
+    if refusal:
+        raise CLIError(refusal)
+    return rc
+
+
+def run(argv: list[str]) -> int:
+    if argv[:1] == [ARRIVE]:
+        if len(argv) != 2:
+            raise CLIError(f"expected 'arena upgrade {ARRIVE} STATE_FILE'")
+        return arrive(argv[1])
+    if argv[:1] == [CLEAN]:
+        return clean(argv[1:])
+    return depart(argv)

@@ -2,9 +2,9 @@ name: e2e
 
 on:
   push:
-    branches: [jazzy, lyrical]
+    branches: [lyrical]
   pull_request:
-    branches: [jazzy, lyrical]
+    branches: [lyrical]
   workflow_dispatch:
     inputs:
       pr:

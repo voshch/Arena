@@ -6,11 +6,11 @@ repositories:
   meshnav/mesh_tools:
     type: git
     url: https://github.com/naturerobots/mesh_tools.git
-    version: 42d0734eb0eea14d2bf344759714c2a757cffaee
+    version: 3d84332c1d8e45b5fc2f0d72a8bc0f0810482155
   meshnav/mesh_navigation:
     type: git
     url: https://github.com/arena-planners/mesh_navigation.git
-    version: e37576474000130e8207cc3322b9c08e251add3c
+    version: c22b87bfe0fcc46345e97021a1e8ed7070d18c5b
   meshnav/move_base_flex:
     type: git
     url: https://github.com/arena-planners/move_base_flex.git

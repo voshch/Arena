@@ -19,6 +19,7 @@ from pathlib import Path
 import arena_robots.catalog
 import arena_robots.Robot
 import arena_robots.Sensor
+import gz.transport as gz_transport
 import launch
 import launch_ros
 import rclpy.impl.rcutils_logger
@@ -42,6 +43,7 @@ from arena_simulation_setup.utils.material import MdlUtil
 from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Quaternion, TransformStamped
 from geometry_msgs.msg import Pose as RosPose
+from gz.msgs import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, odometry_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
 from launch import LaunchDescription
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from ros_gz_interfaces.msg import Entity as EntityMsg
@@ -50,13 +52,6 @@ from ros_gz_interfaces.srv import ControlWorld, DeleteEntity, SetEntityPose, Spa
 from std_msgs.msg import Bool, String
 from viewport_control_msgs.msg import ViewportView
 from viewport_control_msgs.srv import ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
-
-try:
-    import gz.transport as gz_transport
-    from gz.msgs import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, odometry_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
-except ImportError:
-    import gz.transport13 as gz_transport
-    from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, odometry_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
 
 from arena_runtime.flags import ObstaclesOptim, obstacles_optim_level
 from arena_runtime.node_params import NodeParams
@@ -1086,7 +1081,7 @@ class GazeboSimulator(BaseSim):
                         self._logger.warning(f"Failed to resolve model for entity {entity.name}")
                         self._logger.debug(traceback.format_exc())
                         return False
-                    ok = await self._spawn_sdf(entity.sim_path, _free_position_joints(served.description), self._placed(entity.pose))
+                    ok = await self._spawn_sdf(entity.sim_path, _named_pose_topic(_free_position_joints(served.description), f"/model/{entity.sim_path}/pose"), self._placed(entity.pose))
                     if ok:
                         self.entities[entity.name] = entity
                     return ok
@@ -1455,7 +1450,7 @@ class GazeboSimulator(BaseSim):
         futures: list[typing.Awaitable] = []
 
         # Initialize service clients
-        # https://gazebosim.org/api/sim/8/entity_creation.html
+        # https://gazebosim.org/api/sim/10/entity_creation.html
         self._service_spawn_entity = self.node.create_client_wrapper(
             SpawnEntity,
             "/world/default/create",
@@ -2105,6 +2100,17 @@ def _box_inertial(mass: float, box: tuple[tuple[float, float, float], tuple[floa
     """An `<inertial>` of a solid box of `mass` kg, a 0.1 m cube at the link origin without `box`."""
     (sx, sy, sz), (cx, cy, cz) = box if box is not None else ((0.1, 0.1, 0.1), (0.0, 0.0, 0.0))
     return xml.etree.ElementTree.fromstring(f"<inertial><pose>{cx} {cy} {cz} 0 0 0</pose><mass>{mass}</mass><inertia><ixx>{mass * (sy * sy + sz * sz) / 12.0}</ixx><iyy>{mass * (sx * sx + sz * sz) / 12.0}</iyy><izz>{mass * (sx * sx + sy * sy) / 12.0}</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia></inertial>")
+
+
+def _named_pose_topic(urdf: str, topic: str) -> str:
+    """The URDF with `topic` on the model's pose publisher plugins that name none."""
+    root = xml.etree.ElementTree.fromstring(urdf)
+    unnamed = [plugin for gazebo in root.iter('gazebo') if gazebo.get('reference') is None for plugin in gazebo.findall('plugin') if plugin.get('filename') == 'gz-sim-pose-publisher-system' and plugin.find('topic') is None]
+    if not unnamed:
+        return urdf
+    for plugin in unnamed:
+        xml.etree.ElementTree.SubElement(plugin, 'topic').text = topic
+    return xml.etree.ElementTree.tostring(root, encoding='unicode')
 
 
 def _free_position_joints(urdf: str) -> str:

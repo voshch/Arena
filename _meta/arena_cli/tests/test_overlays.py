@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 from arena_cli import build, pull
 
+ARENA = Path(__file__).resolve().parents[3]
+DISTRO = (ARENA / ".ros-distro").read_text().strip()
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-c", "advice.detachedHead=false"]
 
 
@@ -108,6 +110,14 @@ def test_a_conflicting_release_leaves_a_clean_clone_to_apt(overlay):
     assert not (ws / "install" / "pkg_a").exists()
 
 
+def test_only_a_clone_that_carries_its_patch_counts_as_patched(overlay):
+    assert pull.unpatched_overlays(apply(overlay, "1.1.0")) == []
+    assert pull.unpatched_overlays(apply(overlay, "1.2.0")) == ["deps/up: apt, the patch does not apply to 1.2.0"]
+    assert pull.unpatched_overlays(apply(overlay, None)) == ["deps/up: apt, no apt release"]
+    shutil.rmtree(overlay["clone"])
+    assert pull.unpatched_overlays(apply(overlay, "1.0.0")) == ["deps/up: no clone"]
+
+
 def test_a_missing_tag_or_apt_release_leaves_the_clone_to_apt(overlay):
     clone = overlay["clone"]
     assert apply(overlay, "9.9.9") == {"deps/up": (True, "apt, no tag 9.9.9")}
@@ -177,17 +187,31 @@ def test_a_patch_edited_in_the_clone_fails_and_leaves_the_clone_to_apt(overlay):
 
 
 def test_overlay_releases_follow_the_apt_release_of_a_patched_package(overlay):
-    installed = subprocess.run(["dpkg-query", "-W", "-f", "${Version}", "ros-jazzy-nav2-controller"], capture_output=True, text=True, check=False)
+    installed = subprocess.run(["dpkg-query", "-W", "-f", "${Version}", f"ros-{DISTRO}-nav2-controller"], capture_output=True, text=True, check=False)
     if installed.returncode:
-        pytest.skip("ros-jazzy-nav2-controller is not installed")
+        pytest.skip(f"ros-{DISTRO}-nav2-controller is not installed")
     package(overlay["clone"], "pkg_a", "nav2_controller")
     upstream_version = installed.stdout.split(":", 1)[-1].rsplit("-", 1)[0]
-    releases = pull.overlay_releases(str(overlay["arena"]), str(overlay["ws"] / "src"), "jazzy", dict(os.environ))
+    releases = pull.overlay_releases(str(overlay["arena"]), str(overlay["ws"] / "src"), DISTRO, dict(os.environ))
     assert releases == {"deps/up": upstream_version}
 
 
 def test_overlay_releases_are_none_when_apt_knows_no_patched_package(overlay):
-    assert pull.overlay_releases(str(overlay["arena"]), str(overlay["ws"] / "src"), "jazzy", dict(os.environ)) == {"deps/up": None}
+    assert pull.overlay_releases(str(overlay["arena"]), str(overlay["ws"] / "src"), DISTRO, dict(os.environ)) == {"deps/up": None}
+
+
+def test_overlay_releases_fall_back_to_the_version_overlays_repos_pins(overlay):
+    clone = overlay["clone"]
+    (overlay["arena"] / "_meta" / "repos" / "overlays.repos").write_text("repositories:\n  deps/up:\n    type: git\n    url: unused\n    version: 1.1.0\n")
+    releases = pull.overlay_releases(str(overlay["arena"]), str(overlay["ws"] / "src"), DISTRO, dict(os.environ))
+    assert releases == {"deps/up": "1.1.0"}
+    assert pull.apply_overlays(str(overlay["arena"]), str(overlay["ws"]), releases, dict(os.environ)) == {"deps/up": (True, "patched onto 1.1.0")}
+    assert git(clone, "rev-parse", "HEAD") == git(clone, "rev-parse", "1.1.0^{commit}")
+    assert ignored(clone) == {"pkg_b", "nested/pkg_c", "pkg_d"}
+
+
+def test_every_overlay_patch_has_its_clone_pinned_in_overlays_repos():
+    assert set(pull.overlay_patches(str(ARENA))) <= set(pull.overlay_pins(str(ARENA)))
 
 
 def test_apt_release_is_none_for_an_unknown_package():

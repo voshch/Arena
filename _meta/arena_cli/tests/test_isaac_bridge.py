@@ -1,4 +1,4 @@
-"""The isaac bridge build: both message packages land in their own install base as plain files."""
+"""The isaac bridge build: the message packages land in their own install base as plain files."""
 
 import os
 import shutil

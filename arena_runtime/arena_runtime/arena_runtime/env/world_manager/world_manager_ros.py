@@ -541,9 +541,9 @@ class WorldManagerROS(MapServerHandler, WorldManager):
         msg = visualization_msgs.msg.MarkerArray()
         if self._static_markers is None:
             self._static_markers = markers.static_markers(self._world, realizer, stamp)
-            msg.markers.extend(markers.deleteall_markers())  # pyright: ignore[reportAttributeAccessIssue]
-        msg.markers.extend(self._static_markers)  # pyright: ignore[reportAttributeAccessIssue]
-        msg.markers.extend(markers.mechanism_markers(self._world, realizer, snapshots, stamp))  # pyright: ignore[reportAttributeAccessIssue]
+            msg.markers.extend(markers.deleteall_markers())
+        msg.markers.extend(self._static_markers)
+        msg.markers.extend(markers.mechanism_markers(self._world, realizer, snapshots, stamp))
         self._world_markers_pub.publish(msg)
         self._update_mechanism_map(snapshots)
 

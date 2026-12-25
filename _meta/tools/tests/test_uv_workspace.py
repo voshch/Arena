@@ -1087,3 +1087,60 @@ def test_venv_reports_setup_py_requirements_outside_the_workspace(repo: pathlib.
     write(repo / "ros_pkg" / "package.xml", PACKAGE_XML.format(name="ros_pkg"))
     write(repo / "ros_pkg" / "setup.py", 'from setuptools import setup\nsetup(name="ros_pkg", install_requires=["pytest", "arena-absent-dist"])\n')
     assert venv_report(capsys, repo) == (1, {"unmet": [], "outside": ["arena-absent-dist (ros_pkg, not installed)"]})
+
+
+def composed_with_pins(root: pathlib.Path, *pins: str) -> pathlib.Path:
+    write(root / ".uv-workspace" / "pyproject.toml", "[tool.uv]\nconstraint-dependencies = [" + ", ".join(f'"{pin}"' for pin in pins) + "]\n")
+    return root
+
+
+def install_dist(site: pathlib.Path, name: str, version: str) -> pathlib.Path:
+    write(site / f"{name}-{version}.dist-info" / "METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+    return site
+
+
+def test_pinned_passes_packages_on_their_pins_and_unpinned_ones(repo: pathlib.Path, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    composed_with_pins(repo, "arena-dist==1.2.0", "torch==2.14.1", "arena-absent==3", "ranged<2")
+    site = install_dist(install_dist(install_dist(tmp_path / "site", "Arena_Dist", "1.2"), "torch", "2.14.1+cpu"), "unpinned", "9")
+    code, out, err = run(capsys, repo, "pinned", "--site", str(site))
+    assert (code, out) == (0, "")
+    assert "2 of 3 installed packages are pinned, 3 pins" in err
+
+
+def test_pinned_reports_a_package_off_its_pin(repo: pathlib.Path, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    composed_with_pins(repo, "arena-dist==1.2.0", "other==4")
+    site = install_dist(install_dist(tmp_path / "site", "arena_dist", "1.3.0"), "other", "4")
+    code, out, _ = run(capsys, repo, "pinned", "--site", str(site))
+    assert (code, out) == (1, "arena-dist installed 1.3.0 pinned 1.2.0\n")
+
+
+def test_pinned_reports_a_composition_without_pins(repo: pathlib.Path, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    composed_with_pins(repo)
+    code, out, _ = run(capsys, repo, "pinned", "--site", str(install_dist(tmp_path / "site", "arena_dist", "1")))
+    assert code == 1
+    assert out.endswith("pyproject.toml carries no pins\n")
+
+
+def test_pinned_reports_a_site_without_any_pinned_package(repo: pathlib.Path, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    composed_with_pins(repo, "arena-dist==1")
+    site = install_dist(tmp_path / "site", "unpinned", "9")
+    assert run(capsys, repo, "pinned", "--site", str(site))[:2] == (1, f"no pinned package is installed in {site}\n")
+
+
+def test_pinned_errors_without_a_composed_workspace(repo: pathlib.Path, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code, _, err = run(capsys, repo, "pinned", "--site", str(tmp_path))
+    assert code == 2
+    assert "uv_workspace.py compose" in err
+
+
+def test_pinned_reports_the_lock_of_a_submodule_that_is_no_git_checkout(repo: pathlib.Path, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    make_package(repo, "sub/pkg_s")
+    make_package(repo, "sub/pkg_t")
+    write(repo / "sub" / "pyproject.toml", ROOT_TOML)
+    write(repo / "sub" / "uv.lock", "version = 1\n")
+    composed_with_pins(repo, "arena-dist==1")
+    site = install_dist(tmp_path / "site", "arena_dist", "1")
+    code, out, _ = run(capsys, repo, "pinned", "--site", str(site))
+    assert (code, out) == (1, "sub/uv.lock is not read into the pins, its directory is no git checkout\n")
+    write(repo / "sub" / ".git", "gitdir: /elsewhere\n")
+    assert run(capsys, repo, "pinned", "--site", str(site))[:2] == (0, "")

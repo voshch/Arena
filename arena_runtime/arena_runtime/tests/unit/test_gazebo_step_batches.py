@@ -8,8 +8,8 @@ import uuid
 import pytest
 
 pytest.importorskip("arena_runtime.sim.gazebo_simulator.gazebo_simulator")
-world_stats_pb2 = pytest.importorskip("gz.msgs10.world_stats_pb2")
-gz_transport = pytest.importorskip("gz.transport13")
+world_stats_pb2 = pytest.importorskip("gz.msgs.world_stats_pb2")
+gz_transport = pytest.importorskip("gz.transport")
 ros_gz_interfaces = pytest.importorskip("ros_gz_interfaces.srv")
 
 from arena_bringup.constants import SimSimulator  # noqa: E402

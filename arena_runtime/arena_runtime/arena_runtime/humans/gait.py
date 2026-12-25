@@ -22,7 +22,7 @@ else:
     try:
         from sensor_msgs.msg import JointState
     except ImportError:
-        JointState = None  # type: ignore[assignment,misc]
+        JointState = None
 
 # Animation state constants matching Pedestrian.msg
 _IDLE = 0

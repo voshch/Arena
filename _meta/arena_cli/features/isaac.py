@@ -14,8 +14,11 @@ ISAAC_VERSION = "4.2.0"
 
 DESCRIPTION = "NVIDIA Isaac Sim simulator."
 
-BRIDGE_PACKAGES = ("isaacsim_msgs", "arena_people_msgs")
+BRIDGE_PACKAGES = ("isaacsim_msgs", "arena_people_msgs", "arena_runtime_msgs", "viewport_control_msgs")
 BRIDGE_DIR = ".isaac_bridge"
+BRIDGE_PYTHON = "3.12"
+BRIDGE_BUILD_MODULES = ("catkin_pkg", "empy<4", "lark", "numpy", "pyyaml", "setuptools")
+BRIDGE_BUILD_IMPORTS = ("catkin_pkg", "em", "lark", "numpy", "yaml", "setuptools")
 
 _FORMATS_SOURCE = 'case "$ARENA_MODELS_FORMATS" in *usd*) ;; *) export ARENA_MODELS_FORMATS="${ARENA_MODELS_FORMATS},usdz,usd,usda,usdc" ;; esac'
 
@@ -131,15 +134,44 @@ def launch_host(argv: list[str]) -> None:
     common._exec("ros2", "launch", "arena_isaac", "run_isaacsim.launch.py", *argv)
 
 
+def _python_version(python: str) -> str:
+    """`major.minor` of an interpreter, empty when it does not run."""
+    import subprocess
+
+    return subprocess.run([python, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"], capture_output=True, text=True, check=False).stdout.strip()
+
+
+def _bridge_python(build_base: str) -> tuple[str, dict[str, str]]:
+    """Interpreter of Isaac's Python version and the environment its message build runs in: the workspace's own when it has that version and the generators' modules, else one uv keeps in the bridge build base with those modules beside it."""
+    import subprocess
+
+    from arena_cli import build
+
+    python = build.build_python()
+    if python and _python_version(python) == BRIDGE_PYTHON and not subprocess.run([python, "-c", f"import {', '.join(BRIDGE_BUILD_IMPORTS)}"], capture_output=True, check=False).returncode:
+        return python, dict(os.environ)
+    base = os.path.join(build_base, BRIDGE_DIR)
+    uv_env = {**os.environ, "UV_PYTHON_INSTALL_DIR": os.path.join(base, "python"), "UV_PYTHON_PREFERENCE": "only-managed"}
+    installed = subprocess.run(["uv", "python", "install", BRIDGE_PYTHON], env=uv_env, capture_output=True, text=True, check=False)
+    python = subprocess.run(["uv", "python", "find", BRIDGE_PYTHON], env=uv_env, capture_output=True, text=True, check=False).stdout.strip()
+    if not python:
+        raise CLIError(f"isaac bridge: no Python {BRIDGE_PYTHON} to build the bridge messages for, `uv python install {BRIDGE_PYTHON}` said: {installed.stderr.strip()}")
+    modules = os.path.join(base, "python-modules")
+    done = subprocess.run(["uv", "pip", "install", "--quiet", "--python", python, "--target", modules, *BRIDGE_BUILD_MODULES], env=uv_env, capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise CLIError(f"isaac bridge: installing the message generators' modules for Python {BRIDGE_PYTHON} failed: {done.stderr.strip()}")
+    return python, {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in (modules, os.environ.get("PYTHONPATH", "")) if p)}
+
+
 def _build_bridge() -> int:
-    """Build the bridge message packages without symlinks into `install/.isaac_bridge`, which the isaac container mounts."""
+    """Build the bridge message packages for Isaac's Python without symlinks into `install/.isaac_bridge`, which the isaac container mounts."""
     import subprocess
 
     from arena_cli import build
 
     ws = build.workspace()
-    python = build.build_python()
-    print(f"isaac bridge: building {', '.join(BRIDGE_PACKAGES)} into {ws.install_base}/{BRIDGE_DIR}", flush=True)
+    python, env = _bridge_python(ws.build_base)
+    print(f"isaac bridge: building {', '.join(BRIDGE_PACKAGES)} for Python {BRIDGE_PYTHON} into {ws.install_base}/{BRIDGE_DIR}", flush=True)
     done = subprocess.run(
         [
             "colcon",
@@ -152,9 +184,11 @@ def _build_bridge() -> int:
             os.path.join(ws.build_base, BRIDGE_DIR),
             "--install-base",
             os.path.join(ws.install_base, BRIDGE_DIR),
-            *(["--cmake-args", f"-DPython3_EXECUTABLE={python}"] if python else []),
+            "--cmake-args",
+            f"-DPython3_EXECUTABLE={python}",
         ],
         cwd=common._env("ARENA_WS_DIR"),
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -175,7 +209,7 @@ def _arena_ros_versions() -> str:
     return done.stdout.strip()
 
 
-RMW_ENV = ("RMW_IMPLEMENTATION", "FASTDDS_DEFAULT_PROFILES_FILE", "FASTRTPS_DEFAULT_PROFILES_FILE", "CYCLONEDDS_URI", "ROS_AUTOMATIC_DISCOVERY_RANGE")
+RMW_ENV = ("RMW_IMPLEMENTATION", "FASTDDS_DEFAULT_PROFILES_FILE", "CYCLONEDDS_URI", "ROS_AUTOMATIC_DISCOVERY_RANGE")
 
 
 def rmw_env_args(environ: Mapping[str, str]) -> list[str]:

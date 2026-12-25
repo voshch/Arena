@@ -8,7 +8,10 @@ from arena_viz.style import StyleSpec
 
 from arena_runtime.hearing import BaseHearing
 
-_RECORDED_TOPIC_FIELDS = ("key", "topic", "msg_type", "robot_scoped", "throttled", "qos_transient_local", "reliable", "depth", "recorded")
+
+def _recorded_topic(row: tuple[str, str, str, bool, bool, bool, bool, int, bool]) -> RecordedTopic:
+    key, topic, msg_type, robot_scoped, throttled, qos_transient_local, reliable, depth, recorded = row
+    return RecordedTopic(key=key, topic=topic, msg_type=msg_type, robot_scoped=robot_scoped, throttled=throttled, qos_transient_local=qos_transient_local, reliable=reliable, depth=depth, recorded=recorded)
 
 
 class ArenaHearing(BaseHearing):
@@ -40,4 +43,4 @@ class ArenaHearing(BaseHearing):
         from arena_runtime.env.constants.runtime import RobotParams
 
         frontend = declare(self.node, RobotParams.HEARING).value
-        return tuple(RecordedTopic(**dict(zip(_RECORDED_TOPIC_FIELDS, row, strict=True))) for row in recorded_topics((frontend,)))
+        return tuple(_recorded_topic(row) for row in recorded_topics((frontend,)))

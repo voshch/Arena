@@ -35,6 +35,16 @@ def test_rendered_control_yaml_carries_the_overlay_and_prefixed_frames():
     assert params['base_frame_id'] == 'env_0/r/base_link'
 
 
+def test_rendered_control_yaml_is_the_params_file_of_every_controller_the_manager_loads():
+    out = Path(effective_control_yaml(None, JACKAL, 'test_params_file/jackal', 'env_0/r/', sim=SimSimulator.GAZEBO, urdf=JACKAL_URDF, **JACKAL_FRAMES))
+    manager = yaml.safe_load(out.read_text())['/**/controller_manager']['ros__parameters']
+    out.unlink()
+    controllers = {name: value for name, value in manager.items() if isinstance(value, dict)}
+    assert 'jackal_velocity_controller' in controllers
+    assert {value['params_file'] for value in controllers.values()} == {str(out)}
+    assert manager['update_rate'] == 50
+
+
 def _authored_multiplier(sim: SimSimulator) -> float:
     overlay = JACKAL.path / f'control.{sim.value}.yaml'
     source = overlay if overlay.is_file() else JACKAL.path / 'control.yaml'
@@ -97,7 +107,9 @@ def test_rendered_control_yaml_carries_the_planar_override_and_leaves_the_rest()
     rendered = yaml.safe_load(out.read_text())
     out.unlink()
     assert rendered['/**/jackal_velocity_controller']['ros__parameters']['linear.x.max_velocity'] == 0.5
-    assert rendered['/**/controller_manager'] == JACKAL.control_config(SimSimulator.GAZEBO.value)['controller_manager']
+    manager = JACKAL.control_config(SimSimulator.GAZEBO.value)['controller_manager']
+    loaded = {name: {**value, 'params_file': str(out)} if isinstance(value, dict) else value for name, value in manager['ros__parameters'].items()}
+    assert rendered['/**/controller_manager'] == {**manager, 'ros__parameters': loaded}
 
 
 def test_rendered_control_yaml_without_a_planar_override_keeps_the_controller_as_authored():

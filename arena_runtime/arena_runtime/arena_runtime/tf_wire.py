@@ -25,7 +25,7 @@ class TransformBatch:
         for parent, child in frames:
             transform = TransformStamped(child_frame_id=child)
             transform.header.frame_id = parent
-            message.transforms.append(transform)  # pyright: ignore[reportAttributeAccessIssue]
+            message.transforms.append(transform)
         self._template = np.frombuffer(serialize_message(message), dtype=np.uint8).copy()
         if self._template[:2].tobytes() != _CDR_LE:
             raise ValueError("TF batches are written for little-endian CDR only")

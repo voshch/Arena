@@ -37,6 +37,7 @@ from arena_humansim_msgs.msg import (
 from arena_humansim_msgs.msg import (
     ObstacleConfig as ObstacleConfigMsg,
 )
+from arena_humansim_msgs.msg import Pose2D as Pose2DMsg
 from arena_humansim_msgs.msg import (
     RateKeyframe as RateKeyframeMsg,
 )
@@ -103,9 +104,6 @@ from geometry_msgs.msg import (
     Vector3,
 )
 from geometry_msgs.msg import Pose as PoseMsg
-from geometry_msgs.msg import (
-    Pose2D as Pose2DMsg,
-)
 from rcl_interfaces.msg import Parameter as ParameterMsg
 from rcl_interfaces.msg import ParameterType
 from rcl_interfaces.srv import GetParameters, ListParameters, SetParameters, SetParametersAtomically
@@ -1251,7 +1249,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             pose, (a.velocity.x, a.velocity.y) = samples[tracked.robot.name]
             a.pose = self._engine_pose(pose)
             a.radius = tracked.radius
-            msg.agents.append(a)  # pyright: ignore[reportAttributeAccessIssue]
+            msg.agents.append(a)
         ids = self._agent_ids()
         for name, ped in possessed.items():
             a = AgentStateMsg()
@@ -1261,7 +1259,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             a.pose = self._engine_pose(Pose.from_msg(ped.pose))
             a.velocity = ped.twist.linear
             a.radius = 0.35
-            msg.agents.append(a)  # pyright: ignore[reportAttributeAccessIssue]
+            msg.agents.append(a)
         self._world_state_pub.publish(msg)
 
     def _agent_states_to_pedestrians(self, msg: AgentFrameMsg) -> Crowd:
@@ -1358,7 +1356,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
 
         cfg = region.config
         for kf in cfg.get("rate_profile", []):
-            src_msg.rate_profile.append(RateKeyframeMsg(t=kf.get("t", 0.0), rate=kf.get("rate", 0.0)))  # pyright: ignore[reportAttributeAccessIssue]
+            src_msg.rate_profile.append(RateKeyframeMsg(t=kf.get("t", 0.0), rate=kf.get("rate", 0.0)))
         src_msg.max_concurrent = cfg.get("max_concurrent", -1)
         src_msg.max_total = cfg.get("max_total", -1)
 
@@ -1497,7 +1495,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                     msg.bb_z_max = float(z_max)
                     msg.interaction_types = [str(h) for h in annotation.get("hoi", [])]
                     msg.obstacle_type = obstacle_type
-                    obstacles_request.obstacles.append(msg)  # pyright: ignore[reportAttributeAccessIssue]
+                    obstacles_request.obstacles.append(msg)
                 except Exception as e:
                     self._logger.warning(f"Failed to build obstacle bbox for '{obstacle.sim_path}': {e}")
 
@@ -1533,7 +1531,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                     info.formation_type = str(formation_type)
                     info.formation_param_keys = list(formation_params.keys())
                     info.formation_param_values = [float(v) for v in formation_params.values()]
-                world_objects_request.objects.append(info)  # pyright: ignore[reportAttributeAccessIssue]
+                world_objects_request.objects.append(info)
             except Exception as e:
                 self._logger.warning(f"Failed to build world object for '{obstacle.sim_path}': {e}")
 
@@ -1631,7 +1629,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                 points = driver.start()
                 wp_msg.mode = WaypointsMsg.MODE_ONCE
             for wx, wy in points:
-                wp_msg.points.append(WaypointMsg(pose=Pose2DMsg(x=wx, y=wy, theta=0.0)))  # pyright: ignore[reportAttributeAccessIssue]
+                wp_msg.points.append(WaypointMsg(pose=Pose2DMsg(x=wx, y=wy, theta=0.0)))
             agent_msg.waypoints = wp_msg
             if mechanics.spawn_delay > 0.0:
                 if driver is not None:
@@ -1641,7 +1639,7 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                     self._expiries[agent_msg.agent_id] = now + mechanics.spawn_delay + mechanics.lifetime
                 continue
             immediate.append((obstacle, driver, mechanics.semantic_alias, mechanics.lifetime))
-            request.agents.append(agent_msg)  # pyright: ignore[reportAttributeAccessIssue]
+            request.agents.append(agent_msg)
 
         if not request.agents:
             return obstacles
@@ -1735,8 +1733,8 @@ class ArenaHumanSimulator(BaseHumanSimulator):
                 continue
             orientation = self._ped_orientations.get(name)
             ex, ey = self._to_engine(x, y)
-            request.agent_id.append(agent_id)  # pyright: ignore[reportAttributeAccessIssue]
-            request.pose.append(Pose2DMsg(x=ex, y=ey, theta=Orientation(x=orientation[0], y=orientation[1], z=orientation[2], w=orientation[3]).to_yaw() if orientation is not None else 0.0))  # pyright: ignore[reportAttributeAccessIssue]
+            request.agent_id.append(agent_id)
+            request.pose.append(Pose2DMsg(x=ex, y=ey, theta=Orientation(x=orientation[0], y=orientation[1], z=orientation[2], w=orientation[3]).to_yaw() if orientation is not None else 0.0))
         if unknown:
             self._logger.error(f"TeleportAgents: no engine agent for {unknown}")
         if not request.agent_id:
@@ -1964,11 +1962,11 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             names = [name] if len(pieces) == 1 else [f"{name}/{index}" for index in range(len(pieces))]
             self._wall_pieces[name] = names
             for piece_name, (start, end) in zip(names, pieces, strict=True):
-                request.names.append(piece_name)  # pyright: ignore[reportAttributeAccessIssue]
+                request.names.append(piece_name)
                 sx, sy = self._to_engine(*start)
                 ex, ey = self._to_engine(*end)
-                request.starts.append(Point32(x=sx, y=sy, z=0.0))  # pyright: ignore[reportAttributeAccessIssue]
-                request.ends.append(Point32(x=ex, y=ey, z=0.0))  # pyright: ignore[reportAttributeAccessIssue]
+                request.starts.append(Point32(x=sx, y=sy, z=0.0))
+                request.ends.append(Point32(x=ex, y=ey, z=0.0))
 
         try:
             response = await self._add_walls_client.call_timeout(request)

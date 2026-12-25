@@ -553,7 +553,14 @@ def surface(material: Material) -> tuple[float, float, float]:
     )
 
 
-def command_fields(command: JointCommand) -> dict[str, list]:
+class CommandFields(typing.TypedDict):
+    joints: list[str]
+    reference: list[float]
+    drive: list[bool]
+    place: list[bool]
+
+
+def command_fields(command: JointCommand) -> CommandFields:
     """A simulator JointCommand message's per-joint lists over the object's movable joints."""
     joints = [joint.name for joint in command.runtime.articulation.movable]
     return {

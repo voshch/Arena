@@ -15,6 +15,7 @@ from arena_mcp.core.jobs import FAILED, RUNNING, JobHandle
 if TYPE_CHECKING:
     from arena_runtime_msgs.msg import HoldRegistry, LockstepStatus
     from arena_runtime_msgs.srv import LifecycleHold, SpawnEnv
+    from rclpy.type_support import Msg
     from std_srvs.srv import Trigger
 
 domain = Domain(
@@ -49,7 +50,7 @@ async def _caller() -> str:
     return (await ROS.node()).get_fully_qualified_name()
 
 
-async def _latest[MsgT](msg_type: type[MsgT], name: str, timeout: float = 2.0) -> MsgT:
+async def _latest[MsgT: Msg](msg_type: type[MsgT], name: str, timeout: float = 2.0) -> MsgT:
     return await ROS.latest(msg_type, f"{RUNTIME}/state/{name}", qos=LATCHED, timeout=timeout, hint=NO_RUNTIME)
 
 
@@ -350,7 +351,7 @@ async def runtime_unpause_window(seconds: Annotated[float, Field(gt=0, le=120, d
 async def _trigger(name: str) -> Trigger.Response:
     from std_srvs.srv import Trigger
 
-    return await ROS.call(Trigger, f"{LOCKSTEP}/{name}", hint=NO_RUNTIME)
+    return await ROS.call(Trigger, f"{LOCKSTEP}/{name}", Trigger.Request(), hint=NO_RUNTIME)
 
 
 async def _lockstep_pause() -> None:
