@@ -129,6 +129,7 @@ async def _despawn_requests_a_shutdown(rig: Rig) -> None:
     assert not unknown.success and "not registered" in unknown.error_msg
 
     env = await fleet.register()
+    await rig.until(lambda: [record.env_id for record in fleet.envs] == [env.env_id], 30.0, "registered env")
     response = await fleet.despawn(env.env_id)
     assert response.success
     await rig.until(lambda: bool(fleet.shutdowns), 30.0, "shutdown request")

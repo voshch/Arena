@@ -147,6 +147,9 @@ def test_ros_tools_against_a_live_peer():
             after = await ros.ros_params(f"{NS}/peer", ["rate", "label"])
             done = await ros.ros_action(f"{NS}/fibonacci", {"order": 5})
             finished = await JOBS.wait(done["id"], 30)
+            deadline = time.monotonic() + 30.0
+            while not finished.progress.get("feedback_count") and time.monotonic() < deadline:
+                await asyncio.sleep(0.1)
             long = await ros.ros_action(f"{NS}/fibonacci", {"order": 400}, "example_interfaces/action/Fibonacci")
             deadline = time.monotonic() + 30.0
             while not JOBS.get(long["id"]).progress.get("feedback_count") and time.monotonic() < deadline:

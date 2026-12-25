@@ -224,8 +224,9 @@ async def _reset_publishes_the_new_pose(bench: typing.Any, sim: typing.Any, robo
     assert not await sim.set_robot_pose("nobody", Pose.parse({"x": 1.0, "y": 0.0, "z": 0.0}))
     await asyncio.sleep(0.3)
     assert len(bench.scans) == before
+    odoms = len(bench.odom)
     assert await sim.after_reset_episode()
-    await _until(lambda: len(bench.scans) > before, 30.0, "scan after the reset")
+    await _until(lambda: len(bench.scans) > before and len(bench.odom) > odoms, 30.0, "scan and odom after the reset")
     assert _ahead(bench.scans[-1]) == pytest.approx(gap - 1.0, abs=1e-3)
     assert bench.odom[-1].pose.pose.position.x == pytest.approx(1.0, abs=1e-6)
 
