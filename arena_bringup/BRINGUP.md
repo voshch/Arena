@@ -87,7 +87,7 @@ arena launch \
 
 | Arg | Implication |
 |---|---|
-| `sim:=gazebo` | Starts gz-sim 8 (dart physics, ogre renderer). `human` defaults to `arena` (arena_humansim) |
+| `sim:=gazebo` | Starts gz-sim 8 (ogre renderer), on MuJoCo physics when installed, else its own dart physics. `human` defaults to `arena` (arena_humansim) |
 | `world:=map_empty` | Resolved to `arena_simulation_setup/worlds/map_empty/worlds/map_empty.world`; falls back to `configs/gazebo/empty.sdf` if absent |
 | `robot.mobile.controller:=teb` | TEB controller; `mobile` adapter defaults to `nav2` for gazebo, the override lands as ROS param `robot.mobile.controller` and is forwarded to nav2's bringup |
 | `headless` | Omitted → `false` (sim GUI visible, rviz shown). Pass `headless:=true` to hide the sim GUI (viz also suppressed unless `viz:=true` is set explicitly) |
@@ -405,7 +405,7 @@ Default is `arena settings sim [auto|dummy|<simulator>]`, read by every launch w
 
 | Value | Meaning |
 |---|---|
-| `gazebo` | gz-sim 8, dart physics, ogre renderer. `human` defaults to `arena` (arena_humansim). |
+| `gazebo` | gz-sim 8, ogre renderer, on MuJoCo physics when installed, else dart (`sim.physics:=gazebo` always takes dart). `human` defaults to `arena` (arena_humansim). |
 | `isaac` | Isaac Sim via `arena feature isaac launch`. `mobile` defaults to `nav2`. |
 | `flatsim` | [flatsim](../flatsim/README.md) server, 2D Box2D with no renderer, one world for every env. Needs `arena feature flatsim install`. Odom, tf, laserscans, point clouds, IMU and contacts are computed from geometry, it shows nothing, so `sim:=isaac sim.physics:=flatsim` (or another simulator to see) gives it camera images. `human` defaults to `arena`, `mobile` to `nav2`. |
 | `dummy` | No physics engine; a static `map->dummy` TF is published. For plumbing-only checks (no GPU, no controllers). The default when no simulator is installed. |
@@ -418,7 +418,7 @@ the server's UNIX socket when it answers, else ROS, `socket` the socket only,
 
 ### sim.physics:=
 
-`sim:=` is the simulator you see: the window, lights, ceilings, doors, pedestrians, cameras and other visual sensors. `sim.physics:=` is the one that runs the physics: robot dynamics, ros2_control, odometry, tf, joint states, IMU, contacts and `/clock`. Without it MuJoCo runs the physics of `sim:=isaac` when installed, else Isaac, every other simulator runs its own.
+`sim:=` is the simulator you see: the window, lights, ceilings, doors, pedestrians, cameras and other visual sensors. `sim.physics:=` is the one that runs the physics: robot dynamics, ros2_control, odometry, tf, joint states, IMU, contacts and `/clock`. Without it MuJoCo runs the physics of `sim:=isaac` and `sim:=gazebo` when installed, and the launch logs one line that says so. Otherwise a simulator runs its own. `sim.physics:=gazebo` under `sim:=gazebo`, or `sim.physics:=isaac` under `sim:=isaac`, runs both in one simulator.
 
 | `sim.physics` \ `sim` | `isaac` | `gazebo` | `mujoco` |
 |---|---|---|---|
@@ -452,8 +452,8 @@ warning for every period it moves (see
 |---|---|---|
 | `sim.dt` | simulator default | Period of every loop the keys below leave empty. `0` is an error. |
 | `sim.dt.physics` | `sim.dt`, else the simulator's: MuJoCo 2 ms, Isaac 4 ms, Gazebo and dummy 33.3 ms, flatsim the server's | Step of the physics simulator. `0` is an error. |
-| `sim.dt.render` | `sim.dt` | Frame of the simulator you see, the camera frame period. `0`: every physics step, or as close as the simulator can run. With another `sim.physics` it defaults to the period of the env's fastest camera, at most 33.3 ms outside `sim:=isaac`, and 33.3 ms when the env has no camera, and `0` means that default. |
-| `sim.dt.ros` | `sim.dt`, else `0.02` raised to the physics step (33.3 ms under Gazebo and dummy) | `/clock` and the ROS exchange: joint states, sensors and commands. `0`: every physics step, or as close as the simulator can run. `/clock` also goes out at every step end and pause. |
+| `sim.dt.render` | `sim.dt` | Frame of the simulator you see, the camera frame period. `0`: every physics step, or as close as the simulator can run. With another `sim.physics` it defaults to the period of the env's fastest camera or lidar, at most 33.3 ms under `sim:=mujoco` and in a Gazebo window, and 33.3 ms when the env has neither, and `0` means that default. |
+| `sim.dt.ros` | `sim.dt`, else `0.02` raised to the physics step (33.3 ms under Gazebo physics and dummy) | `/clock` and the ROS exchange: joint states, sensors and commands. `0`: every physics step, or as close as the simulator can run. `/clock` also goes out at every step end and pause. |
 
 `sim.dt.physics:=0.005 sim.dt.ros:=0.02` runs MuJoCo or Isaac at the 200 Hz
 physics and 50 Hz exchange of an Isaac Lab locomotion policy.

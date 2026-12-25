@@ -1007,7 +1007,9 @@ class IsaacRenderer(Renderer, IsaacSimulator):
     """Render-only Isaac Sim, the server strips the physics of everything spawned."""
 
     SENSORS = frozenset({'camera', 'depth_camera', 'rgbd_camera', 'gpu_lidar'})
-    RENDER_PERIOD = math.inf
+
+    def render_cap(self) -> float:
+        return math.inf
 
     async def robot_spawn(self, robots: Sequence[Robot]) -> Sequence[bool]:
         async def impl(robot: Robot) -> bool:

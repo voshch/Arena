@@ -67,7 +67,7 @@ def generate_launch_description():
     LaunchArgument(
         name='sim.physics',
         default_value='',
-        description='Simulator that runs the physics, the clock, odometry, contacts and IMUs. Empty = mujoco under sim:=isaac when installed, else the same as sim.',
+        description='Simulator that runs the physics, the clock, odometry, contacts and IMUs. Empty = mujoco under sim:=isaac and sim:=gazebo when installed, else the same as sim.',
     )
 
     render_shared = LaunchArgument(
@@ -231,7 +231,10 @@ def generate_launch_description():
     def _resolve_physics(context: launch.LaunchContext) -> None:
         configs = context.launch_configurations
         sim = configs['sim']
-        physics = configs['sim.physics'] = configs['sim.physics'] or default_physics(sim)
+        given = configs['sim.physics']
+        physics = configs['sim.physics'] = given or default_physics(sim)
+        if not given and physics != sim:
+            launch.logging.get_logger('arena').info(f'sim:={sim} shows the world, {physics} runs the physics. sim.physics:={sim} runs both in {sim}')
         for option, why in unused_options((key for key, value in given_args.items() if value), sim, physics).items():
             launch.logging.get_logger('arena').warning(f'{option}:={given_args[option]} has no effect under sim:={sim} sim.physics:={physics}, {why}')
 

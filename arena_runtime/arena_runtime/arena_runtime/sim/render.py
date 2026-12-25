@@ -32,7 +32,7 @@ from arena_runtime.lockstep import register_channels
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Ceiling, DynamicObstacle, Floor, Obstacle, Orientation, Pose, Position, Robot, Wall
 from arena_runtime.sim import BaseSim, SimKwargs, SimUnavailable
-from arena_runtime.sim._renderer import Renderer
+from arena_runtime.sim._renderer import WINDOW_PERIOD_S, Renderer
 from arena_runtime.sim._robot import render_robot
 
 if typing.TYPE_CHECKING:
@@ -49,7 +49,6 @@ WORLD = 'world'
 _TF_WAIT_S = 0.25
 _REST_S = 0.05
 _CAPTURE = '/arena/viewport/capture'
-_WINDOW_PERIOD_S = 1 / 30
 _LATCHED = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
 _RELIABLE = rclpy.qos.QoSProfile(depth=100, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE)
 _CLOCK = rclpy.qos.QoSProfile(depth=10, reliability=rclpy.qos.ReliabilityPolicy.BEST_EFFORT)
@@ -110,7 +109,7 @@ def rests(clock: TimeMsg | None, seen: TimeMsg | None, queued: TimeMsg | None) -
 
 def frame_period(cameras: Sequence[Mapping[str, typing.Any]], cap: float) -> float:
     """Render period of an env with `cameras`: its shortest camera period above 0, `cap` at most, 33.3 ms without a camera."""
-    return min((*(period for camera in cameras if (period := float(camera['period'])) > 0.0), cap if cameras else _WINDOW_PERIOD_S))
+    return min((*(period for camera in cameras if (period := float(camera['period'])) > 0.0), cap if cameras else WINDOW_PERIOD_S))
 
 
 def owned_cameras(manifest: Sequence[Mapping[str, typing.Any]], namespaces: Sequence[str]) -> list[Mapping[str, typing.Any]]:
@@ -154,7 +153,7 @@ class Rendered(_Physics):
         self._render_moving = {}
         self._render_joints = {}
         self._render_pending = []
-        self._render_period = declare(self.node, NodeParams.RENDER_DT).value or _WINDOW_PERIOD_S
+        self._render_period = declare(self.node, NodeParams.RENDER_DT).value or WINDOW_PERIOD_S
         self._render_next = 0.0
         self._render_clock = self._render_seen = self._render_queued = None
         self._render_channels = []
@@ -187,7 +186,7 @@ class Rendered(_Physics):
 
     def _claim_cameras(self) -> None:
         cameras = owned_cameras(self._render_manifest, self._namespaces())
-        self._render_period = declare(self.node, NodeParams.RENDER_DT).value or frame_period(cameras, self.RENDERER.RENDER_PERIOD)
+        self._render_period = declare(self.node, NodeParams.RENDER_DT).value or frame_period(cameras, self._render.render_cap())
         channels = [camera_channel(camera, self._render_period) for camera in cameras]
         if channels == self._render_channels:
             return

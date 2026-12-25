@@ -658,7 +658,7 @@ instantiated via `SimulatorRegistry.get(key, **kwargs)`.
 ## Split rendering
 
 `sim` is the simulator to see and `sim.physics` the one that runs the physics,
-MuJoCo by default under `sim:=isaac`.
+MuJoCo by default under `sim:=isaac` and `sim:=gazebo` when installed.
 When they differ, [`render.py`](render.py) builds the env's simulator as the
 physics adapter with the `Rendered` mixin on top, and one physics-off instance
 of the visible simulator, shared by every env, shows its world:
@@ -681,8 +681,11 @@ of the visible simulator, shared by every env, shows its world:
   obstacle, door leaf, articulated link, carried object or box moved since the
   last packet as `world -> <name>`. A lookup waits up to 0.25 s of wall time
   for TF to reach the stamp, then takes the latest. The render period is
-  `sim.dt.render`, else the period of the env's fastest camera, at most
-  33.3 ms outside Isaac, and 33.3 ms when the env has no camera.
+  `sim.dt.render`, else the period of the env's fastest camera or lidar, at most
+  what `Renderer.render_cap` allows, and 33.3 ms when the env has neither. The
+  cap is 33.3 ms, none under Isaac. Under Gazebo, while its window is closed and
+  the rate of its fastest drawn sensor is a multiple of the others', it is that
+  sensor's period.
 - The visible simulator's cameras and lidar scans arrive as a latched JSON
   list of `topic`, `type` (`sensor_msgs/msg/Image` when absent), `period` and
   `depth` on `Renderer.cameras_topic`. The env claims the ones under its
@@ -706,7 +709,9 @@ and a runtime that stops publishing for 30 s no longer holds the others back.
 A runtime behind the shared clock (it joined late or restarted) runs at an
 offset to it, and its render bridge goes through `render_restamp` of
 arena_gz_plugins, which moves every frame back by that offset, so every
-runtime's frames carry its own stamps. A runtime's entities are
+runtime's frames carry its own stamps. A Gazebo of one runtime has no offset,
+and the env node warns when its plugin publishes one, which an arena_gz_plugins
+older than the runtime does with several envs. A runtime's entities are
 named `env_<100 x slot + i>` and placed from 1 km x slot along y, which keeps
 the runtimes apart in the one world. A shared physics-off Isaac
 (`render_domains:=`) serves the same runtimes with one ROS node per domain: it
