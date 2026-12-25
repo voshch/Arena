@@ -47,7 +47,7 @@ export ARENA_ASSETS_DIR_LOCAL="$ARENA_DIR/_assets/_local"
 export ARENA_ASSETS_DIR_IMPORTED="$ARENA_DIR/_assets/_imported"
 export ARENA_VENV_DIR="${ARENA_VENV_DIR:-$ARENA_DIR/.venv}"
 
-export ARENA_ROS_DISTRO="${ARENA_ROS_DISTRO:-jazzy}"
+export ARENA_ROS_DISTRO="${ARENA_ROS_DISTRO:-$(cat "$ARENA_DIR/.ros-distro")}"
 
 _arena_ros_domain=${ROS_DOMAIN_ID:-}
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-1}
@@ -99,7 +99,8 @@ case "${ARENA_NET:-local}" in
     lan|local) export ARENA_NET="${ARENA_NET:-local}" ;;
     *) echo "arena: ARENA_NET=${ARENA_NET} is neither local nor lan, using local" >&2; export ARENA_NET=local ;;
 esac
-export FASTRTPS_DEFAULT_PROFILES_FILE="$ARENA_DIR/_meta/docker/fastdds.${ARENA_NET}.xml"
+export FASTDDS_DEFAULT_PROFILES_FILE="$ARENA_DIR/_meta/docker/fastdds.${ARENA_NET}.xml"
+export FASTRTPS_DEFAULT_PROFILES_FILE="$FASTDDS_DEFAULT_PROFILES_FILE"
 export CYCLONEDDS_URI="file://$ARENA_DIR/_meta/docker/cyclonedds.${ARENA_NET}.xml"
 export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
 

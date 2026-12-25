@@ -5,7 +5,7 @@ if [ $# -eq 0 ]; then
   echo "  their build and install paths, and a hash of their sources and the venv's numpy that keys their cached build" >&2
   exit 2
 fi
-source /opt/ros/jazzy/setup.bash
+source /opt/ros/$ROS_DISTRO/setup.bash
 mapfile -t names < <(colcon list --packages-up-to "$@" --names-only | grep '_msgs$' || true)
 echo "packages=${names[*]}"
 if [ ${#names[@]} -eq 0 ]; then

@@ -3,7 +3,6 @@ set -e
 
 export ARENA_REPO=${ARENA_REPO:-https://github.com/voshch/Arena.git}
 export ARENA_BRANCH=${ARENA_BRANCH:-jazzy}
-export ARENA_ROS_DISTRO=${ARENA_ROS_DISTRO:-jazzy}
 
 read_default(){
     local prompt=$1
@@ -48,6 +47,9 @@ mkdir -p src
 if [ ! -d src/Arena ]; then
     git clone "$ARENA_REPO" -b "$ARENA_BRANCH" src/Arena
 fi
+
+ARENA_ROS_DISTRO=$(cat src/Arena/.ros-distro)
+export ARENA_ROS_DISTRO
 
 # shellcheck source=_meta/docker/lib
 source "$ARENA_WS_DIR/src/Arena/_meta/docker/lib"

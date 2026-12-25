@@ -2,13 +2,13 @@ name: e2e
 
 on:
   push:
-    branches: [jazzy]
+    branches: [jazzy, lyrical]
   pull_request:
-    branches: [jazzy]
+    branches: [jazzy, lyrical]
   workflow_dispatch:
     inputs:
       pr:
-        description: Pull request to launch merged into jazzy
+        description: Pull request to launch merged into the branch this runs on
         required: true
 
 jobs:
@@ -44,7 +44,7 @@ jobs:
       - run: type -P ccache curl git vcs zstd > /dev/null || { apt-get update && apt-get install -y --no-install-recommends ca-certificates ccache curl git python3-vcstool zstd; }
       - uses: voshch/ci/trial-merge@v1
         with:
-          base: jazzy
+          base: ${{ github.base_ref || github.ref_name }}
           head: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.event.pull_request.head.sha || github.sha }}
           submodules: recursive
       - name: fetch the dependency repos
@@ -84,7 +84,7 @@ jobs:
         env:
           CACHED: ${{ steps.msgs-cache.outputs.cache-hit == 'true' && steps.msgs.outputs.packages || '' }}
         run: |
-          source /opt/ros/jazzy/setup.bash
+          source /opt/ros/$ROS_DISTRO/setup.bash
           export PATH=/opt/venv/bin:$PATH
           export CCACHE_BASEDIR=$GITHUB_WORKSPACE
           sed "s#/opt/arena_ws/src/Arena#$PWD#" _meta/docker/uv-overrides.txt > uv-overrides.txt

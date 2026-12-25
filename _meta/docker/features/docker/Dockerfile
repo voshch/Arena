@@ -1,4 +1,4 @@
-ARG ROS_DISTRO=jazzy
+ARG ROS_DISTRO
 FROM docker.io/osrf/ros:${ROS_DISTRO}-desktop AS base
 
 
@@ -19,7 +19,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     libncurses-dev \
     libncursesw5-dev \
     sudo \
-    ros-jazzy-rmw-cyclonedds-cpp \
+    ros-${ROS_DISTRO}-rmw-cyclonedds-cpp \
     libasound2-dev \
     libasound2-plugins \
     alsa-utils \

@@ -88,6 +88,15 @@ def _prefix_frames(obj: object, frame_prefix: str) -> object:
     return obj
 
 
+def _with_params_file(control: dict, path: str) -> dict:
+    """``control`` with `path` as the parameter file of every controller the manager loads."""
+    cm = control.get('controller_manager')
+    if not isinstance(cm, dict) or not isinstance(cm.get('ros__parameters'), dict):
+        return control
+    params = {k: ({**v, 'params_file': path} if isinstance(v, dict) and 'type' in v else v) for k, v in cm['ros__parameters'].items()}
+    return {**control, 'controller_manager': {**cm, 'ros__parameters': params}}
+
+
 def render_ros2_control_yaml(
     data: dict,
     sim_path: str,
@@ -99,11 +108,12 @@ def render_ros2_control_yaml(
     path. Returns the absolute output path. ``data`` is the caller's merged
     effective control dict.
     """
+    out_path = os.path.join(tempfile.gettempdir(), f"arena_control_{sim_path.replace('/', '_')}.yaml")
     rendered = _prefix_frames(data, frame_prefix)
     if isinstance(rendered, dict):
+        rendered = _with_params_file(rendered, out_path)
         rendered = {(k if k.startswith('/') else f'/**/{k}'): v for k, v in rendered.items()}
 
-    out_path = os.path.join(tempfile.gettempdir(), f"arena_control_{sim_path.replace('/', '_')}.yaml")
     fd, staged = tempfile.mkstemp(dir=os.path.dirname(out_path), prefix='.arena_control_', suffix='.yaml')
     try:
         with os.fdopen(fd, 'w') as f:

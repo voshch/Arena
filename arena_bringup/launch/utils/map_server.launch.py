@@ -11,7 +11,7 @@ def generate_launch_description():
             parameters=[{
                 'node_names': ['map_server'],
                 'autostart': True,
-                'use_sim_time': True,
+                'use_sim_time': False,
                 'bond_timeout': 0.0,
             }]
         ),

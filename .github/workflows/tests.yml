@@ -2,13 +2,13 @@ name: tests
 
 on:
   push:
-    branches: [jazzy]
+    branches: [jazzy, lyrical]
   pull_request:
-    branches: [jazzy]
+    branches: [jazzy, lyrical]
   workflow_dispatch:
     inputs:
       pr:
-        description: Pull request to test merged into jazzy
+        description: Pull request to test merged into the branch this runs on
         required: true
   schedule:
     - cron: '0 3 * * 1'
@@ -46,7 +46,7 @@ jobs:
         if: github.event_name == 'push' && steps.pick.outputs.image != steps.pick.outputs.current
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run ci-image.yml --ref jazzy -f missing_only=true
+        run: gh workflow run ci-image.yml --ref "$GITHUB_REF_NAME" -f missing_only=true
 
   suites:
     needs: image
@@ -73,7 +73,7 @@ jobs:
       - uses: voshch/ci/trial-merge@v1
         id: checkout
         with:
-          base: jazzy
+          base: ${{ github.base_ref || github.ref_name }}
           head: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.event.pull_request.head.sha || github.sha }}
           submodules: recursive
       - name: diff the gated code
@@ -129,7 +129,7 @@ jobs:
         env:
           CACHED: ${{ steps.msgs-cache.outputs.cache-hit == 'true' && steps.msgs.outputs.packages || '' }}
         run: |
-          source /opt/ros/jazzy/setup.bash
+          source /opt/ros/$ROS_DISTRO/setup.bash
           export PATH=/opt/venv/bin:$PATH
           export CCACHE_BASEDIR=$GITHUB_WORKSPACE
           ccache -z
@@ -175,7 +175,7 @@ jobs:
       - run: type -P ccache curl git vcs zstd > /dev/null || { apt-get update && apt-get install -y --no-install-recommends ca-certificates ccache curl git python3-vcstool zstd; }
       - uses: voshch/ci/trial-merge@v1
         with:
-          base: jazzy
+          base: ${{ github.base_ref || github.ref_name }}
           head: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.event.pull_request.head.sha || github.sha }}
           submodules: recursive
       - name: fetch the dependency repos
@@ -222,7 +222,7 @@ jobs:
         env:
           CACHED: ${{ steps.msgs-cache.outputs.cache-hit == 'true' && steps.msgs.outputs.packages || '' }}
         run: |
-          source /opt/ros/jazzy/setup.bash
+          source /opt/ros/$ROS_DISTRO/setup.bash
           export PATH=/opt/venv/bin:$PATH
           export CCACHE_BASEDIR=$GITHUB_WORKSPACE
           ccache -z
@@ -252,7 +252,7 @@ jobs:
       - uses: voshch/ci/trial-merge@v1
         id: checkout
         with:
-          base: jazzy
+          base: ${{ github.base_ref || github.ref_name }}
           head: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.event.pull_request.head.sha || github.sha }}
           submodules: recursive
       - name: diff the gated code

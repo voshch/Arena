@@ -19,7 +19,6 @@ from pathlib import Path
 import arena_robots.catalog
 import arena_robots.Robot
 import arena_robots.Sensor
-import gz.transport13
 import launch
 import launch_ros
 import rclpy.impl.rcutils_logger
@@ -42,7 +41,6 @@ from arena_simulation_setup.utils.geometry import Scale, Vector3
 from arena_simulation_setup.utils.material import MdlUtil
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Quaternion, TransformStamped
 from geometry_msgs.msg import Pose as RosPose
-from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, odometry_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
 from launch import LaunchDescription
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from ros_gz_interfaces.msg import Entity as EntityMsg
@@ -51,6 +49,13 @@ from ros_gz_interfaces.srv import ControlWorld, DeleteEntity, SetEntityPose, Spa
 from std_msgs.msg import Bool, String
 from viewport_control_msgs.msg import ViewportView
 from viewport_control_msgs.srv import ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
+
+try:
+    import gz.transport as gz_transport
+    from gz.msgs import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, odometry_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
+except ImportError:
+    import gz.transport13 as gz_transport
+    from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, odometry_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
 
 from arena_runtime.flags import ObstaclesOptim, obstacles_optim_level
 from arena_runtime.node_params import NodeParams
@@ -172,7 +177,7 @@ class GazeboHost(SimLifecycle):
         self._stats: world_stats_pb2.WorldStatistics | None = None
         self._stats_count = 0
         self._free_run: asyncio.Future[None] | None = None
-        self._gz_node = gz.transport13.Node()
+        self._gz_node = gz_transport.Node()
         self._gz_node.subscribe(world_stats_pb2.WorldStatistics, _WORLD_STATS_TOPIC, self._on_stats)
 
     def _on_stats(self, msg: world_stats_pb2.WorldStatistics) -> None:
@@ -475,7 +480,7 @@ class GazeboSimulator(BaseSim):
         self._wall_counter = itertools.count()
         self._light_entities: dict[str, list[str]] = {}
         self._default_lights_scaled = False
-        self._gz_node = gz.transport13.Node()
+        self._gz_node = gz_transport.Node()
         self._light_publisher = self._gz_node.advertise(_LIGHT_CONFIG_TOPIC, light_pb2.Light)
         self._material_publisher = self._gz_node.advertise(_MATERIAL_COLOR_TOPIC, material_color_pb2.MaterialColor)
         self._glow_visuals: dict[str, tuple[str, dict[str, tuple[str, tuple[float, float, float]]]]] = {}
@@ -485,7 +490,7 @@ class GazeboSimulator(BaseSim):
         self._ghosts: set[str] = set()
         self._entity_ids: dict[str, int] = {}
         self._id_wanted: set[str] = set()
-        self._joint_commands: dict[str, gz.transport13.Publisher] = {}
+        self._joint_commands: dict[str, gz_transport.Publisher] = {}
         self._sensor_periods: dict[str, float] = {}
         self._joint_states: dict[str, list[float]] = {}
 
@@ -500,7 +505,7 @@ class GazeboSimulator(BaseSim):
         self._moving_boxes: dict[str, Orientation] = {}
         self._odom_frames: dict[str, str] = {}
         self._odom_broadcaster = StaticTransformBroadcaster(self.node)
-        self._velocity_publishers: dict[str, gz.transport13.Publisher] = {}
+        self._velocity_publishers: dict[str, gz_transport.Publisher] = {}
         self._initialpose_publishers: dict[str, rclpy.publisher.Publisher] = {}
 
     def _robot_urdf(self, robot: Robot) -> ServedURDF:

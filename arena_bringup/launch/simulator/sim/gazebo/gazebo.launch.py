@@ -394,7 +394,7 @@ def generate_launch_description():
         if gz_bin is None:
             raise RuntimeError("gz not found on PATH")
         gz_server = ExecuteProcess(
-            cmd=[*(_VGL if gpu else []), 'ruby', gz_bin, 'sim', *shlex.split(gz_args), '--force-version', '8'],
+            cmd=[*(_VGL if gpu else []), 'ruby', gz_bin, 'sim', *shlex.split(gz_args)],
             name='gazebo',
             output='screen',
             additional_env=gz_env,

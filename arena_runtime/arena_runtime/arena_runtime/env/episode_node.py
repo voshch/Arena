@@ -805,8 +805,8 @@ class EpisodeNode(EnvNode):
                 self._cam_task = asyncio.ensure_future(self._play_camera(self._cam_setup.value, episode_take=True))
 
             log = self.get_logger()
-            log.warn("=============")
-            log.warn(f"EPISODE STARTED #{record.episode_id}")
+            log.warning("=============")
+            log.warning(f"EPISODE STARTED #{record.episode_id}")
             log.info(f"  world:        {record.world}")
             log.info(f"  seed:         {record.seed}")
             for axis, names in record.modes.items():
@@ -1132,7 +1132,7 @@ class EpisodeNode(EnvNode):
         fut = self._episodes.pending_outcomes.get(self._episodes.current.episode_id)
         if self._task is None or self._abort_reason is not None or (fatal and (fut is None or fut.done())):
             return
-        self.get_logger().warn(f"{'faulting' if fatal else 'failing'} episode: {reason}")
+        self.get_logger().warning(f"{'faulting' if fatal else 'failing'} episode: {reason}")
         self.abort_episode(reason)
         if self._robots_manager is not None:
             self._close_condition_scopes()
@@ -1656,8 +1656,8 @@ class EpisodeNode(EnvNode):
                 if outcome_info:
                     log.info(f"  info:     {outcome_info}")
                 log.info(f"  duration: {duration:.2f}s")
-                log.warn(f"EPISODE FINISHED #{episode_id}")
-                log.warn("=============")
+                log.warning(f"EPISODE FINISHED #{episode_id}")
+                log.warning("=============")
                 if self._send_end_message_on_end():
                     respawn = False
                 else:

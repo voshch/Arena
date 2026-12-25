@@ -24,6 +24,7 @@ def _segments() -> set[str]:
 def _participant(domain: str) -> tuple[subprocess.Popen[bytes], set[str]]:
     before = _segments()
     env = {**os.environ, "RMW_IMPLEMENTATION": "rmw_fastrtps_cpp", "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST", "ROS_DOMAIN_ID": domain}
+    env.pop("FASTDDS_DEFAULT_PROFILES_FILE", None)
     env.pop("FASTRTPS_DEFAULT_PROFILES_FILE", None)
     proc = subprocess.Popen([sys.executable, "-c", PARTICIPANT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.monotonic() + 30.0

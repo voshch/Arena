@@ -186,7 +186,7 @@ class Robot(Entity):
 
             if directives:
                 for w in arena_assembly.warn_if_blind(resolved_assembly, {'lidar'}):
-                    (node.get_logger() if node is not None else rclpy.logging.get_logger(cls.__name__)).warn(f"robot {name!r}: {w}")
+                    (node.get_logger() if node is not None else rclpy.logging.get_logger(cls.__name__)).warning(f"robot {name!r}: {w}")
 
             unknown_frames = set(frames) - set(view.assembly.mounts)
             if unknown_frames:

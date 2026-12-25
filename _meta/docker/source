@@ -19,7 +19,8 @@ export ARENA_WS_DIR
 
 export HOST_ARENA_WS_DIR="$ARENA_WS_DIR"
 export ARENA_DIR="$ARENA_WS_DIR/src/Arena"
-export ARENA_ROS_DISTRO=jazzy
+ARENA_ROS_DISTRO=$(cat "$ARENA_DIR/.ros-distro")
+export ARENA_ROS_DISTRO
 
 export ARENA_DATA_DIR="${ARENA_DATA_DIR:-$ARENA_WS_DIR/data}"
 export HOST_ARENA_DATA_DIR="$ARENA_DATA_DIR"

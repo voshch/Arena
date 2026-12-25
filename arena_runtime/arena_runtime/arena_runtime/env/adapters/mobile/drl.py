@@ -245,7 +245,7 @@ class DrlAdapter(MobileAdapter):
                 params.setdefault("period_s", scan_period)
             mount = planar_mount(urdf(), base_frame, frame)
             if mount is None:
-                logger.warn(f"arena: planner={self._planner_name!r} datasource {name!r}: scanner frame {frame!r} is not below {base_frame!r}, its beams are taken as aligned with the robot")
+                logger.warning(f"arena: planner={self._planner_name!r} datasource {name!r}: scanner frame {frame!r} is not below {base_frame!r}, its beams are taken as aligned with the robot")
             elif mount != (0.0, False, 0.0, 0.0):
                 params["mount"] = {"base": base_frame, "yaw": mount[0], "flipped": mount[1], "x": mount[2], "y": mount[3]}
 
@@ -261,16 +261,16 @@ class DrlAdapter(MobileAdapter):
                     if named:
                         bind_scanner(name, params, named[0].frame)
                     else:
-                        logger.warn(f"arena: planner={self._planner_name!r} datasource {name!r}: no laserscan sensor of the robot publishes {topic!r}, its beams are taken as aligned with the robot")
+                        logger.warning(f"arena: planner={self._planner_name!r} datasource {name!r}: no laserscan sensor of the robot publishes {topic!r}, its beams are taken as aligned with the robot")
                 continue
             matches = by_type.get(str(wanted)) or []
             if not matches:
-                logger.warn(f"arena: planner={self._planner_name!r} datasource {name!r} wants sensor {wanted!r}, robot has {sorted(by_type)}; dropping it")
+                logger.warning(f"arena: planner={self._planner_name!r} datasource {name!r} wants sensor {wanted!r}, robot has {sorted(by_type)}; dropping it")
                 del datasources[name]
                 dropped.add(name)
                 continue
             if len(matches) > 1:
-                logger.warn(f"arena: planner={self._planner_name!r} datasource {name!r} matches {len(matches)} {wanted!r} sensors; using {matches[0].name!r}")
+                logger.warning(f"arena: planner={self._planner_name!r} datasource {name!r} matches {len(matches)} {wanted!r} sensors; using {matches[0].name!r}")
             params["topic"] = resolve_topic(matches[0], namespace)
             if str(wanted) == SensorType.LASERSCAN.value:
                 bind_scanner(name, params, matches[0].frame)
@@ -330,7 +330,7 @@ class DrlAdapter(MobileAdapter):
         _limits: dict[str, tuple[float, float]] = {}
         _vel = mobile_cap.velocity_limits if mobile_cap is not None else None
         if _vel is None:
-            robot.node.get_logger().warn(f"arena: robot={robot.robot.name!r} declares no velocity_limits; planner output will not be clamped")
+            robot.node.get_logger().warning(f"arena: robot={robot.robot.name!r} declares no velocity_limits; planner output will not be clamped")
         else:
             _limits["linear"] = (_vel.linear.min, _vel.linear.max)
             _limits["angular"] = (_vel.angular.min, _vel.angular.max)
@@ -342,12 +342,12 @@ class DrlAdapter(MobileAdapter):
         _action_type: str | None = _manifest.get("action_type")
         _sensor_needs: list[str] = _manifest.get("sensor_needs") or []
         if _action_type is not None and is_holonomic != (_action_type == "omnidirectional"):
-            robot.node.get_logger().warn(f"arena: planner={self._planner_name!r} (action_type={_action_type}) but robot={robot.robot.name!r} is_holonomic={is_holonomic}; bridge will apply projection")
+            robot.node.get_logger().warning(f"arena: planner={self._planner_name!r} (action_type={_action_type}) but robot={robot.robot.name!r} is_holonomic={is_holonomic}; bridge will apply projection")
         _sensors = robot._config.effective_sensors(robot._robot.resolved_request, frames=robot._robot.frames)
         _available = {s.type for s in _sensors}
         for _need in _sensor_needs:
             if _need not in _available:
-                robot.node.get_logger().warn(f"arena: planner={self._planner_name!r} needs sensor {_need!r} but robot={robot.robot.name!r} sensors={sorted(_available)}; planner will receive empty data")
+                robot.node.get_logger().warning(f"arena: planner={self._planner_name!r} needs sensor {_need!r} but robot={robot.robot.name!r} sensors={sorted(_available)}; planner will receive empty data")
         _laser = mobile_cap.laser if mobile_cap is not None else None
         _scan_period = 1.0 / _laser.update_rate if _laser is not None and _laser.update_rate > 0 else 0.0
         _manifest = self._bind_sensor_topics(_sensors, ns, robot.node.get_logger(), urdf=robot.caps.rendered_urdf, base_frame=base_frame, scan_period=_scan_period)
@@ -355,12 +355,12 @@ class DrlAdapter(MobileAdapter):
             _wanted = str(load_detector(self._detector)[1]["sensor"])
             _read = [s.name for s in _sensors if str(s.type) == _wanted]
             if len(_read) > 1:
-                robot.node.get_logger().warn(f"arena: robot.mobile.detector:={self._detector} reads only {_read[0]!r} of the {_wanted!r} sensors {_read}; people only the others see are missed")
+                robot.node.get_logger().warning(f"arena: robot.mobile.detector:={self._detector} reads only {_read[0]!r} of the {_wanted!r} sensors {_read}; people only the others see are missed")
             changed = use_perceived_peds(_manifest, ns, _scan_period or None if _wanted == "laserscan" else None)
             if changed:
                 robot.node.get_logger().info(f"arena: planner={self._planner_name!r} reads pedestrians {changed} from perceived_peds")
             else:
-                robot.node.get_logger().warn(f"arena: planner={self._planner_name!r} reads no pedestrians, robot.mobile.peds:=perceived changes nothing")
+                robot.node.get_logger().warning(f"arena: planner={self._planner_name!r} reads no pedestrians, robot.mobile.peds:=perceived changes nothing")
         if self._needs_global_plan():
             _bind_plan(_manifest)
         _bind_roster(_manifest, robot.node._human_simulator.roster_lag_s)

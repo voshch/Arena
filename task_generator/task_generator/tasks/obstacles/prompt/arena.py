@@ -139,7 +139,7 @@ class TM_Prompt(TM_Obstacles):
         paths: dict[str, str] = {}
         for name, definition in agent_types.items():
             if not isinstance(definition, dict):
-                self._logger.warn(f"Generated agent type {name!r} is not a mapping, skipping.")
+                self._logger.warning(f"Generated agent type {name!r} is not a mapping, skipping.")
                 continue
 
             safe_name = re.sub(r"[^A-Za-z0-9_-]", "_", str(name))
@@ -156,7 +156,7 @@ class TM_Prompt(TM_Obstacles):
             try:
                 load_agent_type_from_file(path)
             except Exception as e:
-                self._logger.warn(f"Generated agent type {name!r} failed validation and is dropped: {e}")
+                self._logger.warning(f"Generated agent type {name!r} failed validation and is dropped: {e}")
                 os.unlink(path)
                 continue
 
@@ -175,7 +175,7 @@ class TM_Prompt(TM_Obstacles):
             if generation_mode == GenerationMode.BEHAVIOR.value:
                 generated_types = llm_output.get("agent_types") or {}
                 if not generated_types:
-                    self._logger.warn("behavior mode: LLM output contained no agent_types; agents fall back to built-in types.")
+                    self._logger.warning("behavior mode: LLM output contained no agent_types; agents fall back to built-in types.")
                 agent_type_paths = self._materialize_agent_types(generated_types)
 
             humans: list[dict] = []
@@ -193,7 +193,7 @@ class TM_Prompt(TM_Obstacles):
                 agent_type = str(agent.pop("agent_type", agent.pop("type", "adult")) or "adult")
                 agent_type = agent_type_paths.get(agent_type, agent_type)
                 if os.sep not in agent_type and agent_type not in _BUILTIN_AGENT_TYPES:
-                    self._logger.warn(f"Unknown agent type {agent_type!r} for agent {agent.get('name')!r}, falling back to 'adult'.")
+                    self._logger.warning(f"Unknown agent type {agent_type!r} for agent {agent.get('name')!r}, falling back to 'adult'.")
                     agent_type = "adult"
 
                 agent_block: dict = {"agent_type": agent_type}

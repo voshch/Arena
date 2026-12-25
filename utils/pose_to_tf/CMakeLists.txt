@@ -30,7 +30,14 @@ set(dependencies
 
 # Add executable
 add_executable(pose_to_tf src/pose_to_tf.cpp)
-ament_target_dependencies(pose_to_tf ${dependencies})
+target_link_libraries(pose_to_tf
+  rclcpp::rclcpp
+  tf2_ros::tf2_ros
+  tf2_geometry_msgs::tf2_geometry_msgs
+  ${geometry_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
+  ${tf2_msgs_TARGETS}
+)
 
 # Install target
 install(TARGETS pose_to_tf

@@ -327,14 +327,14 @@ class RobotsManager(NodeInterface):
 
         mobile_kind = str(self.node.conf.Robot.MOBILE_ADAPTER.value)
         if not mobile_kind or mobile_kind not in dispatch:
-            log.warn(f"arena: auto-robot fallback={_ARENA_DEFAULT_ROBOT!r}: mobile_adapter={mobile_kind!r} not in dispatch {sorted(dispatch)}")
+            log.warning(f"arena: auto-robot fallback={_ARENA_DEFAULT_ROBOT!r}: mobile_adapter={mobile_kind!r} not in dispatch {sorted(dispatch)}")
             return _ARENA_DEFAULT_ROBOT
 
         planner_param_key = dispatch[mobile_kind]
         kind_param_key = f"robot.mobile.{mobile_kind}.{planner_param_key.rpartition('.')[2]}"
         planner_name = str(self.node.rosparam[str].get_unsafe(kind_param_key, "") or self.node.rosparam[str].get_unsafe(planner_param_key, ""))
         if not planner_name:
-            log.warn(f"arena: auto-robot fallback={_ARENA_DEFAULT_ROBOT!r}: {planner_param_key!r} is empty")
+            log.warning(f"arena: auto-robot fallback={_ARENA_DEFAULT_ROBOT!r}: {planner_param_key!r} is empty")
             return _ARENA_DEFAULT_ROBOT
 
         from arena_planners.resolver import load_manifest  # noqa: PLC0415
@@ -344,7 +344,7 @@ class RobotsManager(NodeInterface):
         sensor_needs: list[str] = manifest.get("sensor_needs") or []
 
         if action_type is None:
-            log.warn(f"arena: auto-robot fallback={_ARENA_DEFAULT_ROBOT!r}: planner={planner_name!r} manifest has no action_type")
+            log.warning(f"arena: auto-robot fallback={_ARENA_DEFAULT_ROBOT!r}: planner={planner_name!r} manifest has no action_type")
             return _ARENA_DEFAULT_ROBOT
 
         want_holonomic = action_type == "omnidirectional"
@@ -371,7 +371,7 @@ class RobotsManager(NodeInterface):
             candidates.append((view.model_params.priority, name))
 
         if not candidates:
-            log.warn(f"arena: auto-robot fallback={_ARENA_DEFAULT_ROBOT!r}: no robot matched action_type={action_type!r} sensor_needs={sensor_needs!r}")
+            log.warning(f"arena: auto-robot fallback={_ARENA_DEFAULT_ROBOT!r}: no robot matched action_type={action_type!r} sensor_needs={sensor_needs!r}")
             return _ARENA_DEFAULT_ROBOT
 
         candidates.sort(key=lambda t: (t[0], t[1]))

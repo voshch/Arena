@@ -49,7 +49,7 @@ class TM_Random(TM_Obstacles):
             def from_models(cls, models: Iterable[str], value: float, /) -> Self:
                 result = cls(dict.fromkeys(models, value))
                 if not len(result):
-                    self._logger.warn('Empty model list passed. Defaulting to empty string.')
+                    self._logger.warning('Empty model list passed. Defaulting to empty string.')
                     result[""] = 1.0
                 return result
 

@@ -2,13 +2,13 @@ name: lint
 
 on:
   push:
-    branches: [jazzy]
+    branches: [jazzy, lyrical]
   pull_request:
-    branches: [jazzy]
+    branches: [jazzy, lyrical]
   workflow_dispatch:
     inputs:
       pr:
-        description: Pull request to test merged into jazzy
+        description: Pull request to test merged into the branch this runs on
         required: true
 
 jobs:
@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: voshch/ci/trial-merge@v1
         with:
-          base: jazzy
+          base: ${{ github.base_ref || github.ref_name }}
           head: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.event.pull_request.head.sha || github.sha }}
           submodules: true
       - uses: actions/setup-python@v6

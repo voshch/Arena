@@ -19,7 +19,6 @@
   <depend>nav2_waypoint_follower</depend>
 
   <depend>bondcpp</depend>
-  <depend>behaviortree_cpp_v3</depend>
   <depend>diagnostics</depend>
   <depend>angles</depend>
   <depend>slam_toolbox</depend>

@@ -124,10 +124,10 @@ class TM_Scenario(TM_Robots):
         self._idle_robots = idle_robots([(robot.name, robot.model_name) for robot in live_robots], SCENARIO_ROBOTS)
 
         if len(pairs) < len(live_robots) and SCENARIO_ROBOTS:
-            self._logger.warn("Robot setup contains more robots than the scenario file.", once=True)
+            self._logger.warning("Robot setup contains more robots than the scenario file.", once=True)
 
         if len(pairs) < len(SCENARIO_ROBOTS):
-            self._logger.warn("Scenario file contains more robots than setup.", once=True)
+            self._logger.warning("Scenario file contains more robots than setup.", once=True)
 
         managed_robots = [live_robots[index] for index in sorted(pairs)]
         paired_entries = [SCENARIO_ROBOTS[pairs[index]] for index in sorted(pairs)]

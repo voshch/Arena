@@ -120,33 +120,33 @@ class MapServerHandler(NodeInterface):
                 last_state = state_id
                 transition = _MAP_SERVER_NEXT_TRANSITION.get(state_id)
                 if transition is not None:
-                    self._logger.warn(f'map server is {state.label}, requesting transition {transition}...')
+                    self._logger.warning(f'map server is {state.label}, requesting transition {transition}...')
                     try:
                         if not await self.node.change_lifecycle_state_async(map_server, transition, timeout=wait_interval):
-                            self._logger.warn(f'map server refused transition {transition}.')
+                            self._logger.warning(f'map server refused transition {transition}.')
                     except TimeoutError:
-                        self._logger.warn(f'map server did not answer transition {transition}.')
+                        self._logger.warning(f'map server did not answer transition {transition}.')
                 continue
             last_state = None
 
-            self._logger.warn('shutting down map server...')
+            self._logger.warning('shutting down map server...')
 
             shutdown = _MAP_SERVER_SHUTDOWN_TRANSITION.get(state_id) if state_id is not None else None
             if shutdown is not None:
                 try:
                     if not await self.node.change_lifecycle_state_async(map_server, shutdown, timeout=wait_interval):
-                        self._logger.warn(f'map server refused transition {shutdown}.')
+                        self._logger.warning(f'map server refused transition {shutdown}.')
                 except TimeoutError:
-                    self._logger.warn(f'map server did not answer transition {shutdown}.')
+                    self._logger.warning(f'map server did not answer transition {shutdown}.')
             if self._map_server_launch is not None:
                 await self._map_server_launch.shutdown()
                 self._map_server_launch = None
             if await self._left_graph(map_server, _MAP_SERVER_GONE_S):
-                self._logger.warn('map server shut down.')
+                self._logger.warning('map server shut down.')
             else:
-                self._logger.warn(f'map server still on the graph after {_MAP_SERVER_GONE_S:.0f} s.')
+                self._logger.warning(f'map server still on the graph after {_MAP_SERVER_GONE_S:.0f} s.')
 
-            self._logger.warn('relaunching map server...')
+            self._logger.warning('relaunching map server...')
 
             await self.launch_map_server(self._env_log_spec())
 
@@ -198,7 +198,7 @@ class WorldManagerROS(MapServerHandler, WorldManager):
             try:
                 maps[level_id] = WorldMap.from_map_files(level_yaml)
             except Exception as exc:
-                self._logger.warn(f'failed to load level map {level_yaml}: {exc!r}')
+                self._logger.warning(f'failed to load level map {level_yaml}: {exc!r}')
 
         return MultiLevelMap(maps=maps) if maps else None
 
@@ -226,7 +226,7 @@ class WorldManagerROS(MapServerHandler, WorldManager):
             shifted_level_origins: dict[str, list[float]] = {}
             for level_id, offset in level_origins.items():
                 if not isinstance(offset, (list, tuple)) or len(offset) < 2:
-                    self._logger.warn(f"Skipping invalid level origin for {level_id!r}: {offset!r}")
+                    self._logger.warning(f"Skipping invalid level origin for {level_id!r}: {offset!r}")
                     continue
                 ox = float(offset[0]) + base_config.x
                 oy = float(offset[1]) + base_config.y
@@ -343,7 +343,7 @@ class WorldManagerROS(MapServerHandler, WorldManager):
             self.node._realizer.set_origin(ref_x, ref_y)
             self._publish_anchor_tf(ref_x, ref_y)
 
-        self._logger.warn(f'Loading World {world_name}')
+        self._logger.warning(f'Loading World {world_name}')
 
         point_world_assets(world_view.path, world.sources)
         static_footprints = await asyncio.gather(*(o.footprint() for o in world.all_static_entities))

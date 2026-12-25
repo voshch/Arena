@@ -306,7 +306,7 @@ class TM_Prompt(TM_Obstacles):
                 collection=self.chroma_collection,
             )
 
-            self._logger.warn(f"Choosen bt_nodes: {bt_nodes}")
+            self._logger.warning(f"Choosen bt_nodes: {bt_nodes}")
 
             messages.append(
                 f"Generate hunav agents data for a simulation where {prompt}. Generate data base on this world data as below <WORLD_DESCRIPTION>: {world_info}. Use these behavior tree nodes only: {bt_nodes}. Only return valid JSON using the format declared in the system context, with no explanation, thoughts, or extra text."
@@ -374,7 +374,7 @@ class TM_Prompt(TM_Obstacles):
                 collection=self.chroma_collection,
             )
 
-            self._logger.warn(f"Choosen bt_nodes: {bt_nodes}")
+            self._logger.warning(f"Choosen bt_nodes: {bt_nodes}")
 
             messages.append(
                 f"Generate hunav agents data for a simulation where {prompt}. Generate data base on this world data as below <WORLD_DESCRIPTION>: {world_info}. Use these behavior tree nodes only: {bt_nodes}. Only return valid JSON using the format declared in the system context, with no explanation, thoughts, or extra text."

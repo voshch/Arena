@@ -10,7 +10,7 @@ import pytest
 ARENA = Path(__file__).resolve().parents[3]
 NS = "{http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles}"
 SOURCE = ARENA / "_meta" / "tools" / "source"
-PRINT = 'printf "%s\\n" "$ROS_AUTOMATIC_DISCOVERY_RANGE" "$FASTRTPS_DEFAULT_PROFILES_FILE" "$CYCLONEDDS_URI"'
+PRINT = 'printf "%s\\n" "$ROS_AUTOMATIC_DISCOVERY_RANGE" "$FASTDDS_DEFAULT_PROFILES_FILE" "$FASTRTPS_DEFAULT_PROFILES_FILE" "$CYCLONEDDS_URI"'
 DOMAIN = 'printf "%s\\n" "$ROS_DOMAIN_ID" "$GZ_PARTITION" "$GZ_DISCOVERY_MSG_PORT"'
 
 
@@ -31,12 +31,12 @@ def _sourced(tmp_path: Path, env: dict[str, str], show: str = PRINT) -> list[str
 @pytest.mark.parametrize("inherited", ["LOCALHOST", "SYSTEM_DEFAULT", ""])
 def test_inherited_discovery_range_is_reset_to_subnet(tmp_path: Path, inherited: str) -> None:
     out = _sourced(tmp_path, {"ROS_AUTOMATIC_DISCOVERY_RANGE": inherited} if inherited else {})
-    assert out == ["SUBNET", f"{tmp_path}/src/Arena/_meta/docker/fastdds.local.xml", f"file://{tmp_path}/src/Arena/_meta/docker/cyclonedds.local.xml"]
+    assert out == ["SUBNET", *[f"{tmp_path}/src/Arena/_meta/docker/fastdds.local.xml"] * 2, f"file://{tmp_path}/src/Arena/_meta/docker/cyclonedds.local.xml"]
 
 
 def test_lan_net_keeps_subnet_with_the_lan_profiles(tmp_path: Path) -> None:
     out = _sourced(tmp_path, {"ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST", "ARENA_NET": "lan"})
-    assert out == ["SUBNET", f"{tmp_path}/src/Arena/_meta/docker/fastdds.lan.xml", f"file://{tmp_path}/src/Arena/_meta/docker/cyclonedds.lan.xml"]
+    assert out == ["SUBNET", *[f"{tmp_path}/src/Arena/_meta/docker/fastdds.lan.xml"] * 2, f"file://{tmp_path}/src/Arena/_meta/docker/cyclonedds.lan.xml"]
 
 
 @pytest.mark.parametrize(

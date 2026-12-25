@@ -58,7 +58,7 @@ class TM_Demo(TM_Robots):
             safe_dist=radius + biggest_robot,
         )
         if len(centers) < len(robots):
-            self._logger.warn(
+            self._logger.warning(
                 f"TM_Demo: only {len(centers)} safe centers for {len(robots)} robots; unassigned robots will idle this episode.",
                 once=True,
             )

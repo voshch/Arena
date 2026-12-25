@@ -86,7 +86,7 @@ class FallTrackerNode:
         rot = tf.transform.rotation
         height = float(tr.z) - self._rm.floor_z
         if self._monitor.check(height, float(rot.x), float(rot.y), float(rot.z), float(rot.w)):
-            self._rm.node.get_logger().warn(f"fall_tracker: {self._rm.name} fell at {height:.3f} m above its floor")
+            self._rm.node.get_logger().warning(f"fall_tracker: {self._rm.name} fell at {height:.3f} m above its floor")
             self._rm.report_fall()
 
     def destroy(self) -> None:

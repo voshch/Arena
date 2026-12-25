@@ -10,6 +10,14 @@
 
   <participant profile_name="arena_default" is_default_profile="true">
     <rtps>
+      <propertiesPolicy>
+        <properties>
+          <property>
+            <name>fastdds.type_propagation</name>
+            <value>disabled</value>
+          </property>
+        </properties>
+      </propertiesPolicy>
       <userTransports>
         <transport_id>udp_only</transport_id>
       </userTransports>

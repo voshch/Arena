@@ -2,7 +2,7 @@ name: comment density
 
 on:
   pull_request:
-    branches: [jazzy]
+    branches: [jazzy, lyrical]
 
 jobs:
   comment-density:
