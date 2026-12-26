@@ -39,7 +39,7 @@ from arena_runtime.env.task_layer import task_layer_entry_point
 from arena_runtime.holds import HoldRegistry
 from arena_runtime.lockstep import LockstepConfig, LockstepScheduler, _parse_channel_spec, spec_from_msg
 from arena_runtime.lockstep_gates import env_match
-from arena_runtime.registry import _SLOT_IDS, EnvRegistry, _extent_eq, sweep_verdict
+from arena_runtime.registry import _SLOT_IDS, EnvRegistry, SweepClock, _extent_eq, sweep_verdict
 from arena_runtime.runtime_params import RuntimeParams
 from arena_runtime.sim import LifecycleRegistry, SimLifecycle, SimUnavailable, loop_rates
 from arena_runtime.sim.dummy_simulator import DummyHost
@@ -251,6 +251,7 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         self._lifecycle = _LifecycleLiveness(self, raw_lifecycle, render_lifecycle)
 
         period = self._params.HEARTBEAT_PERIOD.value
+        self._sweeps = SweepClock(period)
 
         slot = self._params.RENDER_SLOT.value
         self._env_registry = EnvRegistry(slot_buffer=self._params.SLOT_BUFFER.value, first_id=_SLOT_IDS * slot, origin=(0.0, _SLOT_SPAN * slot))
@@ -559,10 +560,11 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
         timeout = self._params.HEARTBEAT_TIMEOUT.value
         reset_timeout = self._params.RESET_HOLD_TIMEOUT.value
         bootstrap_timeout = self._params.BOOTSTRAP_TIMEOUT.value
-        now = self.wall_time
+        now = self.wall_time.to_seconds()
+        self._sweeps.tick(now)
         for env_id, record in self._env_registry.items():
-            elapsed = (now - Time.from_msg(record.last_heartbeat)).to_seconds()
-            age = (now - Time.from_msg(record.reserved_at)).to_seconds()
+            elapsed = self._sweeps.age(Time.from_msg(record.last_heartbeat).to_seconds(), now)
+            age = self._sweeps.age(Time.from_msg(record.reserved_at).to_seconds(), now)
             env = self._envs.get(env_id)
             process_alive = env.process_alive() if env is not None else None
             # an env mid-reset blocks its loop for seconds; tolerate longer while it holds "reset", but still cap it

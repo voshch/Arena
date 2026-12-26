@@ -87,7 +87,8 @@ when one is set (`env.bootstrap_timeout:=<s>` at launch, default 0 = never),
 measured from `reserve()` time rather than heartbeat silence, so an env that
 keeps heartbeating while stuck in setup is still evicted. A ready env is evicted after
 `heartbeat_timeout_sec` (`env.heartbeat_timeout:=<s>` at launch, default 30 s), at least `reset_hold_timeout_sec`
-(default 30 s) while it holds a "reset" hold. Evicting a still-spawning env
+(default 30 s) while it holds a "reset" hold. Time in which the runtime ran no sweep,
+because the whole launch stood still, does not count. Evicting a still-spawning env
 fails its pending `spawn_env` call, since `dispose` cancels `spawn_ready`.
 
 When `env_n > 0` at startup the node self-orchestrates an initial fleet via

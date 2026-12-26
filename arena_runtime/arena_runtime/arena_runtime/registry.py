@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import collections
+
 import arena_runtime_msgs.msg
 import attrs
 import builtin_interfaces.msg
@@ -235,6 +237,24 @@ class EnvRegistry:
             msg.last_heartbeat = record.last_heartbeat
             result.append(msg)
         return result
+
+
+@attrs.define
+class SweepClock:
+    """Ages in seconds without the time in which no sweep ran."""
+
+    period: float
+    _last: float | None = attrs.field(default=None, init=False)
+    _gaps: collections.deque[tuple[float, float]] = attrs.field(factory=lambda: collections.deque(maxlen=64), init=False)
+
+    def tick(self, now: float) -> None:
+        """Note a sweep at now, and what it is late by when it missed one or more."""
+        if self._last is not None and now - self._last > 2 * self.period:
+            self._gaps.append((now, now - self._last - self.period))
+        self._last = now
+
+    def age(self, moment: float, now: float) -> float:
+        return now - moment - sum(min(gap, end - moment) for end, gap in self._gaps if end > moment)
 
 
 def sweep_verdict(
