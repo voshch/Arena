@@ -1,8 +1,8 @@
 # Authoring a new world
 
 End-to-end guide for creating a world that Arena can load. Covers the manual
-path; see [scripts/generate_world](scripts/generate_world)
-for the AI-assisted generation pipeline.
+path; see [6. Generate a world](#6-generate-a-world-alternative) for Arena's
+world generators and the AIrchitect pipeline.
 
 ## Prerequisites
 
@@ -1436,23 +1436,30 @@ with their visual meshes in Isaac and Gazebo alike. `arena-assets collider`
 attaches one to any object bundle, see
 [Colliders](../arena_assets/README.md#colliders).
 
-## 6. Generate with the AI pipeline (alternative)
+## 6. Generate a world (alternative)
 
-[scripts/generate_world](scripts/generate_world) posts a
-natural-language prompt to a generation server and extracts the resulting zip
-into a world directory:
+`generate_world` runs one of Arena's world generators in process and saves the
+result in format 2 under the writable world root
+(`$ARENA_ASSETS_DIR_LOCAL/worlds`, default `$ARENA_DIR/_assets/_local/worlds`):
 
 ```bash
-generate_world "A hospital floor with 4 patient rooms and a central hallway" \
-    --endpoint http://localhost:5501 \
-    --outdir my_world
+ros2 run arena_simulation_setup generate_world my_world <generator> ['<config JSON>']
 ```
 
-`--outdir` is resolved relative to `<arena_simulation_setup share>/worlds/` if
-it is not an absolute path. The server must be running separately; this script
-is a thin client.
+The generator names are the values of `WorldGeneratorType` in
+[generative/world/\_\_init\_\_.py](src/arena_simulation_setup/generative/world/__init__.py).
+The `worldgen` MCP domain lists them with the JSON schema of their
+configuration, previews and saves them too.
 
-After generation, run `touch_world my_world` to ensure `map/` is current.
+A world from a natural-language prompt comes from the external AIrchitect
+stack, which runs separately from Arena. In its webapp (`AIRCHITECT_URL`,
+default `http://localhost:3000`) build the world and use "Download ZIP", then
+unpack the zip into `<writable world root>/my_world/`. The `airchitect` MCP
+domain does the same from an agent: `airchitect_generate` runs the stages and
+saves and checks the world, `airchitect_export` saves an existing session's
+world.
+
+Both routes write `map/` with the world.
 
 ## 7. Validate
 
