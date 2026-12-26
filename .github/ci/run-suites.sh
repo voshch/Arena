@@ -4,10 +4,12 @@ if [ $# -ne 1 ] || [ ! -f "$1" ]; then
   echo "usage: run-suites.sh <package list file>" >&2
   echo "  runs colcon test of every listed package side by side into log/suites/<package>.txt, each on its own ROS_DOMAIN_ID," >&2
   echo "  a lone package on one pytest-xdist worker per core, worker n on ROS domain ARENA_TEST_DOMAIN_BASE + n," >&2
-  echo "  and the packages owning a GATED path under branch coverage of those paths into coverage/<package>.coverage" >&2
+  echo "  and the packages owning a GATED path under branch coverage of those paths into coverage/<package>.coverage," >&2
+  echo "  streaming each line as <package>: <line> while it runs, a test past TEST_TIMEOUT_S (default 630) failing with every thread's stack," >&2
+  echo "  and every thread's stack printed 30 s before that limit, which names a test stuck in C code that the limit cannot end" >&2
   exit 2
 fi
-export WORKERS=1 ARENA_TEST_DOMAIN_BASE=40 COVERAGE_PACKAGES="" COVERAGE_ARGS=""
+export WORKERS=1 ARENA_TEST_DOMAIN_BASE=40 COVERAGE_PACKAGES="" COVERAGE_ARGS="" TEST_TIMEOUT_S=${TEST_TIMEOUT_S:-630}
 if [ "$(wc -l < "$1")" -eq 1 ]; then
   WORKERS=$(nproc)
 fi
@@ -17,7 +19,7 @@ if [ -n "$GATED" ]; then
 fi
 mkdir -p log/suites coverage
 suite() {
-  local opts="--durations=25"
+  local opts="--durations=25 --timeout=$TEST_TIMEOUT_S -o faulthandler_timeout=$((TEST_TIMEOUT_S - 30))"
   if [ "$WORKERS" -gt 1 ]; then
     opts="$opts -n $WORKERS"
   fi
@@ -32,7 +34,8 @@ suite() {
   for opt in $opts; do
     pytest_args+=(" $opt")
   done
-  if ROS_DOMAIN_ID=$((10 + $1)) PYTEST_ADDOPTS=$opts colcon --log-base "log/suites/$2" test --packages-select "$2" --event-handlers console_cohesion+ --return-code-on-test-failure --pytest-args "${pytest_args[@]}" > "log/suites/$2.txt" 2>&1; then
+  ROS_DOMAIN_ID=$((10 + $1)) PYTEST_ADDOPTS=$opts colcon --log-base "log/suites/$2" test --packages-select "$2" --event-handlers console_direct+ --return-code-on-test-failure --pytest-args "${pytest_args[@]}" 2>&1 | tee "log/suites/$2.txt" | sed -u "s/^/$2: /"
+  if [ "${PIPESTATUS[0]}" -eq 0 ]; then
     echo "passed $2"
   else
     echo "failed $2"
