@@ -10,12 +10,16 @@ import yaml
 
 from arena_simulation_setup.shared import DynamicObstacle, EpisodeCondition, Light, Obstacle, Pose, Position, Sound, TaskPhase
 from arena_simulation_setup.shared.conditions import Node, check_fields, parse_node
+from arena_simulation_setup.shared.pathing import OccupancyGrid
 from arena_simulation_setup.shared.ref import CAPS, Ref, Stop
-from arena_simulation_setup.shared.task import LoopPhase
+from arena_simulation_setup.shared.task import GoToPhase, LoopPhase
 from arena_simulation_setup.tree import Identifier, PathView
 from arena_simulation_setup.tree.assets.Animation import AnimationIdentifier, referenced_clips
 from arena_simulation_setup.utils.articulation import Articulation
 from arena_simulation_setup.utils.cattrs import ArenaConverter, Parseable, Serializable, converter
+
+if typing.TYPE_CHECKING:
+    from arena_simulation_setup.tree.World.model import World
 
 ROBOT_KEYS = frozenset({"name", "model", "start", "level", "goal_level", "phases", "conditions"})
 
@@ -252,6 +256,44 @@ def _timeline_value(raw: object) -> str | None:
 def unnamed_model_problems(scenario: Scenario) -> list[str]:
     """Every object and human whose model has an empty name, by its entry."""
     return [f"{label}[{index}] {entity.name!r}: model {entity.model.shortname!r} names no asset, its name is empty" for label, entities in (("objects", scenario.objects), ("humans", scenario.humans)) for index, entity in enumerate(entities) if not entity.model.name]
+
+
+def _goto_poses(prefix: str, phases: Iterable[TaskPhase]) -> Iterator[tuple[str, Pose]]:
+    """Every pose authored as numbers in a goto with its path, loop bodies included."""
+    for index, phase in enumerate(phases):
+        if isinstance(phase, LoopPhase):
+            yield from _goto_poses(f"{prefix}[{index}].loop", phase.phases)
+        elif isinstance(phase, GoToPhase) and phase.pose is not None and not phase.pose_zone:
+            yield f"{prefix}[{index}].goto", phase.pose
+
+
+def floor_problems(scenario: Scenario, world: "World") -> list[str]:
+    """Every robot start and goto pose off the map or in a wall of its level, a goto passing on the start's or the goal's level."""
+    grids: dict[str, OccupancyGrid] = {}
+
+    def problem(position: Position, level: str) -> str | None:
+        if level not in grids:
+            free, (ox, oy) = world.levels[level].render_grid()
+            grids[level] = OccupancyGrid(occupied=free == 0, res=0.05, ox=ox, oy=oy)
+        grid = grids[level]
+        rows, cols = grid.shape
+        if not (grid.ox <= position.x < grid.ox + cols * grid.res and grid.oy <= position.y < grid.oy + rows * grid.res):
+            return f"({position.x:g}, {position.y:g}) is off the map of level {level!r}, which spans x {grid.ox:g} to {grid.ox + cols * grid.res:g} and y {grid.oy:g} to {grid.oy + rows * grid.res:g}"
+        return f"({position.x:g}, {position.y:g}) is in a wall of level {level!r}" if grid.occupied[grid.cell((position.x, position.y))] else None
+
+    problems: list[str] = []
+    for index, robot in enumerate(scenario.robots):
+        start = robot.level or world.level_ids[0]
+        levels = list(dict.fromkeys([robot.goal_level or start, start]))
+        if any(level not in world.levels for level in levels):
+            continue
+        sites = [] if robot.start_zone else [(f"robots[{index}].start", robot.start, [start])]
+        sites += [(path, pose, levels) for path, pose in _goto_poses(f"robots[{index}].phases", robot.phases)]
+        for path, pose, candidates in sites:
+            found = [problem(pose.position, level) for level in candidates]
+            if all(found):
+                problems.append(f"{path}: {found[0]}")
+    return problems
 
 
 def articulation_problems(scenario: Scenario, world_objects: Iterable[Obstacle] = ()) -> list[str]:
