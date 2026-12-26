@@ -73,6 +73,22 @@ def _probe_class() -> type:
     return Probe
 
 
+def _node_processes(name: str) -> dict[int, str]:
+    """The namespace of each running process whose command line names it as the node name, by its pid."""
+    found: dict[int, str] = {}
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit():
+            continue
+        try:
+            with open(f"{entry.path}/cmdline", "rb") as f:
+                remaps = dict(arg.split(":=", 1) for arg in f.read().decode(errors="replace").split("\0") if arg.startswith(("__node:=", "__ns:=")))
+        except OSError:
+            continue
+        if remaps.get("__node") == name:
+            found[int(entry.name)] = remaps.get("__ns", "/")
+    return found
+
+
 async def _graph_settles(node, namespace: str, wanted: dict[str, int], timeout: float) -> list[str]:
     """The node names under namespace once they hold exactly the wanted counts, or as they stand after timeout seconds."""
     deadline = asyncio.get_running_loop().time() + timeout
@@ -95,7 +111,7 @@ def test_relaunch_replaces_the_bringup_in_the_namespace() -> None:
     context = Context()
     rclpy.init(context=context)
 
-    async def main() -> tuple[bool, bool, bool, list[str], list[str]]:
+    async def main() -> tuple[bool, bool, bool, dict[int, str], dict[int, str], list[str]]:
         node = _probe_class()("probe", namespace=namespace, context=context)
         executor = SingleThreadedExecutor(context=context)
         executor.add_node(node)
@@ -109,27 +125,30 @@ def test_relaunch_replaces_the_bringup_in_the_namespace() -> None:
             assert first is not None
             await asyncio.wait_for(handler.ensure_map_server(), timeout=150.0)
             first_active = await node.wait_for_lifecycle_state_async(map_server, active, timeout=5.0)
+            before = _node_processes("map_server")
             await handler.launch_map_server("warn")
             first_gone = first.task.done()
             await asyncio.wait_for(handler.ensure_map_server(), timeout=150.0)
             relaunch_active = await node.wait_for_lifecycle_state_async(map_server, active, timeout=5.0)
-            names = await _graph_settles(node, f"{namespace}/probe", {"map_server": 1}, timeout=15.0)
+            after = _node_processes("map_server")
             root = await _graph_settles(node, "/", {"map_server": 0}, timeout=15.0)
-            return first_active, first_gone, relaunch_active, names, root
+            return first_active, first_gone, relaunch_active, before, after, root
         finally:
             await node.kill_launches()
             executor.shutdown()
             node.destroy_node()
 
     try:
-        first_active, first_gone, relaunch_active, names, root = asyncio.run(main())
+        first_active, first_gone, relaunch_active, before, after, root = asyncio.run(main())
     finally:
         rclpy.shutdown(context=context)
 
     assert first_active
     assert first_gone
     assert relaunch_active
-    assert names.count("map_server") == 1
+    first, second = ({pid for pid, ns in processes.items() if ns == f"{namespace}/probe"} for processes in (before, after))
+    assert len(first) == len(second) == 1
+    assert first.isdisjoint(after)
     assert "map_server" not in root
 
 
