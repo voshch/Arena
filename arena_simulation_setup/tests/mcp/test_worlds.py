@@ -265,6 +265,35 @@ def test_scenario_validate_resolves_zone_references_against_the_world():
     assert legacy["valid"] and legacy["upgraded"]["robots"][0]["phases"] == [{"goto": [5.0, 1.5, 0.0]}]
 
 
+@pytest.mark.parametrize(
+    ("start", "goto", "found"),
+    [
+        ([24.0, 20.0, 0.0], [1.0, 1.0, 0.0], None),
+        ([24.0, 20.0, 0.0], [-1.0, -1.0, 0.0], "robots[0].phases[0].goto: (-1, -1) is off the map of level '0'"),
+        ([24.0, 20.0, 0.0], [30.0, 1.25, 0.0], "robots[0].phases[0].goto: (30, 1.25) is in a wall of level '0'"),
+        ([22.05, -1.72, 0.0], [1.0, 1.0, 0.0], "robots[0].start: (22.05, -1.72) is off the map of level '0'"),
+    ],
+)
+def test_scenario_validate_wants_starts_and_goals_on_free_floor(start: list[float], goto: list[float], found: str | None):
+    text = yaml.safe_dump({"format": "arena-scenario/2", "robots": [{"start": start, "phases": [{"goto": goto}]}]})
+    verdict = worlds.worlds_scenario_validate(text, world="map_empty")
+    assert verdict["valid"] is (found is None)
+    assert found is None or found in verdict["reason"]
+    assert worlds.worlds_scenario_validate(text)["valid"]
+
+
+def test_scenario_validate_reads_a_goal_inside_a_loop():
+    robot = {"start": [24.0, 20.0, 0.0], "phases": [{"loop": [{"goto": [2.0, 2.0, 0.0]}, {"goto": [40.0, 2.0, 0.0]}], "until": "robot sees caller within 12"}]}
+    verdict = worlds.worlds_scenario_validate(yaml.safe_dump({"format": "arena-scenario/2", "robots": [robot]}), world="map_empty")
+    assert "robots[0].phases[0].loop[1].goto: (40, 2) is off the map" in verdict["reason"]
+
+
+def test_map_empty_scenarios_end_on_free_floor():
+    for name in ("animation_test", "blocked_corridors", "highly_social"):
+        verdict = worlds.worlds_scenario("map_empty", name)
+        assert verdict["valid"], f"{name}: {verdict['reason']}"
+
+
 def test_scenario_validate_names_each_entry_whose_model_has_an_empty_name():
     text = yaml.safe_dump({"format": "arena-scenario/2", "humans": [{"name": "nurse", "model": "Common/Human/", "pose": [1.0, 1.0, 0.0]}, {"name": "visitor", "model": "Common/Human/arenian", "pose": [2.0, 1.0, 0.0]}]})
     verdict = worlds.worlds_scenario_validate(text)
