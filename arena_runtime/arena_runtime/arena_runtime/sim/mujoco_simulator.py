@@ -951,17 +951,19 @@ class MujocoSimulator(BaseSim, NodeInterface):
             return None
 
     async def pedestrian_spawn(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
-        await self._convert(actors=filter(None, await asyncio.gather(*map(self._actor_file, pedestrians))))
+        actors = await asyncio.gather(*map(self._actor_file, pedestrians))
+        await self._convert(actors=filter(None, actors))
         req = SpawnPedestrians.Request(
             pedestrians=[
                 SpawnPedestrian(
                     pedestrian=Pedestrian(
                         name=pedestrian.sim_path,
+                        model_uri=str(actor or ''),
                         pose=self._placed(pedestrian.pose).to_msg(),
                     ),
                     model_ref=pedestrian.model.name,
                 )
-                for pedestrian in pedestrians
+                for pedestrian, actor in zip(pedestrians, actors, strict=True)
             ]
         )
         res = await self._clients.SpawnPedestrians.call_timeout(req)
