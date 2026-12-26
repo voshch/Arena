@@ -30,6 +30,8 @@ Defined in [`_interface.py`](_interface.py):
 | `pedestrian_delete` | `(Sequence[DynamicObstacle]) -> Sequence[bool]` |
 | `pedestrian_update` | `(PedestrianFrame) -> Sequence[bool]` |
 
+`pedestrian_expect(Sequence[DynamicObstacle]) -> bool` announces the people that sources with a limit may spawn during the episode. By default it does nothing, MuJoCo prepares their bodies with the next `pedestrian_spawn`.
+
 ### `RobotITF`
 
 [`_interface.py`](_interface.py)
