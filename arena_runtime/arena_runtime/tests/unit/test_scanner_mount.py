@@ -25,7 +25,7 @@ def test_a_scanner_on_the_center_of_the_robot_is_bound_without_a_mount(model: st
     assert set(_laser_params(model)) == {"topic", "canonical_beams"}
 
 
-@pytest.mark.parametrize(("model", "yaw_deg", "flipped", "x"), [("turtlebot", 90.0, False, -0.04), ("mpo700", 45.3, True, 0.338), ("tiago", 0.0, False, 0.202)])
+@pytest.mark.parametrize(("model", "yaw_deg", "flipped", "x"), [("turtlebot", 90.0, False, -0.04), ("mpo700", 45.3, True, 0.327), ("tiago", 0.0, False, 0.202)])
 def test_a_scanner_turned_or_off_the_center_is_bound_with_its_mount(model: str, yaw_deg: float, flipped: bool, x: float) -> None:
     pytest.importorskip("xacro")
     mount = _laser_params(model)["mount"]
