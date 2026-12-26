@@ -63,6 +63,8 @@ _VGLRUN = '/opt/VirtualGL/bin/vglrun'
 _GLXINFO = '/opt/VirtualGL/bin/glxinfo'
 _VGL = [_VGLRUN, '-d', 'egl']
 _XVFB_TIMEOUT = 10.0
+_GZ_STOP_S = 15.0
+"""Time `gz sim` gets to stop: it gives its window 5 s and then its server 5 s, longer on a busy core, before it kills them."""
 _SOFTWARE_RENDERERS = ('llvmpipe', 'softpipe', 'swrast')
 
 
@@ -398,6 +400,7 @@ def generate_launch_description():
             name='gazebo',
             output='screen',
             additional_env=gz_env,
+            sigterm_timeout=str(_GZ_STOP_S),
         )
         return [
             LogInfo(msg=f"gazebo render engine: {engine} (ogre2 = PBR/textures, needs GPU)"),

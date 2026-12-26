@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import os
 import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from typing import IO
 
 GRACE_INT_S = float(os.environ.get('ARENA_SHUTDOWN_TIMEOUT', '30'))
 GRACE_TERM_S = 3.0
 GRACE_KILL_S = 5.0
+
+
+_PR_SET_CHILD_SUBREAPER = 36
 
 
 class Reaper:
@@ -28,6 +32,10 @@ class Reaper:
         )
         assert self._proc.stdin is not None
         self._stdin: IO[str] = self._proc.stdin
+
+    @property
+    def pid(self) -> int:
+        return self._proc.pid
 
     def watch(self, pgid: int) -> None:
         self._send(f'{pgid}\n')
@@ -69,6 +77,37 @@ def process_alive(pid: int) -> bool:
             return stat.read().rpartition(b')')[2].split()[0] not in (b'Z', b'X')
     except OSError:
         return False
+
+
+def adopt_orphans() -> None:
+    """Keep every process below this one its descendant when its own parent dies."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), 'prctl(PR_SET_CHILD_SUBREAPER)')
+
+
+def descendants(root: int, skip: Container[int] = ()) -> dict[int, str]:
+    """Command line of each live process below `root` by its pid, those in `skip` and below them left out."""
+    children: dict[int, list[int]] = {}
+    commands: dict[int, str] = {}
+    for entry in os.scandir('/proc'):
+        if not entry.name.isdigit() or int(entry.name) in skip:
+            continue
+        with contextlib.suppress(OSError):
+            with open(f'{entry.path}/stat', 'rb') as stat:
+                state, parent = stat.read().rpartition(b')')[2].split()[:2]
+            children.setdefault(int(parent), []).append(int(entry.name))
+            if state not in (b'Z', b'X'):
+                with open(f'{entry.path}/cmdline', 'rb') as cmdline:
+                    commands[int(entry.name)] = cmdline.read().replace(b'\0', b' ').decode(errors='replace').strip()
+    found: dict[int, str] = {}
+    todo = [root]
+    while todo:
+        for child in children.get(todo.pop(), ()):
+            todo.append(child)
+            if child in commands:
+                found[child] = commands[child]
+    return found
 
 
 def _signal(pgids: Iterable[int], sig: int) -> None:

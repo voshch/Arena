@@ -248,6 +248,8 @@ node answers within 1 s), then SIGINTs the runtime launch with its
 simulator and waits up to `ARENA_SHUTDOWN_TIMEOUT` (30 s), then SIGTERMs and SIGKILLs the process
 groups still alive. What a launch that exited left running gets its own SIGINT, SIGTERM after 5 s and
 SIGKILL after 8 s. A second Ctrl-C sends SIGTERM to every group, a third SIGKILL.
+Last it ends whatever the launch left behind in any process group and names it. A process that even
+outlives SIGKILL is named too, and the exit code is then nonzero.
 
 To remove an env's sim entities by id, call the cleanup service (or use
 `arena cleanup <env_id>`, see [CLI verbs](#cli-verbs)).

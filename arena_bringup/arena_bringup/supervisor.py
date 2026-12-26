@@ -31,7 +31,7 @@ from arena_runtime_msgs.srv import DespawnEnv
 from rcl_interfaces.srv import GetParameters
 from std_srvs.srv import Trigger
 
-from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper, group_alive, process_alive, stop
+from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper, adopt_orphans, descendants, group_alive, process_alive, stop
 
 REGISTER_ENV_SERVICE = '/arena/register_env'
 LOCKSTEP_STOP_SERVICE = '/arena/sim_lifecycle/lockstep/stop'
@@ -105,17 +105,23 @@ def node_processes() -> dict[str, int]:
     return found
 
 
+def _named(processes: Mapping[int, str]) -> str:
+    return ', '.join(f'{command[:60]} [{pid}]' for pid, command in processes.items())
+
+
 class Supervisor:
     def __init__(self, node: rclpy.node.Node) -> None:
         self._node = node
         self._children: dict[str, subprocess.Popen] = {}
         self._signal_count = 0
+        adopt_orphans()
         self._reaper = Reaper()
         self._swept: set[str] = set()
         self._interrupted: set[int] = set()
         self._orphaned: dict[int, tuple[float, int]] = {}
         self._woken, self._wake = os.pipe()
         self.stopping = False
+        self.survivors: dict[int, str] = {}
 
     def spawn(self, role: str, cmd: list[str]) -> subprocess.Popen:
         proc = subprocess.Popen(cmd, start_new_session=True)
@@ -172,6 +178,28 @@ class Supervisor:
         self._reaper.release()
 
     def cleanup(self) -> None:
+        """Stop the children, then what they left behind."""
+        self._stop_children()
+        self._stop_leftovers()
+
+    def _stop_leftovers(self) -> None:
+        """SIGTERM and then SIGKILL every process still below this one, whatever group it is in, naming each, `survivors` are those that outlive that."""
+        leftovers = descendants(os.getpid(), skip=(self._reaper.pid,))
+        if leftovers:
+            sys.stderr.write(f'arena launch: ending {len(leftovers)} process(es) the launch left behind: {_named(leftovers)}\n')
+        for sig, grace in ((signal.SIGTERM, GRACE_TERM_S), (signal.SIGKILL, GRACE_KILL_S)):
+            for pid in leftovers:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, sig)
+            deadline = time.monotonic() + grace
+            while leftovers and time.monotonic() < deadline:
+                time.sleep(0.05)
+                leftovers = descendants(os.getpid(), skip=(self._reaper.pid,))
+        self.survivors = leftovers
+        if leftovers:
+            sys.stderr.write(f'arena launch: {len(leftovers)} process(es) still run: {_named(leftovers)}\n')
+
+    def _stop_children(self) -> None:
         """Stop lockstep, then the envs and viewers and the envs the runtime spawned while the simulator runs, then the runtime, then SIGTERM and SIGKILL what is left."""
         runtime = [(r, p) for r, p in self.alive() if r == 'runtime']
         others = [(r, p) for r, p in self.alive() if r != 'runtime']
@@ -566,7 +594,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, sup.signal_handler)
 
     try:
-        return run(args, sup)
+        rc = run(args, sup)
     finally:
         sup.cleanup()
         sup.release()
@@ -574,6 +602,7 @@ def main(argv: list[str] | None = None) -> int:
             node.destroy_node()
         with contextlib.suppress(Exception):
             rclpy.shutdown()
+    return rc or int(bool(sup.survivors))
 
 
 if __name__ == '__main__':
