@@ -46,6 +46,7 @@ def _source_env() -> dict[str, str]:
 
 _GZ_SIM_SOURCE = os.path.join("src", "tools", "gz-sim")
 _GZ_RENDERING_SOURCE = os.path.join("src", "tools", "gz-rendering")
+_GZ_PLUGINS_SOURCE = os.path.join("src", "gazebo", "arena_gz_plugins")
 
 
 def _build_gz_rendering() -> int:
@@ -71,8 +72,22 @@ def _build_gz_sim() -> int:
     return common._resourced("arena rebuild arena_gz_plugins")
 
 
+def _install_system_packages() -> int:
+    """Install the system packages the sources this feature builds declare, Xvfb for headless launches among them."""
+    import subprocess
+
+    ws_dir = common._env("ARENA_WS_DIR")
+    sources = [source for source in (_GZ_RENDERING_SOURCE, _GZ_SIM_SOURCE, _GZ_PLUGINS_SOURCE) if os.path.isdir(os.path.join(ws_dir, source))]
+    if not sources:
+        return 0
+    rc = subprocess.run(["sudo", "apt-get", "update"], check=False).returncode
+    if rc:
+        return rc
+    return subprocess.run(["rosdep", "install", "--ignore-src", "-r", "-y", "--rosdistro", common._env("ARENA_ROS_DISTRO"), "--from-paths", *sources], cwd=ws_dir, check=False).returncode
+
+
 def _update() -> int:
-    """Install VirtualGL, build the gz-rendering and gz-sim overlays in the container, install ros_gz and OpenUSD on the host."""
+    """Install VirtualGL, the overlays' system packages and the gz-rendering and gz-sim overlays in the container, ros_gz and OpenUSD on the host."""
     import subprocess
 
     rc = _install_virtualgl()
@@ -80,7 +95,7 @@ def _update() -> int:
         return rc
 
     if features.in_container():
-        return _build_gz_rendering() or _build_gz_sim()
+        return _install_system_packages() or _build_gz_rendering() or _build_gz_sim()
 
     env = _source_env()
     ws_dir = common._env("ARENA_WS_DIR")
