@@ -10,6 +10,8 @@ import typing
 from pathlib import Path
 
 import attrs
+import yaml
+from PIL import Image
 
 from arena_simulation_setup import ARENA_ASSETS_DIR
 from arena_simulation_setup.tree import (
@@ -17,7 +19,7 @@ from arena_simulation_setup.tree import (
     ModifiersDomainAssetIdentifier,
     NetResolver,
 )
-from arena_simulation_setup.utils.material import ImgUtil, MdlUtil
+from arena_simulation_setup.utils.material import ANNOTATION_NAME, Color, ImgUtil, MdlUtil, stated_look
 
 
 @attrs.define(eq=False, hash=False)
@@ -53,9 +55,19 @@ class MaterialIdentifier(ModifiersDomainAssetIdentifier["Material"]):
             stagedir = Path(tempfile.mkdtemp(prefix='material_', dir=cls._CACHE_DIR))
             shutil.copytree(basepath, stagedir, dirs_exist_ok=True)
 
-            for texture_path in MdlUtil(stagedir / relpath).diffuse_texture_paths:
+            directory = (stagedir / relpath).parent
+            stated = stated_look(directory)
+            pictures = set(MdlUtil(stagedir / relpath).diffuse_texture_paths)
+            if 'texture' in stated:
+                pictures.add(directory / stated['texture'])
+            elif stated:
+                surface = Image.new('RGB', (1, 1), tuple(round(channel) for channel in Color(stated['color']).get_rgb()))
+                stated['color'] = f"#{ImgUtil.tint(surface, tint).convert('RGB').tobytes().hex().upper()}"
+                (directory / ANNOTATION_NAME).write_text(yaml.safe_dump(stated))
+
+            for texture_path in {path.resolve() for path in pictures}:
                 try:
-                    if texture_path.exists() and texture_path.is_relative_to(stagedir):
+                    if texture_path.exists() and texture_path.is_relative_to(stagedir.resolve()):
                         tinted_img = ImgUtil.tint(texture_path, tint)
                         tinted_img.save(texture_path, compress_level=cls._COMPRESS_LEVEL)
                 except Exception as e:

@@ -14,12 +14,12 @@ pytest.importorskip("arena_runtime.sim.gazebo_simulator.gazebo_simulator")
 
 from arena_simulation_setup.tree.Wall import WallSegment  # noqa: E402
 from arena_simulation_setup.utils.geometry import Position  # noqa: E402
-from arena_simulation_setup.utils.material import TILE_M  # noqa: E402
+from arena_simulation_setup.utils.material import TILE_M, Look  # noqa: E402
 
 from arena_runtime.sim.gazebo_simulator.gazebo_simulator import _generate_box_sdf, _generate_wall_sdf  # noqa: E402
 from arena_runtime.sim.gazebo_simulator.tiled_box import PREFIX, tiled_box  # noqa: E402
 
-TEXTURES = {"albedo": "/m/tile.png"}
+LOOK = Look(texture=Path("/m/tile.png"))
 SIZE = (4.0, 0.2, 2.5)
 
 
@@ -50,6 +50,12 @@ def test_every_face_carries_one_image_per_tile_and_looks_outward() -> None:
         cross = (ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx)
         assert sum(c * n for c, n in zip(cross, normal, strict=True)) > 0
         assert sum(points[0][i] * normal[i] for i in range(3)) > 0
+
+
+def test_a_picture_covers_its_own_size() -> None:
+    for points, coordinates, normal in _triangles(tiled_box(SIZE, (0.5, 0.25)), SIZE):
+        if normal[2] == 0.0:
+            assert max(c[1] for c in coordinates) - min(c[1] for c in coordinates) == pytest.approx((max(p[2] for p in points) - min(p[2] for p in points)) / 0.25)
 
 
 def test_the_underside_is_one_face_at_height_zero_looking_down() -> None:
@@ -85,7 +91,7 @@ def test_the_cache_drops_the_boxes_unused_longest(cache: Path) -> None:
 
 def test_a_textured_wall_changes_only_its_look() -> None:
     segment = WallSegment(start=Position(0.0, 0.0, 0.0), end=Position(4.0, 0.0, 0.0), height=2.5, width=0.2)
-    plain, textured = (ET.fromstring(_generate_wall_sdf("wall", [(segment, textures)])).find("./model/link") for textures in ({}, TEXTURES))
+    plain, textured = (ET.fromstring(_generate_wall_sdf("wall", [(segment, look)])).find("./model/link") for look in (None, LOOK))
     assert ET.tostring(textured.find("collision")) == ET.tostring(plain.find("collision"))
     assert textured.findtext("pose") == plain.findtext("pose")
     assert plain.find("visual/geometry/box") is not None
@@ -94,6 +100,6 @@ def test_a_textured_wall_changes_only_its_look() -> None:
 
 
 def test_a_textured_box_keeps_the_box_as_its_collision() -> None:
-    link = ET.fromstring(_generate_box_sdf("door", SIZE, textures=TEXTURES)).find("./model/link")
+    link = ET.fromstring(_generate_box_sdf("door", SIZE, look=LOOK)).find("./model/link")
     assert link.find("visual/geometry/mesh") is not None
     assert link.findtext("collision/geometry/box/size") == "4.0 0.2 2.5"

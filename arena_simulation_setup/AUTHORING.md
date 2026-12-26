@@ -365,6 +365,23 @@ tinted copy: the colour, such as `rgba(90, 90, 90, 0.8)` (0 to 255 per
 channel), is blended over the material's textures with its alpha as the
 strength, so an alpha of 1 gives a solid colour.
 
+Isaac renders a material's `.mdl` file. MuJoCo and Gazebo cannot, they read its
+look from these keys of its `annotation.yaml`, else from the pictures the file
+binds as `diffuse_texture` and `normalmap_texture`:
+
+| Key | Meaning |
+| --- | --- |
+| `texture` | the picture, a path inside the material |
+| `normal_texture` | its OpenGL normal map, shown by Gazebo |
+| `color` | `"#RRGGBB"`, the surface color, or with a `texture` the factor on the picture |
+| `texture_size` | `[width, height]` one picture covers in meters, default `[1, 1]` |
+
+Isaac reads none of these keys.
+
+A material that states neither a `texture` nor a `color` and binds no
+`diffuse_texture` is named once in the log. Gazebo then draws it gray, MuJoCo
+guesses from the names in the file.
+
 `sides` takes `left` and `right`, each with a wall `kind` or a `material`
 (default the staircase's `material`) and a `height` above the walking surface
 (default 1.0 m, 0 for no side wall). On the bottom half a side follows the

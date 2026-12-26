@@ -18,8 +18,8 @@ _FACES = (((0, 1, 2), 1.0), ((0, 1, 2), -1.0), ((0, 2, 1), 1.0), ((0, 2, 1), -1.
 _CORNERS = ((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5))
 
 
-def tiled_box_obj(size: tuple[float, float, float], underside: bool = False) -> str:
-    """A unit cube, or only its lower face at height 0, to be scaled to `size`, with one texture image per TILE_M on every face, the first one in its upper left corner."""
+def tiled_box_obj(size: tuple[float, float, float], tile: tuple[float, float] = (TILE_M, TILE_M), underside: bool = False) -> str:
+    """A unit cube, or only its lower face at height 0, to be scaled to `size`, with one texture image per `tile` meters on every face, the first one in its upper left corner."""
     vertices: list[str] = []
     coordinates: list[str] = []
     normals: list[str] = []
@@ -30,7 +30,7 @@ def tiled_box_obj(size: tuple[float, float, float], underside: bool = False) -> 
             point[across], point[up], point[out] = a, b, 0.0 if underside else side * 0.5
             vertices.append("v {:g} {:g} {:g}".format(*point))
             upward = -b if underside else b
-            coordinates.append(f"vt {(a + 0.5) * size[across] / TILE_M:.6g} {(upward - 0.5) * size[up] / TILE_M:.6g}")
+            coordinates.append(f"vt {(a + 0.5) * size[across] / tile[0]:.6g} {(upward - 0.5) * size[up] / tile[1]:.6g}")
         normal = [0.0, 0.0, 0.0]
         normal[out] = side
         normals.append("vn {:g} {:g} {:g}".format(*normal))
@@ -51,17 +51,18 @@ def _prepare(directory: Path) -> None:
         path.unlink(missing_ok=True)
 
 
-def tiled_box(size: tuple[float, float, float], underside: bool = False) -> Path:
-    """The mesh of a box of `size`, or only of its lower face, to the millimeter, written when none of that size was before."""
+def tiled_box(size: tuple[float, float, float], tile: tuple[float, float] = (TILE_M, TILE_M), underside: bool = False) -> Path:
+    """The mesh of a box of `size` with images of `tile`, or only of its lower face, to the millimeter, written when there was none before."""
     millimeters = tuple(max(1, round(side * 1000.0)) for side in size)
+    images = tuple(max(1, round(side * 1000.0)) for side in tile)
     directory = hulls.cache_dir("gazebo_boxes")
     _prepare(directory)
-    path = directory / f"{PREFIX}{'under_' if underside else ''}{'_'.join(map(str, millimeters))}.obj"
+    path = directory / f"{PREFIX}{'under_' if underside else ''}{'_'.join(map(str, millimeters))}_by_{images[0]}_{images[1]}.obj"
     if path.is_file():
         os.utime(path)
         return path
     with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=".", suffix=".tmp", delete=False) as stage:
-        stage.write(tiled_box_obj((millimeters[0] / 1000.0, millimeters[1] / 1000.0, millimeters[2] / 1000.0), underside))
+        stage.write(tiled_box_obj((millimeters[0] / 1000.0, millimeters[1] / 1000.0, millimeters[2] / 1000.0), (images[0] / 1000.0, images[1] / 1000.0), underside))
     Path(stage.name).chmod(0o644)
     Path(stage.name).replace(path)
     return path

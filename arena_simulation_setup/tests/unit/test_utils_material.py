@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import io
+import logging
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from arena_assets.importers.material import Maps, stage
 from PIL import Image
 
-from arena_simulation_setup.utils.material import Color, ImgUtil, MdlUtil
+from arena_simulation_setup.utils.material import Color, ImgUtil, Look, MdlUtil
 
 
 # ---------------------------------------------------------------------------
@@ -166,3 +169,41 @@ def test_mdlutil_texture_absent_slot_returns_none(tmp_path):
     mdl_file = tmp_path / "mat.mdl"
     mdl_file.write_text('diffuse_texture: texture_2d("./Mat/Mat_BaseColor.png")\n')
     assert MdlUtil(mdl_file).texture("ORM_texture") is None
+
+
+# ---------------------------------------------------------------------------
+# Look
+# ---------------------------------------------------------------------------
+
+
+def test_look_takes_the_annotation_before_the_mdl(tmp_path):
+    (tmp_path / "Mat.mdl").write_text('diffuse_texture: texture_2d("./bound.png")\n')
+    (tmp_path / "annotation.yaml").write_text('texture: maps/a.png\nnormal_texture: maps/n.png\ncolor: "#FF8000"\ntexture_size: [0.3, 0.6]\n')
+    look = Look.of(tmp_path / "Mat.mdl")
+    assert (look.texture, look.normal_texture, look.texture_size) == (tmp_path / "maps/a.png", tmp_path / "maps/n.png", (0.3, 0.6))
+    assert look.color == pytest.approx((1.0, 128 / 255, 0.0))
+    assert look.linear_color == pytest.approx((1.0, 0.2158605, 0.0))
+
+
+def test_look_without_keys_takes_the_bound_pictures(tmp_path):
+    (tmp_path / "Mat.mdl").write_text('diffuse_texture: texture_2d("./bound.png")\nnormalmap_texture: texture_2d("./n.png")\n')
+    (tmp_path / "annotation.yaml").write_text("desc: plain\n")
+    assert Look.of(tmp_path / "Mat.mdl") == Look(texture=tmp_path / "bound.png", normal_texture=tmp_path / "n.png")
+
+
+def test_look_is_named_once_when_nothing_states_it(tmp_path):
+    records = []
+    handler = logging.Handler()
+    handler.emit = lambda record: records.append(record.getMessage())
+    logger = logging.getLogger("arena_simulation_setup.utils.material")
+    logger.addHandler(handler)
+    (tmp_path / "Unstated.mdl").write_text('x = texture_2d("./unstated_diff.png")\n')
+    looks = [Look.of(tmp_path / "Unstated.mdl") for _ in range(2)]
+    logger.removeHandler(handler)
+    assert looks == [None, None]
+    assert records == ["material 'Unstated' states no look, its annotation.yaml needs a `texture` or a `color`"]
+
+
+def test_reading_materials_leaves_the_log_level_of_a_launch_alone():
+    code = "import logging; logging.getLogger().setLevel(logging.INFO); import arena_simulation_setup.tree.assets.Material; print(logging.getLogger().level, len(logging.getLogger().handlers))"
+    assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split() == ["20", "0"]
