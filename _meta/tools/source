@@ -114,9 +114,9 @@ _arena_venv_provision(){
     [ -f "$ARENA_VENV_DIR/.installed" ] && return 0
     (
         cd "$ARENA_DIR" || exit 1
-        uv venv "$ARENA_VENV_DIR" --allow-existing --system-site-packages && \
+        uv venv "$ARENA_VENV_DIR" --allow-existing --system-site-packages --python /usr/bin/python3 && \
         python3 "$ARENA_DIR/_meta/tools/uv_workspace.py" compose && \
-        UV_PROJECT_ENVIRONMENT="$ARENA_VENV_DIR" uv sync --inexact --all-packages --project "$ARENA_DIR/.uv-workspace" "$@" && \
+        UV_PROJECT_ENVIRONMENT="$ARENA_VENV_DIR" uv sync --inexact --all-packages --python "$ARENA_VENV_DIR/bin/python" --project "$ARENA_DIR/.uv-workspace" "$@" && \
         touch "$ARENA_VENV_DIR/.installed"
     )
 }
