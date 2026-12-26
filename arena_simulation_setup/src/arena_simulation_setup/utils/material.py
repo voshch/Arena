@@ -5,6 +5,9 @@ from pathlib import Path
 import colourings
 from PIL import Image
 
+TILE_M = 1.0
+"""Side a material image covers on walls, floors and ceilings, in meters."""
+
 
 def Color(color: str) -> colourings.Color:
     """Convert a color representation to a Colourings Color object.
