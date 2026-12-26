@@ -572,7 +572,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
         names = [self._NS_PRIM(o.name) for o in obstacles]
         for name in names:
             self._box_centers.pop(name, None)
-        return await asyncio.gather(*(self._delete_entity(name) for name in names))
+        return await self._delete_entities(names)
 
     async def pedestrian_delete(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
         res = await self._clients.DeletePedestrians.call_timeout(DeletePedestrians.Request(names=[p.sim_path for p in pedestrians]))
@@ -946,13 +946,16 @@ class IsaacSimulator(BaseSim, NodeInterface):
             self._logger.warning(f"SetMapOffset failed for {name!r}, its map -> odom is stale")
 
     async def _delete_entity(self, name: str) -> bool:
-        self._logger.debug(f"Attempting to delete prim {name}")
+        return (await self._delete_entities([name]))[0]
 
-        res = await self._clients.DeletePrims.call_timeout(DeletePrims.Request(names=[name]))
+    async def _delete_entities(self, names: Sequence[str]) -> Sequence[bool]:
+        if not names:
+            return ()
+        self._logger.debug(f"Attempting to delete prims {names}")
+        res = await self._clients.DeletePrims.call_timeout(DeletePrims.Request(names=list(names)))
         if res is None:
-            return False
-
-        return res.ret[0]
+            return (False,) * len(names)
+        return tuple(res.ret)
 
     async def _move_entity(self, name: str, pose: Pose, *, stand: bool = False) -> bool:
         return (await self._move_entities([(name, pose)], stand=stand))[0]
