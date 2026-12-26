@@ -31,10 +31,11 @@ class MaterialIdentifier(ModifiersDomainAssetIdentifier["Material"]):
     # bytes, which never leave this cache.
     _CACHE_DIR: typing.ClassVar[Path] = ARENA_ASSETS_DIR / '.cache' / 'Material'
     _COMPRESS_LEVEL: typing.ClassVar[int] = 1
+    _BAKE_VERSION: typing.ClassVar[int] = 2
 
     @classmethod
     def _tint_key(cls, basepath: Path, tint: str) -> str:
-        digest = hashlib.sha256(tint.encode())
+        digest = hashlib.sha256(f'{cls._BAKE_VERSION}:{tint}'.encode())
         for file in sorted(basepath.rglob('*')):
             if file.is_file():
                 stat = file.stat()

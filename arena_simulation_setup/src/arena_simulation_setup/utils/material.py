@@ -37,7 +37,7 @@ class ImgUtil:
 
         Args:
             img (Path | Image.Image): Image or path to image.
-            tint (str): Tint color.
+            tint (str): Tint color, channels from 0 to 255, its opacity from 0 to 1 as the strength.
 
         Returns:
             Image.Image: Tinted image, RGB unless the source carries a non-uniform alpha channel.
@@ -48,20 +48,11 @@ class ImgUtil:
         if img.mode in ("P", "PA"):
             img = img.convert("RGBA")
 
-        tint_color = Color(tint).get_rgba()
-
-        strength = tint_color[3]
+        *channels, opacity = Color(tint).get_rgba()
+        strength = min(opacity, 1.0)
         orig_alpha = img.getchannel("A") if "A" in img.getbands() else None
         base_rgb = img.convert("RGB")
-        overlay_rgb = Image.new(
-            "RGB",
-            img.size,
-            (
-                int(tint_color[0] * 255),
-                int(tint_color[1] * 255),
-                int(tint_color[2] * 255),
-            ),
-        )
+        overlay_rgb = Image.new("RGB", img.size, tuple(round(channel) for channel in channels))
         blended_rgb = Image.blend(base_rgb, overlay_rgb, strength)
 
         if orig_alpha is None or orig_alpha.getextrema() == (255, 255):
