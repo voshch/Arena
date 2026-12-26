@@ -81,6 +81,7 @@ from arena_runtime.sim._interface import resolve_obstacle_box
 from arena_runtime.sim._renderer import WINDOW_PERIOD_S, Renderer, moving_links
 from arena_runtime.sim._robot import render_robot, rendered_sensors, without_rendered_sensors
 from arena_runtime.sim._walls import realize_renderable, sloped_box
+from arena_runtime.sim.gazebo_simulator.tiled_box import tiled_box
 from arena_runtime.sim.loop_rates import DEFAULT_ROS, LoopConstraints, LoopRates, resolve
 from arena_runtime.static_tf import StaticTransformBroadcaster
 
@@ -1686,6 +1687,13 @@ def _wall_material_sdf(textures: dict[str, str] | None) -> str:
                 </material>"""
 
 
+def _box_geometry(size: tuple[float, float, float], textures: dict[str, str] | None) -> str:
+    """The look of a box, textured by the meter when it has a texture."""
+    if textures and textures.get("albedo"):
+        return f"<mesh><uri>{tiled_box(size).as_uri()}</uri><scale>{size[0]} {size[1]} {size[2]}</scale></mesh>"
+    return f"<box><size>{size[0]} {size[1]} {size[2]}</size></box>"
+
+
 def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]]) -> str:
     """SDF model with one box link per (WallSegment, textures) pair, each at the segment's own z/height."""
     sdf_template = """
@@ -1701,9 +1709,7 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]
         <link name="wall_segment_{index}">
             <visual name="visual">
                 <geometry>
-                    <box>
-                        <size>{length} {thickness} {height}</size>
-                    </box>
+                    {geometry}
                 </geometry>
                 <cast_shadows>{cast_shadows}</cast_shadows>
                 {material}
@@ -1728,9 +1734,7 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]
             links.append(
                 link_template.format(
                     index=i,
-                    length=length,
-                    thickness=thickness,
-                    height=height,
+                    geometry=_box_geometry((length, thickness, height), textures),
                     x=pose.position.x,
                     y=pose.position.y,
                     z=pose.position.z,
@@ -1751,9 +1755,7 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]
         links.append(
             link_template.format(
                 index=i,
-                length=length,
-                thickness=segment.width,
-                height=segment.height,
+                geometry=_box_geometry((length, segment.width, segment.height), textures),
                 x=(x1 + x2) / 2,
                 y=(y1 + y2) / 2,
                 z=segment.start.z + segment.height / 2.0,
@@ -1783,9 +1785,7 @@ def _generate_floor_sdf(name: str, floor: Floor, textures: dict[str, str]) -> st
                     <visual name="visual">
                         <pose>0 0 {thickness / 2.0 + 0.001} 0 0 0</pose>
                         <geometry>
-                            <box>
-                                <size>{floor.x_length} {floor.y_length} {thickness}</size>
-                            </box>
+                            {_box_geometry((floor.x_length, floor.y_length, thickness), textures)}
                         </geometry>
                         {_wall_material_sdf(textures)}
                     </visual>
@@ -1809,6 +1809,11 @@ def _generate_floor_sdf(name: str, floor: Floor, textures: dict[str, str]) -> st
 def _generate_ceiling_sdf(name: str, ceiling: Ceiling, textures: dict[str, str]) -> str:
     """SDF model with a single downward-facing plane, visible only from below."""
     cast_shadows = 'true' if ceiling.cast_shadows else 'false'
+    size = (ceiling.x_length, ceiling.y_length, 1.0)
+    if textures.get("albedo"):
+        geometry = f"<mesh><uri>{tiled_box(size, underside=True).as_uri()}</uri><scale>{size[0]} {size[1]} 1</scale></mesh>"
+    else:
+        geometry = f"<plane><normal>0 0 -1</normal><size>{size[0]} {size[1]}</size></plane>"
     return f"""
         <sdf version="1.6">
             <model name="{name}">
@@ -1817,10 +1822,7 @@ def _generate_ceiling_sdf(name: str, ceiling: Ceiling, textures: dict[str, str])
                     <visual name="visual">
                         <cast_shadows>{cast_shadows}</cast_shadows>
                         <geometry>
-                            <plane>
-                                <normal>0 0 -1</normal>
-                                <size>{ceiling.x_length} {ceiling.y_length}</size>
-                            </plane>
+                            {geometry}
                         </geometry>
                         {_wall_material_sdf(textures)}
                     </visual>
@@ -2166,7 +2168,7 @@ _BOX_SDF_TEMPLATE = """
         <link name="link">
             <pose>{cx} {cy} {cz} 0 0 0</pose>{body}
             <visual name="{visual}">
-                <geometry><box><size>{sx} {sy} {sz}</size></box></geometry>
+                <geometry>{geometry}</geometry>
                 {material}
             </visual>
             <collision name="collision">
@@ -2219,7 +2221,7 @@ def _generate_box_sdf(
         body = _MOVING_BOX_BODY_SDF.format(mass=m, ixx=m * (sy * sy + sz * sz) / 12.0, iyy=m * (sx * sx + sz * sz) / 12.0, izz=m * (sx * sx + sy * sy) / 12.0)
         plugin = _MOVING_BOX_PLUGIN_SDF.format(vx=velocity[0], vy=velocity[1], vz=velocity[2])
     static = 'true' if velocity is None else 'false'
-    return _BOX_SDF_TEMPLATE.format(name=name, visual="in_wall" if in_wall else "visual", static=static, sx=sx, sy=sy, sz=sz, cx=cx, cy=cy, cz=cz, material=_wall_material_sdf(textures), body=body, plugin=plugin, surface=surface)
+    return _BOX_SDF_TEMPLATE.format(name=name, visual="in_wall" if in_wall else "visual", static=static, sx=sx, sy=sy, sz=sz, cx=cx, cy=cy, cz=cz, geometry=_box_geometry(size, textures), material=_wall_material_sdf(textures), body=body, plugin=plugin, surface=surface)
 
 
 def _body_frame(orientation: Orientation, velocity: tuple[float, float, float]) -> tuple[float, float, float]:

@@ -70,11 +70,18 @@ def test_imutil_tint_preserves_nonuniform_alpha():
 
 def test_imutil_tint_rgba_strength_affects_result():
     img = Image.new("RGBA", (4, 4), (0, 0, 0, 255))
-    result_light = ImgUtil.tint(img, "rgba(1.0,1.0,1.0,0.1)")
-    result_heavy = ImgUtil.tint(img, "rgba(1.0,1.0,1.0,0.9)")
+    result_light = ImgUtil.tint(img, "rgba(255,255,255,0.1)")
+    result_heavy = ImgUtil.tint(img, "rgba(255,255,255,0.9)")
     r_light = result_light.getpixel((0, 0))[0]
     r_heavy = result_heavy.getpixel((0, 0))[0]
     assert r_heavy > r_light
+
+
+@pytest.mark.parametrize(("tint", "pixel"), [("rgba(90, 90, 90, 0.8)", (72, 72, 72)), ("rgba(255, 0, 255, 0.2)", (51, 0, 51)), ("#5A5A5A", (90, 90, 90)), ("red", (255, 0, 0))])
+def test_imutil_tint_blends_by_opacity_on_the_scale_to_255(tint, pixel):
+    assert ImgUtil.tint(Image.new("RGB", (1, 1), (0, 0, 0)), tint).getpixel((0, 0)) == pixel
+    if tint in ("#5A5A5A", "red"):
+        assert ImgUtil.tint(Image.new("RGB", (1, 1), (128, 128, 128)), tint).getpixel((0, 0)) == pixel
 
 
 # ---------------------------------------------------------------------------
