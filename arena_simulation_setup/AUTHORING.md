@@ -376,7 +376,7 @@ binds as `diffuse_texture` and `normalmap_texture`:
 | `color` | `"#RRGGBB"`, the surface color, or with a `texture` the factor on the picture |
 | `texture_size` | `[width, height]` one picture covers in meters, default `[1, 1]` |
 
-Isaac reads none of these keys.
+Isaac reads none of these keys. It repeats a picture by the meter as well: NVIDIA's materials carry their size in the `.mdl` file, an OmniPBR material at its default `texture_scale` covers one meter.
 
 A material that states neither a `texture` nor a `color` and binds no
 `diffuse_texture` is named once in the log. Gazebo then draws it gray, MuJoCo
