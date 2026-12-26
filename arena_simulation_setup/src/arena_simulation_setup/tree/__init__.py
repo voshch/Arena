@@ -852,10 +852,12 @@ class Identifier(IdentifierProtocol[T], Parseable, Serializable, Idempotent, typ
         path = await self.resolve_write_path()
         return await asyncio.to_thread(self.load, path)
 
-    async def resolve_source(self) -> ResolverVerdict:
-        """The resolver that answers for this identifier, stopping at the first hit."""
+    async def resolve_source(self, *, network: bool = True) -> ResolverVerdict:
+        """The resolver that answers for this identifier, stopping at the first hit, the asset store left unasked without `network`."""
         self._require_name()
         for resolver in self._resolvers:
+            if not network and isinstance(resolver, NetResolver):
+                continue
             located = await resolver.locate(self)
             if located is not None:
                 return ResolverVerdict(resolver, Verdict.STALE if resolver.is_stale(self) else Verdict.HIT, located)
@@ -864,8 +866,8 @@ class Identifier(IdentifierProtocol[T], Parseable, Serializable, Idempotent, typ
             msg += f'\n\t{repr(resolver)}'
         raise FileNotFoundError(msg)
 
-    def resolve_source_sync(self) -> ResolverVerdict:
-        return self._run_sync(self.resolve_source())
+    def resolve_source_sync(self, *, network: bool = True) -> ResolverVerdict:
+        return self._run_sync(self.resolve_source(network=network))
 
     async def probe(self) -> list[ResolverVerdict]:
         """Verdict per resolver, in order, without transferring anything."""

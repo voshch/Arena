@@ -577,27 +577,44 @@ def _checkout_worlds() -> Path | None:
     return Path(os.environ['ARENA_DIR']) / 'arena_simulation_setup' / 'worlds' if 'ARENA_DIR' in os.environ else None
 
 
-def world_dir(raw: str) -> Path:
-    """The world directory touch_world takes: an existing directory, else the first hit on disk for the name in the runtime's resolver order, the shipped worlds read from the source tree under $ARENA_DIR whether built or not."""
-    path = Path(raw).expanduser()
-    if path.is_dir():
-        return path.resolve()
+def _world_on_disk(raw: str) -> Path | None:
+    """The first hit on disk for a world name in the runtime's resolver order, the shipped worlds read from the source tree under $ARENA_DIR whether built or not, the asset store left unasked."""
     shipped, checkout = ASS_DIR / 'worlds', _checkout_worlds()
     try:
-        source = WorldIdentifier(raw).resolve_source_sync()
-    except FileNotFoundError as exc:
-        hint = f'{exc}\n\t{checkout} (the source checkout)' if checkout is not None else str(exc)
-        if checkout is not None and (checkout / raw).is_dir():
-            return checkout / raw
-        raise FileNotFoundError(hint) from None
-    local = source.path if not isinstance(source.resolver, NetResolver) else None
+        local = WorldIdentifier(raw).resolve_source_sync(network=False).path
+    except FileNotFoundError:
+        local = None
     if local is not None and not local.is_relative_to(shipped):
         return local
     if checkout is not None and (checkout / raw).is_dir():
         return checkout / raw
-    if local is not None:
-        return local
-    raise FileNotFoundError(f'world {raw!r} is only on the asset store ({source.resolver!r}): copy it into the writable world root {LocalResolver(WorldIdentifier, "worlds").path} to edit it there')
+    return local
+
+
+def world_dir(raw: str) -> Path:
+    """The world directory touch_world takes: an existing directory, else the world name's first hit on disk, the asset store asked only to say a world is there alone."""
+    path = Path(raw).expanduser()
+    if path.is_dir():
+        return path.resolve()
+    found = _world_on_disk(raw)
+    if found is not None:
+        return found
+    checkout = _checkout_worlds()
+    try:
+        stored = WorldIdentifier(raw).resolve_source_sync()
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f'{exc}\n\t{checkout} (the source checkout)' if checkout is not None else str(exc)) from None
+    raise FileNotFoundError(f'world {raw!r} is only on the asset store ({stored.resolver!r}): copy it into the writable world root {LocalResolver(WorldIdentifier, "worlds").path} to edit it there')
+
+
+def world_names() -> list[str]:
+    """Every world name world_dir finds on disk outside the installed share, a format 1 world included, dot names left out."""
+    candidates = {identifier.name for identifier in WorldIdentifier.listall()}
+    checkout = _checkout_worlds()
+    if checkout is not None and checkout.is_dir():
+        candidates.update(p.name for p in checkout.iterdir() if (p / 'world.yaml').is_file() or any(p.glob('*/world.yaml')))
+    shipped = ASS_DIR / 'worlds'
+    return [name for name in sorted(candidates) if not name.startswith('.') and (found := _world_on_disk(name)) is not None and not found.is_relative_to(shipped)]
 
 
 def _world_search_roots() -> list[Path]:
