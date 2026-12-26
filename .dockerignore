@@ -2,5 +2,8 @@
 !pyproject.toml
 !uv.lock
 !_meta/docker/features/docker/entrypoint.sh
+!_meta/arena_cli/__init__.py
+!_meta/arena_cli/common.py
+!_meta/arena_cli/depcheck.py
 !arena_isaac/isaacsim_msgs
 !utils/msgs/arena_people_msgs

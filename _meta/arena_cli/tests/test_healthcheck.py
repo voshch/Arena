@@ -108,7 +108,7 @@ def test_step_off_a_terminal_prints_only_the_plain_final_row() -> None:
     assert step("venv", lambda: (True, "ok"), "checking", out)
     assert out.getvalue() == row("venv", "OK") + "\n"
     assert not step("build", lambda: (False, "2 stale package(s)"), "", out)
-    assert out.getvalue().splitlines()[-1] == "build           [FAIL] 2 stale package(s)"
+    assert out.getvalue().splitlines()[-1] == "build            [FAIL] 2 stale package(s)"
 
 
 def test_step_on_a_terminal_spins_then_replaces_the_row(monkeypatch: pytest.MonkeyPatch) -> None:

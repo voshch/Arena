@@ -209,6 +209,7 @@ def test_healthcheck_result_lists_each_failed_check(tmp_path: Path, monkeypatch:
         "shell           [OK]\n"
         "python          [FAIL] 1 requirement(s) not met: numba (humansim/arena_humansim, not installed), run 'arena update'\n"
         "rosdep          [FAIL] 1 system package(s) missing: apt ros-jazzy-nav2-controller, run 'arena deps'\n"
+        "fastdds >= 3.6.3 [FAIL] Fast DDS 3.6.2 is older than 3.6.3, run 'arena update'\n"
         "launch gazebo   [FAIL] wedged or weak, log /opt/arena_ws/log/healthcheck/gazebo.log\n"
     )
 
@@ -223,5 +224,6 @@ def test_healthcheck_result_lists_each_failed_check(tmp_path: Path, monkeypatch:
     assert result["failed"] == {
         "python": "1 requirement(s) not met: numba (humansim/arena_humansim, not installed), run 'arena update'",
         "rosdep": "1 system package(s) missing: apt ros-jazzy-nav2-controller, run 'arena deps'",
+        "fastdds >= 3.6.3": "Fast DDS 3.6.2 is older than 3.6.3, run 'arena update'",
         "launch gazebo": "wedged or weak, log /opt/arena_ws/log/healthcheck/gazebo.log",
     }

@@ -86,6 +86,16 @@ def fastdds(distro: str) -> Health:
     return (False, f"{short}, run 'arena update', {persist_hint()}") if short else (True, "ok")
 
 
+def fastdds_image(distro: str) -> str:
+    """Why the dev image build must fail over its Fast DDS, empty when it need not."""
+    package = fastdds_package(distro)
+    version = installed_version(package)
+    if version is None:
+        return f"{package} is not installed, the image needs Fast DDS {FASTDDS_FLOOR} or newer"
+    short = fastdds_below_floor(version)
+    return f"{short}, the image needs {package} {FASTDDS_FLOOR} or newer, rebuild without the layer cache" if short else ""
+
+
 def shown(items: list[str]) -> str:
     more = f" and {len(items) - SHOWN} more" if len(items) > SHOWN else ""
     return ", ".join(items[:SHOWN]) + more

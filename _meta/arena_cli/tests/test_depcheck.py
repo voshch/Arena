@@ -1,7 +1,9 @@
 """Tests for the rosdep and venv checks of arena healthcheck and arena update against a stand-in rosdep and the real venv check."""
 
 import os
+import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -9,10 +11,13 @@ import pytest
 from arena_cli import depcheck, pull
 from arena_cli.common import CLIError
 
-TOOL = Path(__file__).resolve().parents[2] / "tools" / "uv_workspace.py"
+META = Path(__file__).resolve().parents[2]
+TOOL = META / "tools" / "uv_workspace.py"
 
 ROSDEP = """#!/bin/sh
 case "$1" in
+    update)
+        [ ! -f "$ROSDEP_STATE/offline" ] ;;
     check)
         if [ -f "$ROSDEP_STATE/broken" ]; then echo 'Invalid email "x" for person "x"' >&2; exit 1; fi
         if [ -f "$ROSDEP_STATE/uninitialized" ]; then echo "ERROR: your rosdep installation has not been initialized yet" >&2; exit 1; fi
@@ -42,7 +47,7 @@ for last; do :; done
 
 
 SUDO = """#!/bin/sh
-printf '%s\\n' "$@" > "$ROSDEP_STATE/sudo.argv"
+printf '%s\\n' "$@" >> "$ROSDEP_STATE/sudo.argv"
 for last; do :; done
 [ -f "$ROSDEP_STATE/candidate" ] && cp "$ROSDEP_STATE/candidate" "$ROSDEP_STATE/$last"
 exit 0
@@ -239,22 +244,119 @@ def test_fastdds_check_passes_without_fastdds(lyrical: Path) -> None:
     assert depcheck.fastdds("lyrical") == (True, "ok")
 
 
-def test_install_system_deps_upgrades_a_fastdds_below_its_floor(lyrical: Path, tmp_path: Path) -> None:
-    (lyrical / "ros-lyrical-fastdds").write_text("3.6.2-1resolute.20260728.174239")
-    (lyrical / "candidate").write_text("3.6.3-2resolute.20261215.211722")
-    assert pull.install_system_deps(tmp_path, dict(os.environ)) == ""
-    assert (lyrical / "sudo.argv").read_text().split() == ["apt-get", "install", "-y", "--only-upgrade", "ros-lyrical-fastdds"]
+UPGRADE = "apt-get install -y --only-upgrade ros-lyrical-fastdds"
+OLD = "3.6.2-1resolute.20260728.174239"
+NEW = "3.6.3-2resolute.20261215.211722"
 
 
-def test_install_system_deps_leaves_a_fastdds_at_its_floor_alone(lyrical: Path, tmp_path: Path) -> None:
-    (lyrical / "ros-lyrical-fastdds").write_text("3.6.3-2resolute.20261215.211722")
-    assert pull.install_system_deps(tmp_path, dict(os.environ)) == ""
+def test_settle_fastdds_upgrades_a_fastdds_below_its_floor(lyrical: Path) -> None:
+    (lyrical / "ros-lyrical-fastdds").write_text(OLD)
+    (lyrical / "candidate").write_text(NEW)
+    assert pull.settle_fastdds(dict(os.environ), upgrade=True) == ""
+    assert (lyrical / "sudo.argv").read_text().split() == UPGRADE.split()
+
+
+def test_settle_fastdds_leaves_a_fastdds_at_its_floor_alone(lyrical: Path) -> None:
+    (lyrical / "ros-lyrical-fastdds").write_text(NEW)
+    assert pull.settle_fastdds(dict(os.environ), upgrade=True) == ""
     assert not (lyrical / "sudo.argv").exists()
 
 
-def test_install_system_deps_reports_a_fastdds_the_upgrade_did_not_raise(lyrical: Path, tmp_path: Path) -> None:
-    (lyrical / "ros-lyrical-fastdds").write_text("3.6.2-1resolute.20260728.174239")
-    assert pull.install_system_deps(tmp_path, dict(os.environ)) == "Fast DDS 3.6.2 is older than 3.6.3 after 'sudo apt-get install -y --only-upgrade ros-lyrical-fastdds'"
+def test_settle_fastdds_reports_a_fastdds_the_upgrade_did_not_raise(lyrical: Path) -> None:
+    (lyrical / "ros-lyrical-fastdds").write_text(OLD)
+    assert pull.settle_fastdds(dict(os.environ), upgrade=True) == f"Fast DDS 3.6.2 is older than 3.6.3 after 'sudo {UPGRADE}'"
+
+
+def update(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], rosdep: str) -> tuple[int, dict[str, str]]:
+    """`arena update` without git and python steps over an empty tree, returning its exit code and summary rows."""
+    links = tmp_path / "arena" / "_meta" / "tools" / "create_links"
+    links.parent.mkdir(parents=True)
+    links.write_text("#!/bin/sh\n")
+    links.chmod(0o755)
+    for name, value in {"ARENA_DIR": str(tmp_path / "arena"), "ARENA_WS_DIR": str(tmp_path), "GIT": "0", "PYTHON": "0", "ROSDEP": rosdep, "GIT_SSH_COMMAND": "ssh"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("ARENA_UPDATE_RESTARTED", raising=False)
+    code = pull.pull_main([])
+    summary = capsys.readouterr().out.rpartition(pull.SUMMARY)[2]
+    return code, {key: value.strip() for key, _, value in (line.partition(":") for line in summary.strip().splitlines())}
+
+
+@pytest.mark.parametrize(
+    ("rosdep", "broken", "skipped", "verdict", "calls"),
+    [
+        ("0", False, "fastdds", "Fast DDS 3.6.2 is older than 3.6.3, not upgraded with ROSDEP=0, run 'arena update' without it", ["apt update"]),
+        ("1", False, "fastdds", f"Fast DDS 3.6.2 is older than 3.6.3 after 'sudo {UPGRADE}'", ["apt update", UPGRADE]),
+        ("1", True, "rosdep, fastdds", f"Fast DDS 3.6.2 is older than 3.6.3 after 'sudo {UPGRADE}'", ["apt update", UPGRADE]),
+    ],
+)
+def test_update_reports_an_old_fastdds_in_its_own_row_only(lyrical: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], rosdep: str, broken: bool, skipped: str, verdict: str, calls: list[str]) -> None:
+    (lyrical / "ros-lyrical-fastdds").write_text(OLD)
+    if broken:
+        (lyrical / "offline").touch()
+    code, rows = update(tmp_path, monkeypatch, capsys, rosdep)
+    assert (code, rows["skipped"], rows["fastdds"]) == (pull.INCOMPLETE, skipped, verdict)
+    assert "Fast DDS" not in rows["rosdep"]
+    assert (lyrical / "sudo.argv").read_text().splitlines() == " ".join(calls).split()
+
+
+@pytest.mark.parametrize("rosdep", ["0", "1"])
+def test_update_passes_with_fastdds_at_its_floor(lyrical: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], rosdep: str) -> None:
+    (lyrical / "ros-lyrical-fastdds").write_text(NEW)
+    code, rows = update(tmp_path, monkeypatch, capsys, rosdep)
+    assert (code, rows["skipped"], rows["fastdds"]) == (0, "none", "ok")
+
+
+@pytest.mark.parametrize(
+    ("packaged", "upstream", "below"),
+    [
+        ("3.6.3-1resolute.20261201", "3.6.3", False),
+        ("3.6.2-1resolute.20260728.174239", "3.6.2", True),
+        ("3.10.0-1resolute.20270101", "3.10.0", False),
+        ("2.14.5-1noble.20260101", "2.14.5", True),
+        ("1:3.6.2-1resolute", "3.6.2", True),
+    ],
+)
+def test_packaged_versions_compare_by_their_upstream_numbers(lyrical: Path, packaged: str, upstream: str, below: bool) -> None:
+    (lyrical / "ros-lyrical-fastdds").write_text(packaged)
+    version = depcheck.installed_version("ros-lyrical-fastdds")
+    assert version == upstream
+    assert bool(depcheck.fastdds_below_floor(version)) == below
+
+
+def image_check(tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    """Run the Dockerfile's Fast DDS check on only the files the Dockerfile copies for it."""
+    dockerfile = (META / "docker" / "features" / "docker" / "Dockerfile").read_text()
+    copied = re.search(r"^COPY (.+) /tmp/depcheck/arena_cli/$", dockerfile, re.MULTILINE)
+    code = re.search(r"^RUN PYTHONPATH=/tmp/depcheck python3 -B -c '(.+)'", dockerfile, re.MULTILINE)
+    assert copied and code
+    ignored = (META.parent / ".dockerignore").read_text().splitlines()
+    package = tmp_path / "image" / "arena_cli"
+    package.mkdir(parents=True)
+    for source in copied[1].split():
+        assert f"!{source}" in ignored
+        shutil.copy(META.parent / source, package)
+    env = {**os.environ, "PYTHONPATH": str(package.parent), "ROS_DISTRO": "lyrical"}
+    return subprocess.run([sys.executable, "-B", "-c", code[1]], env=env, cwd=tmp_path, capture_output=True, text=True, check=False)
+
+
+def test_image_build_passes_with_fastdds_at_its_floor(lyrical: Path, tmp_path: Path) -> None:
+    (lyrical / "ros-lyrical-fastdds").write_text("3.6.3-1resolute.20261201")
+    done = image_check(tmp_path)
+    assert (done.returncode, done.stderr) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("packaged", "message"),
+    [
+        ("3.6.2-1resolute.20260728.174239", "Fast DDS 3.6.2 is older than 3.6.3, the image needs ros-lyrical-fastdds 3.6.3 or newer, rebuild without the layer cache"),
+        (None, "ros-lyrical-fastdds is not installed, the image needs Fast DDS 3.6.3 or newer"),
+    ],
+)
+def test_image_build_fails_below_the_floor_or_without_fastdds(lyrical: Path, tmp_path: Path, packaged: str | None, message: str) -> None:
+    if packaged:
+        (lyrical / "ros-lyrical-fastdds").write_text(packaged)
+    done = image_check(tmp_path)
+    assert (done.returncode, done.stderr.strip()) == (1, message)
 
 
 def test_keys_without_a_release_are_skipped(monkeypatch: pytest.MonkeyPatch) -> None:

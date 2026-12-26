@@ -28,7 +28,7 @@ INTERPRETER_RE = re.compile(r"(python|ruby)[\d.]*")
 STACK_PROGRAM_RE = re.compile(r"(^|/)(arena_bringup|arena_runtime|arena_humansim)[/.]|(^|/)(gzserver|gz (sim|server)|ros2 (launch|run))$")
 SUBCOMMAND_PROGRAMS = {"gz", "ros2"}
 STACK_GRACE_S = proc.GRACE_INT_S + proc.GRACE_TERM_S + proc.GRACE_KILL_S
-HEALTH_FAIL = re.compile(r"^(\S+(?: \S+)?)\s+\[FAIL\] ?(.*)$", re.MULTILINE)
+HEALTH_FAIL = re.compile(r"^(\S+(?: \S+){0,2})\s+\[FAIL\] ?(.*)$", re.MULTILINE)
 
 ArgValue = str | int | float | bool
 
@@ -428,7 +428,7 @@ async def system_healthcheck(
     launch: Annotated[bool, Field(description="also run the preflight launch (two map_empty episodes) in every installed simulator, False for the install and feature checks only")] = True,
     args: Annotated[dict[str, ArgValue] | None, Field(description="launch arguments for the preflights, {'sim': 'gazebo'} launches that simulator alone")] = None,
 ) -> dict[str, Any]:
-    """Run `arena healthcheck` (shell, first boot, venv, python requirements and locks, rosdep system packages, stale build, every installed feature, then a preflight launch per installed simulator) as a job, exit 0 when everything passes.
+    """Run `arena healthcheck` (shell, first boot, venv, python requirements and locks, rosdep system packages, Fast DDS release, stale build, every installed feature, then a preflight launch per installed simulator) as a job, exit 0 when everything passes.
 
     The result lists each failed check with the reason and the command that fixes it.
     """

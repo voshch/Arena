@@ -26,7 +26,7 @@ LOG_TAIL = 15
 WEAK_OR_WEDGED = 3
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 FRAME_S = 0.1
-LABEL_WIDTH = 15
+LABEL_WIDTH = 16
 GREEN = "\033[32m"
 RED = "\033[31m"
 YELLOW = "\033[33m"
@@ -192,7 +192,7 @@ def run(argv: list[str]) -> None:
     Container checks, in order and stopping at the first that fails: shell (inside the arena container),
     boot (first boot finished), venv (the python venv is provisioned).
     Then the install checks, each run: python (the venv meets every requirement the tree declares and matches the locks),
-    rosdep (every system package the tree's rosdep keys resolve to is installed), dds (Fast DDS is at least the release the distro needs),
+    rosdep (every system package the tree's rosdep keys resolve to is installed), fastdds (Fast DDS is at least the release Arena needs),
     build (no package is stale for `arena build`).
     Then one check per installed feature (its submodules, repos, containers or definitions), each naming the command that fixes it.
     Then, when the install checks pass, two episodes of map_empty's `preflight` scenario in every installed simulator
@@ -212,7 +212,7 @@ def run(argv: list[str]) -> None:
     installs: list[tuple[str, Callable[[], Step]]] = [
         ("python", lambda: depcheck.python(Path(common._env("ARENA_DIR")), Path(common._env("ARENA_VENV_DIR")))),
         ("rosdep", lambda: depcheck.rosdep(Path(common._env("ARENA_WS_DIR")))),
-        ("dds", lambda: depcheck.fastdds(common._env("ARENA_ROS_DISTRO"))),
+        (f"fastdds >= {depcheck.FASTDDS_FLOOR}", lambda: depcheck.fastdds(common._env("ARENA_ROS_DISTRO"))),
         ("build", lambda: build([package for package, _ in stale_packages(workspace())])),
     ]
     ready = all([step(label, check) for label, check in installs])

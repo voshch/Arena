@@ -424,6 +424,11 @@ def pull_main(argv: list[str]) -> int:
             if missing:
                 skipped.append("rosdep")
 
+        fastdds = settle_fastdds(env, upgrade=do_rosdep)
+        if fastdds:
+            print(fastdds, file=sys.stderr)
+            skipped.append("fastdds")
+
         python = "not run (PYTHON=0)"
         if do_python:
             print("updating python deps...")
@@ -456,6 +461,7 @@ def pull_main(argv: list[str]) -> int:
         print(SUMMARY)
         _row("system", f"installed {len(installed)}: {depcheck.shown(installed)}" if installed else "installed none")
         _row("rosdep", missing or "every package present")
+        _row("fastdds", fastdds or "ok")
         _row("python", python)
         _row("overlays", overlays)
         _row("image", image)
@@ -467,12 +473,8 @@ def pull_main(argv: list[str]) -> int:
 
 
 def install_system_deps(ws_dir: Path, env: dict[str, str]) -> str:
-    """rosdep install and a Fast DDS below its floor upgraded, then both checked: what is still wrong, empty when nothing is."""
+    """rosdep install, then checked: what is still wrong, empty when nothing is."""
     subprocess.run(depcheck.rosdep_argv("install", "-r", "-y"), env=env, cwd=ws_dir, check=False)
-    distro = _env("ARENA_ROS_DISTRO")
-    upgrade = depcheck.fastdds_upgrade_argv(distro)
-    if not depcheck.fastdds(distro)[0]:
-        subprocess.run(upgrade, env=env, check=False)
     failures = []
     try:
         after = depcheck.rosdep_missing(ws_dir)
@@ -481,11 +483,24 @@ def install_system_deps(ws_dir: Path, env: dict[str, str]) -> str:
     else:
         if after:
             failures.append(f"{len(after)} still missing after rosdep install: {depcheck.shown(after)}")
-    if short := depcheck.fastdds_below_floor(depcheck.installed_version(depcheck.fastdds_package(distro))):
-        failures.append(f"{short} after '{' '.join(upgrade)}'")
     for failure in failures:
         print(failure, file=sys.stderr)
     return "; ".join(failures)
+
+
+def settle_fastdds(env: dict[str, str], upgrade: bool) -> str:
+    """Upgrade a Fast DDS below its floor when apt work is allowed: what is still wrong, empty when nothing is."""
+    distro = _env("ARENA_ROS_DISTRO")
+    package = depcheck.fastdds_package(distro)
+    short = depcheck.fastdds_below_floor(depcheck.installed_version(package))
+    if not short:
+        return ""
+    if not upgrade:
+        return f"{short}, not upgraded with ROSDEP=0, run 'arena update' without it"
+    argv = depcheck.fastdds_upgrade_argv(distro)
+    subprocess.run(argv, env=env, check=False)
+    short = depcheck.fastdds_below_floor(depcheck.installed_version(package))
+    return f"{short} after '{' '.join(argv)}'" if short else ""
 
 
 def persist(installed: list[str], commit: bool) -> str:

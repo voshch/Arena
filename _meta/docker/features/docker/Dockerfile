@@ -25,6 +25,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     alsa-utils \
     && ldconfig
 
+COPY _meta/arena_cli/__init__.py _meta/arena_cli/common.py _meta/arena_cli/depcheck.py /tmp/depcheck/arena_cli/
+RUN PYTHONPATH=/tmp/depcheck python3 -B -c 'import os, sys; from arena_cli import depcheck; sys.exit(depcheck.fastdds_image(os.environ["ROS_DISTRO"]) or 0)' \
+    && rm -rf /tmp/depcheck
 
 RUN PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin \
     pipx install git+https://github.com/voshch/vcstool.git@9f4b8098fa04d6d434cde5d6e04104c7dc3c7565

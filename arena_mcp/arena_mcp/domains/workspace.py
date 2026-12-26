@@ -159,7 +159,7 @@ async def workspace_update(
 ) -> dict[str, Any]:
     """Run `arena update` as a job: pull every Arena repo, apply pending patches, install the ROS system deps, refresh and check the python env.
 
-    The result carries the summary rows (system packages installed, rosdep check, python check, image, skipped steps), exit code 2 when a step was skipped or failed.
+    The result carries the summary rows (system packages installed, rosdep check, Fast DDS release, python check, image, skipped steps), exit code 2 when a step was skipped or failed.
     """
     tokens = ["--commit"] if commit else []
     return (await cli.job("update", " ".join(["arena update", *tokens]), "update", *tokens, result=update_summary)).as_dict()
