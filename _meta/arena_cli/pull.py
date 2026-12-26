@@ -387,6 +387,9 @@ def pull_main(argv: list[str]) -> int:
                 skipped.extend(f"overlay {rel}" for rel, (ok, _) in states.items() if not ok)
                 overlays = ", ".join(f"{rel} {state}" for rel, (_, state) in states.items()) or "none"
 
+            if do_python and sync_python(arena_dir, env):
+                print("python deps are not up to date for the feature updates, continuing", file=sys.stderr)
+
             for name in _reg_list():
                 if features.load(name) is None:
                     continue
@@ -408,11 +411,7 @@ def pull_main(argv: list[str]) -> int:
 
         python = "not run (PYTHON=0)"
         if do_python:
-            print("updating python deps...")
-            rc = subprocess.run([sys.executable, os.path.join(arena_dir, "_meta", "tools", "uv_workspace.py"), "compose"], env=env, check=False).returncode
-            if rc:
-                return rc
-            rc = subprocess.run(depcheck.uv_sync_argv(Path(arena_dir)), env=env, check=False).returncode
+            rc = sync_python(arena_dir, env)
             if rc:
                 return rc
             ok, python = depcheck.python(Path(arena_dir), Path(_env("ARENA_VENV_DIR")))
@@ -446,6 +445,13 @@ def pull_main(argv: list[str]) -> int:
         return INCOMPLETE if skipped else 0
     finally:
         os.chdir(prev_cwd)
+
+
+def sync_python(arena_dir: str, env: dict[str, str]) -> int:
+    """Compose the uv workspace of the checked-out packages and install it into the active venv."""
+    print("updating python deps...", flush=True)
+    rc = subprocess.run([sys.executable, os.path.join(arena_dir, "_meta", "tools", "uv_workspace.py"), "compose"], env=env, check=False).returncode
+    return rc or subprocess.run(depcheck.uv_sync_argv(Path(arena_dir)), env=env, check=False).returncode
 
 
 def install_system_deps(ws_dir: Path, env: dict[str, str]) -> str:
