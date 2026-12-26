@@ -282,8 +282,15 @@ def cmd_check(arena: Path, args: argparse.Namespace) -> int:
         if not args.quiet:
             print("planners: no planners registered")
         return 0
+    if args.all and args.names:
+        print("planners: --all is mutually exclusive with planner names", file=sys.stderr)
+        return 2
+    unknown = [name for name in args.names if name not in subs]
+    if unknown:
+        print(f"planners: {', '.join(unknown)} not registered. Available: [{', '.join(sorted(subs))}].", file=sys.stderr)
+        return 2
     rc = 0
-    for planner in sorted(subs):
+    for planner in args.names or sorted(subs):
         paths = subs[planner]
         pending = [p for p in paths if status.get(p) != "init"]
         if pending:
@@ -372,9 +379,13 @@ def _run_update(argv: list[str]) -> int:
 
 
 def _run_check(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="arena planners check")
-    ap.add_argument("--all", action="store_true")
-    ap.add_argument("-q", "--quiet", action="store_true")
+    ap = argparse.ArgumentParser(
+        prog="arena planners check",
+        description="Check that the submodules of every planner, or of the named ones, are initialized. Prints [x] or [ ] per submodule and exits 1 when one is not, see 'arena planners add'.",
+    )
+    ap.add_argument("names", nargs="*", help="planners to check, every registered planner when none is given")
+    ap.add_argument("--all", action="store_true", help="every registered planner, the default")
+    ap.add_argument("-q", "--quiet", action="store_true", help="print nothing, only the exit code")
     args = ap.parse_args(argv)
     _set_git_ssh()
     return cmd_check(_arena(), args)
@@ -478,7 +489,7 @@ COMMANDS: dict[str, Verb] = {
         make_verb("update", update, passthrough=True, help_text="refresh initialized submodules"),
         make_verb("rm", rm, passthrough=True, help_text="deinit planner's submodules (alias: uninstall <name...>)", complete=Union(_SELECT, Flags({"-f": "deinit shared paths too"}))),
         make_verb("ls", ls, passthrough=True, help_text="list planners, [x] ready, [ ] pending"),
-        make_verb("check", check, passthrough=True, help_text="verify planner submodules are initialized", complete=Union(_ALL, Flags({"-q": "quiet"}))),
+        make_verb("check", check, passthrough=True, help_text="check that planner submodules are initialized, all or the named ones, exit 1 when one is not", complete=Union(_SELECT, Flags({"-q": "quiet"}))),
         make_verb("install", install, passthrough=True, help_text="clone planner's submodules (alias for add)", complete=_SELECT),
         make_verb("uninstall", uninstall, passthrough=True, help_text="deinit all submodules (alias: rm --all)", complete=Static(_names)),
         make_verb("test", test, passthrough=True, complete=Union(_SELECT, _PREFLIGHT, LaunchArgs("arena_bringup", "arena_runtime.launch.py"))),
