@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
+from xml.etree import ElementTree
 
 from arena_cli import common, complete
 from arena_cli.common import Verb, make_verb
@@ -89,8 +90,16 @@ def _arena() -> Path:
     return Path(common._env("ARENA_DIR"))
 
 
+def _packages(arena: Path) -> list[str]:
+    """Packages of the checked out planners, each building its own environment from the network."""
+    return sorted(ElementTree.parse(manifest).findtext("name", "").strip() for manifest in (arena / _SDK_SUBDIR / "planners").glob("*/package.xml"))
+
+
 def _deps_build() -> int:
-    return common._resourced("arena deps && arena build --executor sequential")
+    """Install dependencies and build the workspace, the planner packages last and one at a time."""
+    packages = _packages(_arena())
+    build = f"{{ arena build --packages-skip {' '.join(packages)}; arena build --executor sequential; }}" if packages else "arena build"
+    return common._resourced(f"arena deps && {build}")
 
 
 def _set_git_ssh() -> None:
