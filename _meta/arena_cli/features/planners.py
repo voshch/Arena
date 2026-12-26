@@ -118,8 +118,12 @@ def _git(args: list[str], arena: Path, *, check: bool = True) -> int:
     return subprocess.run(["git", *args], cwd=arena, check=check).returncode
 
 
-def _fetch_weights(arena: Path, planner: str) -> None:
-    subprocess.run([sys.executable, "-m", "arena_planners", "fetch", planner], cwd=arena, check=False)
+def _fetch_weights(arena: Path, planner: str) -> int:
+    """Fetch a planner's declared weights, naming the planner when one is missing."""
+    rc = subprocess.run([sys.executable, "-m", "arena_planners", "fetch", planner], cwd=arena, check=False).returncode
+    if rc:
+        print(f"planners: {planner} is installed but its weights are incomplete, so it will not start: fix what is named above, then run `python3 -m arena_planners fetch {planner}`", file=sys.stderr)
+    return rc
 
 
 def _path_planners(subs: dict[str, list[str]]) -> dict[str, set[str]]:
@@ -158,7 +162,7 @@ def cmd_add(arena: Path, args: argparse.Namespace) -> int:
         if _is_local_only(planner, subs):
             local = arena / reg.PLANNERS_SUBDIR / planner
             if (local / "planner.py").is_file():
-                _fetch_weights(arena, planner)
+                rc = _fetch_weights(arena, planner) or rc
             else:
                 available = sorted(subs)
                 avail_str = ", ".join(available) if available else "(none)"
@@ -186,7 +190,7 @@ def cmd_add(arena: Path, args: argparse.Namespace) -> int:
         if kinds.get(planner) == "nav2":
             print(f"planners: '{planner}' is a native Nav2 controller")
         else:
-            _fetch_weights(arena, planner)
+            rc = _fetch_weights(arena, planner) or rc
     return rc
 
 
@@ -261,13 +265,10 @@ def cmd_update(arena: Path, _args: argparse.Namespace) -> int:
     status = reg.submodule_status(arena)
     failed = [path for path in sorted(p for p, state in status.items() if state == "init") if _git(["submodule", "update", "--checkout", "--recursive", "--", Path(path).relative_to(_SDK_SUBDIR).as_posix()], sdk, check=False)]
     ready = [name for name, paths in reg.submodule_paths(arena).items() if all(status.get(p) == "init" and p not in failed for p in paths)]
-    for planner in sorted(ready) + reg.local_planners(arena):
-        if kinds.get(planner) != "nav2":
-            _fetch_weights(arena, planner)
+    unfetched = [planner for planner in sorted(ready) + reg.local_planners(arena) if kinds.get(planner) != "nav2" and _fetch_weights(arena, planner)]
     if failed:
         print(f"planners: could not update {', '.join(failed)}, the other initialized planners are up to date", file=sys.stderr)
-        return 1
-    return 0
+    return 1 if failed or unfetched else 0
 
 
 def cmd_uninstall(arena: Path, _args: argparse.Namespace) -> int:
