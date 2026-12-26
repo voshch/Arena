@@ -55,8 +55,7 @@ def _build_gz_rendering() -> int:
     if not os.path.isdir(os.path.join(common._env("ARENA_WS_DIR"), _GZ_RENDERING_SOURCE)):
         print(f"gz-rendering source missing at {_GZ_RENDERING_SOURCE}, `arena feature gazebo install` pulls it", file=sys.stderr)
         return 1
-    pkg_config_path = ":".join(p for p in (_ogre_next_pkgconfig(), os.environ.get("PKG_CONFIG_PATH", "")) if p)
-    return common._cli("build", "--cmake-args", "-DBUILD_TESTING=OFF", env={**os.environ, "BASE_PATHS": _GZ_RENDERING_SOURCE, "PKG_CONFIG_PATH": pkg_config_path})
+    return common._resourced(f'PKG_CONFIG_PATH="{_ogre_next_pkgconfig()}${{PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}}" BASE_PATHS={_GZ_RENDERING_SOURCE} arena build --cmake-args -DBUILD_TESTING=OFF')
 
 
 def _build_gz_sim() -> int:
@@ -66,10 +65,10 @@ def _build_gz_sim() -> int:
     if not os.path.isdir(os.path.join(common._env("ARENA_WS_DIR"), _GZ_SIM_SOURCE)):
         print(f"gz-sim source missing at {_GZ_SIM_SOURCE}, `arena feature gazebo install` pulls it", file=sys.stderr)
         return 1
-    rc = common._cli("build", "--cmake-args", "-DBUILD_TESTING=OFF", "-DSKIP_PYBIND11=ON", env={**os.environ, "BASE_PATHS": _GZ_SIM_SOURCE})
+    rc = common._resourced(f"BASE_PATHS={_GZ_SIM_SOURCE} arena build --cmake-args -DBUILD_TESTING=OFF -DSKIP_PYBIND11=ON")
     if rc:
         return rc
-    return common._cli("rebuild", "arena_gz_plugins")
+    return common._resourced("arena rebuild arena_gz_plugins")
 
 
 def _update() -> int:

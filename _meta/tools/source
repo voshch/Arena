@@ -166,11 +166,13 @@ if [ -z ${ARENA_SOURCED+x} ] || ! typeset -f arena > /dev/null 2>&1 ; then
         
         case "$verb" in
             build)
+                . "$SOURCE_FILE"
                 _arena_cli build "$@"
                 result=$?
                 . "$SOURCE_FILE"
             ;;
             rebuild)
+                . "$SOURCE_FILE"
                 _arena_cli rebuild "$@"
                 result=$?
                 if [ "$result" -eq 0 ]; then
