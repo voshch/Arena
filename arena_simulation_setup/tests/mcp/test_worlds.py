@@ -263,6 +263,14 @@ def test_scenario_validate_resolves_zone_references_against_the_world():
     assert legacy["valid"] and legacy["upgraded"]["robots"][0]["phases"] == [{"goto": [5.0, 1.5, 0.0]}]
 
 
+def test_scenario_validate_names_each_entry_whose_model_has_an_empty_name():
+    text = yaml.safe_dump({"format": "arena-scenario/2", "humans": [{"name": "nurse", "model": "Common/Human/", "pose": [1.0, 1.0, 0.0]}, {"name": "visitor", "model": "Common/Human/arenian", "pose": [2.0, 1.0, 0.0]}]})
+    verdict = worlds.worlds_scenario_validate(text)
+    assert not verdict["valid"]
+    assert "humans[0] 'nurse': model 'Common/Human/' names no asset" in verdict["reason"]
+    assert "visitor" not in verdict["reason"]
+
+
 def test_scenario_write_lands_in_a_writable_world_only(local_root):
     worlds.worlds_write("mcp_scene", yaml.safe_dump(BOX))
     text = yaml.safe_dump({"format": "arena-scenario/2", "robots": [{"start": "box", "phases": [{"goto": "nook"}]}]})

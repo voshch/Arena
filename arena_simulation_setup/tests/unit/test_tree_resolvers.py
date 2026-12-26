@@ -429,3 +429,14 @@ def test_imported_root_is_where_the_importers_write(asset_env) -> None:
     for value in (str(asset_env / "imported"), ""):
         os.environ["ARENA_ASSETS_DIR_IMPORTED"] = value
         assert imported_root() == importers.import_root()
+
+
+def test_an_empty_name_resolves_nowhere_although_its_kind_folder_exists(tmp_path):
+    cls = _make_identifier_cls()
+    cls.use(SimplePathResolver(cls, path=tmp_path))
+    cls.use(FallbackResolver(cls, path=tmp_path))
+    ident = cls(name='')
+    for call in (ident.resolve_path, ident.resolve_source, ident.resolve_write_path):
+        with pytest.raises(FileNotFoundError, match='its name is empty'):
+            asyncio.run(call())
+    assert [verdict.verdict for verdict in ident.probe_sync()] == [Verdict.MISS, Verdict.MISS]

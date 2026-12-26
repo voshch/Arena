@@ -471,7 +471,7 @@ def _scenario_verdict(raw: object, world: World | None) -> dict[str, object]:
     import numpy as np
 
     from arena_simulation_setup.shared.render import render_phases
-    from arena_simulation_setup.tree.World.Scenario import articulation_problems, parse_scenario
+    from arena_simulation_setup.tree.World.Scenario import articulation_problems, parse_scenario, unnamed_model_problems
     from arena_simulation_setup.utils.cattrs import converter
 
     convert = converter if world is None else world.compact_world(dict.fromkeys(world.level_ids, (0.0, 0.0))).zone_converter(np.random.default_rng(0))
@@ -482,7 +482,7 @@ def _scenario_verdict(raw: object, world: World | None) -> dict[str, object]:
         if world is None:
             reason += " (zone references only resolve when the world is given)"
         return {"valid": False, "reason": reason}
-    problems = []
+    problems = unnamed_model_problems(scenario)
     if world is not None:
         for index, robot in enumerate(scenario.robots):
             problems.extend(f"robots[{index}].{key}: no level {value!r}, only {', '.join(world.level_ids)}" for key, value in (("level", robot.level), ("goal_level", robot.goal_level)) if value and value not in world.levels)

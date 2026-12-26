@@ -820,7 +820,12 @@ class Identifier(IdentifierProtocol[T], Parseable, Serializable, Idempotent, typ
     def relpath(self) -> Path:
         return Path(self.name)
 
+    def _require_name(self) -> None:
+        if not self.name:
+            raise FileNotFoundError(f'{self.shortname!r} names no asset, its name is empty')
+
     async def resolve_path(self) -> Path:
+        self._require_name()
         for resolver in self._resolvers:
             resolved = await resolver.resolve(self)
             if resolved is not None:
@@ -832,6 +837,7 @@ class Identifier(IdentifierProtocol[T], Parseable, Serializable, Idempotent, typ
 
     async def resolve_write_path(self) -> Path:
         """Where this identifier is written. Never a cache, never the network."""
+        self._require_name()
         for resolver in self._resolvers:
             destination = resolver.destination(self)
             if destination is not None:
@@ -848,6 +854,7 @@ class Identifier(IdentifierProtocol[T], Parseable, Serializable, Idempotent, typ
 
     async def resolve_source(self) -> ResolverVerdict:
         """The resolver that answers for this identifier, stopping at the first hit."""
+        self._require_name()
         for resolver in self._resolvers:
             located = await resolver.locate(self)
             if located is not None:
@@ -862,6 +869,8 @@ class Identifier(IdentifierProtocol[T], Parseable, Serializable, Idempotent, typ
 
     async def probe(self) -> list[ResolverVerdict]:
         """Verdict per resolver, in order, without transferring anything."""
+        if not self.name:
+            return [ResolverVerdict(resolver, Verdict.MISS) for resolver in self._resolvers]
         verdicts: list[ResolverVerdict] = []
         found = False
         for resolver in self._resolvers:
