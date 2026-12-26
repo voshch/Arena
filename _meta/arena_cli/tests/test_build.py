@@ -8,8 +8,9 @@ import sys
 from pathlib import Path
 
 import pytest
-from arena_cli.build import Workspace, _changed_build_type, _selects_packages, _stale, prune_dangling_links, stale_interfaces, stale_launch_interfaces, tree_workspace
+from arena_cli.build import Workspace, _changed_build_type, _selects_packages, _stale, prune_dangling_links, require_built_interfaces, stale_interfaces, stale_launch_interfaces, tree_workspace
 from arena_cli.cli import _select_args
+from arena_cli.common import CLIError
 
 
 def _touch_tree(root: Path, mtime: float) -> None:
@@ -319,3 +320,55 @@ def test_stale_launch_interfaces_reads_a_tree_at_its_own_paths(tmp_path: Path, m
     assert stale_launch_interfaces(ws) == []
     (msgs / "srv" / "Spawn.srv").write_text("string name\nbool true_odom\n---\nbool success\n")
     assert stale_launch_interfaces(ws) == ["demo_msgs"]
+
+
+def test_a_passed_check_is_repeated_once_a_file_it_read_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    if shutil.which("colcon") is None:
+        pytest.skip("colcon is not installed")
+    pytest.importorskip("rosidl_adapter")
+    ws, runtime = _package(tmp_path, "arena_runtime")
+    _, msgs = _package(tmp_path, "demo_msgs")
+    _manifest(runtime, "arena_runtime", ["demo_msgs"], interfaces=False)
+    _manifest(msgs, "demo_msgs", [], interfaces=True)
+    lane, extra = msgs / "msg" / "Lane.msg", msgs / "msg" / "Extra.msg"
+    lane.parent.mkdir()
+    lane.write_text("float64 width\n")
+    _generate(tmp_path, msgs)
+    for name, value in {"ARENA_WS_DIR": str(tmp_path), "BASE_PATHS": str(tmp_path / "src"), "BUILD_BASE": ws.build_base, "INSTALL_BASE": ws.install_base}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("PATHS", raising=False)
+    monkeypatch.delenv("ARENA_ALLOW_STALE", raising=False)
+
+    def passes() -> bool:
+        try:
+            require_built_interfaces()
+        except CLIError:
+            return False
+        return True
+
+    assert passes()
+    with monkeypatch.context() as without_colcon:
+        without_colcon.setenv("PATH", "/nonexistent")
+        assert passes()
+        assert capfd.readouterr().err == ""
+    date = lane.stat().st_mtime_ns
+    lane.write_text("float32 width\n")
+    os.utime(lane, ns=(date, date))
+    assert not passes()
+    lane.write_text("float64 width\n")
+    assert passes()
+    extra.write_text("bool open\n")
+    (msgs / "CMakeLists.txt").write_text("rosidl_generate_interfaces(${PROJECT_NAME} msg/Lane.msg msg/Extra.msg)\n")
+    assert not passes()
+    _generate(tmp_path, msgs)
+    assert passes()
+    extra.unlink()
+    assert not passes()
+    _generate(tmp_path, msgs)
+    assert passes()
+    _, other = _package(tmp_path, "new_msgs")
+    _manifest(other, "new_msgs", [], interfaces=True)
+    _manifest(runtime, "arena_runtime", ["demo_msgs", "new_msgs"], interfaces=False)
+    (other / "msg").mkdir()
+    (other / "msg" / "Door.msg").write_text("bool open\n")
+    assert not passes()

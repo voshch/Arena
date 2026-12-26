@@ -4,8 +4,10 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from PIL import Image
 import yaml
 
+from arena_simulation_setup.utils.material import Look
 from arena_simulation_setup.tree import DynamicPaths
 from arena_simulation_setup.tree.assets.Human import HumanIdentifier, HumanView
 from arena_simulation_setup.tree.assets.Material import Material, MaterialIdentifier
@@ -97,6 +99,19 @@ def test_material_identifier_load_tint_no_textures(tmp_path: Path) -> None:
     ident = MaterialIdentifier(f"{mat_name}?tint=rgb(1,0,0)")
     mat = ident.load(mat_dir)
     assert isinstance(mat, Material)
+
+
+def test_a_tint_reaches_the_look_an_annotation_states(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(MaterialIdentifier, "_CACHE_DIR", tmp_path / "cache")
+    for name, key in (("Painted", 'color: "#000000"'), ("Pictured", "texture: a.png")):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / f"{name}.mdl").write_text("\n")
+        (directory / "annotation.yaml").write_text(f"{key}\n")
+        Image.new("RGB", (2, 2), (0, 0, 0)).save(directory / "a.png")
+    looks = [Look.of(Path(MaterialIdentifier(name, modifiers={"tint": "rgba(255, 255, 255, 0.4)"}).load(tmp_path / name).path)) for name in ("Painted", "Pictured")]
+    assert looks[0].color == pytest.approx((0.4, 0.4, 0.4), abs=0.01)
+    assert Image.open(looks[1].texture).getpixel((0, 0)) == (102, 102, 102)
 
 
 def _human_bundle(root: Path, name: str, tags: list[str] | None) -> None:
@@ -260,3 +275,15 @@ def test_object_view_mass_of_an_articulated_object_is_its_total_and_weighs_the_r
     (bundle / "annotation.yaml").write_text(yaml.safe_dump({**annotation, "mass": 6.0}))
     with pytest.raises(ValueError, match="must be larger than its links' masses"):
         _ = ObjectView(bundle).articulation
+
+
+def test_an_edited_annotation_is_read_again_and_callers_do_not_share_it(tmp_path: Path) -> None:
+    annotation = tmp_path / "annotation.yaml"
+    assert ObjectView(tmp_path).annotation is None
+    annotation.write_text("mass: 2.0\ntags: [chair]\n")
+    first = ObjectView(tmp_path).annotation
+    assert first == {"mass": 2.0, "tags": ["chair"]}
+    first["tags"].append("mine")
+    assert ObjectView(tmp_path).annotation == {"mass": 2.0, "tags": ["chair"]}
+    annotation.write_text("mass: 30.0\n")
+    assert ObjectView(tmp_path).mass == 30.0

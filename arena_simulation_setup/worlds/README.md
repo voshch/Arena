@@ -704,6 +704,8 @@ wrapping whichever of the above resolved first. Call `view.load()` to parse
 
 ## Shipped worlds
 
+![hospital_1 from above, with the roof off](https://arena-rosnav.org/static/media/docs/hospital_1.webp)
+
 | Name | Notes |
 |---|---|
 | `airport` | Airport terminal layout |
@@ -717,3 +719,24 @@ wrapping whichever of the above resolved first. Call `view.load()` to parse
 | `stairs_demo` | Two levels joined by a stair, an up escalator on a belt and a down escalator on steps |
 | `ramp_demo` | One level with a 24 m ramp up to a level deck, a robot and two walkers shuttling over it |
 | `lever_door_testbed` | A room and a hall joined by a latched lever door, scenarios `pose_1` to `pose_3` for the arena_robots `lever_door_opener` on MuJoCo |
+
+### Curated Worlds
+
+Hosted on the asset store and pulled on demand. Launch one with `arena launch world:=curated/<name>`.
+
+| Name | Rooms | Notes |
+|---|---|---|
+| `curated/hospital_a` | 13 | Hospital floor with patient ward, operating room and laboratory, same room plan as `hospital_1` |
+| `curated/hospital_b` | 60 | Large hospital with operating rooms, ICU and 18 patient rooms |
+| `curated/hospital_c` | 34 | Long hospital wing with triage, imaging and 12 patient rooms |
+| `curated/hospital_d` | 14 | Small ward with 8 patient rooms |
+| `curated/hotel_a` | 25 | Hotel floor with restaurant, bar, conference room and guest rooms |
+| `curated/hotel_b` | 14 | Small hotel with breakfast room, lobby and 4 suites |
+| `curated/office_a` | 12 | Office floor with cafeteria and meeting rooms, same room plan as `office_1` |
+| `curated/office_b` | 26 | Large office with open work area, conference and huddle rooms, cafe |
+| `curated/office_c` | 19 | Office with 6 private offices and 3 meeting rooms |
+| `curated/residential_a` | 32 | Large house with 5 bedrooms, library and media room |
+| `curated/residential_b` | 14 | Family home with 3 bedrooms |
+| `curated/residential_c` | 8 | Small home with 3 bedrooms |
+
+The store also holds the worlds of the benchmark suites under `suites/`, see [benchmark](../../arena_evaluation/arena_evaluation/arena_evaluation/benchmark/README.md).

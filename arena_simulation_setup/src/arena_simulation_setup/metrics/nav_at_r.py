@@ -304,7 +304,7 @@ def _parser() -> argparse.ArgumentParser:
             'exit 0 on success, 2 on a bad argument or an unresolvable world.'
         ),
     )
-    parser.add_argument('world', help='world directory, or world name resolved like the runtime (ARENA_WORLD_PATH roots, then the installed worlds, then the world buckets), optionally with a level filter as name[0,1]')
+    parser.add_argument('world', help='world directory, or world name resolved like the runtime (ARENA_WORLD_PATH roots, the writable world root, imported worlds, the installed worlds, then the world buckets), optionally with a level filter as name[0,1]')
     parser.add_argument('--radius', type=_parse_meters, metavar='M', help=f'footprint radius r in meters (default {DEFAULT_RADIUS}, the Jackal collision radius)')
     parser.add_argument('--walls-only', action='store_true', help='ignore static entities, to tell layout faults (doors, walls) from furniture blockages')
     parser.add_argument('--start', type=_parse_start, metavar='X,Y', help='start pose in meters in each level\'s frame, adds the single-start share (snapped to the nearest traversable cell)')

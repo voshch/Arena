@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import pytest
 from arena_simulation_setup.utils.geometry import Orientation
+from arena_simulation_setup.utils.material import Look
 
 pytest.importorskip("arena_runtime.sim.gazebo_simulator.gazebo_simulator")
 
@@ -15,15 +17,23 @@ SIZE = (1.0, 0.1, 2.0)
 
 
 def test_box_sdf_binds_the_resolved_textures() -> None:
-    sdf = _generate_box_sdf("door", SIZE, textures={"albedo": "/m/wood.png", "normal": "/m/wood_n.png"})
+    sdf = _generate_box_sdf("door", SIZE, look=Look(texture=Path("/m/wood.png"), normal_texture=Path("/m/wood_n.png")))
     assert "<albedo_map>/m/wood.png</albedo_map>" in sdf
     assert "<normal_map>/m/wood_n.png</normal_map>" in sdf
     assert "<size>1.0 0.1 2.0</size>" in sdf
+    assert "<diffuse>1 1 1 1</diffuse>" in sdf
 
 
-@pytest.mark.parametrize("textures", [None, {}])
-def test_box_sdf_is_flat_gray_without_textures(textures: dict[str, str] | None) -> None:
-    sdf = _generate_box_sdf("door", SIZE, textures=textures)
+def test_box_sdf_shows_a_color_as_light_with_and_without_a_picture() -> None:
+    plain = _generate_box_sdf("door", SIZE, look=Look(color=(0.5, 0.5, 1.0)))
+    factor = _generate_box_sdf("door", SIZE, look=Look(texture=Path("/m/wood.png"), color=(0.5, 0.5, 1.0)))
+    assert all("<diffuse>0.214041 0.214041 1 1</diffuse>" in sdf for sdf in (plain, factor))
+    assert ("<albedo_map>" in plain, "<albedo_map>" in factor) == (False, True)
+
+
+@pytest.mark.parametrize("look", [None, Look()])
+def test_box_sdf_is_flat_gray_without_a_look(look: Look | None) -> None:
+    sdf = _generate_box_sdf("door", SIZE, look=look)
     assert "<albedo_map>" not in sdf
     assert "<diffuse>0.7 0.7 0.7 1</diffuse>" in sdf
 

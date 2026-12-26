@@ -79,3 +79,39 @@ def test_an_update_with_every_planner_reachable_succeeds(workspace: tuple[Path, 
 
     assert planners.cmd_update(arena, argparse.Namespace()) == 0
     assert _pin(arena, "bbb") == moved
+
+
+@pytest.mark.parametrize(
+    ("checked_out", "builds"),
+    [
+        ((), ["deps", "build"]),
+        (("bbb", "aaa"), ["deps", "build --packages-skip arena_planners_aaa arena_planners_bbb", "build --executor sequential"]),
+    ],
+)
+def test_planner_packages_build_last_and_one_at_a_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checked_out: tuple[str, ...], builds: list[str]):
+    calls = tmp_path / "calls"
+    source = tmp_path / "source"
+    source.write_text(f'arena() {{ echo "$*" >> {calls}; }}\n')
+    for name in ("aaa", "bbb", "ccc"):
+        (tmp_path / "arena_planners" / "planners" / name).mkdir(parents=True)
+    for name in checked_out:
+        (tmp_path / "arena_planners" / "planners" / name / "package.xml").write_text(f"<package format='3'><name>arena_planners_{name}</name></package>")
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    monkeypatch.setenv("SOURCE_FILE", str(source))
+    monkeypatch.setenv("ARENA_DIR", str(tmp_path))
+    monkeypatch.setenv("ARENA_WS_DIR", str(tmp_path))
+    assert planners._deps_build() == 0
+    assert calls.read_text().splitlines() == builds
+
+
+@pytest.mark.parametrize(("first", "second", "result"), [(0, 0, 0), (1, 0, 0), (0, 1, 1), (1, 1, 1)])
+def test_the_second_pass_decides_since_it_retries_what_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: int, second: int, result: int):
+    source = tmp_path / "source"
+    source.write_text(f'arena() {{ case "$*" in *--packages-skip*) return {first};; *sequential*) return {second};; esac; }}\n')
+    (tmp_path / "arena_planners" / "planners" / "aaa").mkdir(parents=True)
+    (tmp_path / "arena_planners" / "planners" / "aaa" / "package.xml").write_text("<package format='3'><name>arena_planners_aaa</name></package>")
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    monkeypatch.setenv("SOURCE_FILE", str(source))
+    monkeypatch.setenv("ARENA_DIR", str(tmp_path))
+    monkeypatch.setenv("ARENA_WS_DIR", str(tmp_path))
+    assert planners._deps_build() == result

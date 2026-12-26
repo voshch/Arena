@@ -9,7 +9,7 @@ import shutil
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -199,6 +199,8 @@ LAUNCH_ROOTS = ("arena_bringup", "arena_runtime", "task_generator")
 OPTIONAL_LAUNCH_ROOTS = ("flatsim", "arena_auditory", "arena_hearing")
 DEPENDENCY_TAGS = ("depend", "build_depend", "build_export_depend", "buildtool_depend", "exec_depend")
 ALLOW_STALE_ENV = "ARENA_ALLOW_STALE"
+_INTERFACE_KINDS = ("msg", "srv", "action")
+INTERFACE_STAMP = "arena-interfaces.json"
 
 
 def _interface_packages(listing: str, roots: Iterable[str]) -> dict[str, str]:
@@ -237,7 +239,7 @@ def _idl(path: Path) -> str:
 def _undeclared(src: Path, declared: Iterable[str]) -> list[str]:
     """The interface files the package's CMakeLists.txt names or globs that its last build did not know."""
     cmake = re.sub(r"#.*", "", (src / "CMakeLists.txt").read_text())
-    present = {f"{kind}/{path.name}" for kind in ("msg", "srv", "action") for path in (src / kind).glob(f"*.{kind}")}
+    present = {f"{kind}/{path.name}" for kind in _INTERFACE_KINDS for path in (src / kind).glob(f"*.{kind}")}
     return sorted(file for file in present - set(declared) if file in cmake or "GLOB" in cmake)
 
 
@@ -262,10 +264,13 @@ def _adapt(files: Iterable[tuple[Path, str, str]], out: str) -> None:
         raise CLIError(f"cannot check the interface packages: {(result.stderr.strip().splitlines() or ['rosidl_adapter failed'])[-1]}")
 
 
+def _installed_optional_roots(ws: Workspace) -> list[str]:
+    return [root for root in OPTIONAL_LAUNCH_ROOTS if os.path.isdir(os.path.join(ws.install_base, root))]
+
+
 def stale_interfaces(ws: Workspace, listing: str, roots: Iterable[str]) -> list[str]:
     """The interface packages the roots and the installed optional roots depend on that are not built from their current definitions."""
-    optional = [root for root in OPTIONAL_LAUNCH_ROOTS if os.path.isdir(os.path.join(ws.install_base, root))]
-    packages = {package: Path(src).absolute() for package, src in _interface_packages(listing, [*roots, *optional]).items()}
+    packages = {package: Path(src).absolute() for package, src in _interface_packages(listing, [*roots, *_installed_optional_roots(ws)]).items()}
     builds = {package: Path(ws.build_base).absolute() / package for package in packages}
     declared: dict[str, list[str]] = {}
     for package, src in packages.items():
@@ -295,11 +300,76 @@ def stale_launch_interfaces(ws: Workspace) -> list[str]:
     return stale_interfaces(ws, listing, LAUNCH_ROOTS) if listing else []
 
 
+def _file_state(path: str) -> list[object]:
+    """A path with its size and dates, zeros for a missing one."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return [path, 0, 0, 0]
+    return [path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+
+
+def _package_dirs(paths: Iterable[str]) -> list[str]:
+    """The directories below paths, glob patterns allowed, that colcon can take for packages."""
+    found: list[str] = []
+    linked: set[str] = set()
+    for base in sorted({match for path in paths for match in glob.glob(path)}):
+        for root, dirs, files in os.walk(base, followlinks=True):
+            target = os.path.realpath(root) if os.path.islink(root) else None
+            if "COLCON_IGNORE" in files or target in linked:
+                dirs.clear()
+            elif "package.xml" in files:
+                found.append(root)
+                dirs.clear()
+            else:
+                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            if target is not None:
+                linked.add(target)
+    return found
+
+
+def _interface_state(ws: Workspace, roots: Iterable[str], packages: Mapping[str, str]) -> list[object]:
+    """Everything the interface check reads, by size and date: the manifests of the workspace, and the definitions, the build and the install of each interface package."""
+    files = [os.path.join(prefix, "share", "rosidl_adapter", "package.xml") for prefix in os.environ.get("AMENT_PREFIX_PATH", "").split(os.pathsep)]
+    files += [__file__, os.path.join(os.path.dirname(__file__), "adapt_interfaces.py")]
+    files += [os.path.join(root, "package.xml") for root in _package_dirs(ws.paths)]
+    for package, src in sorted(packages.items()):
+        build = os.path.join(ws.build_base, package)
+        files += [os.path.join(src, "CMakeLists.txt"), os.path.join(build, "colcon_build.rc"), os.path.join(build, f"rosidl_adapter__arguments__{package}.json"), os.path.join(ws.install_base, package, "share", package, "package.xml")]
+        files += [path for kind in _INTERFACE_KINDS for path in sorted(glob.glob(os.path.join(glob.escape(src), kind, f"*.{kind}")) + glob.glob(os.path.join(glob.escape(build), "rosidl_adapter", package, kind, "*.idl")))]
+    return [[*roots], _installed_optional_roots(ws), *map(_file_state, files)]
+
+
+def _checked_before(ws: Workspace, roots: Iterable[str]) -> bool:
+    """Whether the last check of the roots passed and nothing it read has changed since."""
+    try:
+        stamp = json.loads(Path(ws.build_base, INTERFACE_STAMP).read_text())["/".join(roots)]
+        return stamp["state"] == _interface_state(ws, roots, stamp["packages"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _remember_check(ws: Workspace, roots: Iterable[str], packages: dict[str, str], state: list[object]) -> None:
+    """Keep a passed check for the next launch."""
+    path = Path(ws.build_base, INTERFACE_STAMP)
+    stamps: dict[str, object] = {}
+    with contextlib.suppress(OSError, ValueError):
+        stamps = dict(json.loads(path.read_text()))
+    stamps["/".join(roots)] = {"packages": packages, "state": state}
+    with contextlib.suppress(OSError):
+        stage = path.with_name(f".{path.name}.{os.getpid()}")
+        stage.write_text(json.dumps(stamps))
+        stage.replace(path)
+
+
 def require_built_interfaces(*roots: str) -> None:
-    """Refuse to start while an interface package the launch or the extra roots need is stale."""
+    """Refuse to start while an interface package the launch or the extra roots need is stale. A check that passed is repeated once a file it read has changed."""
     from arena_cli.common import CLIError
 
     ws = workspace()
+    needed = [*LAUNCH_ROOTS, *roots]
+    if _checked_before(ws, needed):
+        return
     try:
         listing = _list_packages(ws)
     except OSError:
@@ -307,8 +377,11 @@ def require_built_interfaces(*roots: str) -> None:
     if not listing:
         print("warning: colcon lists no packages, launching without the stale interface check", file=sys.stderr)
         return
-    stale = stale_interfaces(ws, listing, [*LAUNCH_ROOTS, *roots])
+    packages = _interface_packages(listing, [*needed, *_installed_optional_roots(ws)])
+    before = _interface_state(ws, needed, packages)
+    stale = stale_interfaces(ws, listing, needed)
     if not stale:
+        _remember_check(ws, needed, packages, before)
         return
     names = " ".join(stale)
     if os.environ.get(ALLOW_STALE_ENV) == "1":

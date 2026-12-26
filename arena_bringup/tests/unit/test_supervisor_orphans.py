@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
-from arena_bringup.reaper import group_alive
+from arena_bringup.reaper import group_alive, process_alive
 
 _GRANDCHILD = """
 import os, signal, sys, time
@@ -41,14 +41,6 @@ def _wait_for(path: Path, timeout: float) -> str:
     pytest.fail(f"{path.name} not written within {timeout} s")
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 def test_grandchild_is_interrupted_when_the_supervisor_is_killed(tmp_path: Path) -> None:
     marker, ready = tmp_path / "marker", tmp_path / "ready"
     supervisor = subprocess.Popen([sys.executable, "-c", _SUPERVISOR, _GRANDCHILD, str(marker), str(ready)])
@@ -76,7 +68,7 @@ def test_released_reaper_leaves_the_groups_alone() -> None:
         reaper.release()
         time.sleep(0.5)
 
-        assert _alive(sleeper.pid)
+        assert process_alive(sleeper.pid)
     finally:
         sleeper.kill()
         sleeper.wait()
@@ -134,3 +126,36 @@ def test_a_group_lives_until_its_last_member_is_a_zombie() -> None:
             process.kill()
             process.wait()
     assert not group_alive(leader.pid)
+
+
+_RUBY_LIKE_SUPERVISOR = """
+import os, sys, time
+import rclpy
+from arena_bringup.supervisor import Supervisor
+rclpy.init(args=[])
+sup = Supervisor(rclpy.create_node("orphan_test_supervisor"))
+parent = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', *sys.argv[1:]], process_group=0); time.sleep(120)"
+sup.spawn("runtime", [sys.executable, "-c", parent, *sys.argv[1:]])
+while not os.path.exists(sys.argv[3]):
+    time.sleep(0.1)
+sup.cleanup()
+sup.release()
+sys.exit(len(sup.survivors))
+"""
+
+
+def test_a_child_in_its_own_group_ends_with_the_stop_when_its_parent_died_first(tmp_path: Path) -> None:
+    marker, ready = tmp_path / "marker", tmp_path / "ready"
+    supervisor = subprocess.Popen([sys.executable, "-c", _RUBY_LIKE_SUPERVISOR, _GRANDCHILD, str(marker), str(ready)], stderr=subprocess.PIPE, text=True)
+    grandchild = int(_wait_for(ready, 30.0))
+    try:
+        _, messages = supervisor.communicate(timeout=60)
+        assert supervisor.returncode == 0
+        assert not process_alive(grandchild)
+        assert not marker.exists()
+        assert "ending 1 process(es) the launch left behind" in messages
+        assert f"[{grandchild}]" in messages
+    finally:
+        supervisor.kill()
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(grandchild, signal.SIGKILL)

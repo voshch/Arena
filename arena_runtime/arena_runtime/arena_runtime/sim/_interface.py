@@ -177,6 +177,11 @@ class PedestrianITF(abc.ABC):
         """Spawn pedestrians."""
         raise NotImplementedError()
 
+    def pedestrian_expect(self, pedestrians: Sequence[DynamicObstacle]) -> bool:
+        """Announce pedestrians that may join during the episode, True when the next `pedestrian_spawn`, an empty one too, prepares their bodies."""
+        del pedestrians
+        return False
+
     @abc.abstractmethod
     async def pedestrian_move(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
         """Teleport pedestrians."""

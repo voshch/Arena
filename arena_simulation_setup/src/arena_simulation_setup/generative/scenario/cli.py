@@ -71,49 +71,33 @@ def _positive_int(value: str) -> int:
     return number
 
 
-def _arena_world_path() -> list[Path]:
-    return [Path(p) for p in os.environ.get("ARENA_WORLD_PATH", "").split(":") if p]
-
-
-def world_roots(worlds: Path | None) -> list[Path]:
-    """The source world roots: `--worlds`, else the `ARENA_WORLD_PATH` roots, then `$ARENA_DIR/arena_simulation_setup/worlds`."""
-    if worlds is not None:
-        return [worlds]
-    roots = _arena_world_path()
-    if arena := os.environ.get("ARENA_DIR"):
-        roots.append(Path(arena) / "arena_simulation_setup" / "worlds")
-    return roots
-
-
 def world_root(worlds: Path | None, world: str, *, write: bool = False) -> Path:
-    """`<root>/<world>` under the first source root that has it, else the world `WorldIdentifier` resolves for a read."""
+    """`<worlds>/<world>` with `--worlds`, else the world as touch_world finds it, a world only on the asset store for reading alone."""
     from arena_simulation_setup.tree.World import WorldIdentifier
+    from arena_simulation_setup.tree.World.view import world_dir
 
-    roots = world_roots(worlds)
-    for root in roots:
-        if (root / world).is_dir():
-            return root / world
-    searched = ", ".join(map(str, roots)) or "no source root (ARENA_DIR and ARENA_WORLD_PATH are unset)"
     if worlds is not None:
-        raise FileNotFoundError(f"no world {world!r} under {searched}. Worlds there: {_world_names(worlds)}")
-    identifier = WorldIdentifier(world)
+        if (worlds / world).is_dir():
+            return worlds / world
+        raise FileNotFoundError(f"no world {world!r} under {worlds}. Worlds there: {_world_names(worlds)}")
     try:
-        path = identifier.resolve_source_sync().path if write else identifier.resolve_sync().path
-    except FileNotFoundError:
-        path = None
-    if path is None:
-        raise FileNotFoundError(f"no world {world!r} under {searched}, and no resolver has it. Worlds there: {_world_names(worlds)}. Set ARENA_DIR to the Arena checkout or ARENA_WORLD_PATH to world roots, or pass --worlds DIR") from None
-    if write:
-        raise ValueError(f"world {world!r} resolves to {path}, which is no source world root ({searched}), so it is not written. Copy it into one of them, or pass --worlds DIR")
-    return Path(path)
+        return world_dir(world)
+    except FileNotFoundError as exc:
+        if not write:
+            try:
+                return Path(WorldIdentifier(world).resolve_sync().path)
+            except FileNotFoundError:
+                pass
+        unset = "" if "ARENA_DIR" in os.environ else ", or set ARENA_DIR to the Arena checkout"
+        raise FileNotFoundError(f"{exc}\nWorlds on disk: {_world_names(None)}. Pass --worlds DIR for another root{unset}") from None
 
 
 def _all_worlds(worlds: Path | None) -> list[str]:
-    names: set[str] = set()
-    for root in world_roots(worlds):
-        if root.is_dir():
-            names.update(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(".") and is_world(p))
-    return sorted(names)
+    from arena_simulation_setup.tree.World.view import world_names
+
+    if worlds is None:
+        return world_names()
+    return sorted(p.name for p in worlds.iterdir() if p.is_dir() and not p.name.startswith(".") and is_world(p)) if worlds.is_dir() else []
 
 
 def _world_names(worlds: Path | None) -> str:
@@ -133,7 +117,14 @@ def _writable(path: Path) -> Path:
 
 
 def _runtime_note(root: Path) -> None:
-    if root.parent.resolve() not in {p.resolve() for p in _arena_world_path()}:
+    from arena_simulation_setup.tree.World import WorldIdentifier
+
+    try:
+        found = WorldIdentifier(root.name).resolve_source_sync(network=False).path
+    except FileNotFoundError:
+        found = None
+    runs = found is not None and Path(found).resolve() == root.resolve()
+    if not runs:
         print(f"rebuild arena_simulation_setup before launching, or add {root.parent} to ARENA_WORLD_PATH, for the runtime to find what was written")
 
 
@@ -551,7 +542,7 @@ def _parser() -> argparse.ArgumentParser:
 
     def verb(name: str, fn: Callable[[argparse.Namespace], int], text: str) -> argparse.ArgumentParser:
         p = verbs.add_parser(name, help=text, description=text)
-        p.add_argument("--worlds", type=Path, default=None, help="worlds root to read and write (default: the ARENA_WORLD_PATH roots, then $ARENA_DIR/arena_simulation_setup/worlds, and for reading also every world the world resolvers find)")
+        p.add_argument("--worlds", type=Path, default=None, help="worlds root to read and write (default: the world as touch_world finds it, the ARENA_WORLD_PATH roots, the writable world root, imported worlds, then $ARENA_DIR/arena_simulation_setup/worlds, and for reading also a world only on the asset store)")
         p.set_defaults(fn=fn, help_text=p.format_help)
         return p
 
@@ -560,7 +551,7 @@ def _parser() -> argparse.ArgumentParser:
 
     p = verb("classify", _cmd_classify, "ask a model for the zone roles no rule or KG fact covers and write them as has_purpose facts into each world's kg.yaml")
     p.add_argument("world", nargs="*", help="worlds to classify (bare, the verb lists the worlds)")
-    p.add_argument("--all", action="store_true", help="classify every world of the source roots")
+    p.add_argument("--all", action="store_true", help="classify every world touch_world finds on disk")
     p.add_argument("--model", default=None, help=f"override the model (default {DEFAULT_MODEL})")
     p.add_argument("--write", action="store_true", help="call the model and write what it returns into the world's kg.yaml")
 

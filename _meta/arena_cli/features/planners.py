@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
+from xml.etree import ElementTree
 
 from arena_cli import common, complete
 from arena_cli.common import Verb, make_verb
@@ -65,16 +66,24 @@ _PREFLIGHT_STAGE = {
 }
 
 PREFLIGHT_VERDICT = ("--retries", "0", "--strict", "--efficacy", "0.5", "--spawn-budget", "120")
+_PREFLIGHT_DEADLINE_S = 30
+_VLA_PREFLIGHT_DEADLINE_S = 300
 
 
 def _stage_slug(robot: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", robot).strip("-")
 
 
-def preflight_suite(robots: list[str] | None = None) -> dict:
-    """The preflight suite, one stage per robot when robots are named, else one stage on each contestant's own robot."""
+def preflight_suite(robots: list[str] | None = None, *, contestant_deadlines: bool = False) -> dict:
+    """The preflight suite, one stage per robot when robots are named, else one stage on each contestant's own robot, with no planner deadline of its own under contestant_deadlines."""
     stages = [{**_PREFLIGHT_STAGE, "name": f"preflight-{_stage_slug(robot)}", "robot": robot} for robot in robots] if robots else [_PREFLIGHT_STAGE]
-    return {**_SOAK_SUITE, "launch": {**_SOAK_SUITE["launch"], "env.bootstrap_timeout": 90, "robot.mobile.deadline": 30}, "stages": stages}
+    deadline = {} if contestant_deadlines else {"robot.mobile.deadline": _PREFLIGHT_DEADLINE_S}
+    return {**_SOAK_SUITE, "launch": {**_SOAK_SUITE["launch"], "env.bootstrap_timeout": 90, **deadline}, "stages": stages}
+
+
+def preflight_contestants(contestants: list[dict]) -> list[dict]:
+    """Contestants with their preflight planner deadline, the longer one under the vla driver."""
+    return [{**contestant, "mobile": {**contestant["mobile"], "deadline": _VLA_PREFLIGHT_DEADLINE_S if contestant["mobile"]["driver"] == "vla" else _PREFLIGHT_DEADLINE_S}} for contestant in contestants]
 
 
 def _registry() -> ModuleType:
@@ -89,8 +98,16 @@ def _arena() -> Path:
     return Path(common._env("ARENA_DIR"))
 
 
+def _packages(arena: Path) -> list[str]:
+    """Packages of the checked out planners, each building its own environment from the network."""
+    return sorted(ElementTree.parse(manifest).findtext("name", "").strip() for manifest in (arena / _SDK_SUBDIR / "planners").glob("*/package.xml"))
+
+
 def _deps_build() -> int:
-    return common._resourced("arena deps && arena build --executor sequential")
+    """Install dependencies and build the workspace, the planner packages last and one at a time."""
+    packages = _packages(_arena())
+    build = f"{{ arena build --packages-skip {' '.join(packages)}; arena build --executor sequential; }}" if packages else "arena build"
+    return common._resourced(f"arena deps && {build}")
 
 
 def _set_git_ssh() -> None:
@@ -101,8 +118,12 @@ def _git(args: list[str], arena: Path, *, check: bool = True) -> int:
     return subprocess.run(["git", *args], cwd=arena, check=check).returncode
 
 
-def _fetch_weights(arena: Path, planner: str) -> None:
-    subprocess.run([sys.executable, "-m", "arena_planners", "fetch", planner], cwd=arena, check=False)
+def _fetch_weights(arena: Path, planner: str) -> int:
+    """Fetch a planner's declared weights, naming the planner when one is missing."""
+    rc = subprocess.run([sys.executable, "-m", "arena_planners", "fetch", planner], cwd=arena, check=False).returncode
+    if rc:
+        print(f"planners: {planner} is installed but its weights are incomplete, so it will not start: fix what is named above, then run `python3 -m arena_planners fetch {planner}`", file=sys.stderr)
+    return rc
 
 
 def _path_planners(subs: dict[str, list[str]]) -> dict[str, set[str]]:
@@ -141,7 +162,7 @@ def cmd_add(arena: Path, args: argparse.Namespace) -> int:
         if _is_local_only(planner, subs):
             local = arena / reg.PLANNERS_SUBDIR / planner
             if (local / "planner.py").is_file():
-                _fetch_weights(arena, planner)
+                rc = _fetch_weights(arena, planner) or rc
             else:
                 available = sorted(subs)
                 avail_str = ", ".join(available) if available else "(none)"
@@ -169,7 +190,7 @@ def cmd_add(arena: Path, args: argparse.Namespace) -> int:
         if kinds.get(planner) == "nav2":
             print(f"planners: '{planner}' is a native Nav2 controller")
         else:
-            _fetch_weights(arena, planner)
+            rc = _fetch_weights(arena, planner) or rc
     return rc
 
 
@@ -244,13 +265,10 @@ def cmd_update(arena: Path, _args: argparse.Namespace) -> int:
     status = reg.submodule_status(arena)
     failed = [path for path in sorted(p for p, state in status.items() if state == "init") if _git(["submodule", "update", "--checkout", "--recursive", "--", Path(path).relative_to(_SDK_SUBDIR).as_posix()], sdk, check=False)]
     ready = [name for name, paths in reg.submodule_paths(arena).items() if all(status.get(p) == "init" and p not in failed for p in paths)]
-    for planner in sorted(ready) + reg.local_planners(arena):
-        if kinds.get(planner) != "nav2":
-            _fetch_weights(arena, planner)
+    unfetched = [planner for planner in sorted(ready) + reg.local_planners(arena) if kinds.get(planner) != "nav2" and _fetch_weights(arena, planner)]
     if failed:
         print(f"planners: could not update {', '.join(failed)}, the other initialized planners are up to date", file=sys.stderr)
-        return 1
-    return 0
+    return 1 if failed or unfetched else 0
 
 
 def cmd_uninstall(arena: Path, _args: argparse.Namespace) -> int:
@@ -273,8 +291,15 @@ def cmd_check(arena: Path, args: argparse.Namespace) -> int:
         if not args.quiet:
             print("planners: no planners registered")
         return 0
+    if args.all and args.names:
+        print("planners: --all is mutually exclusive with planner names", file=sys.stderr)
+        return 2
+    unknown = [name for name in args.names if name not in subs]
+    if unknown:
+        print(f"planners: {', '.join(unknown)} not registered. Available: [{', '.join(sorted(subs))}].", file=sys.stderr)
+        return 2
     rc = 0
-    for planner in sorted(subs):
+    for planner in args.names or sorted(subs):
         paths = subs[planner]
         pending = [p for p in paths if status.get(p) != "init"]
         if pending:
@@ -363,9 +388,13 @@ def _run_update(argv: list[str]) -> int:
 
 
 def _run_check(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="arena planners check")
-    ap.add_argument("--all", action="store_true")
-    ap.add_argument("-q", "--quiet", action="store_true")
+    ap = argparse.ArgumentParser(
+        prog="arena planners check",
+        description="Check that the submodules of every planner, or of the named ones, are initialized. Prints [x] or [ ] per submodule and exits 1 when one is not, see 'arena planners add'.",
+    )
+    ap.add_argument("names", nargs="*", help="planners to check, every registered planner when none is given")
+    ap.add_argument("--all", action="store_true", help="every registered planner, the default")
+    ap.add_argument("-q", "--quiet", action="store_true", help="print nothing, only the exit code")
     args = ap.parse_args(argv)
     _set_git_ssh()
     return cmd_check(_arena(), args)
@@ -437,12 +466,14 @@ def test(argv: list[str]) -> None:
             raise common.CLIError("planners test: no initialized planners, see 'arena planners check'")
     elif not names:
         raise common.CLIError("planners test: specify planner name(s) or --all, see 'arena planners ls'")
-    contest = json.dumps(_contestants(names))
+    contestants = _contestants(names)
     suite = _SOAK_SUITE
     verdict = ["--lockstep-verdict"]
     if preflight:
-        suite = preflight_suite()
+        contestants = preflight_contestants(contestants)
+        suite = preflight_suite(contestant_deadlines=True)
         verdict = list(PREFLIGHT_VERDICT)
+    contest = json.dumps(contestants)
     evaluation.benchmark(["--suite", json.dumps(suite), "--contest", contest, *verdict, *rest, *(["--lanes", str(lanes)] if lanes else [])])
 
 
@@ -469,7 +500,7 @@ COMMANDS: dict[str, Verb] = {
         make_verb("update", update, passthrough=True, help_text="refresh initialized submodules"),
         make_verb("rm", rm, passthrough=True, help_text="deinit planner's submodules (alias: uninstall <name...>)", complete=Union(_SELECT, Flags({"-f": "deinit shared paths too"}))),
         make_verb("ls", ls, passthrough=True, help_text="list planners, [x] ready, [ ] pending"),
-        make_verb("check", check, passthrough=True, help_text="verify planner submodules are initialized", complete=Union(_ALL, Flags({"-q": "quiet"}))),
+        make_verb("check", check, passthrough=True, help_text="check that planner submodules are initialized, all or the named ones, exit 1 when one is not", complete=Union(_SELECT, Flags({"-q": "quiet"}))),
         make_verb("install", install, passthrough=True, help_text="clone planner's submodules (alias for add)", complete=_SELECT),
         make_verb("uninstall", uninstall, passthrough=True, help_text="deinit all submodules (alias: rm --all)", complete=Static(_names)),
         make_verb("test", test, passthrough=True, complete=Union(_SELECT, _PREFLIGHT, LaunchArgs("arena_bringup", "arena_runtime.launch.py"))),

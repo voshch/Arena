@@ -13,6 +13,11 @@ export ARENA_IMAGE_TAG
 export ARENA_PROJECT_NAME="$ARENA_IMAGE_TAG${ARENA_FORK:+-$ARENA_FORK}"
 export ARENA_IMAGE="arena:${ARENA_IMAGE_TAG}"
 arena_podman && export ARENA_IMAGE="localhost/$ARENA_IMAGE"
+ARENA_ISAAC_TAG=$ARENA_IMAGE_TAG
+if [ -n "${ARENA_FORK:-}" ] && arena_docker image inspect "arena_isaac:$ARENA_IMAGE_TAG-$ARENA_FORK" >/dev/null 2>&1; then
+    ARENA_ISAAC_TAG="$ARENA_IMAGE_TAG-$ARENA_FORK"
+fi
+export ARENA_ISAAC_TAG
 
 export ARENA_ENV_FILE="${ARENA_WS_DIR:-$HOST_ARENA_WS_DIR}/.env"
 

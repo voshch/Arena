@@ -144,7 +144,7 @@ def test_statics_read_each_object_asset_once_and_an_unknown_asset_stays_offline(
     env = {**os.environ, "ARENA_BUCKETS": ",", "ARENA_ASSETS_DIR_LOCAL": str(furnished.parent / "assets")}
     done = subprocess.run([sys.executable, "-c", _COUNT_READS, str(furnished)], env=env, capture_output=True, text=True, timeout=120, check=False)
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout) == {"opened": ["TestDesk", "TestDesk"], "spawned": [], "resolved": {"desk_a": True, "desk_b": True, "plant": False, "ghost": False}}
+    assert json.loads(done.stdout) == {"opened": ["TestDesk"], "spawned": [], "resolved": {"desk_a": True, "desk_b": True, "plant": False, "ghost": False}}
 
 
 def _fields(world: WorldContext) -> tuple:

@@ -31,7 +31,7 @@ from arena_runtime_msgs.srv import DespawnEnv
 from rcl_interfaces.srv import GetParameters
 from std_srvs.srv import Trigger
 
-from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper, group_alive, process_alive, stop
+from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper, adopt_orphans, descendants, group_alive, process_alive, stop
 
 REGISTER_ENV_SERVICE = '/arena/register_env'
 LOCKSTEP_STOP_SERVICE = '/arena/sim_lifecycle/lockstep/stop'
@@ -54,8 +54,8 @@ def _warn_deprecated(old: str, new: str) -> None:
     sys.stderr.write(f"\033[33marena launch: '{old}' is deprecated, use '{new}'\033[0m\n")
 
 
-def discovers(node: rclpy.node.Node, service: str, quiet_s: float, within_s: float) -> bool:
-    """Whether service shows up before the ROS graph stops growing for quiet_s, waiting at most within_s."""
+def discovers(node: rclpy.node.Node, service: str, quiet_s: float, within_s: float, stopped: Callable[[], bool] = lambda: False) -> bool:
+    """Whether service shows up before the ROS graph stops growing for quiet_s, waiting at most within_s and not once stopped holds."""
     start = changed = time.monotonic()
     count = -1
     while True:
@@ -65,7 +65,7 @@ def discovers(node: rclpy.node.Node, service: str, quiet_s: float, within_s: flo
         now = time.monotonic()
         if len(names) != count:
             count, changed = len(names), now
-        if now - changed >= quiet_s or now - start >= within_s:
+        if now - changed >= quiet_s or now - start >= within_s or stopped():
             return False
         time.sleep(0.1)
 
@@ -105,17 +105,23 @@ def node_processes() -> dict[str, int]:
     return found
 
 
+def _named(processes: Mapping[int, str]) -> str:
+    return ', '.join(f'{command[:60]} [{pid}]' for pid, command in processes.items())
+
+
 class Supervisor:
     def __init__(self, node: rclpy.node.Node) -> None:
         self._node = node
         self._children: dict[str, subprocess.Popen] = {}
         self._signal_count = 0
+        adopt_orphans()
         self._reaper = Reaper()
         self._swept: set[str] = set()
         self._interrupted: set[int] = set()
         self._orphaned: dict[int, tuple[float, int]] = {}
         self._woken, self._wake = os.pipe()
         self.stopping = False
+        self.survivors: dict[int, str] = {}
 
     def spawn(self, role: str, cmd: list[str]) -> subprocess.Popen:
         proc = subprocess.Popen(cmd, start_new_session=True)
@@ -172,6 +178,28 @@ class Supervisor:
         self._reaper.release()
 
     def cleanup(self) -> None:
+        """Stop the children, then what they left behind."""
+        self._stop_children()
+        self._stop_leftovers()
+
+    def _stop_leftovers(self) -> None:
+        """SIGTERM and then SIGKILL every process still below this one, whatever group it is in, naming each, `survivors` are those that outlive that."""
+        leftovers = descendants(os.getpid(), skip=(self._reaper.pid,))
+        if leftovers:
+            sys.stderr.write(f'arena launch: ending {len(leftovers)} process(es) the launch left behind: {_named(leftovers)}\n')
+        for sig, grace in ((signal.SIGTERM, GRACE_TERM_S), (signal.SIGKILL, GRACE_KILL_S)):
+            for pid in leftovers:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, sig)
+            deadline = time.monotonic() + grace
+            while leftovers and time.monotonic() < deadline:
+                time.sleep(0.05)
+                leftovers = descendants(os.getpid(), skip=(self._reaper.pid,))
+        self.survivors = leftovers
+        if leftovers:
+            sys.stderr.write(f'arena launch: {len(leftovers)} process(es) still run: {_named(leftovers)}\n')
+
+    def _stop_children(self) -> None:
         """Stop lockstep, then the envs and viewers and the envs the runtime spawned while the simulator runs, then the runtime, then SIGTERM and SIGKILL what is left."""
         runtime = [(r, p) for r, p in self.alive() if r == 'runtime']
         others = [(r, p) for r, p in self.alive() if r != 'runtime']
@@ -274,6 +302,11 @@ class Supervisor:
             answered |= {name for name, call in calls.items() if call.done()}
         return answered
 
+    def kill(self, proc: subprocess.Popen) -> None:
+        """End a child's process group at once."""
+        self._signal_pgs([('', proc)], signal.SIGKILL)
+        proc.wait()
+
     def _interrupt(self, children: Iterable[tuple[str, subprocess.Popen]]) -> None:
         """SIGINT each child once: a launch through its leader, which stops its own processes, any other child and an orphaned group through the group."""
         for role, proc in children:
@@ -317,7 +350,7 @@ class Supervisor:
         return any(name == service for name, _ in self._node.get_service_names_and_types())
 
     def discovers(self, service: str, quiet_s: float, within_s: float) -> bool:
-        return discovers(self._node, service, quiet_s, within_s)
+        return discovers(self._node, service, quiet_s, within_s, lambda: self.stopping)
 
     def viz_namespaces(self) -> set[str]:
         return {name[: -len(VIZ_MANIFEST_SUFFIX)] for name, _ in self._node.get_topic_names_and_types() if name.endswith(VIZ_MANIFEST_SUFFIX)}
@@ -341,7 +374,7 @@ class Supervisor:
 
 from arena_bringup import viz_backends
 from arena_bringup.constants import SimSimulator
-from arena_bringup.defaults import default_human, gz_discovery_env
+from arena_bringup.defaults import default_human, default_physics, default_sim, gz_discovery_env
 from arena_bringup.substitutions import DEPRECATED_LAUNCH_ARGS, resolve_deprecated_args
 
 
@@ -427,7 +460,7 @@ def wait_until(
     sup: Supervisor,
     runtime_proc: subprocess.Popen | None,
     label: str,
-    period_s: float = 1.0,
+    period_s: float = 0.1,
 ) -> int | None:
     """None once predicate holds, else the exit code the launch ends with."""
     began = time.monotonic()
@@ -447,24 +480,42 @@ def wait_until(
     return None
 
 
-def preload_world(args: argparse.Namespace, sup: Supervisor) -> int | None:
-    """Warm the asset cache once, before N envs race the same cold fetch. Returns like `wait_until`."""
+def needs_pieces(physics: str | None) -> bool:
+    """Whether a physics simulator collides with the cut pieces, one that is not known counts."""
+    return physics in (None, SimSimulator.MUJOCO.value)
+
+
+def spawn_preload(args: argparse.Namespace, sup: Supervisor, physics: str | None) -> subprocess.Popen | None:
+    """Warm the asset cache once, before N envs race the same cold fetch, with the collision pieces when MuJoCo runs the physics. None without assets to fetch."""
     world = next((a.split(':=', 1)[1].partition('[')[0] for a in (*args.runtime_args, *args.env_args) if a.startswith('world:=')), None)
     sounds = 'acoustics:=arena' in args.env_args
     if not world and not sounds:
         return None
-    physics = sup.get_param_string('/arena', 'sim.physics') or sup.get_param_string('/arena', 'sim')
-    pieces = physics in (None, SimSimulator.MUJOCO.value)
-    preload = sup.spawn('preload', ['ros2', 'run', 'arena_simulation_setup', 'preload_world', *([world] if world else []), *(['--sounds'] if sounds else []), *([] if pieces else ['--no-pieces'])])
-    if (rc := wait_until(lambda: preload.poll() is not None, sup=sup, runtime_proc=sup.runtime(), label='the assets', period_s=0.1)) is not None:
+    return sup.spawn('preload', ['ros2', 'run', 'arena_simulation_setup', 'preload_world', *([world] if world else []), *(['--sounds'] if sounds else []), *([] if needs_pieces(physics) else ['--no-pieces'])])
+
+
+def await_preload(preload: subprocess.Popen, sup: Supervisor) -> int | None:
+    """Wait until the assets are there. Returns like `wait_until`."""
+    if (rc := wait_until(lambda: preload.poll() is not None, sup=sup, runtime_proc=sup.runtime(), label='the assets')) is not None:
         return rc
     if preload.returncode != 0:
-        sys.stderr.write(f'arena launch: preload of {"world " + repr(world) if world else "the default sounds"} incomplete, continuing\n')
+        sys.stderr.write('arena launch: preload of the assets incomplete, continuing\n')
     return None
 
 
+def launch_physics(args: argparse.Namespace) -> str:
+    """The physics simulator of the runtime args start."""
+    given = next((a.split(':=', 1)[1] for a in args.runtime_args if a.startswith('sim.physics:=')), '')
+    return given or default_physics(args.sim or default_sim())
+
+
 def run(args: argparse.Namespace, sup: Supervisor) -> int:
-    if sup.discovers(REGISTER_ENV_SERVICE, RUNTIME_DISCOVERY_QUIET_S, RUNTIME_DISCOVERY_MAX_S):
+    physics = launch_physics(args)
+    preload = spawn_preload(args, sup, physics)
+    attach = sup.discovers(REGISTER_ENV_SERVICE, RUNTIME_DISCOVERY_QUIET_S, RUNTIME_DISCOVERY_MAX_S)
+    if sup.stopping:
+        return 130
+    if attach:
         if args.env_n == 0:
             sys.stderr.write(f'arena launch: a runtime is already up on this ROS domain ({REGISTER_ENV_SERVICE} answers) and env.n:=0 adds nothing to it\n')
             return 1
@@ -475,6 +526,10 @@ def run(args: argparse.Namespace, sup: Supervisor) -> int:
                 return 1
         sys.stderr.write('arena launch: attaching to existing runtime\n')
         runtime = None
+        running = sup.get_param_string('/arena', 'sim.physics') or sup.get_param_string('/arena', 'sim')
+        if preload is not None and needs_pieces(running) != needs_pieces(physics):
+            sup.kill(preload)
+            preload = spawn_preload(args, sup, running)
     else:
         sup.spawn(
             'runtime',
@@ -499,7 +554,7 @@ def run(args: argparse.Namespace, sup: Supervisor) -> int:
     existing_ns = sup.viz_namespaces()
     target_count = len(existing_ns) + args.env_n
 
-    if (rc := preload_world(args, sup)) is not None:
+    if preload is not None and (rc := await_preload(preload, sup)) is not None:
         return rc
 
     for i in range(args.env_n):
@@ -566,7 +621,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, sup.signal_handler)
 
     try:
-        return run(args, sup)
+        rc = run(args, sup)
     finally:
         sup.cleanup()
         sup.release()
@@ -574,6 +629,7 @@ def main(argv: list[str] | None = None) -> int:
             node.destroy_node()
         with contextlib.suppress(Exception):
             rclpy.shutdown()
+    return rc or int(bool(sup.survivors))
 
 
 if __name__ == '__main__':

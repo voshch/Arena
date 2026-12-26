@@ -1064,7 +1064,8 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         # names keep a fresh model_uri, but only the to_spawn subset is
         # actually handed to the simulator
         resolved = await self._ensure_spawnable([known.obstacle for known in all_known])
-        if to_spawn_names:
+        prepares = self._simulator.pedestrian_expect(await self._expected_pedestrians())
+        if to_spawn_names or prepares:
             futures.append(
                 self._simulator.pedestrian_spawn(
                     [obstacle for obstacle in resolved if obstacle.name in to_spawn_names],
@@ -1078,6 +1079,10 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             self._ped_bus_index[known.obstacle.sim_path] = known.obstacle
         self._stream_gate = True
         self._gate_open_stamp = self._now_s()
+
+    async def _expected_pedestrians(self) -> Sequence[DynamicObstacle]:
+        """Pedestrians the flow regions may spawn during the episode, as far as their models are known."""
+        return ()
 
     def _defers_body(self, obstacle: DynamicObstacle) -> bool:
         """Whether the backend hands this pedestrian's simulator body over later than its spawn call, through `_bodies_enter`."""

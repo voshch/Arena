@@ -13,7 +13,7 @@ pytest.importorskip("arena_runtime.registry")
 
 import builtin_interfaces.msg  # noqa: E402
 
-from arena_runtime.registry import EnvRecord, EnvRegistry, sweep_verdict  # noqa: E402
+from arena_runtime.registry import EnvRecord, EnvRegistry, SweepClock, sweep_verdict  # noqa: E402
 
 
 def _record(*, ready: bool = True, draining: bool = False) -> EnvRecord:
@@ -159,3 +159,43 @@ def test_pre_ready_bootstrap_timeout_zero_never_evicts():
         )
         is None
     )
+
+
+def _sweep(clock: SweepClock, moments: range) -> None:
+    for moment in moments:
+        clock.tick(float(moment))
+
+
+def test_an_env_is_kept_when_the_sweeps_stood_still_too():
+    clock = SweepClock(1.0)
+    _sweep(clock, range(0, 11))
+    clock.tick(45.0)
+    assert clock.age(10.0, 45.0) == pytest.approx(1.0)
+    assert _verdict(_record(ready=True), clock.age(10.0, 45.0)) is None
+
+
+def test_an_env_that_stays_silent_after_a_stall_is_evicted_once_the_timeout_ran():
+    clock = SweepClock(1.0)
+    _sweep(clock, range(0, 11))
+    evicted = next(moment for moment in range(45, 100) if clock.tick(float(moment)) or _verdict(_record(ready=True), clock.age(10.0, float(moment))))
+    assert evicted == 50
+
+
+def test_a_stall_before_the_last_heartbeat_does_not_count():
+    clock = SweepClock(1.0)
+    clock.tick(0.0)
+    _sweep(clock, range(40, 50))
+    assert clock.age(41.0, 49.0) == pytest.approx(8.0)
+
+
+def test_a_heartbeat_within_a_stall_is_no_younger_than_the_sweep_after_it():
+    clock = SweepClock(1.0)
+    clock.tick(0.0)
+    clock.tick(40.0)
+    assert clock.age(39.0, 40.0) == pytest.approx(0.0)
+
+
+def test_sweeps_on_time_leave_the_age_as_it_is():
+    clock = SweepClock(1.0)
+    _sweep(clock, range(0, 60))
+    assert clock.age(10.0, 59.0) == pytest.approx(49.0)

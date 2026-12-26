@@ -80,7 +80,7 @@ arena launch \
     sim:=gazebo \
     world:=map_empty \
     robot:=jackal \
-    robot.mobile.controller:=teb \
+    robot.mobile.controller:=mppi \
     task.robots:=explore \
     task.obstacles:=random
 ```
@@ -89,7 +89,7 @@ arena launch \
 |---|---|
 | `sim:=gazebo` | Starts gz-sim 10 (ogre renderer), on MuJoCo physics when installed, else its own dart physics. `human` defaults to `arena` (arena_humansim) |
 | `world:=map_empty` | Resolved to `arena_simulation_setup/worlds/map_empty/worlds/map_empty.world`; falls back to `configs/gazebo/empty.sdf` if absent |
-| `robot.mobile.controller:=teb` | TEB controller; `mobile` adapter defaults to `nav2` for gazebo, the override lands as ROS param `robot.mobile.controller` and is forwarded to nav2's bringup |
+| `robot.mobile.controller:=mppi` | MPPI controller; `mobile` adapter defaults to `nav2` for gazebo, the override lands as ROS param `robot.mobile.controller` and is forwarded to nav2's bringup |
 | `headless` | Omitted → `false` (sim GUI visible, rviz shown). Pass `headless:=true` to hide the sim GUI (viz also suppressed unless `viz:=true` is set explicitly) |
 | `lockstep:=false` | Free-run the sim instead of the default lockstep scheduler, which advances it tick by tick, gated on every registered hard channel, from bringup on. `arena train` brings the runtime up without it. Toggle later with `arena lockstep on\|off` |
 | `lockstep.paused:=true` | The autostarted lockstep comes up paused (frozen at tick zero) until `arena lockstep resume` |
@@ -248,6 +248,8 @@ node answers within 1 s), then SIGINTs the runtime launch with its
 simulator and waits up to `ARENA_SHUTDOWN_TIMEOUT` (30 s), then SIGTERMs and SIGKILLs the process
 groups still alive. What a launch that exited left running gets its own SIGINT, SIGTERM after 5 s and
 SIGKILL after 8 s. A second Ctrl-C sends SIGTERM to every group, a third SIGKILL.
+Last it ends whatever the launch left behind in any process group and names it. A process that even
+outlives SIGKILL is named too, and the exit code is then nonzero.
 
 To remove an env's sim entities by id, call the cleanup service (or use
 `arena cleanup <env_id>`, see [CLI verbs](#cli-verbs)).
@@ -546,7 +548,7 @@ shapes of argument:
 | Shape | Example | Lands as | Purpose |
 |---|---|---|---|
 | `robot.<cap>:=<kind>` | `robot.mobile:=rosnav_rl`, `robot.mobile:=drl`, `robot.mobile:=meshnav` | `robot.<cap>_adapter` | Pick which `Bringup` runs for the cap. |
-| `robot.<cap>.<key>:=<val>` | `robot.mobile.controller:=teb`, `robot.mobile.agent:=jackal_pretrained` | `robot.<cap>.<key>` | Override a value from the `<cap>` section of `caps.yaml`. Nav2 keys `local_planner` and `global_planner` are deprecated spellings of `controller` and `planner`. |
+| `robot.<cap>.<key>:=<val>` | `robot.mobile.controller:=mppi`, `robot.mobile.agent:=jackal_pretrained` | `robot.<cap>.<key>` | Override a value from the `<cap>` section of `caps.yaml`. Nav2 keys `local_planner` and `global_planner` are deprecated spellings of `controller` and `planner`. |
 | `robot.<cap>.<kind>.<key>:=<val>` | `robot.mobile.nav2.controller:=mppi`, `robot.mobile.nav2.composition:=false` | `robot.<cap>.<kind>.<key>` | The same for one adapter kind, like its nested block in `caps.yaml`. Wins over the flat key, and warns on a robot bound to another kind. Keys only nav2 reads: `controller`, `planner`, `inter_planner`, `params_overlay`, `composition`. The flat forms keep working. |
 | `robot.<cap>.planner:=<name>` | `robot.mobile.planner:=drlvo`, `robot.mobile:=drl robot.mobile.planner:=drlvo` | `robot.<cap>.<driver>.<key>` | Search the drivers of the cap for the name (only the given driver when `robot.<cap>:=<driver>` is set) and write the key it fits. A name that fits none is an error listing the names that fit. `robot.planner:=<name>` is the same search over every planner, and the most specific level wins, with a warning when two contradict. |
 | `<adapter-kwarg>:=<val>` | `global_planner:=nav2/navfn` | `robot.<cap>.<key>` (via the adapter's launch file) | Adapter-internal launch kwargs (nav2 planner names, or the `<family>/<kind>` form consumed by the `drl` adapter). |
@@ -668,7 +670,8 @@ None of these verbs killall anything. `arena launch` checks for an existing
 runtime via `/arena/register_env`: if present, it attaches additively
 (spawning `env.n` more envs against the existing runtime) and errors out
 only if `sim:=` on the command line mismatches the running runtime's `sim`
-parameter. `arena runtime` will fail if another `/arena` node is already
+parameter. The search for one takes 5 s when none runs, the assets of `world:=` are
+checked and fetched meanwhile. `arena runtime` will fail if another `/arena` node is already
 registered (ROS doesn't allow duplicate node names); kill the prior one
 manually or call `arena cleanup` on its envs first.
 
@@ -680,7 +683,8 @@ The message names the packages and the `arena rebuild <package>` that
 cleans and rebuilds them and their dependents, since a definition older than
 its generated code does not regenerate under `arena build`. `arena fork new`
 rebuilds them the same way. `ARENA_ALLOW_STALE=1` turns the refusal
-into a warning. Python sources follow the symlink install, generated message
+into a warning. A check that passed is repeated once a file it read has another
+size or date. Python sources follow the symlink install, generated message
 code does not.
 
 ### Shell completion
