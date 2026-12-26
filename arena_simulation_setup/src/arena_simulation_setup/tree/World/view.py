@@ -573,13 +573,31 @@ class ComposedResolver(ResolverBase[WorldIdentifier]):
         self._parts.clear()
 
 
+def _checkout_worlds() -> Path | None:
+    return Path(os.environ['ARENA_DIR']) / 'arena_simulation_setup' / 'worlds' if 'ARENA_DIR' in os.environ else None
+
+
 def world_dir(raw: str) -> Path:
-    """The world directory touch_world takes: an existing directory, else a name under $ARENA_DIR/arena_simulation_setup/worlds, else under the current directory."""
+    """The world directory touch_world takes: an existing directory, else the first hit on disk for the name in the runtime's resolver order, the shipped worlds read from the source tree under $ARENA_DIR whether built or not."""
     path = Path(raw).expanduser()
     if path.is_dir():
         return path.resolve()
-    base = Path(os.environ['ARENA_DIR']) / 'arena_simulation_setup' / 'worlds' if 'ARENA_DIR' in os.environ else Path.cwd()
-    return base / raw
+    shipped, checkout = ASS_DIR / 'worlds', _checkout_worlds()
+    try:
+        source = WorldIdentifier(raw).resolve_source_sync()
+    except FileNotFoundError as exc:
+        hint = f'{exc}\n\t{checkout} (the source checkout)' if checkout is not None else str(exc)
+        if checkout is not None and (checkout / raw).is_dir():
+            return checkout / raw
+        raise FileNotFoundError(hint) from None
+    local = source.path if not isinstance(source.resolver, NetResolver) else None
+    if local is not None and not local.is_relative_to(shipped):
+        return local
+    if checkout is not None and (checkout / raw).is_dir():
+        return checkout / raw
+    if local is not None:
+        return local
+    raise FileNotFoundError(f'world {raw!r} is only on the asset store ({source.resolver!r}): copy it into the writable world root {LocalResolver(WorldIdentifier, "worlds").path} to edit it there')
 
 
 def _world_search_roots() -> list[Path]:

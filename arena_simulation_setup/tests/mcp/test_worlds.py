@@ -144,11 +144,13 @@ def test_migrate_rewrites_a_format_1_world_directory_in_place(tmp_path):
     assert not worlds.worlds_migrate(str(root))["migrated"]
 
 
-def test_migrate_takes_only_what_touch_world_takes(local_root):
-    root = _legacy_world(local_root / "worlds" / "mcp_resolved_only")
+def test_migrate_takes_what_touch_world_takes_the_writable_root_included(local_root, monkeypatch):
+    monkeypatch.setenv("ARENA_ASSETS_NET", "off")
+    root = _legacy_world(local_root / "worlds" / "mcp_local_legacy")
+    assert worlds.worlds_migrate("mcp_local_legacy")["path"] == str(root)
+    assert not (root / "0" / "world.yaml").exists()
     with pytest.raises(ToolError, match="not found"):
-        worlds.worlds_migrate("mcp_resolved_only")
-    assert (root / "0" / "world.yaml").is_file()
+        worlds.worlds_migrate("mcp_no_such_world")
 
 
 def test_write_saves_into_the_local_root_and_refuses_to_clobber(local_root):

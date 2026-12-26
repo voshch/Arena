@@ -264,14 +264,15 @@ def world_verdict(view: WorldView, levels: set[str] | None) -> dict[str, object]
 
 
 @domain.tool(destructive=True)
-def worlds_migrate(name: Annotated[str, Field(description="a world directory, or a world name under $ARENA_DIR/arena_simulation_setup/worlds, as touch_world takes it")]) -> dict[str, object]:
+def worlds_migrate(name: Annotated[str, Field(description="a world directory, or a world name looked up in the runtime's order, as touch_world takes it")]) -> dict[str, object]:
     """Rewrite a format 1 world in place as format 2, deleting the per-level files, and return the upgrade warnings, like touch_world --migrate."""
     from arena_simulation_setup.tree.World import FORMAT, WorldView
     from arena_simulation_setup.tree.World.view import world_dir
 
-    path = world_dir(name)
-    if not path.is_dir():
-        raise ToolError(f"world {name!r} not found at {path}", hint="pass a world directory, or a name under $ARENA_DIR/arena_simulation_setup/worlds")
+    try:
+        path = world_dir(name)
+    except FileNotFoundError as exc:
+        raise ToolError(str(exc), hint="pass a world directory, or the name of a world on disk") from exc
     view = WorldView(path)
     if view.world_format == FORMAT:
         return {"world": view.name, "path": str(view.path), "migrated": False, "reason": "already format 2"}
