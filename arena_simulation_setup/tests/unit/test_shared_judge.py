@@ -490,6 +490,24 @@ def test_wall_grid_of_level_furniture_height(z, top, blocked):
     assert WallGrid.of_level(level, occluder_height=1.5).clear(a, b) is not blocked
 
 
+def test_wall_grid_and_map_turn_an_off_center_box_about_the_model_origin():
+    obj = Obstacle(
+        name="cabinet",
+        model="unused",
+        pose=Pose(Position(2.0, 1.0, 0.0), Orientation.from_yaw(math.pi / 2)),
+        extra={"bbox": [[0.0, 1.6], [-0.2, 0.2], [0.0, 1.8]]},
+    )
+    level = Level(
+        zones=[Zone(name="room", polygon=[Position(0, 0), Position(0, 4), Position(4, 4), Position(4, 0)])],
+        objects=[obj],
+    )
+    grid = WallGrid.of_level(level, occluder_height=1.5)
+    assert not grid.clear((1.0, 2.0), (3.0, 2.0))
+    assert grid.clear((1.0, 0.5), (3.0, 0.5))
+    drawn = dict(level._rasterize_kwargs(asset_color="grey")["static_objects"])["cabinet"]
+    assert drawn.symmetric_difference(shapely.box(1.8, 1.0, 2.2, 2.6)).area == pytest.approx(0.0, abs=1e-9)
+
+
 @pytest.mark.parametrize("extra", [{}, {"bbox": "invalid"}, {"bbox": [[0, 1], [0, 1], [0]]}])
 def test_wall_grid_of_level_skips_missing_object_model(extra):
     obj = Obstacle(name="missing", model="ci_missing_object_51b937cd", pose=Pose(), extra=extra)

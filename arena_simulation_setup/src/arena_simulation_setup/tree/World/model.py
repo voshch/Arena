@@ -32,7 +32,7 @@ from arena_simulation_setup.shared import (
     Stairs,
     Wall,
 )
-from arena_simulation_setup.shared.entities import Waypoint
+from arena_simulation_setup.shared.entities import Waypoint, box_footprint
 from arena_simulation_setup.shared.semantics import parse_semantics
 from arena_simulation_setup.shared.world import PASSAGE_CLEARANCE, STOREY, clear_door_pockets, door_fallback_warning, prefix_blockers
 from arena_simulation_setup.tree import Identifier
@@ -779,10 +779,7 @@ class Level:
                     (z_min, _z_max) = z_pair[0]
                     if entity.pose.position.z + z_min > PASSAGE_CLEARANCE:
                         continue
-                poly = shapely.box(x_min, y_min, x_max, y_max)
-                poly = shapely.affinity.rotate(poly, entity.pose.orientation.to_yaw(), use_radians=True)
-                poly = shapely.affinity.translate(poly, entity.pose.position.x, entity.pose.position.y)
-                footprints.append((entity.name, poly))
+                footprints.append((entity.name, box_footprint((x_min, x_max), (y_min, y_max), entity.pose)))
             map_kwargs['static_objects'] = footprints
             map_kwargs['asset_color'] = asset_color
             map_kwargs['asset_name_color'] = asset_name_color

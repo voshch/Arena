@@ -18,6 +18,7 @@ from PIL import Image
 from scipy import ndimage
 
 from arena_simulation_setup.shared import Obstacle
+from arena_simulation_setup.shared.entities import box_footprint
 from arena_simulation_setup.shared.world import PASSAGE_CLEARANCE
 from arena_simulation_setup.tree import Identifier
 from arena_simulation_setup.tree.World import Level, WorldIdentifier, WorldView, world_assets
@@ -220,9 +221,7 @@ def _footprints(entities: Iterable[Obstacle]) -> tuple[list[tuple[str, shapely.P
             continue
         if z_pair and entity.pose.position.z + z_pair[0][0] > PASSAGE_CLEARANCE:
             continue
-        poly = shapely.box(x_min, y_min, x_max, y_max)
-        poly = shapely.affinity.rotate(poly, entity.pose.orientation.to_yaw(), origin=(0, 0), use_radians=True)
-        footprints.append((entity.name, shapely.affinity.translate(poly, xoff=entity.pose.position.x, yoff=entity.pose.position.y)))
+        footprints.append((entity.name, box_footprint((x_min, x_max), (y_min, y_max), entity.pose)))
     return footprints, unresolved
 
 
