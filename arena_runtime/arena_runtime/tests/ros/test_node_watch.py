@@ -56,6 +56,21 @@ rclpy.spin(node)
 """
 
 
+_LATE_ACTION_CHILD = """
+import os, rclpy, sys
+from arena_robots_msgs.action import GotoPose
+from rclpy.action import ActionServer
+rclpy.init()
+node = rclpy.create_node(sys.argv[1], namespace=sys.argv[2])
+def offer_action():
+    if os.path.exists(sys.argv[3]):
+        node.server = ActionServer(node, GotoPose, "goto_pose", lambda goal: GotoPose.Result())
+        timer.cancel()
+timer = node.create_timer(0.1, offer_action)
+rclpy.spin(node)
+"""
+
+
 _SILENT_CHILD = """
 import rclpy, sys, time
 rclpy.init()
@@ -191,6 +206,72 @@ def test_a_removed_robots_frozen_node_is_neither_pinged_nor_named(rclpy_context:
         finally:
             robot.kill()
             robot.wait()
+
+    _with_pinger(scenario)
+
+
+def test_a_killed_node_counts_as_replaced_once_its_successor_answers(rclpy_context: object) -> None:
+    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        await _until_all_answer(pinger, 4)
+        listed = {f"{NS}/victim"}
+        assert listed <= pinger.present()
+        children["victim"].kill()
+        children["victim"].wait()
+        assert listed <= pinger.present()
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(1.5):
+                await pinger.replaced(listed, {}, 0.5)
+        children.update(_spawn("victim"))
+        async with asyncio.timeout(15.0):
+            await pinger.replaced(listed, {}, 0.5)
+        pinger.close()
+
+    _with_pinger(scenario)
+
+
+def test_a_node_without_a_successor_counts_as_replaced_once_it_left(rclpy_context: object) -> None:
+    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        children["silent"] = subprocess.Popen([sys.executable, "-c", _SILENT_CHILD, NS, "silent"])
+        await _until_all_answer(pinger, 4)
+        listed = {f"{NS}/silent"}
+        while not listed <= pinger.present():
+            await asyncio.sleep(0.2)
+        waiting = asyncio.create_task(pinger.replaced(listed, {}, 0.5))
+        await asyncio.sleep(1.5)
+        assert not waiting.done()
+        children["silent"].send_signal(signal.SIGINT)
+        async with asyncio.timeout(15.0):
+            await waiting
+        pinger.close()
+
+    _with_pinger(scenario)
+
+
+def test_a_killed_action_server_counts_as_replaced_once_its_successor_offers_the_action(rclpy_context: object, tmp_path: Path) -> None:
+    def server(offer: Path) -> subprocess.Popen:
+        return subprocess.Popen([sys.executable, "-c", _LATE_ACTION_CHILD, "tasks", NS, str(offer)])
+
+    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        now, later = tmp_path / "now", tmp_path / "later"
+        now.touch()
+        children["tasks"] = server(now)
+        await _until_all_answer(pinger, 5)
+        while not (servers := pinger.action_servers()):
+            await asyncio.sleep(0.2)
+        assert list(servers) == [f"{NS}/goto_pose/_action/status"]
+        children["tasks"].kill()
+        children["tasks"].wait()
+        children["tasks"] = server(later)
+        listed = {f"{NS}/tasks"}
+        async with asyncio.timeout(15.0):
+            await pinger.replaced(listed, {}, 0.5)
+        waiting = asyncio.create_task(pinger.replaced(listed, servers, 0.5))
+        await asyncio.sleep(1.5)
+        assert not waiting.done()
+        later.touch()
+        async with asyncio.timeout(10.0):
+            await waiting
+        pinger.close()
 
     _with_pinger(scenario)
 

@@ -474,7 +474,7 @@ the bracket.
 | Method / property | Purpose |
 | --- | --- |
 | `managers` | `dict[str, RobotManager]`: live instances keyed by robot name |
-| `set_up()` | apply `_diff`: destroy removed managers, update changed ones, create new ones; awaits `RobotManager.set_up_robot()` for each addition |
+| `set_up()` | apply `_diff`: destroy removed managers, create new ones, one that returns under its name after its removal; awaits `RobotManager.set_up_robot()` for each addition |
 | `provide_node_paths(paths)` | context manager that polls `get_node_names_and_namespaces()` into a set while fleet setup runs |
 
 Parsing rules:
