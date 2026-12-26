@@ -76,7 +76,7 @@ class PoseWatch:
 
 @attrs.define
 class PlanWatch:
-    """Silent while no global plan ends at the current goal and no request for one is answered, after the first answer only with `replans`."""
+    """Silent while no global plan ends at the current goal and no request for one is answered, after the first answer only with `replans`. The last plan heard before a goal is aimed at counts for it."""
 
     replans: bool = attrs.field(default=True, kw_only=True)
     _silence: Silence = attrs.field(factory=Silence, init=False)
@@ -86,9 +86,11 @@ class PlanWatch:
     _last: float = attrs.field(default=0.0, init=False)
     _age_at_goal: float = attrs.field(default=0.0, init=False)
     _elsewhere: tuple[float, float] | None = attrs.field(default=None, init=False)
+    _heard: tuple[float, float] | None = attrs.field(default=None, init=False)
 
     def restart(self, now: Now) -> None:
         self._goal = None
+        self._heard = None
         self._age_at_goal = 0.0
         self._silence.heard(now)
 
@@ -103,8 +105,12 @@ class PlanWatch:
         self._answered = False
         self._elsewhere = None
         self._silence.heard(now)
+        if goal is not None and self._heard is not None and math.dist(self._heard, goal) <= PLAN_TOLERANCE:
+            self.refused(now)
+        self._heard = None
 
     def plan(self, end: tuple[float, float], now: Now) -> None:
+        self._heard = end
         if self._goal is None:
             return
         if math.dist(end, self._goal) > PLAN_TOLERANCE:
