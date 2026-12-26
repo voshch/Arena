@@ -27,7 +27,7 @@ INTERPOLATED = {"header", "x", "y", "theta", "vx", "vy", "gait_phase"}
 
 
 def _frame(sec: int, nanosec: int = 0, **columns: list) -> AgentFrame:
-    msg = AgentFrame(**columns)
+    msg = AgentFrame(**{"animation_state": [0] * len(columns["agent_id"])} | columns)
     msg.header.frame_id = "env_0/map"
     msg.header.stamp.sec = sec
     msg.header.stamp.nanosec = nanosec
