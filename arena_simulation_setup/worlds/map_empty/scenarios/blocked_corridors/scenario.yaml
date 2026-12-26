@@ -27,4 +27,4 @@ humans:
 robots:
 - start: [18.74, 17.12]
   phases:
-  - {goto: [22.05, -1.72]}
+  - {goto: [22.05, 1.0]}
