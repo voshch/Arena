@@ -358,17 +358,17 @@ Add, remove, and list robots in a running fleet at runtime, on top of the
 launch-time `robot:=` seed.
 
 ```bash
-arena robot jackal                       # spawn one jackal (unique auto name)
-arena robot jackal mobile:=manual        # per-instance adapter selection
-arena robot jackal count:=2              # two jackals
-arena robot rm jackal_0                  # despawn by name
-arena robot ls                           # list the current fleet
-arena robot paths 'jackal[top=arm/ur5e]' # list the cap override paths of an entry
+arena robot jackal                        # spawn one jackal (unique auto name)
+arena robot jackal mobile.adapter:=manual # per-instance adapter selection
+arena robot jackal count:=2               # two jackals
+arena robot rm jackal_0                   # despawn by name
+arena robot ls                            # list the current fleet
+arena robot paths 'jackal[top=arm/ur5e]'  # list the cap override paths of an entry
 ```
 
 `<key>:=<value>` tokens describe the robot and are forwarded to the spawn
 service: `name` sets the instance name, `count` spawns that many, and every
-other key reaches `Robot.parse` (e.g. `mobile:=`, `arm:=`). `--flags` control
+other key reaches `Robot.parse` (e.g. `mobile.adapter:=`, `arm:=`). `--flags` control
 the command. Target an env with `--env <id>` or `--ns <ns>` (required when more
 than one env is running); `arena robot ls --all` lists every env.
 

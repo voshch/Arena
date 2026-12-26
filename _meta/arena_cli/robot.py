@@ -349,7 +349,7 @@ HELP = """Spawn, list, and despawn robots in a running arena fleet at runtime.
 
 \b
 Usage:
-  arena robot <model> [name:=N] [mobile:=M] [arm:=A] [count:=K] [key:=value ...]
+  arena robot <model> [name:=N] [mobile.adapter:=M] [arm:=A] [count:=K] [key:=value ...]
                       [--env <id>|--ns <ns>] [--nowait]
   arena robot rm <name> [--env <id>|--ns <ns>] [--nowait]
   arena robot ls [--env <id>|--ns <ns>|--all]
@@ -372,8 +372,8 @@ The same paths complete on TAB after `robot:=` in `arena launch`.
 
 <key>:=<value> tokens describe the robot and are forwarded to the spawn service:
 `name` selects the instance name, `count` spawns that many, and every other key
-is passed through to Robot.parse (e.g. mobile:=manual, arm:=none). --flags
-control the command, the model is the sole positional for spawn.
+is passed through to Robot.parse (e.g. mobile.adapter:=manual, arm:=none).
+--flags control the command, the model is the sole positional for spawn.
 
 Spawns go live immediately (idle, in the staging area) and join the episode at the
 next reset. Pass immediate:=false to defer the whole spawn to the next reset instead.
@@ -468,7 +468,7 @@ ROBOT_ENTRY = Dynamic(_robot_entries)
 _TARGET = Flags({"--env": "env id", "--ns": "env namespace"}, valued=("--env", "--ns"))
 _NOWAIT = Flags({"--nowait": "return once the request is accepted"})
 _SPAWN = Union(
-    Kv({"name": None, "count": None, "mobile": None, "arm": None, "immediate": Static(["true", "false"])}),
+    Kv({"name": None, "count": None, "mobile.adapter": None, "arm": None, "immediate": Static(["true", "false"])}),
     _TARGET,
     _NOWAIT,
 )
