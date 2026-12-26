@@ -92,7 +92,7 @@ def walk(root: pathlib.Path, *, strict: bool) -> Iterator[tuple[pathlib.Path, li
     """Yield (dir, filenames) under root, pruning skip dirs and, when strict, excluded and ignored subtrees."""
     for dirpath, dirnames, filenames in os.walk(root):
         here = pathlib.Path(dirpath)
-        if strict and IGNORE_MARKERS.intersection(filenames):
+        if strict and here != root and IGNORE_MARKERS.intersection(filenames):
             dirnames[:] = []
             continue
         rel = rel_posix(here, root) if here != root else "."

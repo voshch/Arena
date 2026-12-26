@@ -137,6 +137,15 @@ def test_discovery_prunes_ignore_marker_ancestor(repo: pathlib.Path) -> None:
     assert uvw.compute_members(repo) == ["pkg_a"]
 
 
+@pytest.mark.parametrize("marker", ["COLCON_IGNORE", "AMENT_IGNORE"])
+def test_discovery_keeps_members_under_a_marked_root(repo: pathlib.Path, marker: str) -> None:
+    write(repo / marker)
+    make_package(repo, "pkg_b")
+    make_package(repo, "pkg_c")
+    write(repo / "pkg_c" / marker)
+    assert uvw.compute_members(repo) == ["pkg_a", "pkg_b"]
+
+
 @pytest.mark.parametrize("rel", ["arena_planners/planners/p", "arena_planners/detectors/d", "arena_isaac/isaac", "arena_tools/t", "arena_robots/deps/r"])
 def test_discovery_prunes_excluded_subtrees(repo: pathlib.Path, rel: str) -> None:
     make_package(repo, rel)
@@ -183,6 +192,13 @@ def clean_repo(root: pathlib.Path) -> pathlib.Path:
 
 def test_check_passes_for_clean_repo(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
     code, out, err = run(capsys, clean_repo(tmp_path), "check")
+    assert (code, out, err) == (0, "", "")
+
+
+def test_check_passes_for_marked_root(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = clean_repo(tmp_path)
+    write(root / "COLCON_IGNORE")
+    code, out, err = run(capsys, root, "check")
     assert (code, out, err) == (0, "", "")
 
 
