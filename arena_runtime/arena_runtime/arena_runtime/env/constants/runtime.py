@@ -4,6 +4,7 @@ import rclpy.node
 from arena_bringup.constants import SimSimulator
 from arena_rclpy_mixins.params import Choices, Param, ParamGroup, Range
 from arena_rclpy_mixins.ROSParamServer import ROSParamServer
+from arena_robots.inline import parse_limits
 from arena_simulation_setup import params as world_params
 
 from arena_runtime import hearing
@@ -95,6 +96,7 @@ class RobotParams(ParamGroup):
     ARM_ADAPTER = Param[str]('robot.arm_adapter', 'moveit', 'Default arm-cap adapter kind of the fleet robots.')
     LIFT_ADAPTER = Param[str]('robot.lift_adapter', 'direct', 'Default lift-cap adapter kind of the fleet robots.')
     GRIPPER_ADAPTER = Param[str]('robot.gripper_adapter', 'direct', 'Default gripper-cap adapter kind of the fleet robots.')
+    LIMITS = Param[bool | list[str]]('robot.limits', 'false', "Command limits of every fleet robot that requests none: true = the controller manager enforces the URDF limits, false = it does not, a list = on these joints only.", parse=parse_limits)
     HEARING = Param[str]('robot.hearing', hearing.NONE, 'Robot hearing front-end of every fleet robot.', constraint=Choices(hearing.NONE, *hearing.FRONTENDS))
 
 

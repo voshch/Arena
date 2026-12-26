@@ -518,7 +518,7 @@ class GazeboSimulator(BaseSim):
                     frame_prefix=robot.frame.tf(),
                     control_prefix=(robot_config.assembly.prefix if robot_config.assembly is not None else 'robot_'),
                 )
-        served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix=f"/model/{robot.sim_path}", xacro_args=xacro_args)
+        served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix=f"/model/{robot.sim_path}", xacro_args=xacro_args, limits=self._limits_of(robot))
         return without_rendered_sensors(served, self.RENDERED_SENSORS)
 
     def _render_ros2_control_yaml(self, robot: Robot, robot_config: arena_robots.Robot.RobotView, *, frame_prefix: str, control_prefix: str) -> str:
@@ -535,6 +535,7 @@ class GazeboSimulator(BaseSim):
             odom_frame=robot.odom_frame(robot_config),
             drives=robot.drives_of(robot_config),
             policy=robot.policy,
+            limits=bool(self._limits_of(robot)),
         )
 
     def _placed_light(self, params: dict[str, typing.Any]) -> dict[str, typing.Any]:

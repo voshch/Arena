@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pytest
+import rclpy.node
+import rclpy.parameter
 from arena_robots.inline import format_inline_override
 from arena_robots.SetupFile import Config
 from arena_runtime.env.robot_manager.robot_manager import bound_kind_overlay, cap_file_fields, reject_cap_field_overlay
@@ -11,6 +13,7 @@ from arena_runtime.env.robot_manager.robots_manager import (
     desugar_robot_entry,
     split_robot_arg,
 )
+from arena_runtime.shared import Robot, env_limits
 
 
 class TestSplitRobotArg:
@@ -221,3 +224,46 @@ class TestFleetStateCapParams:
         plain = Robot(name="a", pose=Pose(), model=RobotIdentifier.parse("jackal"), extra={})
         slow = Robot(name="b", pose=Pose(), model=RobotIdentifier.parse("jackal"), caps={"mobile.velocity_limits.linear": [-0.5, 1.0]}, extra={})
         assert self._params(plain)["caps:hash"] != self._params(slow)["caps:hash"]
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ("g1[limits=true]", True),
+        ("g1[limits=false]", False),
+        ("g1[limits=[left_elbow_joint,right_elbow_joint]]", ["left_elbow_joint", "right_elbow_joint"]),
+    ],
+)
+def test_limits_of_an_entry_reaches_the_config(entry, expected):
+    (config,) = Config.parse(desugar_robot_entry(entry))
+    assert config.limits == expected
+
+
+@pytest.mark.parametrize(("requested", "default", "expected"), [(None, True, True), (False, True, False), (True, False, True)])
+def test_the_limits_of_a_robot_win_over_the_env_default(requested, default, expected):
+    value = {"name": "r", "model": "jackal", **({} if requested is None else {"limits": requested})}
+    assert Robot.parse(value).limits_of(default) == expected
+
+
+def test_a_limits_joint_the_robot_does_not_command_is_refused():
+    with pytest.raises(RuntimeError, match=r"hip_typo.*FL_hip_joint"):
+        Robot.parse({"name": "r", "model": "go1", "limits": ["hip_typo"]})
+
+
+def test_an_env_limits_joint_a_robot_does_not_command_refuses_it():
+    robot = Robot.parse({"name": "r", "model": "go1"})
+    with pytest.raises(RuntimeError, match=r"hip_typo.*FL_hip_joint.*robot\.limits"):
+        robot.validate_caps(["hip_typo"])
+
+
+def test_a_robot_with_its_own_limits_ignores_the_env_list():
+    Robot.parse({"name": "r", "model": "go1", "limits": False}).validate_caps(["hip_typo"])
+
+
+def test_the_env_limits_parameter_refuses_a_robot_it_does_not_fit():
+    node = rclpy.node.Node("limits_refusal", parameter_overrides=[rclpy.parameter.Parameter("robot.limits", value="[hip_typo]")])
+    try:
+        with pytest.raises(RuntimeError, match=r"hip_typo.*robot\.limits"):
+            Robot.parse({"name": "r", "model": "go1"}).validate_caps(env_limits(node))
+    finally:
+        node.destroy_node()

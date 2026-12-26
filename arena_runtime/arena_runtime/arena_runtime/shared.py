@@ -5,11 +5,14 @@ from typing import TYPE_CHECKING
 
 import attrs
 import rclpy.logging
+from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.shared import FrameNamespace
 from arena_robots.assembly import ResolvedAssembly
 from arena_robots.caps import BodySpec, DriveSpec, PlanarSpec, RobotCaps
+from arena_robots.inline import parse_limits
 from arena_robots.request import InstanceRequest
 from arena_robots.Robot import RobotIdentifier, RobotView
+from arena_robots.served_urdf import check_limit_joints
 from arena_robots.SetupFile import Config as RobotSetupConfig
 from arena_simulation_setup.shared import (  # noqa
     Ceiling,
@@ -35,10 +38,17 @@ from arena_simulation_setup.utils.geometry import (  # noqa
 from arena_simulation_setup.utils.models import Model, ModelType, ModelWrapper  # noqa
 from typing_extensions import Self
 
+from arena_runtime.env.constants.runtime import RobotParams
+
 if TYPE_CHECKING:
     import rclpy.node
 
 WORLD_ENTITY_PREFIX = 'world_'
+
+
+def env_limits(node: rclpy.node.Node) -> bool | list[str]:
+    """The env's `robot.limits` selection."""
+    return declare(node, RobotParams.LIMITS).value
 
 
 @attrs.define
@@ -49,12 +59,13 @@ class Robot(Entity):
     frames: dict[str, str] = attrs.field(factory=dict, eq=False)
     caps: dict[str, object] = attrs.field(factory=dict)
     policy: str | None = None
+    limits: bool | list[str] | None = None
     # resolved morphology (assembler output), None for robots without an assembly.
     # Excluded from compatible()/__eq__: it is derived from parts+model, not identity.
     resolved_assembly: ResolvedAssembly | None = attrs.field(default=None, eq=False)
 
     def compatible(self, value: Robot) -> bool:
-        return self.model.name == value.model.name and self.adapters == value.adapters and self.parts == value.parts and self.caps == value.caps and self.policy == value.policy
+        return self.model.name == value.model.name and self.adapters == value.adapters and self.parts == value.parts and self.caps == value.caps and self.policy == value.policy and self.limits == value.limits
 
     def __eq__(self, value: object) -> bool:
         if not isinstance(value, Robot):
@@ -102,6 +113,10 @@ class Robot(Entity):
         out = {} if drives is None else drives.all()
         return out if effort else {name: attrs.evolve(drive, command='position') for name, drive in out.items()}
 
+    def limits_of(self, default: bool | list[str]) -> bool | list[str]:
+        """The instance's command limits selection, ``default`` for a robot that requests none."""
+        return default if self.limits is None else self.limits
+
     def planar_of(self, view: RobotView) -> PlanarSpec | None:
         """The instance's effective planar spec, None for a robot without a mobile cap."""
         caps = self.caps_of(view)
@@ -121,22 +136,33 @@ class Robot(Entity):
             'frames': setup.frames,
             'caps': setup.caps,
             'policy': setup.policy,
+            'limits': setup.limits,
         }
         dict_value.update(setup.extra)
         dict_value["name"] = setup.name or ""
         return cls.parse(dict_value, node=node, validate=validate)
 
-    def validate_caps(self) -> None:
-        """Raise on a cap override the robot's effective caps cannot take."""
+    def validate_caps(self, default_limits: bool | list[str] = False) -> None:
+        """Raise on a cap override the robot's effective caps cannot take, or a `limits` joint it does not command."""
         placements = self.resolved_assembly.placements if self.resolved_assembly is not None else []
-        if not self.caps and not any(p.caps for p in placements):
+        selected = self.limits_of(default_limits)
+        joints = selected if isinstance(selected, list) else []
+        if not self.caps and not joints and not any(p.caps for p in placements):
             return
         try:
             view = self.model.resolve_sync()
         except FileNotFoundError:
-            raise RuntimeError(f"robot {self.name!r}: cap overrides need an arena_robots model, and {self.model.name!r} is none") from None
+            raise RuntimeError(f"robot {self.name!r}: cap overrides and limit joints need an arena_robots model, and {self.model.name!r} is none") from None
         try:
-            self.instance_request.caps_of(view).validate_overrides()
+            caps = self.instance_request.caps_of(view)
+            caps.validate_overrides()
+            if joints:
+                try:
+                    check_limit_joints(caps.rendered_urdf(), joints)
+                except ValueError as e:
+                    if self.limits is None:
+                        raise ValueError(f"{e}, the list comes from robot.limits") from e
+                    raise
         except (ValueError, FileNotFoundError) as e:
             raise RuntimeError(f"robot {self.name!r}: {e}") from e
 
@@ -209,6 +235,12 @@ class Robot(Entity):
         caps_block = value.get("caps")
         caps: dict[str, object] = {str(k): v for k, v in caps_block.items()} if isinstance(caps_block, dict) else {}
 
+        limits_raw = value.get("limits")
+        try:
+            limits = None if limits_raw is None else parse_limits(limits_raw)
+        except ValueError as e:
+            raise RuntimeError(f"robot {name!r}: {e}") from e
+
         value['frames'] = frames
         robot = cls(
             name=name,
@@ -219,6 +251,7 @@ class Robot(Entity):
             frames=frames,
             caps=caps,
             policy=policy_name,
+            limits=limits,
             resolved_assembly=resolved_assembly,
             extra=value,
         )

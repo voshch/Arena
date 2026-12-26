@@ -19,6 +19,7 @@ def robot_xacro_args(robot: Robot) -> dict[str, object]:
     }
     args.pop('resolved_assembly', None)
     args.pop('policy', None)
+    args.pop('limits', None)
     return args
 
 
@@ -51,8 +52,9 @@ def render_robot(
     sensor_prefix: str,
     xacro_args: Mapping[str, object] | None = None,
     effort: bool = True,
+    limits: bool | list[str] = False,
 ) -> ServedURDF:
-    """The URDF a simulator loads for ``robot``, its ``noiseless`` sensor kinds without noise, its sensor topics under ``sensor_prefix``, its drives commanded by position unless ``effort``."""
+    """The URDF a simulator loads for ``robot``, its ``noiseless`` sensor kinds without noise, its sensor topics under ``sensor_prefix``, its drives commanded by position unless ``effort``, only the joints a ``limits`` list names keeping command limits."""
     return serve(
         view,
         robot.resolved_request,
@@ -63,4 +65,5 @@ def render_robot(
         sensor_topic_patches=arena_robots.Sensor.topic_elements(view.effective_sensors(robot.resolved_request, frames=robot.frames), sensor_prefix),
         drives=robot.drives_of(view, effort=effort),
         policy=robot.policy,
+        limited_joints=limits if isinstance(limits, list) else None,
     )

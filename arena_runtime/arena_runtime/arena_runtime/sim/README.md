@@ -810,7 +810,7 @@ key stays unset, which the controllers read as unbounded). `effective_control_ya
 
 The same function writes the drive controller's frames (`base_frame_id` from the instance's `body.base_frame`, `odom_frame_id` from its `mobile.odom_frame`, `overlay_drive_frames` in [_control.py](_control.py), the `control*.yaml` files do not carry them) and the drive controller's geometry from the instance's canonical URDF over its parameters (`overlay_drive_geometry` in [_control.py](_control.py), measured by `arena_robots.urdf_facts.drive_geometry`): `wheel_radius` and `wheel_separation` for diff drive, `kinematics.wheels_radius` and `kinematics.sum_of_robot_center_projection_on_X_Y_axis` for mecanum, `wheel_radius`, `wheel_positions_x` and `wheel_positions_y` for swerve, and those plus `wheel_angles` for omni, in every simulator including flatsim's mock controllers. `control.yaml` does not carry them.
 
-`render_ros2_control_yaml` names the file it writes as the `params_file` of every controller in the `controller_manager` section, so each controller node loads its own section of that file.
+`render_ros2_control_yaml` names the file it writes as the `params_file` of every controller in the `controller_manager` section, so each controller node loads its own section of that file. It also sets `enforce_command_limits` in that section: false, so the controller manager does not limit commands, unless the robot's `limits` request asks for it (true or a joint list, see [setup files](../../../../arena_robots/arena_robots/config/setup/README.md#command-limits)). A control config that sets the key itself wins. A joint list also puts `<limits enable="false"/>` on every other `<ros2_control>` joint of the served URDF.
 
 ## Adding a new simulator
 

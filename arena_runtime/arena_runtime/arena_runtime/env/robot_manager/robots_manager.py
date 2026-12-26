@@ -21,7 +21,7 @@ from arena_runtime.env.environment_manager import EnvironmentManager
 from arena_runtime.env.task_layer import FleetEntry
 from arena_runtime.ideal import active_parts
 from arena_runtime.node_params import NodeParams
-from arena_runtime.shared import Pose, Position, Robot
+from arena_runtime.shared import Pose, Position, Robot, env_limits
 
 from .robot_manager import RobotManager
 
@@ -412,7 +412,7 @@ class RobotsManager(NodeInterface):
                 self.node.get_logger().error(f"skipping robot {base.robot!r}: component(s) {', '.join(missing_components)} not installed (submodule(s) not checked out: {paths}). run: arena feature robots add {' '.join(missing_components)}")
                 skipped.extend(missing_components)
                 return
-            config.validate_caps()
+            config.validate_caps(env_limits(self.node))
 
             if name is None:  # anon
                 parsed_anonymous.setdefault(config.model.name, []).append(config)

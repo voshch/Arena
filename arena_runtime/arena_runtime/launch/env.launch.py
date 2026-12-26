@@ -238,6 +238,7 @@ def generate_launch_description() -> launch.LaunchDescription:
         default_value="direct",
         description="Gripper adapter kind.",
     )
+    robot_limits = LaunchArgument.from_param(RobotParams.LIMITS, keep_default=True)
     record_dir = LaunchArgument.from_param(ArenaParams.RECORD_DIR, keep_default=True)
     record_auto = LaunchArgument(
         name="record.auto",
@@ -492,6 +493,7 @@ def generate_launch_description() -> launch.LaunchDescription:
                     "robot.lift_adapter": lift_val,
                     "robot.gripper_adapter": gripper_val,
                     **robot.str_param,
+                    **robot_limits.str_param,
                     mode_param("config"): tm_config_val,
                     **world.str_param,
                     "world.lighting": world_lighting.param_value(str),

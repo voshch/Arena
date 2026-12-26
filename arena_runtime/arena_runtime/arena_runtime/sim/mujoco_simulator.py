@@ -355,7 +355,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
         async def impl(robot: Robot) -> bool:
             try:
                 robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
-                served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='')
+                served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='', limits=self._limits_of(robot))
                 await _converted(_urdf_meshes(served.description), (), self._logger.info, self._stopped)
                 rendered = rendered_sensors(served.description, self.RENDERED_SENSORS)
 
@@ -465,6 +465,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
                     odom_frame=robot.odom_frame(robot_config),
                     drives=robot.drives_of(robot_config),
                     policy=robot.policy,
+                    limits=bool(self._limits_of(robot)),
                 )
                 if control_spec.config is not None
                 else None

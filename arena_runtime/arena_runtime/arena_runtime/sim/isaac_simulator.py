@@ -298,7 +298,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
         async def impl(robot: Robot) -> bool:
             try:
                 robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
-                served = without_rendered_sensors(render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix=''), self.RENDERED_SENSORS)
+                served = without_rendered_sensors(render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='', limits=self._limits_of(robot)), self.RENDERED_SENSORS)
 
                 robot_params = robot_config.model_params
                 body = robot.body_of(robot_config)
@@ -403,6 +403,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                     odom_frame=robot.odom_frame(robot_config),
                     drives=robot.drives_of(robot_config),
                     policy=robot.policy,
+                    limits=bool(self._limits_of(robot)),
                 )
                 if control_spec.config is not None
                 else None

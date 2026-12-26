@@ -12,7 +12,7 @@ from arena_bringup.constants import SimSimulator
 import arena_robots.Robot
 from arena_robots.caps import PlanarSpec
 from arena_robots.fleet import instance_caps
-from arena_runtime.sim._control import effective_control_yaml, overlay_drive_frames, overlay_drive_geometry, overlay_planar_limits
+from arena_runtime.sim._control import effective_control_yaml, overlay_drive_frames, overlay_drive_geometry, overlay_planar_limits, render_ros2_control_yaml
 
 JACKAL = arena_robots.Robot.RobotIdentifier('jackal').resolve_sync()
 JACKAL_URDF = JACKAL.effective_caps({}).rendered_urdf()
@@ -43,6 +43,47 @@ def test_rendered_control_yaml_is_the_params_file_of_every_controller_the_manage
     assert 'jackal_velocity_controller' in controllers
     assert {value['params_file'] for value in controllers.values()} == {str(out)}
     assert manager['update_rate'] == 50
+
+
+def _rendered_manager(control: dict, sim_path: str) -> dict:
+    out = Path(render_ros2_control_yaml(control, sim_path, 'env_0/r/'))
+    manager = yaml.safe_load(out.read_text())['/**/controller_manager']['ros__parameters']
+    out.unlink()
+    return manager
+
+
+def test_rendered_control_yaml_turns_command_limits_off_for_a_robot_that_does_not_set_them():
+    assert 'enforce_command_limits' not in JACKAL.control_config(SimSimulator.GAZEBO.value)['controller_manager']['ros__parameters']
+    out = Path(effective_control_yaml(None, JACKAL, 'test_limits_off/jackal', 'env_0/r/', sim=SimSimulator.GAZEBO, urdf=JACKAL_URDF, **JACKAL_FRAMES))
+    manager = yaml.safe_load(out.read_text())['/**/controller_manager']['ros__parameters']
+    out.unlink()
+    assert manager['enforce_command_limits'] is False
+
+
+@pytest.mark.parametrize('requested', [True, False])
+def test_rendered_control_yaml_enforces_command_limits_as_requested(requested):
+    out = Path(effective_control_yaml(None, JACKAL, 'test_limits_requested/jackal', 'env_0/r/', sim=SimSimulator.GAZEBO, urdf=JACKAL_URDF, limits=requested, **JACKAL_FRAMES))
+    manager = yaml.safe_load(out.read_text())['/**/controller_manager']['ros__parameters']
+    out.unlink()
+    assert manager['enforce_command_limits'] is requested
+
+
+@pytest.mark.parametrize('requested', [True, False])
+@pytest.mark.parametrize('authored', [True, False])
+def test_rendered_control_yaml_keeps_the_command_limits_a_control_config_sets(authored, requested):
+    control = JACKAL.control_config(SimSimulator.GAZEBO.value)
+    params = {**control['controller_manager']['ros__parameters'], 'enforce_command_limits': authored}
+    out = Path(render_ros2_control_yaml({**control, 'controller_manager': {'ros__parameters': params}}, 'test_limits_authored/jackal', 'env_0/r/', limits=requested))
+    manager = yaml.safe_load(out.read_text())['/**/controller_manager']['ros__parameters']
+    out.unlink()
+    assert manager['enforce_command_limits'] is authored
+
+
+def test_rendered_control_yaml_keeps_the_rest_of_the_controller_manager_section():
+    control = JACKAL.control_config(SimSimulator.GAZEBO.value)
+    manager = _rendered_manager(control, 'test_limits_rest/jackal')
+    rest = {name: {k: v for k, v in value.items() if k != 'params_file'} if isinstance(value, dict) else value for name, value in manager.items() if name != 'enforce_command_limits'}
+    assert rest == control['controller_manager']['ros__parameters']
 
 
 def _authored_multiplier(sim: SimSimulator) -> float:
@@ -109,7 +150,7 @@ def test_rendered_control_yaml_carries_the_planar_override_and_leaves_the_rest()
     assert rendered['/**/jackal_velocity_controller']['ros__parameters']['linear.x.max_velocity'] == 0.5
     manager = JACKAL.control_config(SimSimulator.GAZEBO.value)['controller_manager']
     loaded = {name: {**value, 'params_file': str(out)} if isinstance(value, dict) else value for name, value in manager['ros__parameters'].items()}
-    assert rendered['/**/controller_manager'] == {**manager, 'ros__parameters': loaded}
+    assert rendered['/**/controller_manager'] == {**manager, 'ros__parameters': {'enforce_command_limits': False, **loaded}}
 
 
 def test_rendered_control_yaml_without_a_planar_override_keeps_the_controller_as_authored():

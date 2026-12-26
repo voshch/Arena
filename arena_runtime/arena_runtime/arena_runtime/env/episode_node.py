@@ -85,7 +85,7 @@ from arena_runtime.env.task_markers import task_markers
 from arena_runtime.lockstep import UNCONFIRMED_CHANNEL_PREFIX, unconfirmed_channels
 from arena_runtime.node_params import TASK_LAYER
 from arena_runtime.registry import _SLOT_IDS
-from arena_runtime.shared import DynamicObstacle, Obstacle, Orientation, Pose, Position, Robot, footprint_radius
+from arena_runtime.shared import DynamicObstacle, Obstacle, Orientation, Pose, Position, Robot, env_limits, footprint_radius
 
 if typing.TYPE_CHECKING:
     from arena_runtime.env.robot_manager import RobotManager
@@ -1244,7 +1244,9 @@ class EpisodeNode(EnvNode):
     def _staged_robot(self, name: str, model: str) -> Robot:
         (config,) = RobotSetupConfig.parse({"robot": model, "name": name})
         config.extra["pos"] = Pose(Position(x=0.0, y=0.0)).to_2d()
-        return Robot.from_setup(config, node=self)
+        robot = Robot.from_setup(config, node=self, validate=False)
+        robot.validate_caps(env_limits(self))
+        return robot
 
     def _apply_staged_params(self) -> None:
         log = self.get_logger()
@@ -1348,7 +1350,9 @@ class EpisodeNode(EnvNode):
                 clearance = footprint_radius(InstanceRequest.of(view := identifier.resolve_sync(), config).caps_of(view), identifier.name) + self.conf.Robot.SPAWN_ROBOT_SAFE_DIST.value
                 pose = random_robot_pose(self._world_manager, self._robots_manager, safe_dist=clearance)
             config.extra["pos"] = pose.to_2d()
-        self._robots_manager.add_pending(assigned_name, Robot.from_setup(config, node=self))
+        robot = Robot.from_setup(config, node=self, validate=False)
+        robot.validate_caps(env_limits(self))
+        self._robots_manager.add_pending(assigned_name, robot)
         return assigned_name
 
     async def _cb_despawn_robot(

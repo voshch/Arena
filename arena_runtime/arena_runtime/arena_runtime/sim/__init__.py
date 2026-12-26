@@ -17,7 +17,7 @@ from arena_simulation_setup.tree import IdentifierProtocol
 from arena_runtime._node import NodeInterface
 from arena_runtime.env.realizer import Realizer
 from arena_runtime.ideal import Ideal
-from arena_runtime.shared import Pose, Position
+from arena_runtime.shared import Pose, Position, Robot, env_limits
 
 from ._interface import MechanismITF, ObstacleITF, PedestrianITF, RobotITF, SimLifecycle, ViewportITF, WorldITF
 from ._interface import ObjectPose as ObjectPose
@@ -53,6 +53,10 @@ class BaseSim(NodeInterface[ArenaMixinNode], ObstacleITF, PedestrianITF, RobotIT
     def ideal(self) -> Ideal:
         """The ideal parts the robots of this env spawn with."""
         return Ideal.of(self.node)
+
+    def _limits_of(self, robot: Robot) -> bool | list[str]:
+        """The robot's command limits selection, the env's `robot.limits` for a robot that requests none."""
+        return robot.limits_of(env_limits(self.node))
 
     async def _track_robot_stack(self, sim_path: str, ld: launch.LaunchDescription) -> None:
         """Launch the ROS nodes of a spawned robot in place of the ones it ran before."""

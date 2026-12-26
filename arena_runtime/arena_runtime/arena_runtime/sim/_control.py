@@ -97,10 +97,20 @@ def _with_params_file(control: dict, path: str) -> dict:
     return {**control, 'controller_manager': {**cm, 'ros__parameters': params}}
 
 
+def _with_optional_command_limits(control: dict, requested: bool) -> dict:
+    """``control`` with the manager's command limits as ``requested`` unless it sets `enforce_command_limits` itself."""
+    cm = control.get('controller_manager')
+    if not isinstance(cm, dict) or not isinstance(cm.get('ros__parameters'), dict):
+        return control
+    return {**control, 'controller_manager': {**cm, 'ros__parameters': {'enforce_command_limits': requested, **cm['ros__parameters']}}}
+
+
 def render_ros2_control_yaml(
     data: dict,
     sim_path: str,
     frame_prefix: str,
+    *,
+    limits: bool = False,
 ) -> str:
     """Render and write a ros2_control YAML to /tmp.
 
@@ -112,6 +122,7 @@ def render_ros2_control_yaml(
     rendered = _prefix_frames(data, frame_prefix)
     if isinstance(rendered, dict):
         rendered = _with_params_file(rendered, out_path)
+        rendered = _with_optional_command_limits(rendered, limits)
         rendered = {(k if k.startswith('/') else f'/**/{k}'): v for k, v in rendered.items()}
 
     fd, staged = tempfile.mkstemp(dir=os.path.dirname(out_path), prefix='.arena_control_', suffix='.yaml')
@@ -161,11 +172,12 @@ def effective_control_yaml(
     odom_frame: str,
     drives: "Mapping[str, DriveSpec] | None" = None,
     policy: str | None = None,
+    limits: bool = False,
 ) -> str:
     """Render+write the ros2_control YAML for one robot instance, merging
     ``resolved``'s placement control blocks into the chassis config with its
     ``sim`` overlay first. Robots without an assembly (``resolved`` is ``None``)
-    take that chassis config unchanged. A ``planar`` spec overlays the drive controller's limit keys of every axis whose limit flag it sets, ``base_frame`` and ``odom_frame`` are written to its frame keys, and the geometry ``urdf`` measures overwrites its wheel keys. A controller claiming an effort-commanded joint of ``drives`` must command effort."""
+    take that chassis config unchanged. A ``planar`` spec overlays the drive controller's limit keys of every axis whose limit flag it sets, ``base_frame`` and ``odom_frame`` are written to its frame keys, and the geometry ``urdf`` measures overwrites its wheel keys. A controller claiming an effort-commanded joint of ``drives`` must command effort. ``limits`` asks the manager to enforce command limits."""
     base_control = _with_drive_geometry(_with_frames(view.control_config(sim.value), base_frame, odom_frame), urdf)
     if planar is not None:
         base_control = _with_planar_limits(base_control, planar)
@@ -177,7 +189,7 @@ def effective_control_yaml(
     if policy_spec is not None:
         merged = _with_policy_controller(merged, policy_spec)
     check_effort_drives(merged, drives or {})
-    return render_ros2_control_yaml(merged, sim_path, frame_prefix)
+    return render_ros2_control_yaml(merged, sim_path, frame_prefix, limits=limits)
 
 
 def effective_controllers(
