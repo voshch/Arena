@@ -13,6 +13,9 @@ theme:
     - navigation.indexes
     - content.action.edit
 
+extra_css:
+  - stylesheets/simulators.css
+
 plugins:
   - search
   - gen-files:

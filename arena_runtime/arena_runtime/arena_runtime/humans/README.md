@@ -1,5 +1,38 @@
 # human simulator
 
+![Animated pedestrians: two workers, an office employee and a patient](https://arena-rosnav.org/static/media/docs/pedestrians.webp)
+
+## Who Walks Around
+
+Pedestrians are animated people from the asset database, named by `<environment>/Human/<name>`: patients, nurses and doctors (`Hospital`), office staff (`Office`) and workers (`Common`), among others. Some walk with a wheelchair, a cane, a rollator or a walking frame. By default [arena_humansim](../../../../humansim/README.md) moves them: they plan paths, avoid each other and the robot, and follow behavior trees.
+
+## Add Pedestrians to a Scenario
+
+Add a `humans:` list to `worlds/<world>/scenarios/<name>/scenario.yaml`:
+
+```yaml
+format: arena-scenario/2
+humans:
+- name: nurse_1
+  model: Hospital/nurse_female_caucasian_young
+  pose: [2.0, 5.0, 0.0]   # x, y, yaw
+  agent: {agent_type: adult, desired_velocity: 1.2}
+  waypoints:
+  - [2.0, 5.0]
+  - [8.0, 5.0]
+```
+
+`pose` and `waypoints` also take zone names of the world. Run a scenario, or let the random mode place pedestrians:
+
+```sh
+arena launch world:=hospital_1 task.obstacles:=scenario task.scenario.file:=default
+arena launch world:=hospital_1 task.obstacles:=random task.random.dynamic.n:='[3, 5]'
+```
+
+All scenario keys are in [Authoring](../../../../arena_simulation_setup/AUTHORING.md#4-add-a-scenario).
+
+## Developer Reference
+
 `BaseHumanSimulator` manages the pedestrian lifecycle (spawn, move, remove)
 and the per-episode obstacle bookkeeping layer. Implementations are registered
 in `HumanSimulatorRegistry`. See also [sim interface](../../../../arena_runtime/arena_runtime/arena_runtime/sim/README.md) for the

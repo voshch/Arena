@@ -1,0 +1,10 @@
+@media screen and (max-width: 30em) {
+  .md-typeset #what-each-supports ~ * table:not([class]) th,
+  .md-typeset #what-each-supports ~ table:not([class]) th {
+    min-width: 0;
+  }
+  .md-typeset #what-each-supports ~ * table:not([class]) :is(th, td),
+  .md-typeset #what-each-supports ~ table:not([class]) :is(th, td) {
+    padding: .5em .4em;
+  }
+}

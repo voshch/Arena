@@ -1,5 +1,7 @@
 # arena_runtime sim interface
 
+With pictures: [Simulators](../../../../SIMULATORS.md), [Gazebo](gazebo_simulator/README.md).
+
 `BaseSim` and the four sub-interfaces it combines. Implementations are
 registered in `SimulatorRegistry` and instantiated by key at runtime. See also
 [human simulator](../../../../arena_runtime/arena_runtime/arena_runtime/humans/README.md) for the pedestrian-logic counterpart

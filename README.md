@@ -43,7 +43,7 @@ arena settings rmw cyclonedds # optional: run Cyclone DDS instead of Fast DDS
 arena settings sim # optional: shows or sets the simulator a launch without sim:= uses
 ```
 
-We recommend installing at least one simulator. A launch without `sim:=` uses `arena settings sim`, by default the first installed simulator in `SIM_ORDER` ([defaults.py](arena_bringup/arena_bringup/defaults.py)), or `dummy` when none is installed.
+We recommend installing at least one simulator. A launch without `sim:=` uses `arena settings sim`, by default the first installed simulator in `SIM_ORDER` ([defaults.py](arena_bringup/arena_bringup/defaults.py)), or `dummy` when none is installed. [Simulators](SIMULATORS.md) shows the four side by side.
 
 GPU passthrough takes effect on the next `source arena`, which recreates the container.
 
