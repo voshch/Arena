@@ -1448,6 +1448,8 @@ ros2 run arena_simulation_setup generate_world my_world <generator> ['<config JS
 
 The generator names are the values of `WorldGeneratorType` in
 [generative/world/\_\_init\_\_.py](src/arena_simulation_setup/generative/world/__init__.py).
+Run without arguments, `generate_world` prints its help with the generator
+names, and a name it does not know makes it list them.
 The `worldgen` MCP domain lists them with the JSON schema of their
 configuration, previews and saves them too.
 
