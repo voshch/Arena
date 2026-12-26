@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import signal
 import subprocess
 import sys
 import textwrap
@@ -17,6 +18,8 @@ from arena_simulation_setup.tree import (
     DynamicPaths,
     FallbackResolver,
     Identifier,
+    SUBPROCESS_STOP_S,
+    NetResolver,
     SimplePathResolver,
     Verdict,
     providers,
@@ -440,3 +443,65 @@ def test_an_empty_name_resolves_nowhere_although_its_kind_folder_exists(tmp_path
         with pytest.raises(FileNotFoundError, match='its name is empty'):
             asyncio.run(call())
     assert [verdict.verdict for verdict in ident.probe_sync()] == [Verdict.MISS, Verdict.MISS]
+
+
+def test_cancelled_fetch_reaps_a_child_that_writes_on_interrupt(tmp_path):
+    pid_file = tmp_path / 'pid'
+    child = tmp_path / 'child.py'
+    child.write_text(
+        textwrap.dedent(
+            f"""
+            import os, signal, sys, time
+
+            def interrupted(*_):
+                sys.stdout.write('x' * 1_000_000)
+                sys.stdout.flush()
+                sys.exit(130)
+
+            signal.signal(signal.SIGINT, interrupted)
+            open({str(pid_file)!r}, 'w').write(str(os.getpid()))
+            time.sleep(60)
+            """
+        )
+    )
+
+    async def main() -> None:
+        task = asyncio.ensure_future(NetResolver.check_output_async([sys.executable, str(child)]))
+        while not pid_file.exists() or not pid_file.read_text():
+            await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    started = time.monotonic()
+    asyncio.run(main())
+    assert time.monotonic() - started < SUBPROCESS_STOP_S
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)
+
+
+def test_interrupted_sync_fetch_reaps_its_process_before_returning(tmp_path):
+    pid_file = tmp_path / 'pid'
+    child = f'import os, signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); open({str(pid_file)!r}, "w").write(str(os.getpid())); time.sleep(60)'
+    caller = tmp_path / 'caller.py'
+    caller.write_text(
+        textwrap.dedent(
+            f"""
+            import sys
+            from arena_simulation_setup.tree import Identifier, NetResolver
+
+            try:
+                Identifier._run_sync(NetResolver.check_output_async([sys.executable, '-c', {child!r}]))
+            except KeyboardInterrupt:
+                sys.exit(130)
+            """
+        )
+    )
+    process = subprocess.Popen([sys.executable, str(caller)])
+    deadline = time.monotonic() + 30
+    while not (pid_file.exists() and pid_file.read_text()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    process.send_signal(signal.SIGINT)
+    assert process.wait(3 * SUBPROCESS_STOP_S) == 130
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)

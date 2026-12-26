@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import abc
 import asyncio
+import contextlib
 import enum
 import itertools
 import logging
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -38,12 +40,65 @@ WORLD_PROVIDERS: Sequence[str] = providers('WORLD_BUCKETS')
 BENCHMARK_PROVIDERS: Sequence[str] = providers('BENCHMARK_BUCKETS')
 
 
+SUBPROCESS_STOP_S = 10.0
+ASSETS_CLI = (sys.executable, '-m', 'arena_assets')
+
+
 async def _subprocess_output(args: Sequence[str], **kwargs: typing.Any) -> bytes:
-    process = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **kwargs)
-    stdout, stderr = await process.communicate()
+    """Run *args* and return its stdout, interrupting and reaping it when the caller is cancelled."""
+    process = typing.cast('subprocess.Popen[bytes]', subprocess.Popen(list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs))
+    try:
+        stdout, stderr = await _in_thread(process.communicate)
+    except BaseException:
+        await _in_thread(_stop, process)
+        raise
     if process.returncode != 0:
         raise subprocess.CalledProcessError(process.returncode or -1, list(args), output=stdout, stderr=stderr)
     return stdout
+
+
+async def _in_thread(fn: Callable[..., ResultT], *args: typing.Any) -> ResultT:
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[ResultT] = loop.create_future()
+
+    def settle(result: ResultT | None, exc: BaseException | None) -> None:
+        if future.done():
+            return
+        if exc is None:
+            future.set_result(typing.cast(ResultT, result))
+        else:
+            future.set_exception(exc)
+
+    def run() -> None:
+        result: ResultT | None = None
+        error: BaseException | None = None
+        try:
+            result = fn(*args)
+        except BaseException as exc:
+            error = exc
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(settle, result, error)
+
+    threading.Thread(target=run, daemon=True).start()
+    return await future
+
+
+def _stop(process: subprocess.Popen[bytes]) -> None:
+    for sig in (signal.SIGINT, signal.SIGKILL):
+        if process.poll() is not None:
+            return
+        with contextlib.suppress(ProcessLookupError):
+            process.send_signal(sig)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(SUBPROCESS_STOP_S)
+            return
+
+
+def _finish_pending(loop: asyncio.AbstractEventLoop) -> None:
+    pending = asyncio.all_tasks(loop)
+    for task in pending:
+        task.cancel()
+    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
 
 
 # Utils
@@ -530,10 +585,7 @@ class NetResolver(SimplePathResolver[IdentifierT], ResolverBase[IdentifierT], ty
         try:
             await self.check_output_async(
                 [
-                    'ros2',
-                    'run',
-                    'arena_assets',
-                    'arena_assets',
+                    *ASSETS_CLI,
                     '-s',
                     'net',
                     self._provider,
@@ -615,10 +667,7 @@ class NetResolver(SimplePathResolver[IdentifierT], ResolverBase[IdentifierT], ty
         try:
             output = await self.check_output_async(
                 [
-                    'ros2',
-                    'run',
-                    'arena_assets',
-                    'arena_assets',
+                    *ASSETS_CLI,
                     '-s',
                     'net',
                     self._provider,
@@ -645,7 +694,7 @@ class NetResolver(SimplePathResolver[IdentifierT], ResolverBase[IdentifierT], ty
     def _listing_args(self) -> list[str]:
         """Remote listing command. Annotated payloads are found by sentinel scan, everything
         else by listing the children of the prefix its identifiers live under."""
-        argv = ['ros2', 'run', 'arena_assets', 'arena_assets', '-s', 'net', self._provider, 'list']
+        argv = [*ASSETS_CLI, '-s', 'net', self._provider, 'list']
         if self._annotated:
             return argv
         containing = ('--containing', self._list_containing) if self._list_containing else ()
@@ -898,25 +947,41 @@ class Identifier(IdentifierProtocol[T], Parseable, Serializable, Idempotent, typ
 
     @staticmethod
     def _run_sync(coro: typing.Coroutine[typing.Any, typing.Any, ResultT]) -> ResultT:
-        """Drive *coro* on a private loop in its own thread, so sync callers can await."""
+        """Drive *coro* on a private loop in its own thread, so sync callers can await, cancelling it when the caller is interrupted."""
         result: ResultT = None  # type: ignore
         exc: Exception | None = None
+        loop = asyncio.new_event_loop()
+        task = loop.create_task(coro)
+        done = threading.Event()
 
         def _run():
-            loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             try:
                 nonlocal result
-                result = loop.run_until_complete(coro)
+                result = loop.run_until_complete(task)
+            except asyncio.CancelledError:
+                pass
             except Exception as e:
                 nonlocal exc
                 exc = e
             finally:
-                loop.close()
+                try:
+                    _finish_pending(loop)
+                    loop.close()
+                finally:
+                    done.set()
 
         thread = threading.Thread(target=_run)
         thread.start()
-        thread.join()
+        try:
+            done.wait()
+        except BaseException:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(task.cancel)
+            done.wait()
+            raise
+        finally:
+            thread.join()
 
         if exc is not None:
             raise exc
