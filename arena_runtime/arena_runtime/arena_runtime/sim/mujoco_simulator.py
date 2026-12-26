@@ -316,6 +316,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
 
         self.wall_counter = itertools.count()
         self.floor_counter = itertools.count()
+        self._expected_pedestrians: tuple[DynamicObstacle, ...] = ()
         self._clients = types.SimpleNamespace(
             AttachPrim=self.node.create_client_wrapper(AttachPrim, "/mujoco/AttachPrim"),
             DeleteLights=self.node.create_client_wrapper(DeleteLights, "/mujoco/DeleteLights"),
@@ -950,24 +951,28 @@ class MujocoSimulator(BaseSim, NodeInterface):
             self._logger.debug(traceback.format_exc())
             return None
 
+    def pedestrian_expect(self, pedestrians: Sequence[DynamicObstacle]) -> bool:
+        self._expected_pedestrians = tuple(pedestrians)
+        return bool(pedestrians)
+
     async def pedestrian_spawn(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
-        actors = await asyncio.gather(*map(self._actor_file, pedestrians))
+        expected, self._expected_pedestrians = self._expected_pedestrians, ()
+        actors = await asyncio.gather(*map(self._actor_file, (*pedestrians, *expected)))
         await self._convert(actors=filter(None, actors))
-        req = SpawnPedestrians.Request(
-            pedestrians=[
-                SpawnPedestrian(
-                    pedestrian=Pedestrian(
-                        name=pedestrian.sim_path,
-                        model_uri=str(actor or ''),
-                        pose=self._placed(pedestrian.pose).to_msg(),
-                    ),
-                    model_ref=pedestrian.model.name,
-                )
-                for pedestrian, actor in zip(pedestrians, actors, strict=True)
-            ]
-        )
+        items = [
+            SpawnPedestrian(
+                pedestrian=Pedestrian(
+                    name=pedestrian.sim_path,
+                    model_uri=str(actor or ''),
+                    pose=self._placed(pedestrian.pose).to_msg(),
+                ),
+                model_ref=pedestrian.model.name,
+            )
+            for pedestrian, actor in zip((*pedestrians, *expected), actors, strict=True)
+        ]
+        req = SpawnPedestrians.Request(pedestrians=items[: len(pedestrians)], parked=items[len(pedestrians) :])
         res = await self._clients.SpawnPedestrians.call_timeout(req)
-        if res is None:
+        if res is None or not pedestrians:
             return tuple(False for _ in pedestrians)
 
         success = tuple(r == SpawnPedestrians.Response.SUCCESS for r in res.results)

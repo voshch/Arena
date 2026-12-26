@@ -18,7 +18,7 @@ from humansim_bridge_rig import BridgeRig
 from arena_runtime.humans.crowd import Crowd
 from arena_runtime.humans.gait import GaitGenerator
 from arena_runtime.humans.wire import frame_pedestrians
-from arena_runtime.shared import DynamicObstacle, Pose, Position
+from arena_runtime.shared import DynamicObstacle, Pose, Position, Region
 from arena_runtime.sim.dummy_simulator import DummySimulator
 from std_msgs.msg import Header
 
@@ -30,6 +30,7 @@ class _Simulator(DummySimulator):
         self.spawned: list[list[str]] = []
         self.updated: list[list[str]] = []
         self.batches: list[Pedestrians] = []
+        self.expected: list[str] = []
 
     async def pedestrian_delete(self, pedestrians: typing.Sequence[typing.Any]) -> typing.Sequence[bool]:
         self.deleted.append([pedestrian.sim_path for pedestrian in pedestrians])
@@ -38,6 +39,10 @@ class _Simulator(DummySimulator):
     async def pedestrian_spawn(self, pedestrians: typing.Sequence[typing.Any]) -> typing.Sequence[bool]:
         self.spawned.append([pedestrian.sim_path for pedestrian in pedestrians])
         return await super().pedestrian_spawn(pedestrians)
+
+    def pedestrian_expect(self, pedestrians: typing.Sequence[typing.Any]) -> bool:
+        self.expected = [pedestrian.model.name for pedestrian in pedestrians]
+        return bool(pedestrians)
 
     async def pedestrian_update(self, frame: PedestrianFrame) -> typing.Sequence[bool]:
         self.updated.append(list(frame.name))
@@ -246,3 +251,23 @@ def test_a_reused_walker_that_now_waits_loses_its_old_body_until_it_enters(rig: 
     assert (rig.simulator.deleted, rig.simulator.spawned) == ([["env_0/ped"]], [])
     rig.run(rig.bridge._step_peds(2.0))
     assert rig.simulator.spawned == [["env_0/ped"]]
+
+
+def test_the_people_of_limited_sources_are_announced_before_the_episode(rig: BridgeRig) -> None:
+    def source(name: str, **config: typing.Any) -> Region:
+        return Region(name=name, type="source", polygon=[Position(0.0, 0.0), Position(1.0, 0.0), Position(1.0, 1.0)], config=config)
+
+    for region in (
+        source("visitors", max_concurrent=3, agent={"agent_type": "adult"}),
+        source("guests", max_concurrent=5, max_total=2, agent={"agent_type": "elder"}),
+        source("crowd", agent={"agent_type": "adult"}),
+        source("wheelchairs", max_concurrent=4, agent={"agent_type": "wheelchair_manual"}),
+    ):
+        rig.bridge._known_regions[region.name] = region
+    rig.run(rig.bridge.spawn_dynamic_obstacles([]))
+    assert rig.simulator.expected == ["arenian"] * 5
+    assert rig.simulator.spawned == [[]]
+    rig.bridge._known_regions.clear()
+    rig.run(rig.bridge.spawn_dynamic_obstacles([]))
+    assert rig.simulator.expected == []
+    assert rig.simulator.spawned == [[]]

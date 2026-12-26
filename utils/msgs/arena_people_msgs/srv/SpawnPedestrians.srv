@@ -1,4 +1,6 @@
 arena_people_msgs/SpawnPedestrian[] pedestrians
+# MuJoCo: a dressed body per entry, kept for later spawns of its actor
+arena_people_msgs/SpawnPedestrian[] parked
 ---
 uint8 SUCCESS=0
 uint8 FAILED_PARSE=1
