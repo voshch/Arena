@@ -625,7 +625,7 @@ the physics step (`OnPhysicsStep`), outside the render.
 
 The gains are the `drives` fact block of the instance's caps, derived from the URDF unless a robot's caps.yaml or an instance override sets them, and travel to the simulators as `kp`, `kd` and `effort` params of the served URDF's ros2_control joints.
 
-In Gazebo a joint below its URDF position limit gets no servo force (DART 6.13 `JointConstraint::update` handles it as a limit only), so a loaded position joint that a spawn transient pushes onto its limit stays there. A robot's URDF limits therefore sit outside the range its caps command, as TIAGo's torso stops at -0.05 m below its `[0.0, 0.35]` lift range.
+In Gazebo a joint below its URDF position limit gets no servo force (DART 6.13 `JointConstraint::update` handles it as a limit only), so a loaded position joint that a spawn transient pushes onto its limit stays there. A robot's URDF limits therefore sit outside the range its caps command. The same holds past the URDF velocity limit: under `sim.physics:=gazebo` a loaded lift that gravity drives past its velocity limit drops to its lower stop and ignores every later command, as TIAGo's torso (0.07 m/s) rests at -0.05 m below its `[0.0, 0.35]` lift range.
 
 ## Sim-paused invariant
 
