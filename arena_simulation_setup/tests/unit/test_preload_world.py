@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'preload_world'
+PRELOAD = [sys.executable, '-c', 'from arena_simulation_setup.preload_world import main; main()']
 
 
 def _model(world: Path, name: str) -> Path:
@@ -30,7 +30,7 @@ def test_world_local_and_linked_assets_resolve_from_their_worlds(tmp_path: Path)
     own = _model(house, 'Preload_Own_Desk')
     linked = _model(floor, 'Preload_Linked_Shelf')
     result = subprocess.run(
-        [sys.executable, str(SCRIPT), 'preload_house', '--no-scenarios'],
+        [*PRELOAD, 'preload_house', '--no-scenarios'],
         env={**os.environ, 'ARENA_WORLD_PATH': str(tmp_path)},
         capture_output=True,
         text=True,
@@ -44,7 +44,7 @@ def test_world_local_and_linked_assets_resolve_from_their_worlds(tmp_path: Path)
 
 def _preload(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, 'ARENA_WORLD_PATH': str(tmp_path), 'ARENA_BUCKETS': ','}
-    return subprocess.run([sys.executable, str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=300, check=False)
+    return subprocess.run([*PRELOAD, *args], env=env, capture_output=True, text=True, timeout=300, check=False)
 
 
 def test_a_dry_run_probes_world_local_assets_and_names_the_missing(tmp_path: Path) -> None:
@@ -98,7 +98,7 @@ def test_the_record_names_every_cut_mesh_and_leaves_its_pieces_alone(tmp_path: P
     (folder / 'Preload_Record_Crate.sdf').write_text('<sdf version="1.7"><model name="crate"><link name="link"><collision name="c"><geometry><mesh><uri>crate.obj</uri></mesh></geometry></collision></link></model></sdf>')
     record = tmp_path / 'records' / 'house.yaml'
     env = {**os.environ, 'ARENA_WORLD_PATH': str(tmp_path), 'ARENA_BUCKETS': ',', 'ARENA_DATA_DIR': str(tmp_path / 'data')}
-    outputs = [subprocess.run([sys.executable, str(SCRIPT), 'preload_record', '--no-scenarios', '--record', str(record)], env=env, capture_output=True, text=True, timeout=300, check=True).stdout for _ in range(2)]
+    outputs = [subprocess.run([*PRELOAD, 'preload_record', '--no-scenarios', '--record', str(record)], env=env, capture_output=True, text=True, timeout=300, check=True).stdout for _ in range(2)]
     assert [(mesh['mesh'], mesh['method'], mesh['pieces']) for mesh in yaml.safe_load(record.read_text())['meshes']] == [('crate.obj', 'cut', 1)]
     assert 'cutting the collision shapes of 1 mesh(es)' in outputs[0]
     assert 'cutting' not in outputs[1]
