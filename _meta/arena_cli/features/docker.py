@@ -3,7 +3,7 @@
 import os
 import sys
 
-from arena_cli import features
+from arena_cli import depcheck, features
 from arena_cli.common import CLIError, Verb, _env_set, _host_path, _row, make_verb
 from arena_cli.complete import Static
 
@@ -16,6 +16,9 @@ def build(argv: list[str]) -> None:
     """Build the arena container image."""
     if argv:
         raise CLIError("unexpected arguments")
+    if fork := os.environ.get("ARENA_FORK"):
+        print(f"not built, fork {fork} runs on the shared image {os.environ.get('ARENA_IMAGE', '')}, build it in the dev container")
+        return
     sys.exit(features.build(["arena"]))
 
 
@@ -23,6 +26,9 @@ def commit(argv: list[str]) -> None:
     """Commit the running arena container back to its image, with its compose labels emptied."""
     if argv:
         raise CLIError("unexpected arguments")
+    if os.environ.get("ARENA_FORK"):
+        print(f"not committed, {depcheck.persist_hint()}")
+        return
     ids = features.containers("arena", all_states=True)
     container_id = ids[0] if ids else ""
     image = os.environ.get("ARENA_IMAGE", "")

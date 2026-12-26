@@ -1,6 +1,6 @@
 services:
   isaac:
-    image: "arena_isaac:${ARENA_IMAGE_TAG}"
+    image: "arena_isaac:${ARENA_ISAAC_TAG}"
     pull_policy: "never"
     build:
       context: ${ARENA_WS_DIR}/src/Arena

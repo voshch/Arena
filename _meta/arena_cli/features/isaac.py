@@ -116,6 +116,9 @@ def _update_container() -> int:
     import subprocess
 
     print(f"Updating {NAME}...")
+    if fork := os.environ.get("ARENA_FORK"):
+        os.environ["ARENA_ISAAC_TAG"] = f"{common._env('ARENA_IMAGE_TAG')}-{fork}"
+        print(f"{NAME}: fork {fork} builds its own image arena_isaac:{os.environ['ARENA_ISAAC_TAG']}, arena_isaac:{common._env('ARENA_IMAGE_TAG')} stays as it is")
     rc = subprocess.run(["git", "submodule", "update", "--init", "--rebase", "arena_isaac"], cwd=common._env("ARENA_DIR"), check=False).returncode
     if rc:
         return rc
