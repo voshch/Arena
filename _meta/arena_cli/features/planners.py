@@ -66,16 +66,24 @@ _PREFLIGHT_STAGE = {
 }
 
 PREFLIGHT_VERDICT = ("--retries", "0", "--strict", "--efficacy", "0.5", "--spawn-budget", "120")
+_PREFLIGHT_DEADLINE_S = 30
+_VLA_PREFLIGHT_DEADLINE_S = 300
 
 
 def _stage_slug(robot: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", robot).strip("-")
 
 
-def preflight_suite(robots: list[str] | None = None) -> dict:
-    """The preflight suite, one stage per robot when robots are named, else one stage on each contestant's own robot."""
+def preflight_suite(robots: list[str] | None = None, *, contestant_deadlines: bool = False) -> dict:
+    """The preflight suite, one stage per robot when robots are named, else one stage on each contestant's own robot, with no planner deadline of its own under contestant_deadlines."""
     stages = [{**_PREFLIGHT_STAGE, "name": f"preflight-{_stage_slug(robot)}", "robot": robot} for robot in robots] if robots else [_PREFLIGHT_STAGE]
-    return {**_SOAK_SUITE, "launch": {**_SOAK_SUITE["launch"], "env.bootstrap_timeout": 90, "robot.mobile.deadline": 30}, "stages": stages}
+    deadline = {} if contestant_deadlines else {"robot.mobile.deadline": _PREFLIGHT_DEADLINE_S}
+    return {**_SOAK_SUITE, "launch": {**_SOAK_SUITE["launch"], "env.bootstrap_timeout": 90, **deadline}, "stages": stages}
+
+
+def preflight_contestants(contestants: list[dict]) -> list[dict]:
+    """Contestants with their preflight planner deadline, the longer one under the vla driver."""
+    return [{**contestant, "mobile": {**contestant["mobile"], "deadline": _VLA_PREFLIGHT_DEADLINE_S if contestant["mobile"]["driver"] == "vla" else _PREFLIGHT_DEADLINE_S}} for contestant in contestants]
 
 
 def _registry() -> ModuleType:
@@ -457,12 +465,14 @@ def test(argv: list[str]) -> None:
             raise common.CLIError("planners test: no initialized planners, see 'arena planners check'")
     elif not names:
         raise common.CLIError("planners test: specify planner name(s) or --all, see 'arena planners ls'")
-    contest = json.dumps(_contestants(names))
+    contestants = _contestants(names)
     suite = _SOAK_SUITE
     verdict = ["--lockstep-verdict"]
     if preflight:
-        suite = preflight_suite()
+        contestants = preflight_contestants(contestants)
+        suite = preflight_suite(contestant_deadlines=True)
         verdict = list(PREFLIGHT_VERDICT)
+    contest = json.dumps(contestants)
     evaluation.benchmark(["--suite", json.dumps(suite), "--contest", contest, *verdict, *rest, *(["--lanes", str(lanes)] if lanes else [])])
 
 
