@@ -1,4 +1,4 @@
-"""Tests for the shell init code the gazebo feature adds to `source arena`."""
+"""Tests for the shell init code and the system packages of the gazebo feature."""
 
 import subprocess
 from pathlib import Path

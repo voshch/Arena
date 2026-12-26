@@ -249,6 +249,11 @@ def _timeline_value(raw: object) -> str | None:
     return None if value == "random" or ".." in value else value
 
 
+def unnamed_model_problems(scenario: Scenario) -> list[str]:
+    """Every object and human whose model has an empty name, by its entry."""
+    return [f"{label}[{index}] {entity.name!r}: model {entity.model.shortname!r} names no asset, its name is empty" for label, entities in (("objects", scenario.objects), ("humans", scenario.humans)) for index, entity in enumerate(entities) if not entity.model.name]
+
+
 def articulation_problems(scenario: Scenario, world_objects: Iterable[Obstacle] = ()) -> list[str]:
     """The `joints`, condition fields and timeline sets that the articulated objects of a scenario and its world, by authored name, do not have or refuse."""
     world_objects = list(world_objects)

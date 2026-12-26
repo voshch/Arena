@@ -295,7 +295,7 @@ editing `world.yaml` is enough. Use `touch_world --all` to also rewrite the
 canonical `world.yaml`.
 
 `map.world.yaml` is a Gazebo world file and is not produced by `touch_world`,
-it is hand-authored or produced by the `generate_world` pipeline.
+it is hand-authored.
 
 ## `scenarios/<name>/` schema
 

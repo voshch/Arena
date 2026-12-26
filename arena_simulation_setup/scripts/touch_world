@@ -16,7 +16,8 @@ modes:
   --migrate  rewrite a format 1 world (per-level <id>/world.yaml or a world.yaml without format:) in place
              as format 2, delete the per-level files and print every upgrade warning
 
-The world is a directory path, or a name under $ARENA_DIR/arena_simulation_setup/worlds (else the current directory).
+The world is a directory path, or a world name looked up as the runtime does: ARENA_WORLD_PATH, the writable world root,
+imported worlds, then the shipped worlds in their source tree. A world only on the asset store is not touched.
 """
 
 
@@ -66,9 +67,10 @@ def main(argv: list[str]) -> int:
     if args.assets_label is not None:
         render_kwargs['asset_name_color'] = args.assets_label
 
-    world_path = world_dir(args.world)
-    if not world_path.is_dir():
-        parser.error(f'world {args.world!r} not found at {world_path}: pass a world directory, or a name under $ARENA_DIR/arena_simulation_setup/worlds')
+    try:
+        world_path = world_dir(args.world)
+    except FileNotFoundError as e:
+        parser.error(f'{e}\npass a world directory, or the name of a world on disk')
     view = WorldView(world_path)
 
     if args.migrate:

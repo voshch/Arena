@@ -144,11 +144,13 @@ def test_migrate_rewrites_a_format_1_world_directory_in_place(tmp_path):
     assert not worlds.worlds_migrate(str(root))["migrated"]
 
 
-def test_migrate_takes_only_what_touch_world_takes(local_root):
-    root = _legacy_world(local_root / "worlds" / "mcp_resolved_only")
+def test_migrate_takes_what_touch_world_takes_the_writable_root_included(local_root, monkeypatch):
+    monkeypatch.setenv("ARENA_ASSETS_NET", "off")
+    root = _legacy_world(local_root / "worlds" / "mcp_local_legacy")
+    assert worlds.worlds_migrate("mcp_local_legacy")["path"] == str(root)
+    assert not (root / "0" / "world.yaml").exists()
     with pytest.raises(ToolError, match="not found"):
-        worlds.worlds_migrate("mcp_resolved_only")
-    assert (root / "0" / "world.yaml").is_file()
+        worlds.worlds_migrate("mcp_no_such_world")
 
 
 def test_write_saves_into_the_local_root_and_refuses_to_clobber(local_root):
@@ -261,6 +263,14 @@ def test_scenario_validate_resolves_zone_references_against_the_world():
     assert not alone["valid"] and "world is given" in alone["reason"]
     legacy = worlds.worlds_scenario_validate(yaml.safe_dump({"robots": [{"start": [1.0, 1.0, 0.0], "goal": [5.0, 1.5, 0.0]}]}), world="sbend_corridor")
     assert legacy["valid"] and legacy["upgraded"]["robots"][0]["phases"] == [{"goto": [5.0, 1.5, 0.0]}]
+
+
+def test_scenario_validate_names_each_entry_whose_model_has_an_empty_name():
+    text = yaml.safe_dump({"format": "arena-scenario/2", "humans": [{"name": "nurse", "model": "Common/Human/", "pose": [1.0, 1.0, 0.0]}, {"name": "visitor", "model": "Common/Human/arenian", "pose": [2.0, 1.0, 0.0]}]})
+    verdict = worlds.worlds_scenario_validate(text)
+    assert not verdict["valid"]
+    assert "humans[0] 'nurse': model 'Common/Human/' names no asset" in verdict["reason"]
+    assert "visitor" not in verdict["reason"]
 
 
 def test_scenario_write_lands_in_a_writable_world_only(local_root):

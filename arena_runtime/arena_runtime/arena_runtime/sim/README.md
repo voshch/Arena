@@ -424,7 +424,7 @@ nav2 (one controller period) and the goal-window passthrough stacks whose
 control loop Arena does not own (rosnav_rl/external, fixed 0.25 s liveness
 period, action held open until arrival), `reach/<robot>` and
 `gesture/<robot>` (hard, pulsed per JTC controller_state) during reach_pose
-/ play_gesture. The arena_planners bridge (`mobile:=drl`) registers
+/ play_gesture. The arena_planners bridge (`robot.mobile:=drl`) registers
 `planner/<robot>` (hard, no keepalive) for the lifetime of its run loop,
 with the period snapped to a whole number of physics steps and every pulse
 stamped with the observation time its action was computed for, so a

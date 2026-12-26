@@ -73,7 +73,7 @@ def _build_gz_sim() -> int:
 
 
 def _install_system_packages() -> int:
-    """rosdep install over the sources this feature builds, which brings their Gazebo libraries and the Xvfb a headless launch renders on."""
+    """Install the system packages the sources this feature builds declare, Xvfb for headless launches among them."""
     import subprocess
 
     ws_dir = common._env("ARENA_WS_DIR")

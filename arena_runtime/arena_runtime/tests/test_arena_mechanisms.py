@@ -38,6 +38,7 @@ def _states(*agents: tuple[int, float, float], sec: int = 1) -> AgentFrame:
     msg.vx = [0.0] * len(agents)
     msg.vy = [0.0] * len(agents)
     msg.radius = [0.27] * len(agents)
+    msg.animation_state = [0] * len(agents)
     return msg
 
 

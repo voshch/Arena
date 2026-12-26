@@ -34,6 +34,7 @@ from arena_simulation_setup.shared.conditions import (
     node_children,
     parse_point,
 )
+from arena_simulation_setup.shared.entities import box_footprint
 from arena_simulation_setup.shared.world import PASSAGE_CLEARANCE, Stairs, stair_height
 
 if typing.TYPE_CHECKING:
@@ -79,9 +80,7 @@ class WallGrid:
                 (x_min, x_max), (y_min, y_max), (z_min, z_max) = bbox
                 if obj.pose.position.z + z_min > PASSAGE_CLEARANCE or obj.pose.position.z + z_max < occluder_height:
                     continue
-                footprint = shapely.box(x_min, y_min, x_max, y_max)
-                footprint = shapely.affinity.rotate(footprint, obj.pose.orientation.to_yaw(), use_radians=True)
-                footprint = shapely.affinity.translate(footprint, obj.pose.position.x, obj.pose.position.y)
+                footprint = box_footprint((x_min, x_max), (y_min, y_max), obj.pose)
                 min_x, min_y, max_x, max_y = footprint.bounds
                 c0 = max(0, math.floor((min_x - origin[0]) / resolution))
                 c1 = min(cols, math.ceil((max_x - origin[0]) / resolution))

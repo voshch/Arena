@@ -43,6 +43,7 @@ from arena_simulation_setup.shared.task import condition_entities
 from arena_runtime._node import NodeInterface
 from arena_runtime.env.constants import Constants
 from arena_runtime.env.environment_manager import EnvironmentManager
+from arena_runtime.env.node_watch import NodePinger
 from arena_runtime.env.robot_manager.controller_manager_client import ControllerManagerClient
 from arena_runtime.env.robot_manager.controller_transitions import next_transition
 from arena_runtime.env.robot_manager.follow_goal import GOAL_ROTATION_RAD, FollowObserver
@@ -89,6 +90,8 @@ _COLLISION_MONITOR_RULES = '+[**/collision_monitor:info]'
 
 _CONTROLLER_POLL = 0.2
 _POLICY_TIMEOUT = 120.0
+_REPLACED_TIMEOUT = 60.0
+_REPLACED_PING = 1.0
 _CM_CALL_TIMEOUT = 10.0
 _CM_REFUSAL_GRACE_S = 20.0
 _CM_SWITCH_TIMEOUT = 60.0
@@ -1431,14 +1434,27 @@ class RobotManager(NodeInterface):
 
         async with self.node.unpause_window():
             await self.node.await_sim_step()
+            pinger = NodePinger(self.node, str(self.namespace), 1)
+            listed, servers = pinger.present(), pinger.action_servers()
             self._launch_handle = await self.node.do_launch_tracked(launch_description)
             ready_timeout = self.node.conf.Robot.READY_TIMEOUT.value
             await asyncio.gather(*(a.await_ready(self, node_paths, ready_timeout) for a in self._adapter_instances))
             await self.bring_up_controllers()
             if self._runs_policy:
                 await self._await_policy(min(ready_timeout, _POLICY_TIMEOUT))
+            await self._await_replaced(pinger, listed, servers, min(ready_timeout, _REPLACED_TIMEOUT))
             for adapter in self._adapter_instances:
                 await adapter.on_controllers_active(self)
+
+    async def _await_replaced(self, pinger: NodePinger, listed: set[str], servers: dict[str, set[bytes]], timeout: float) -> None:
+        """Wait until the nodes and action servers listed before the launch, left by an earlier robot of this name, are the launched ones or gone."""
+        try:
+            async with asyncio.timeout(timeout):
+                await pinger.replaced(listed, servers, _REPLACED_PING)
+        except TimeoutError:
+            self._logger.warning(f"robot {self.name!r}: not all of {sorted(listed)} are replaced after {timeout:.0f}s")
+        finally:
+            pinger.close()
 
     @property
     def _publishes_acoustics(self) -> bool:

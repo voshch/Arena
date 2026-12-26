@@ -502,10 +502,10 @@ class RobotsManager(NodeInterface):
 
     async def set_up(self):
         """Set up the robot managers."""
-        futures: list[typing.Awaitable] = []
-        for robot_name in self._diff.to_remove:
-            futures.append(self.managers.pop(robot_name).destroy())
+        removals = {robot_name: asyncio.ensure_future(self.managers.pop(robot_name).destroy()) for robot_name in self._diff.to_remove}
         self._diff.to_remove.clear()
+        futures: list[typing.Awaitable] = list(removals.values())
+        await asyncio.gather(*(removal for robot_name, removal in removals.items() if robot_name in self._diff.to_add))
 
         # Re-seed staging poses from the latest prespawn anchor; placement may
         # have changed since the previous reset.

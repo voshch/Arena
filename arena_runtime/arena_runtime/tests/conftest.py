@@ -16,7 +16,14 @@ _ROS_SKIP_REASON = "ROS2 not discoverable, source install/setup.bash to enable"
 _ROBOTS_REPO = Path(__file__).resolve().parents[3] / "arena_robots"
 
 
+def _pick_numba_threads() -> None:
+    """OpenMP on one cpu, where numba's TBB pool never exits after a fork or a start off the main thread."""
+    if len(os.sched_getaffinity(0)) == 1:
+        os.environ.setdefault("NUMBA_THREADING_LAYER", "omp")
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    _pick_numba_threads()
     worker = os.environ.get("PYTEST_XDIST_WORKER")
     if worker is None and config.getoption("numprocesses", None) and "ARENA_TEST_DOMAIN_BASE" not in os.environ:
         raise pytest.UsageError("pytest -n needs ARENA_TEST_DOMAIN_BASE, the first of n free ROS domains: worker n runs on base + n")
