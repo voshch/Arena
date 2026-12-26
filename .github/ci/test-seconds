@@ -10,6 +10,7 @@ arena_training 87
 arena_rclpy_mixins 79
 arena_robots 65
 arena_fleet 49
+hri 42
 task_generator 41
 arena_hearing 39
 flatsim 35
@@ -22,6 +23,7 @@ rerun_utils 10
 arena_omni_drive_controller 6
 arena_swerve_controller 6
 viewport_control_msgs 4
+viewport_cutaway 4
 arena_mujoco_msgs 3
 human_steering 3
 rviz_display_control_msgs 3

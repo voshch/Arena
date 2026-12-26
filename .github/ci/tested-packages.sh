@@ -4,7 +4,7 @@ source /opt/ros/$ROS_DISTRO/setup.bash
 colcon list --base-paths . -t | while read -r name path type; do
   case "$path" in
     deps/rosnav_rl) ;;
-    arena_isaac/isaacsim_msgs | arena_mujoco/arena_mujoco_msgs | arena_robots/deps/arena_omni_drive_controller | arena_robots/deps/arena_swerve_controller | deps/hri/hri_rviz | deps/nav2/nav2_mask_overlay_layer | deps/rviz_display_control/rviz_display_control_msgs | deps/rviz_viewport_control/viewport_control_msgs)
+    arena_isaac/isaacsim_msgs | arena_mujoco/arena_mujoco_msgs | arena_robots/deps/arena_omni_drive_controller | arena_robots/deps/arena_swerve_controller | deps/hri/libhri/hri | deps/hri/hri_rviz | deps/nav2/nav2_mask_overlay_layer | deps/rviz_display_control/rviz_display_control_msgs | deps/rviz_viewport_control/viewport_control_msgs | deps/rviz_viewport_control/viewport_cutaway)
       echo "$name"
       continue
       ;;
