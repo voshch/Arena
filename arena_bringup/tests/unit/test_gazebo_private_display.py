@@ -27,7 +27,7 @@ SCRIPT = (
     "module = importlib.util.module_from_spec(spec)\n"
     "spec.loader.exec_module(module)\n"
     "display = module._private_display()\n"
-    "print(display, os.path.exists(f'/tmp/.X11-unix/X{display[1:]}'), flush=True)\n"
+    "print(display, f'@/tmp/.X11-unix/X{display[1:]}' in open('/proc/net/unix').read().split(), os.path.exists(f'/tmp/.X11-unix/X{display[1:]}'), flush=True)\n"
 )
 
 
@@ -44,13 +44,13 @@ def test_without_xvfb_the_launch_fails_with_one_line(tmp_path: Path):
 
 
 @pytest.mark.skipif(shutil.which("Xvfb") is None, reason="needs Xvfb")
-def test_the_private_display_serves_until_the_launch_exits():
+def test_the_private_display_serves_until_the_launch_exits_and_leaves_the_shared_socket_dir_alone():
     done = _run(os.environ["PATH"])
     assert done.returncode == 0, done.stderr
-    display, served = done.stdout.split()
-    assert display.startswith(":") and served == "True"
-    socket = Path(f"/tmp/.X11-unix/X{display[1:]}")
+    display, served, in_socket_dir = done.stdout.split()
+    assert display.startswith(":") and served == "True" and in_socket_dir == "False"
+    socket = f"@/tmp/.X11-unix/X{display[1:]}"
     deadline = time.monotonic() + 5
-    while socket.exists() and time.monotonic() < deadline:
+    while socket in Path("/proc/net/unix").read_text().split() and time.monotonic() < deadline:
         time.sleep(0.1)
-    assert not socket.exists()
+    assert socket not in Path("/proc/net/unix").read_text().split()

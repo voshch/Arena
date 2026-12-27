@@ -107,7 +107,7 @@ def _private_display() -> str:
     if xvfb is None:
         raise RuntimeError("headless gazebo renders with ogre and needs an X display, but DISPLAY is empty and Xvfb is not installed")
     read, write = os.pipe()
-    server = subprocess.Popen([xvfb, '-displayfd', str(write), '-screen', '0', '640x480x24', '-nolisten', 'tcp'], pass_fds=(write,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=_detach_until_parent_dies)
+    server = subprocess.Popen([xvfb, '-displayfd', str(write), '-screen', '0', '640x480x24', '-nolisten', 'tcp', '-nolisten', 'unix'], pass_fds=(write,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=_detach_until_parent_dies)
     os.close(write)
     atexit.register(server.terminate)
     with os.fdopen(read) as announced:
