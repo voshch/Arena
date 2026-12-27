@@ -1,9 +1,11 @@
 [![Discord](https://img.shields.io/badge/Discord-Join%20chat-5865F2?logo=discord&logoColor=white)](https://discord.gg/GNTTf9DKyp)
-[![Docs](https://img.shields.io/badge/Docs-Read%20online-8CA1AF?logo=readthedocs&logoColor=white)](https://arena-dev.readthedocs.io/)
+[![Docs](https://img.shields.io/badge/Docs-Read%20online-8CA1AF?logo=readthedocs&logoColor=white)](https://docs.arena-rosnav.org/en/latest/)
 
 # Arena-Rosnav
 
-A modular ROS 2 (Jazzy) platform for researching and benchmarking autonomous robot navigation in 2D and 3D simulated environments. It supports classical planners (Nav2), deep-RL planners ([rosnav_rl](https://github.com/Arena-Rosnav/rosnav-rl)), and a variety of simulators (Gazebo, Isaac Sim, MuJoCo, flatsim).
+Arena-Rosnav (Arena 5.0) is an open-source ROS 2 platform for social robot navigation. It generates worlds, simulates pedestrians, trains navigation planners, and benchmarks them in Isaac Sim, Gazebo, MuJoCo, and flatsim.
+
+On ROS 2 Jazzy, it runs [Nav2](https://nav2.org) controllers and learned planners from [arena-planners](https://github.com/arena-planners) on robots from [arena-robots](https://github.com/arena-robots), with live views in RViz 2 and Rerun.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
 
