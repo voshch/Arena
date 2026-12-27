@@ -12,8 +12,6 @@ services:
         - gid=${HOST_GID}
         - uid=${HOST_UID}
         - ROS_DISTRO=${ARENA_ROS_DISTRO}
-    devices:
-      - "/dev/snd:/dev/snd"
     volumes:
       - "${ARENA_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock"
       - "/tmp/.X11-unix:/tmp/.X11-unix:rw"
