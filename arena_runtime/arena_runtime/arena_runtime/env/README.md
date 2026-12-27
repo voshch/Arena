@@ -523,7 +523,7 @@ Key public surface:
 | `move(pose, stand=False)` | teleport the robot via `EnvironmentManager.move_robot`, blocking until TF shows it at the target, `stand` (set by the reset) also puts its joints at their initial positions |
 | `is_done` | whether the current task request is satisfied |
 | `accepts` | `frozenset[TaskKind]`: the set of task kinds this robot's adapter handles |
-| `set_up_robot(node_paths)` | async; spawn robot, bind adapter, start navigation stack |
+| `set_up_robot(node_paths)` | async; spawn robot, bind adapter, start navigation stack, raising `ProcessCrashed` as soon as one of its processes crashes |
 | `bring_up_controllers()` | async; drive the robot's ros2_control controllers to active, raises on an explicit controller_manager refusal |
 | `destroy()` | tear down adapter and remove robot from sim |
 
