@@ -34,6 +34,7 @@ from arena_runtime_msgs.srv import DespawnEnv
 from rcl_interfaces.srv import GetParameters
 from std_srvs.srv import Trigger
 
+from arena_bringup.constants import GAVE_UP_REASON
 from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper, adopt_orphans, descendants, group_alive, process_alive, stop
 
 REGISTER_ENV_SERVICE = '/arena/register_env'
@@ -181,15 +182,20 @@ class Supervisor:
         self._beats[env] = heartbeat.stamp.sec + heartbeat.stamp.nanosec / 1e9
 
     def _note_shutdown_request(self, request: ShutdownRequest) -> None:
-        """Name and stop an env child the runtime gave up for its silence."""
+        """Name and stop an env child the runtime gave up for its silence, or that gave itself up."""
         record = self._envs.get(request.env_id)
         role = None if record is None else self._env_roles.get(record.fqn)
-        if record is None or role is None or role in self._evicted or request.reason != HEARTBEAT_TIMEOUT_REASON:
+        gave_up = request.reason.removeprefix(f'{GAVE_UP_REASON}: ') if request.reason.startswith(f'{GAVE_UP_REASON}: ') else None
+        if record is None or role is None or role in self._evicted or (gave_up is None and request.reason != HEARTBEAT_TIMEOUT_REASON):
             return
         self._evicted.add(role)
-        silent = time.time() - self._beats.get(record.fqn, record.last_heartbeat.sec)
         proc = self._children[role]
-        sys.stderr.write(f'arena launch: env_{record.env_id} was evicted after {silent:.0f} s without a heartbeat, log: {launch_log(proc.pid)}\n')
+        if gave_up is None:
+            silent = time.time() - self._beats.get(record.fqn, record.last_heartbeat.sec)
+            why = f'was evicted after {silent:.0f} s without a heartbeat'
+        else:
+            why = f'gave up: {gave_up}'
+        sys.stderr.write(f'arena launch: env_{record.env_id} {why}, log: {launch_log(proc.pid)}\n')
         self._swept.add(role)
         threading.Thread(target=stop, args=([proc.pid],), daemon=True).start()
 

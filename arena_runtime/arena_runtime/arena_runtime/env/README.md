@@ -158,7 +158,10 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
    alone. Then `robots_manager.set_up()` applies the queue (spawn and remove
    robots) and `launch_pending()` follows. A robot whose submodules, or those of
    a component it places, are not checked out is skipped with the `arena feature
-   robots add` command in the log, and no installed robot at all is an error. A
+   robots add` command in the log, and no installed robot at all is an error. In
+   an env that runs its own episodes, a robot process that crashes during
+   `launch_pending()` ends the reset there and fails the episode, and the robot
+   is set up again at the next reset, counting as one of its crashes in a row. A
    world that `apply_world` rejects fails the reset before this step.
 3. `environment_manager.before_reset_episode()` pauses the simulator. The sim
    is paused for the entire body below; only node-discovery and lifecycle
@@ -178,7 +181,11 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
    everything still `UNUSED` and puts the world static entities whose authored
    name no obstacle holds any more back at their world pose.
 7. Every `RobotManager.reset(...)` runs, placed at the `start_pose` of its entry. Failures are classified: the episode
-   fails with the reasons, and a run of consecutive reset failures raises.
+   fails with the reasons, and a run of consecutive reset failures raises
+   `EnvUnusable`, as do robots that crashed in three episodes in a row. An env
+   that runs its own episodes gives itself up on `EnvUnusable` (a
+   `ShutdownRequest` with reason `gave_up: <why>`, then it shuts down), any other
+   failed reset leaves it up for the next queued episode.
 8. `Task.after_reset()` calls `module.after_reset()` for every active module.
 9. The sim time is committed as the episode's `record.start_time`, then
    `environment_manager.after_reset_episode()` unpauses the simulator (Gazebo first

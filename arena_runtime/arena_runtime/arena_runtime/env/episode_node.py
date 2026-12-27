@@ -24,6 +24,7 @@ import rclpy
 import rclpy.lifecycle
 import rclpy.qos
 import yaml
+from arena_rclpy_mixins.Async import ProcessCrashed
 from arena_rclpy_mixins.params import Param, declare
 from arena_rclpy_mixins.Time import Time
 from arena_robots.request import InstanceRequest
@@ -102,6 +103,10 @@ _EPISODE_QOS = rclpy.qos.QoSProfile(
     depth=20,
     durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL,
 )
+
+
+class EnvUnusable(RuntimeError):
+    """A fault that resetting the env again does not clear."""
 
 
 class _TimelineState(typing.TypedDict):
@@ -978,7 +983,7 @@ class EpisodeNode(EnvNode):
         """Give the env up once a robot had a crash in too many episodes in a row."""
         self._consecutive_crashes = self._consecutive_crashes + 1 if crashes else 0
         if self._consecutive_crashes >= _MAX_CONSECUTIVE_RESET_FAILURES:
-            raise RuntimeError(f"robots crashed in {self._consecutive_crashes} consecutive episodes; treating the environment as unusable: {dict(crashes)}")
+            raise EnvUnusable(f"robots crashed in {self._consecutive_crashes} consecutive episodes; treating the environment as unusable: {dict(crashes)}")
 
     def _send_end_message_on_end(self) -> bool:
         desired = self.conf.General.DESIRED_EPISODES.value
@@ -1040,7 +1045,14 @@ class EpisodeNode(EnvNode):
                     if fleet.get(name) is not manager:
                         self._node_pinger.track_under(str(manager.namespace))
             clock.lap("set_up")
-            await self._robots_manager.launch_pending()
+            try:
+                await self._robots_manager.launch_pending()
+            except ProcessCrashed as crash:
+                if not self.runs_own_episodes:
+                    raise
+                self.get_logger().error(f"{crash}, set up again at the next reset")
+                self.abort_episode(str(crash))
+                return
             clock.lap("launch")
 
             await environment.before_reset_episode()
@@ -1106,7 +1118,7 @@ class EpisodeNode(EnvNode):
                     for reason in reasons:
                         self.get_logger().error(reason)
                     if self._consecutive_reset_failures >= _MAX_CONSECUTIVE_RESET_FAILURES:
-                        raise RuntimeError(f"robot reset failed on {self._consecutive_reset_failures} consecutive episodes; treating the environment as unusable: {'; '.join(reasons)}")
+                        raise EnvUnusable(f"robot reset failed on {self._consecutive_reset_failures} consecutive episodes; treating the environment as unusable: {'; '.join(reasons)}")
                     self.fail_episode(reasons[0] if len(reasons) == 1 else "; ".join(reasons))
                 else:
                     self._consecutive_reset_failures = 0
@@ -1613,6 +1625,7 @@ class EpisodeNode(EnvNode):
         record: EpisodeRecord | None = None
         episode_id = 0
         respawn = True
+        unusable = False
         outcome_state = arena_runtime_msgs.action.RunEpisode.Result.FAILED
         outcome_info = ""
         try:
@@ -1631,6 +1644,7 @@ class EpisodeNode(EnvNode):
                 outcome_state = arena_runtime_msgs.action.RunEpisode.Result.FATAL
                 outcome_info = repr(e)
                 respawn = False
+                unusable = isinstance(e, EnvUnusable)
             else:
                 episode_id = record.episode_id
                 fut = self.event_loop.create_future()
@@ -1707,6 +1721,8 @@ class EpisodeNode(EnvNode):
                 goal_handle.succeed()
 
         fatal = outcome_state == arena_runtime_msgs.action.RunEpisode.Result.FATAL
+        if unusable and self.runs_own_episodes and rclpy.ok() and not self.stopping:
+            self.give_up(outcome_info)
         if respawn and rclpy.ok() and not fatal and (respawn_requested or self.rosparam[bool].get_unsafe("task.episode.auto_reset")):
             self._spawn_episode()
 

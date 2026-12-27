@@ -37,8 +37,10 @@ example), it stops everything it started and exits with that env's exit code.
 An env that shuts down cleanly (`arena env <id> down`) does not
 fail it: a launch that started the runtime keeps running, an attached one ends
 with 0 once none of its children is left. When the runtime evicts an env for
-missing heartbeats (`env.heartbeat_timeout`), the launch names it with its log
-file, and exits with 1 if no env is left.
+missing heartbeats (`env.heartbeat_timeout`), or an env that runs its own
+episodes gives up (its robots crashed, or failed to reset, in three episodes in
+a row), the launch names it with the reason and its log file, and exits with 1
+if no env is left.
 
 ---
 

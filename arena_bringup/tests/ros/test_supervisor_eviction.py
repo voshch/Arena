@@ -1,4 +1,4 @@
-"""`arena launch` ends with an error once an eviction leaves it without envs, and stays up while another one lives."""
+"""`arena launch` ends with an error once an eviction or an env that gave up leaves it without envs, and stays up while another one lives."""
 
 from __future__ import annotations
 
@@ -116,3 +116,22 @@ def test_a_despawned_env_does_not_end_the_launch(rig) -> None:
     _start(rig, 0)
     _evict(rig, 0, reason="despawn_env")
     assert _result(rig[0], 2.0) is None
+
+
+def test_an_env_that_gave_up_ends_the_launch_with_its_reason(rig, capfd) -> None:
+    from arena_bringup.constants import GAVE_UP_REASON
+
+    _start(rig, 0)
+    _evict(rig, 0, reason=f"{GAVE_UP_REASON}: robots crashed")
+    assert _result(rig[0]) == 1
+    assert "env_0 gave up: robots crashed, log: " in capfd.readouterr().err
+
+
+def test_a_launch_with_another_env_stays_up_and_names_the_one_that_gave_up_once(rig, capfd) -> None:
+    from arena_bringup.constants import GAVE_UP_REASON
+
+    _start(rig, 0, 1)
+    _evict(rig, 0, 1, reason=f"{GAVE_UP_REASON}: robots crashed")
+    _evict(rig, 0, 1, reason=f"{GAVE_UP_REASON}: robots crashed")
+    assert _result(rig[0], 2.0) is None
+    assert capfd.readouterr().err.count("env_0 gave up") == 1
