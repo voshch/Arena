@@ -268,7 +268,9 @@ def _urdf_meshes(description: str) -> list[Path]:
     return [Path(name.removeprefix("file://")) for name in dict.fromkeys(_URDF_MESH.findall(description))]
 
 
-def material_to_msg(material: arena_simulation_setup.tree.assets.Material.Material) -> arena_mujoco_msgs.msg.Material:
+def material_to_msg(material: arena_simulation_setup.tree.assets.Material.Material | None) -> arena_mujoco_msgs.msg.Material:
+    if material is None:
+        return Material()
     return Material(
         name=material.name,
         path=material.path,
@@ -741,7 +743,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
             end = segment.end.to_msg()
             end.z += segment.height
             try:
-                material = material_to_msg(await segment.material.resolve())
+                material = material_to_msg(await self._material(segment.material))
                 if (sloped := sloped_box(segment)) is not None:
                     (sx, sy, sz), pose = sloped
                     pose_msg = pose.to_msg()
@@ -813,7 +815,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
                     x_length=floor.x_length,
                     y_length=floor.y_length,
                     pos=self._placed_point(floor.pos.to_msg()),
-                    material=material_to_msg(await floor.material.resolve()),
+                    material=material_to_msg(await self._material(floor.material)),
                 )
 
             except Exception:
@@ -841,7 +843,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
                     y_length=ceiling.y_length,
                     pos=self._placed_point(pos),
                     cast_shadows=ceiling.cast_shadows,
-                    material=material_to_msg(await ceiling.material.resolve()),
+                    material=material_to_msg(await self._material(ceiling.material)),
                 )
 
             except Exception:
@@ -911,7 +913,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
         if velocity is not None:
             prim.velocity = _vector(velocity)
         if material is not None:
-            prim.material = material_to_msg(await material.resolve())
+            prim.material = material_to_msg(await self._material(material))
         return await self._prim_batch.submit(prim)
 
     async def move_box(self, name: str, pose: Pose) -> bool:

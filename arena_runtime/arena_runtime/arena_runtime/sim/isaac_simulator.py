@@ -214,7 +214,9 @@ class IsaacHost(SimLifecycle):
         return (self._node.sim_time - start).to_seconds()
 
 
-def material_to_msg(material: arena_simulation_setup.tree.assets.Material.Material) -> isaacsim_msgs.msg.Material:
+def material_to_msg(material: arena_simulation_setup.tree.assets.Material.Material | None) -> isaacsim_msgs.msg.Material:
+    if material is None:
+        return Material()
     return Material(
         name=material.name,
         path=material.path,
@@ -632,7 +634,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                     tilted.append(Prim(name=wall_name, pose=placed.to_msg()))
                 else:
                     wall = Wall(name=wall_name, start=start.to_msg(), end=end.to_msg(), thickness=segment.width, is_static=True)
-                wall.material = material_to_msg(await segment.material.resolve())
+                wall.material = material_to_msg(await self._material(segment.material))
                 wall.visible = segment.visible
                 wall.solid = segment.solid
                 wall.shadows = segment.shadows
@@ -690,7 +692,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                     x_length=floor.x_length,
                     y_length=floor.y_length,
                     pos=self._realizer.placement().place(floor.pos).to_msg(),
-                    material=material_to_msg(await floor.material.resolve()),
+                    material=material_to_msg(await self._material(floor.material)),
                 )
 
             except Exception:
@@ -717,7 +719,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                     y_length=ceiling.y_length,
                     pos=pos.to_msg(),
                     cast_shadows=ceiling.cast_shadows,
-                    material=material_to_msg(await ceiling.material.resolve()),
+                    material=material_to_msg(await self._material(ceiling.material)),
                 )
 
             except Exception:
@@ -825,7 +827,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
         wall.dynamic = mass is not None
         wall.mass = mass or 0.0
         if material is not None:
-            wall.material = material_to_msg(await material.resolve())
+            wall.material = material_to_msg(await self._material(material))
         req = SpawnWalls.Request()
         req.walls = [wall]
         res = await self._clients.SpawnWalls.call_timeout(req)
