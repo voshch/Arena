@@ -6,4 +6,3 @@ services:
     # Passing their actual GIDs lets EGL work without privileged mode.
     group_add:
       - "${HOST_VIDEO_GID}"
-      - "${HOST_RENDER_GID}"
