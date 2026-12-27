@@ -26,7 +26,7 @@ import sensor_msgs.msg
 import shapely
 import std_msgs.msg
 import tf2_ros
-from arena_rclpy_mixins.Async import LaunchHandle
+from arena_rclpy_mixins.Async import LaunchHandle, ProcessCrash
 from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.shared import FrameNamespace, Namespace
 from arena_rclpy_mixins.Time import Time
@@ -1445,6 +1445,11 @@ class RobotManager(NodeInterface):
             await self._await_replaced(pinger, listed, servers, min(ready_timeout, _REPLACED_TIMEOUT))
             for adapter in self._adapter_instances:
                 await adapter.on_controllers_active(self)
+
+    @property
+    def crashes(self) -> tuple[ProcessCrash, ...]:
+        """The processes of the robot's launch that crashed since it was set up."""
+        return () if self._launch_handle is None else self._launch_handle.crashes
 
     async def _await_replaced(self, pinger: NodePinger, listed: set[str], servers: dict[str, set[bytes]], timeout: float) -> None:
         """Wait until the nodes and action servers listed before the launch, left by an earlier robot of this name, are the launched ones or gone."""

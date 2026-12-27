@@ -191,6 +191,7 @@ class EpisodeNode(EnvNode):
         self._reset_count = 0
         self._reset_running = False
         self._consecutive_reset_failures = 0
+        self._consecutive_crashes = 0
         self._reset_sim_time = 0
 
         self._staged_params: dict[str, ParameterValue] = {}
@@ -861,7 +862,7 @@ class EpisodeNode(EnvNode):
                 if fut is None or fut.done():
                     continue
                 self._sample_goal_progress()
-                if self._fault_cut_off_robot():
+                if self._end_after_crash() or self._fault_cut_off_robot():
                     continue
                 stall_limit = self.conf.Robot.NO_PROGRESS_TIMEOUT.value
                 if self._goal_progress.longest_stall(self.sim_time.to_seconds()) > stall_limit:
@@ -883,6 +884,17 @@ class EpisodeNode(EnvNode):
         except Exception as e:
             self.get_logger().error(f"Error in termination watcher: {e}\n{traceback.format_exc()}")
             raise
+
+    def _end_after_crash(self) -> bool:
+        """End the episode of a robot with a crashed process, FATAL under a benchmark, which ranks FAILED episodes."""
+        assert self._robots_manager is not None
+        crashes = self._robots_manager.crashes
+        if not crashes or self._abort_reason is not None:
+            return False
+        reason = "; ".join(f"robot {name!r}: {crashed}" for name, crashed in crashes.items())
+        self.get_logger().error(f"{reason}, set up again at the next reset")
+        self.fail_episode(reason, fatal=not self.runs_own_episodes)
+        return True
 
     def _fault_cut_off_robot(self, *, ended: bool = False) -> bool:
         """End the episode FATAL when a robot is cut off from its env, only log it while the env runs its own episodes."""
@@ -961,6 +973,12 @@ class EpisodeNode(EnvNode):
         else:
             self.fail_episode(reason, fatal=True)
 
+    def _count_crashes(self, crashes: Mapping[str, str]) -> None:
+        """Give the env up once a robot had a crash in too many episodes in a row."""
+        self._consecutive_crashes = self._consecutive_crashes + 1 if crashes else 0
+        if self._consecutive_crashes >= _MAX_CONSECUTIVE_RESET_FAILURES:
+            raise RuntimeError(f"robots crashed in {self._consecutive_crashes} consecutive episodes; treating the environment as unusable: {dict(crashes)}")
+
     def _send_end_message_on_end(self) -> bool:
         desired = self.conf.General.DESIRED_EPISODES.value
         if desired < 0 or self._episodes.current.episode_id < desired:
@@ -1011,6 +1029,7 @@ class EpisodeNode(EnvNode):
 
             await self._reconcile_fleet(record)
             fleet = dict(self._robots_manager.managers)
+            self._count_crashes(self._robots_manager.crashes)
             await self._robots_manager.set_up()
             if self._node_pinger is not None:
                 for name, manager in fleet.items():
