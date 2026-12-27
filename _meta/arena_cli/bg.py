@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 
+from arena_cli import launch_tmp
 from arena_cli.common import CLIError
 
 FLAG = "--bg"
@@ -33,12 +34,12 @@ def state_dir() -> str:
     return os.path.join("/tmp", "arena-bg", os.environ.get("ROS_DOMAIN_ID", "0"))
 
 
-def detach(argv: list[str], name: str, logs: str) -> tuple[int, str]:
-    """Start argv in its own session, stdin closed and output appended to logs/<name>_<ts>.log."""
+def detach(argv: list[str], name: str, logs: str, pass_fds: tuple[int, ...] = ()) -> tuple[int, str]:
+    """Start argv in its own session, stdin closed, pass_fds open and output appended to logs/<name>_<ts>.log."""
     os.makedirs(logs, exist_ok=True)
     log = os.path.join(logs, f"{name}_{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}.log")
     with open(log, "ab") as out:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True, pass_fds=pass_fds)
     return proc.pid, log
 
 
@@ -106,7 +107,7 @@ def running(state: str, kind: str | None = None) -> list[dict]:
 
 
 def launch_supervisor(args: list[str], state: str, logs: str) -> None:
-    pid, log = detach([sys.executable, "-m", SUPERVISOR, *args], "arena_launch", logs)
+    pid, log = detach([sys.executable, "-m", SUPERVISOR, *args], "arena_launch", logs, (launch_tmp.own(),))
     record(state, "launch", pid, args, log)
     print(f"arena: launch running in the background (pid {pid})")
     print(f"  log:  tail -f {log}")

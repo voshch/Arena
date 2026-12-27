@@ -65,7 +65,7 @@ def install() -> int:
 def launch(argv: list[str]) -> None:
     """Launch the MuJoCo server (run_mujoco.launch.py args: headless:=, log_level:=)."""
     common._reg_require(NAME)
-    common._exec("ros2", "launch", "arena_mujoco", "run_mujoco.launch.py", *argv)
+    common._exec_launch("ros2", "launch", "arena_mujoco", "run_mujoco.launch.py", *argv)
 
 
 def health() -> Health:

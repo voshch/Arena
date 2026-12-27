@@ -94,6 +94,14 @@ def _exec(*argv: str) -> NoReturn:
         raise CLIError(f"{argv[0]}: {e}") from e
 
 
+def _exec_launch(*argv: str) -> NoReturn:
+    """_exec with a temporary folder of its own, held until the launch ends."""
+    from arena_cli import launch_tmp
+
+    launch_tmp.own()
+    _exec(*argv)
+
+
 def _git_ssh_command() -> str:
     """ssh that fails fast on unreachable hosts and never blocks on a prompt."""
     opts = "-o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new"

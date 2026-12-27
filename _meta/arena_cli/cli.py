@@ -30,6 +30,7 @@ from arena_cli.common import (
     Verb,
     _env,
     _exec,
+    _exec_launch,
     _reg_add,
     _reg_has,
     _reg_list,
@@ -192,7 +193,7 @@ def _supervisor(*argv: str) -> None:
     if detached:
         _bg.launch_supervisor(rest, _bg.state_dir(), _bg.log_dir())
         return
-    _exec("python3", "-m", _bg.SUPERVISOR, *argv)
+    _exec_launch("python3", "-m", _bg.SUPERVISOR, *argv)
 
 
 _LAUNCH_FILES: dict[str, Source] = {"robot": _robot_mod.ROBOT_ENTRY, "task.config": Files(), "task.scenario.file": Files(), "task.params": Files(), "record.dir": Files()}
@@ -272,7 +273,7 @@ def runtime(args: list[str]) -> int | None:
     clean_fastdds_shm()
     detached, rest = _bg.take_flag(args)
     if not detached:
-        _exec("ros2", "launch", "arena_bringup", "arena_runtime.launch.py", *args)
+        _exec_launch("ros2", "launch", "arena_bringup", "arena_runtime.launch.py", *args)
     state = _bg.state_dir()
     live = _bg.running(state, "launch")
     if live:
@@ -318,7 +319,7 @@ def env_(args: list[str]) -> int | None:
         raise CLIError(f"arena env: {stray[0]!r} is neither a launch argument (KEY:=VALUE) nor an env followed by a subcommand. Subcommands:\n{_listing(list(ENV_SUBCOMMANDS.items()))}\nRun 'arena env --help' for the forms.")
     if detached:
         return _bg.spawn_env(args)
-    _exec("ros2", "launch", "arena_runtime", "env.launch.py", *args)
+    _exec_launch("ros2", "launch", "arena_runtime", "env.launch.py", *args)
 
 
 def _despawn(env_id: int) -> None:
