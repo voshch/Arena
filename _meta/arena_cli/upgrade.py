@@ -178,7 +178,7 @@ def depart(argv: list[str]) -> int:
     dry = "--dry-run" in argv or not rest
     branch = rest[0] if rest else TARGET
     old, image = _env("ARENA_ROS_DISTRO"), _env("ARENA_IMAGE")
-    if _git("Arena", "fetch", "origin", branch).returncode or not _lines("Arena", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}"):
+    if _git("Arena", "fetch", "--recurse-submodules=no", "origin", branch).returncode or not _lines("Arena", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}"):
         heads = [line.split("refs/heads/")[-1] for line in _lines("Arena", "ls-remote", "--heads", "origin")]
         raise CLIError(f"origin has no branch '{branch}' to upgrade to, its branches: {', '.join(heads) or 'none readable'}")
     path = os.path.join(_env("ARENA_WS_DIR"), host.STATE_DIR, STATE_FILE)
