@@ -14,15 +14,34 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
 ## Installation
 
 Prerequisites: [Docker](https://docs.docker.com/engine/install/) or [Podman](https://podman.io/docs/installation) installation with [nvidia-container-toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) for GPU support. With Docker, the current user must be in group `docker`. With Podman, install the `podman-docker` alias package and enable the API socket (`systemctl --user enable --now podman.socket`, or `sudo systemctl enable --now podman.socket` when rootful), and for GPU support generate the CDI spec once with `sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml`.
-Afterwards, run the following commands to install Arena:
 
 ### Basic Installation
 
+Install Arena with the MuJoCo simulator into `~/arena_ws`:
+
 ```sh
-curl https://raw.githubusercontent.com/voshch/Arena/jazzy/install.sh > install.sh
+curl -fsSL https://raw.githubusercontent.com/voshch/Arena/HEAD/install.sh | bash -s 'arena feature mujoco install'
+```
+
+Every argument is one command that runs in the container after the install:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/voshch/Arena/HEAD/install.sh | bash -s 'arena feature isaac install' 'arena feature planners add drlvo'
+```
+
+Then enter the container and launch:
+
+```sh
+cd ~/arena_ws && source arena
+arena launch sim:=mujoco
+```
+
+To pick another folder or branch, set it for the installer (`| ARENA_WS_DIR=~/my_ws ARENA_BRANCH=jazzy bash -s ...`) and use that folder in the other commands. To read the script first, download it and run it in a terminal, where it asks for the folder:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/voshch/Arena/jazzy/install.sh > install.sh
 bash install.sh
 ```
-and follow the prompts. This will create a ROS 2 workspace at your target location and instruct you how to proceed (yellow text).
 
 
 ### Optional Features
