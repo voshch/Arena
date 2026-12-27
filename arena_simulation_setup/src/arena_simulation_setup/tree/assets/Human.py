@@ -6,11 +6,13 @@ from pathlib import Path
 import attrs
 import yaml
 
+from arena_simulation_setup import ASS_DIR
 from arena_simulation_setup.tree import (
     DomainAssetIdentifier,
     DynamicPaths,
     NetResolver,
     PathView,
+    SimplePathResolver,
 )
 from arena_simulation_setup.utils.models import Model, ModelWrapper
 from arena_simulation_setup.utils.models.model_loader import (
@@ -74,4 +76,5 @@ class HumanIdentifier(DomainAssetIdentifier[HumanView]):
 
 
 HumanIdentifier.use(*DynamicPaths.as_resolvers(HumanIdentifier))
+HumanIdentifier.use(SimplePathResolver(HumanIdentifier, ASS_DIR / 'assets'))
 HumanIdentifier.use(*NetResolver.all(HumanIdentifier, formats=()))

@@ -1,0 +1,20 @@
+<?xml version="1.0" ?>
+<sdf version="1.9">
+  <actor name="mannequin">
+    <pose>0 0 0 0 0 0</pose>
+    <skin>
+      <filename>meshes/mannequin.dae</filename>
+      <scale>1.0</scale>
+    </skin>
+    <animation name="walk">
+      <filename>clips/walk.dae</filename>
+      <scale>1.0</scale>
+      <interpolate_x>false</interpolate_x>
+    </animation>
+    <animation name="idle">
+      <filename>clips/idle.dae</filename>
+      <scale>1.0</scale>
+      <interpolate_x>false</interpolate_x>
+    </animation>
+  </actor>
+</sdf>
