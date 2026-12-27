@@ -751,12 +751,9 @@ class RobotManager(NodeInterface):
         phase = state.phase
         self._follow_observer = None
         self._publish_task_phase(state)
-        if isinstance(phase, GoToPhase) and not phase.dispatch:
-            state.dispatched = True
-            return None
         if isinstance(phase, GoToPhase) and phase.hold and kind_of(phase) not in self._adapters:
             self._adapterless_holds.add(state_index)
-        if isinstance(phase, GoToPhase) and phase.pose is None:
+        if isinstance(phase, GoToPhase) and phase.pose is None and (phase.dispatch or phase.hold):
             pose = self._dispatch_pose(phase)
             if pose is None:
                 return None
@@ -766,6 +763,8 @@ class RobotManager(NodeInterface):
             self.node.on_task_submitted(self)
             self._publish_task_phase(state)
         state.dispatched = True
+        if isinstance(phase, GoToPhase) and not phase.dispatch:
+            return None
         if isinstance(phase, ElevatorRidePhase):
             self._set_elevator_target(phase)
         kind = kind_of(phase)
