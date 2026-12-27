@@ -28,9 +28,10 @@ def test_episode_record_fields():
     p.value = ParameterValue()
     p.value.type = ParameterType.PARAMETER_INTEGER
     p.value.integer_value = 4
+    h = Parameter(name=p.name, value=p.value)
     p.name = "task.random.static.n"
     r.params = [p]
-    r.human_params = [p]
+    r.human_params = [h]
 
     assert r.episode_id == 7
     assert r.world == "map1"

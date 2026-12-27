@@ -362,8 +362,13 @@ def _run(world_manager: WorldManager, body, *, model: str = "jackal", adapter: s
 
 
 async def _tick(rig, t, x, y):
-    """Judge one tick with the robot at the abstract (x, y)."""
-    return await rig.manager.tick(Sample(t=t, robots={rig.manager.name: (x, y, 0.0)}), zone_polygons(rig.world.world_compacted()))
+    """Judge one tick with the robot at the abstract (x, y), then wait until a goal it dispatched is sent."""
+    transition = await rig.manager.tick(Sample(t=t, robots={rig.manager.name: (x, y, 0.0)}), zone_polygons(rig.world.world_compacted()))
+    for _ in range(200):
+        if not rig.manager.goal_in_flight:
+            break
+        await asyncio.sleep(0.05)
+    return transition
 
 
 def _goal_x(rig, index: int = -1) -> float:

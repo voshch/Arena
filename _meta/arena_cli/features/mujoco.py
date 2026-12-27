@@ -58,7 +58,7 @@ def _update() -> int:
 
 
 def install() -> int:
-    """Install MuJoCo, the default physics under sim:=isaac."""
+    """Install MuJoCo, the default physics under sim:=isaac and sim:=gazebo."""
     return default_install(NAME, _update)
 
 

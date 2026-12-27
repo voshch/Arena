@@ -1,5 +1,7 @@
 # arena_runtime sim interface
 
+With pictures: [Simulators](../../../../SIMULATORS.md), [Gazebo](gazebo_simulator/README.md).
+
 `BaseSim` and the four sub-interfaces it combines. Implementations are
 registered in `SimulatorRegistry` and instantiated by key at runtime. See also
 [human simulator](../../../../arena_runtime/arena_runtime/arena_runtime/humans/README.md) for the pedestrian-logic counterpart
@@ -29,6 +31,8 @@ Defined in [`_interface.py`](_interface.py):
 | `pedestrian_move` | `(Sequence[DynamicObstacle]) -> Sequence[bool]` |
 | `pedestrian_delete` | `(Sequence[DynamicObstacle]) -> Sequence[bool]` |
 | `pedestrian_update` | `(PedestrianFrame) -> Sequence[bool]` |
+
+`pedestrian_expect(Sequence[DynamicObstacle]) -> bool` announces the people that sources with a limit may spawn during the episode. By default it does nothing, MuJoCo prepares their bodies with the next `pedestrian_spawn`.
 
 ### `RobotITF`
 
@@ -111,6 +115,10 @@ A weld holds the obstacle at its attach pose in the frame of the robot body that
 | `move_boxes` | `(Mapping[str, Pose]) -> bool` (optional, defaults to one `move_box` per entry) |
 | `delete_box` | `(name) -> bool` |
 | `set_robot_pose` | `(sim_path, pose) -> bool` |
+
+A wall, floor, ceiling or box whose material no source has, or whose bucket cannot be reached, spawns with its collision in plain gray. `BaseSim._material` logs one warning per material with the places it looked in.
+
+In Gazebo a robot placed by `robot_move` or `set_robot_pose` stands still, base and joints, through the `RobotTeleport` world plugin of `arena_gz_plugins` (`/world/default/robot_teleport`). An older build without it logs one warning, and robots keep their velocity through gz's `set_pose`. A placement waits at most 5 s for gz and is tried up to 4 times. A teleport carries its send time and the plugin drops it once it is 4 s old, so it lands while the caller still waits or not at all.
 
 Robot tracking is not a primitive to override: call `_register_agent_robot(robot, view)` on spawn and `_forget_agent_robot(sim_path)` on remove, and the base class serves `robot_discs()` / `robot_pose()` from TF.
 
@@ -398,10 +406,12 @@ Components self-register their data channels via
 `channels[]` of `{name, topic, type, period_s, hard}`, a `type` without a
 `std_msgs/Header header` is refused). Re-registering under
 a `caller` replaces its set, an empty `channels[]` clears it, per-env
-registrations drop when their env despawns, every registration under a
+registrations drop when their env despawns (the channels of an evicted env are refused until a new env takes its namespace), every registration under a
 robot's namespace drops when the robot is torn down (`lockstep/drop`, the
 task_server beats of a robot despawned mid-goal), and registrations merge into a
-running lockstep live. The arena_humansim adapter self-registers `engine`
+running lockstep live. `register_channels` asks again up to three times while a
+request goes unanswered, and an env whose hard channel stays unanswered records
+it in each episode's integrity. The arena_humansim adapter self-registers `engine`
 (one engine dt) and `peds` (`RENDER_LAG_FRAMES` + 1 engine dt, both hard). Every
 `arena_peds` is stamped `RENDER_LAG_FRAMES` engine dt behind the sim clock, and
 removing all agents publishes an empty roster at the engine's last stamp, so
@@ -420,7 +430,7 @@ nav2 (one controller period) and the goal-window passthrough stacks whose
 control loop Arena does not own (rosnav_rl/external, fixed 0.25 s liveness
 period, action held open until arrival), `reach/<robot>` and
 `gesture/<robot>` (hard, pulsed per JTC controller_state) during reach_pose
-/ play_gesture. The arena_planners bridge (`mobile:=drl`) registers
+/ play_gesture. The arena_planners bridge (`robot.mobile:=drl`) registers
 `planner/<robot>` (hard, no keepalive) for the lifetime of its run loop,
 with the period snapped to a whole number of physics steps and every pulse
 stamped with the observation time its action was computed for, so a
@@ -440,7 +450,11 @@ outside the gate set.
 Producers publish with `header.stamp` reflecting the sim time they have
 actually covered. A hard channel is satisfied at sim time `T` when its
 latest stamp is newer than `T - period_s`, compared at the clock's
-nanosecond resolution: the gate asks whether the producer has covered the
+nanosecond resolution, `T` being the step's time as `/clock` shows it: a
+simulator that keeps whole-nanosecond steps (Gazebo at `sim.dt` 1/30) falls
+behind the ledger's sum of steps by a fraction of a nanosecond per step,
+so the scheduler waits up to 1 s for the step's clock before the gate and
+logs when it does not come. The gate asks whether the producer has covered the
 clock, never whether it landed on a window boundary, so a producer whose
 own grid is phased against the ledger's cannot deadlock the run. Windows
 only pick the step sizes the scheduler takes: each step is a whole number of
@@ -486,7 +500,9 @@ scheduler will not advance past a tick until every hard channel has a
 `header.stamp` covering it, so the weakest hard producer sets the pace by
 design. `soft` channels are observed and reported only. The scheduler also
 idles while a foreign hold is open (episode resets) and rebases its window
-grid to whatever sim time passed meanwhile. An unpause window never unpauses
+grid to whatever sim time passed meanwhile. A hold granted during a run with
+no unpause window open is answered once the step in flight has finished (at
+most 10 s wall), and the run takes no step after the grant. An unpause window never unpauses
 the sim during a run: the scheduler keeps stepping for it, also under a
 foreign hold or `pause`, gated on every hard channel except those registered
 in the window holder's env, which stay subscribed and keep their latest stamp
@@ -609,12 +625,13 @@ the physics step (`OnPhysicsStep`), outside the render.
 | command and joint state exchange | every `sim.dt.ros` of sim time (default 0.02 s) | every `sim.dt.ros` (default one rendered frame, 0.02 s) | every physics step |
 | camera rate | URDF `update_rate`, checked every `sim.dt.render` | the divisor of the render rate nearest the URDF `update_rate` (a 30 Hz camera runs at 25 Hz at 50 Hz render) | URDF `update_rate` |
 | `odom` with `odom_topic: odom`, or of any robot under `ideal.odom` | ground truth from the free joint | ground truth from the base pose, twist differenced | `pose_to_tf` from the model pose, twist differenced |
+| `odom` of a robot with a drive controller | the controller's speed at the pose and frames in TF | the same | the controller's speed at the model pose |
 | command interfaces | position, velocity, effort | position, velocity, effort | position, velocity, effort |
 | effort-commanded joint (`drives.<joint>.command: effort`) | motor actuator applying the commanded effort, a position servo with the joint's `drives` gains holds the spawn pose until the first finite effort command | zero-gain drive after the same spawn hold | effort command, gz_ros2_control's `hold_joints` until a controller claims the joint |
 
 The gains are the `drives` fact block of the instance's caps, derived from the URDF unless a robot's caps.yaml or an instance override sets them, and travel to the simulators as `kp`, `kd` and `effort` params of the served URDF's ros2_control joints.
 
-In Gazebo a joint below its URDF position limit gets no servo force (DART 6.13 `JointConstraint::update` handles it as a limit only), so a loaded position joint that a spawn transient pushes onto its limit stays there. A robot's URDF limits therefore sit outside the range its caps command, as TIAGo's torso stops at -0.05 m below its `[0.0, 0.35]` lift range.
+In Gazebo a joint below its URDF position limit gets no servo force (DART 6.13 `JointConstraint::update` handles it as a limit only), so a loaded position joint that a spawn transient pushes onto its limit stays there. A robot's URDF limits therefore sit outside the range its caps command. The same holds past the URDF velocity limit: under `sim.physics:=gazebo` a loaded lift that gravity drives past its velocity limit drops to its lower stop and ignores every later command, as TIAGo's torso (0.07 m/s) rests at -0.05 m below its `[0.0, 0.35]` lift range.
 
 ## Sim-paused invariant
 
@@ -647,7 +664,7 @@ instantiated via `SimulatorRegistry.get(key, **kwargs)`.
 ## Split rendering
 
 `sim` is the simulator to see and `sim.physics` the one that runs the physics,
-MuJoCo by default under `sim:=isaac`.
+MuJoCo by default under `sim:=isaac` and `sim:=gazebo` when installed.
 When they differ, [`render.py`](render.py) builds the env's simulator as the
 physics adapter with the `Rendered` mixin on top, and one physics-off instance
 of the visible simulator, shared by every env, shows its world:
@@ -670,8 +687,11 @@ of the visible simulator, shared by every env, shows its world:
   obstacle, door leaf, articulated link, carried object or box moved since the
   last packet as `world -> <name>`. A lookup waits up to 0.25 s of wall time
   for TF to reach the stamp, then takes the latest. The render period is
-  `sim.dt.render`, else the period of the env's fastest camera, at most
-  33.3 ms outside Isaac, and 33.3 ms when the env has no camera.
+  `sim.dt.render`, else the period of the env's fastest camera or lidar, at most
+  what `Renderer.render_cap` allows, and 33.3 ms when the env has neither. The
+  cap is 33.3 ms, none under Isaac. Under Gazebo, while its window is closed and
+  the rate of its fastest drawn sensor is a multiple of the others', it is that
+  sensor's period.
 - The visible simulator's cameras and lidar scans arrive as a latched JSON
   list of `topic`, `type` (`sensor_msgs/msg/Image` when absent), `period` and
   `depth` on `Renderer.cameras_topic`. The env claims the ones under its
@@ -695,7 +715,9 @@ and a runtime that stops publishing for 30 s no longer holds the others back.
 A runtime behind the shared clock (it joined late or restarted) runs at an
 offset to it, and its render bridge goes through `render_restamp` of
 arena_gz_plugins, which moves every frame back by that offset, so every
-runtime's frames carry its own stamps. A runtime's entities are
+runtime's frames carry its own stamps. A Gazebo of one runtime has no offset,
+and the env node warns when its plugin publishes one, which an arena_gz_plugins
+older than the runtime does with several envs. A runtime's entities are
 named `env_<100 x slot + i>` and placed from 1 km x slot along y, which keeps
 the runtimes apart in the one world. A shared physics-off Isaac
 (`render_domains:=`) serves the same runtimes with one ROS node per domain: it
@@ -736,7 +758,7 @@ are what Arena sends it.
   levels side by side in xy at one z, so an elevator ride there is an xy
   teleport within one level. An entity that ends within 0.05 m above its level
   floor, such as an elevator cabin floor, is no obstacle.
-- Robots: body from the `body.outline` of the instance's caps (the convex hull of the base, fixed-link and wheel collision geometry in the rendered URDF, at most 8 vertices), the mobile cap footprint with a logged warning for a robot without collision geometry, driven by the Twist on
+- Robots: body from the `body.outline` of the instance's caps (the convex hull of the base, fixed-link and wheel collision geometry in the rendered URDF, of every link at the standing pose for a robot with a walking policy, at most 8 vertices), the mobile cap footprint with a logged warning for a robot without collision geometry, driven by the Twist on
   `<robot>/cmd_vel` through a [drive model](flatsim_simulator/planar.py) read from
   the `planar` block of the `mobile` section of the robot's `caps.yaml`, the same keys for every
   robot (read from the instance's effective caps, so a per-robot override of `mobile.planar` or `mobile.limits` applies): per-axis (linear, lateral, angular) velocity bounds and acceleration from `limits`,

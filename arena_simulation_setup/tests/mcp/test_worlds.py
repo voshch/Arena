@@ -144,11 +144,13 @@ def test_migrate_rewrites_a_format_1_world_directory_in_place(tmp_path):
     assert not worlds.worlds_migrate(str(root))["migrated"]
 
 
-def test_migrate_takes_only_what_touch_world_takes(local_root):
-    root = _legacy_world(local_root / "worlds" / "mcp_resolved_only")
+def test_migrate_takes_what_touch_world_takes_the_writable_root_included(local_root, monkeypatch):
+    monkeypatch.setenv("ARENA_ASSETS_NET", "off")
+    root = _legacy_world(local_root / "worlds" / "mcp_local_legacy")
+    assert worlds.worlds_migrate("mcp_local_legacy")["path"] == str(root)
+    assert not (root / "0" / "world.yaml").exists()
     with pytest.raises(ToolError, match="not found"):
-        worlds.worlds_migrate("mcp_resolved_only")
-    assert (root / "0" / "world.yaml").is_file()
+        worlds.worlds_migrate("mcp_no_such_world")
 
 
 def test_write_saves_into_the_local_root_and_refuses_to_clobber(local_root):
@@ -261,6 +263,63 @@ def test_scenario_validate_resolves_zone_references_against_the_world():
     assert not alone["valid"] and "world is given" in alone["reason"]
     legacy = worlds.worlds_scenario_validate(yaml.safe_dump({"robots": [{"start": [1.0, 1.0, 0.0], "goal": [5.0, 1.5, 0.0]}]}), world="sbend_corridor")
     assert legacy["valid"] and legacy["upgraded"]["robots"][0]["phases"] == [{"goto": [5.0, 1.5, 0.0]}]
+
+
+@pytest.mark.parametrize(
+    ("start", "goto", "found"),
+    [
+        ([24.0, 20.0, 0.0], [1.0, 1.0, 0.0], None),
+        ([24.0, 20.0, 0.0], [-1.0, -1.0, 0.0], "robots[0].phases[0].goto: (-1, -1) is off the map of level '0'"),
+        ([24.0, 20.0, 0.0], [30.0, 1.25, 0.0], "robots[0].phases[0].goto: (30, 1.25) is in a wall of level '0'"),
+        ([22.05, -1.72, 0.0], [1.0, 1.0, 0.0], "robots[0].start: (22.05, -1.72) is off the map of level '0'"),
+    ],
+)
+def test_scenario_validate_wants_starts_and_goals_on_free_floor(start: list[float], goto: list[float], found: str | None):
+    text = yaml.safe_dump({"format": "arena-scenario/2", "robots": [{"start": start, "phases": [{"goto": goto}]}]})
+    verdict = worlds.worlds_scenario_validate(text, world="map_empty")
+    assert verdict["valid"] is (found is None)
+    assert found is None or found in verdict["reason"]
+    assert worlds.worlds_scenario_validate(text)["valid"]
+
+
+def test_scenario_validate_reads_a_goal_inside_a_loop():
+    robot = {"start": [24.0, 20.0, 0.0], "phases": [{"loop": [{"goto": [2.0, 2.0, 0.0]}, {"goto": [40.0, 2.0, 0.0]}], "until": "robot sees caller within 12"}]}
+    verdict = worlds.worlds_scenario_validate(yaml.safe_dump({"format": "arena-scenario/2", "robots": [robot]}), world="map_empty")
+    assert "robots[0].phases[0].loop[1].goto: (40, 2) is off the map" in verdict["reason"]
+
+
+@pytest.mark.parametrize(
+    ("model", "start", "found", "valid"),
+    [
+        ("jackal", [24.0, 20.0, 0.0], None, True),
+        ("jackal", [22.05, -1.72, 0.0], "is outside every zone", False),
+        ("jackal", [0.0, 5.0, 0.0], "is on a wall", False),
+        ("jackal", [0.2, 5.0, 0.0], "is too close to a wall for its footprint", True),
+        ("", [0.2, 5.0, 0.0], None, True),
+        ("no_such_robot", [0.2, 5.0, 0.0], None, True),
+        ("jackal", "empty_zone", None, True),
+    ],
+)
+def test_scenario_validate_warns_about_robot_starts(model: str, start: object, found: str | None, valid: bool):
+    text = yaml.safe_dump({"format": "arena-scenario/2", "robots": [{"name": "scout", "model": model, "start": start, "phases": []}]})
+    verdict = worlds.worlds_scenario_validate(text, world="map_empty")
+    assert verdict["valid"] is valid
+    assert len(verdict["warnings"]) == (found is not None)
+    assert found is None or (found in verdict["warnings"][0] and verdict["warnings"][0].startswith("robots[0] scout"))
+
+
+def test_map_empty_scenarios_end_on_free_floor():
+    for name in ("animation_test", "blocked_corridors", "highly_social"):
+        verdict = worlds.worlds_scenario("map_empty", name)
+        assert verdict["valid"], f"{name}: {verdict['reason']}"
+
+
+def test_scenario_validate_names_each_entry_whose_model_has_an_empty_name():
+    text = yaml.safe_dump({"format": "arena-scenario/2", "humans": [{"name": "nurse", "model": "Common/Human/", "pose": [1.0, 1.0, 0.0]}, {"name": "visitor", "model": "Common/Human/arenian", "pose": [2.0, 1.0, 0.0]}]})
+    verdict = worlds.worlds_scenario_validate(text)
+    assert not verdict["valid"]
+    assert "humans[0] 'nurse': model 'Common/Human/' names no asset" in verdict["reason"]
+    assert "visitor" not in verdict["reason"]
 
 
 def test_scenario_write_lands_in_a_writable_world_only(local_root):

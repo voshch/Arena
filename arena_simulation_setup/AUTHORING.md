@@ -1,8 +1,8 @@
 # Authoring a new world
 
 End-to-end guide for creating a world that Arena can load. Covers the manual
-path; see [scripts/generate_world](scripts/generate_world)
-for the AI-assisted generation pipeline.
+path; see [6. Generate a world](#6-generate-a-world-alternative) for Arena's
+world generators and the AIrchitect pipeline.
 
 ## Prerequisites
 
@@ -364,6 +364,23 @@ example `Aluminum_Anodized`, `Carpet_Charcoal` (near black), `Concrete_Smooth`,
 tinted copy: the colour, such as `rgba(90, 90, 90, 0.8)` (0 to 255 per
 channel), is blended over the material's textures with its alpha as the
 strength, so an alpha of 1 gives a solid colour.
+
+Isaac renders a material's `.mdl` file. MuJoCo and Gazebo cannot, they read its
+look from these keys of its `annotation.yaml`, else from the pictures the file
+binds as `diffuse_texture` and `normalmap_texture`:
+
+| Key | Meaning |
+| --- | --- |
+| `texture` | the picture, a path inside the material |
+| `normal_texture` | its OpenGL normal map, shown by Gazebo |
+| `color` | `"#RRGGBB"`, the surface color, or with a `texture` the factor on the picture |
+| `texture_size` | `[width, height]` one picture covers in meters, default `[1, 1]` |
+
+Isaac reads none of these keys. It repeats a picture by the meter as well: NVIDIA's materials carry their size in the `.mdl` file, an OmniPBR material at its default `texture_scale` covers one meter.
+
+A material that states neither a `texture` nor a `color` and binds no
+`diffuse_texture` is named once in the log. Gazebo then draws it gray, MuJoCo
+guesses from the names in the file.
 
 `sides` takes `left` and `right`, each with a wall `kind` or a `material`
 (default the staircase's `material`) and a `height` above the walking surface
@@ -1156,6 +1173,28 @@ objects:
 The `place_gallery` scenario of `map_empty` shows a table, a shelf, a counter
 and an open drawer with stacked items.
 
+`near: <name>` places a scenario object beside an earlier object of the
+scenario, a world object or a robot's start pose. It replaces `pose`.
+
+| Key | Meaning |
+| --- | --- |
+| `offset: [x, y, yaw]` | Pose relative to `near`, in its frame |
+| `spread: [x, y, yaw]` | Largest random deviation per axis, drawn from the seed at every reset |
+
+At least one of the two is required. The object stays clear of other objects
+and robots, with its center on free floor. The reset fails when no draw finds
+such a spot, 50 draws with a `spread`, one without.
+
+```yaml
+robots:
+- {name: jackal, model: jackal, start: [0.0, 0.0, 0.0]}
+objects:
+- {name: crate, model: place_cube, near: jackal, offset: [1.5, 0.0, 0.0], spread: [0.3, 0.3, 0.5]}
+- {name: book, model: place_book, near: crate, offset: [0.0, 0.6, 0.0]}
+```
+
+See the `near_demo` scenario of `map_empty`.
+
 For HumanSim (arena_humansim) pedestrians include an `agent:` block. The
 `agent_type` is either a built-in type (`adult`, `elder`) or a path-relative
 agent-type YAML file (`./doctor.yaml`) defining scripted behavior
@@ -1298,6 +1337,9 @@ humans:
 
 `spawn_delay: <s>` (default 0) keeps the ped out of the simulation (engine,
 roster, physics sim) until that many sim seconds after the episode's spawn.
+`lifetime: <s>` (default unset) removes the ped that many sim seconds after its
+own spawn, delayed or not. Unset, it stays until the episode ends or its own
+sequence despawns it.
 
 **Mechanism state as stimuli.** Every discrete or predicate change of a door,
 elevator, signal, schedule, gate, pressure plate or sound reaches every ped as
@@ -1411,23 +1453,32 @@ with their visual meshes in Isaac and Gazebo alike. `arena-assets collider`
 attaches one to any object bundle, see
 [Colliders](../arena_assets/README.md#colliders).
 
-## 6. Generate with the AI pipeline (alternative)
+## 6. Generate a world (alternative)
 
-[scripts/generate_world](scripts/generate_world) posts a
-natural-language prompt to a generation server and extracts the resulting zip
-into a world directory:
+`generate_world` runs one of Arena's world generators in process and saves the
+result in format 2 under the writable world root
+(`$ARENA_ASSETS_DIR_LOCAL/worlds`, default `$ARENA_DIR/_assets/_local/worlds`):
 
 ```bash
-generate_world "A hospital floor with 4 patient rooms and a central hallway" \
-    --endpoint http://localhost:5501 \
-    --outdir my_world
+ros2 run arena_simulation_setup generate_world my_world <generator> ['<config JSON>']
 ```
 
-`--outdir` is resolved relative to `<arena_simulation_setup share>/worlds/` if
-it is not an absolute path. The server must be running separately; this script
-is a thin client.
+The generator names are the values of `WorldGeneratorType` in
+[generative/world/\_\_init\_\_.py](src/arena_simulation_setup/generative/world/__init__.py).
+Run without arguments, `generate_world` prints its help with the generator
+names, and a name it does not know makes it list them.
+The `worldgen` MCP domain lists them with the JSON schema of their
+configuration, previews and saves them too.
 
-After generation, run `touch_world my_world` to ensure `map/` is current.
+A world from a natural-language prompt comes from the external AIrchitect
+stack, which runs separately from Arena. In its webapp (`AIRCHITECT_URL`,
+default `http://localhost:3000`) build the world and use "Download ZIP", then
+unpack the zip into `<writable world root>/my_world/`. The `airchitect` MCP
+domain does the same from an agent: `airchitect_generate` runs the stages and
+saves and checks the world, `airchitect_export` saves an existing session's
+world.
+
+Both routes write `map/` with the world.
 
 ## 7. Validate
 
@@ -1441,8 +1492,12 @@ for level_id, level in world.levels.items():
 
 This raises `FileNotFoundError` if `world.yaml` is missing and `ValueError`
 naming the YAML path if it is malformed. The MCP `worlds_scenario_validate`
-checks a scenario text against its world, its zone references and the
-articulated objects its `joints:`, conditions and timeline name included. The JSON Schema of the KG
+checks a scenario text against its world: its zone references, that every
+robot start and `goto` pose lies on the map and in no wall, and the articulated
+objects its `joints:`, conditions and timeline name. A robot `start` given as
+a pose on a wall, too close to one for the robot's footprint, or outside every
+zone, door and elevator of its level is also listed under `warnings`. An env
+that loads the scenario logs the same lines and runs it. The JSON Schema of the KG
 comes from `arena_simulation_setup.kg.schema_for`.
 
 List all scenarios:

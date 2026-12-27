@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from functools import cached_property
+import copy
+from functools import cached_property, lru_cache
 from pathlib import Path
 
 import attrs
 import yaml
 
+from arena_assets.hulls import Shape
 from arena_simulation_setup.tree import (
     DomainAssetIdentifier,
     DynamicPaths,
@@ -20,6 +22,11 @@ from arena_simulation_setup.utils.models.model_loader import (
     ModelProvider_SDF,
     ModelProvider_USD,
 )
+
+
+@lru_cache(maxsize=4096)
+def _parsed(path: Path, mtime_ns: int, size: int) -> dict | None:
+    return yaml.safe_load(path.read_text())
 
 
 class ObjectView(PathView):
@@ -43,11 +50,18 @@ class ObjectView(PathView):
 
     @cached_property
     def annotation(self) -> dict | None:
-        """Parsed annotation.yaml contents, or None if absent."""
+        """Parsed annotation.yaml contents, or None if absent. The file is parsed again only when its date or size changed."""
         ann_path = self.path / 'annotation.yaml'
-        if not ann_path.exists():
+        try:
+            stat = ann_path.stat()
+        except FileNotFoundError:
             return None
-        return yaml.safe_load(ann_path.read_text())
+        return copy.deepcopy(_parsed(ann_path, stat.st_mtime_ns, stat.st_size))
+
+    @cached_property
+    def collision(self) -> Shape:
+        """How closely the pieces it collides as follow its mesh, `collision:` in the annotation, exact by default."""
+        return Shape((self.annotation or {}).get('collision', Shape.EXACT))
 
     @cached_property
     def affordances(self) -> list[AffordanceSlot]:

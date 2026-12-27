@@ -116,6 +116,9 @@ def _update_container() -> int:
     import subprocess
 
     print(f"Updating {NAME}...")
+    if fork := os.environ.get("ARENA_FORK"):
+        os.environ["ARENA_ISAAC_TAG"] = f"{common._env('ARENA_IMAGE_TAG')}-{fork}"
+        print(f"{NAME}: fork {fork} builds its own image arena_isaac:{os.environ['ARENA_ISAAC_TAG']}, arena_isaac:{common._env('ARENA_IMAGE_TAG')} stays as it is")
     rc = subprocess.run(["git", "submodule", "update", "--init", "--rebase", "arena_isaac"], cwd=common._env("ARENA_DIR"), check=False).returncode
     if rc:
         return rc
@@ -123,6 +126,16 @@ def _update_container() -> int:
     if rc:
         return rc
     return features.compose(["up", "-d", "--no-start", "isaac"])
+
+
+def _install_mujoco_and_build() -> int:
+    """Install MuJoCo, the default physics under sim:=isaac, then build the workspace with arena_isaac in it."""
+    return mujoco.install() or common._resourced("arena build")
+
+
+def _install_and_build_bridge() -> int:
+    """Finish the install in the container: MuJoCo, the workspace build, then the bridge messages the first launch needs."""
+    return _install_mujoco_and_build() or _build_bridge()
 
 
 def launch_host(argv: list[str]) -> None:
@@ -214,7 +227,7 @@ def launch_container(argv: list[str]) -> None:
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        features.compose(["stop", "isaac"])
+        features.compose(["stop", "--timeout", "1", "isaac"])
     sys.exit(rc)
 
 
@@ -243,7 +256,7 @@ if features.in_container():
     COMMANDS: dict[str, Verb] = {
         v.name: v
         for v in [
-            *lifecycle_verbs(NAME, _update_container, also=mujoco.install),
+            *lifecycle_verbs(NAME, _update_container, also=_install_and_build_bridge),
             make_verb("uninstall", uninstall_container),
             make_verb("launch", launch_container, passthrough=True, complete=LaunchArgs("arena_isaac", "run_isaacsim.launch.py")),
             make_verb("exec", exec_, passthrough=True),
@@ -254,7 +267,7 @@ else:
     COMMANDS = {
         v.name: v
         for v in [
-            *lifecycle_verbs(NAME, _update_host, deinit="arena_isaac", also=mujoco.install),
+            *lifecycle_verbs(NAME, _update_host, deinit="arena_isaac", also=_install_mujoco_and_build),
             make_verb("launch", launch_host, passthrough=True, complete=LaunchArgs("arena_isaac", "run_isaacsim.launch.py")),
             source_verb(_shell_source),
         ]

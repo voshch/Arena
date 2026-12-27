@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import os
+import signal
+import threading
 import time
 import typing
 import uuid
@@ -13,6 +16,7 @@ import attrs
 import rclpy.action
 import rclpy.lifecycle
 import rclpy.node
+import rclpy.signals
 from arena_rclpy_mixins.params import Param, declare
 
 from arena_runtime.env.node import EnvNode
@@ -227,6 +231,67 @@ class FakeTaskLayer:
         return self.choose(previous, queued)
 
 
+def _descendants() -> list[int]:
+    """Every live process below this one."""
+    parents: dict[int, int] = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            fields = stat.read_text().rsplit(")", 1)[1].split()
+            if fields[0] != "Z":
+                parents[int(stat.parent.name)] = int(fields[1])
+    found: list[int] = []
+    frontier = [os.getpid()]
+    while frontier:
+        children = [pid for pid, ppid in parents.items() if ppid == frontier[-1]]
+        frontier.pop()
+        found += children
+        frontier += children
+    return found
+
+
+def _reap_descendants(grace: float = 3.0) -> None:
+    """SIGINT every process below this one, SIGKILL what outlives the grace."""
+    for signum in (signal.SIGINT, signal.SIGKILL):
+        for pid in _descendants():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signum)
+        deadline = time.monotonic() + grace
+        while _descendants() and time.monotonic() < deadline:
+            time.sleep(0.1)
+
+
+@contextlib.contextmanager
+def _signals_unwind() -> typing.Iterator[None]:
+    """A first SIGINT or SIGTERM cancels the current task so the rig tears down, reaps what it started and ends the process with the signal, a second ends it at once."""
+    task = asyncio.current_task()
+    if task is None or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    loop = task.get_loop()
+    received: list[int] = []
+
+    def stop(signum: int, _frame: object) -> None:
+        if received:
+            signal.signal(signum, signal.SIG_DFL)
+            signal.raise_signal(signum)
+        received.append(signum)
+        loop.call_soon_threadsafe(task.cancel)
+
+    options = rclpy.signals.get_current_signal_handlers_options()
+    rclpy.signals.uninstall_signal_handlers()
+    previous = {signum: signal.signal(signum, stop) for signum in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+        rclpy.signals.install_signal_handlers(options)
+        if received:
+            _reap_descendants()
+            signal.signal(received[0], signal.SIG_DFL)
+            signal.raise_signal(received[0])
+
+
 class ArenaRig(typing.NamedTuple):
     executor: rclpy.executors.Executor
     arena: ArenaRuntimeNode
@@ -238,6 +303,13 @@ class ArenaRig(typing.NamedTuple):
 @contextlib.asynccontextmanager
 async def arena_on_dummy(on_taken: Callable[[str], object] | None = None) -> AsyncIterator[ArenaRig]:
     """A real ArenaRuntimeNode on the dummy sim with one registered env slot, spun on one executor, on_taken told when another runtime holds the domain."""
+    with _signals_unwind():
+        async with _arena_rig(on_taken) as rig:
+            yield rig
+
+
+@contextlib.asynccontextmanager
+async def _arena_rig(on_taken: Callable[[str], object] | None) -> AsyncIterator[ArenaRig]:
     from arena_rclpy_mixins.spin import create_executor
     from arena_runtime_msgs.srv import RegisterEnv
 

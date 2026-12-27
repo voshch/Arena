@@ -17,6 +17,7 @@ if typing.TYPE_CHECKING:
     from arena_simulation_setup.kg import Scene
     from arena_simulation_setup.shared.conditions import Node
     from arena_simulation_setup.tree.World import Level, World, WorldView
+    from arena_simulation_setup.tree.World.Scenario import Scenario
 
 domain = Domain(
     "worlds",
@@ -264,14 +265,15 @@ def world_verdict(view: WorldView, levels: set[str] | None) -> dict[str, object]
 
 
 @domain.tool(destructive=True)
-def worlds_migrate(name: Annotated[str, Field(description="a world directory, or a world name under $ARENA_DIR/arena_simulation_setup/worlds, as touch_world takes it")]) -> dict[str, object]:
+def worlds_migrate(name: Annotated[str, Field(description="a world directory, or a world name looked up in the runtime's order, as touch_world takes it")]) -> dict[str, object]:
     """Rewrite a format 1 world in place as format 2, deleting the per-level files, and return the upgrade warnings, like touch_world --migrate."""
     from arena_simulation_setup.tree.World import FORMAT, WorldView
     from arena_simulation_setup.tree.World.view import world_dir
 
-    path = world_dir(name)
-    if not path.is_dir():
-        raise ToolError(f"world {name!r} not found at {path}", hint="pass a world directory, or a name under $ARENA_DIR/arena_simulation_setup/worlds")
+    try:
+        path = world_dir(name)
+    except FileNotFoundError as exc:
+        raise ToolError(str(exc), hint="pass a world directory, or the name of a world on disk") from exc
     view = WorldView(path)
     if view.world_format == FORMAT:
         return {"world": view.name, "path": str(view.path), "migrated": False, "reason": "already format 2"}
@@ -466,12 +468,19 @@ def worlds_scenarios(name: WorldName) -> list[dict[str, object]]:
     return rows
 
 
+def _start_warnings(scenario: Scenario, world: World) -> list[str]:
+    from arena_simulation_setup.tree import Identifier
+    from arena_simulation_setup.tree.World.start_check import model_outline, start_warnings
+
+    return Identifier._run_sync(start_warnings(scenario, world, {index: model_outline(robot.model) for index, robot in enumerate(scenario.robots) if robot.model}))
+
+
 def _scenario_verdict(raw: object, world: World | None) -> dict[str, object]:
     """Parse a format 2 scenario mapping, its zone references sampled from the world's zones when one is given."""
     import numpy as np
 
     from arena_simulation_setup.shared.render import render_phases
-    from arena_simulation_setup.tree.World.Scenario import articulation_problems, parse_scenario
+    from arena_simulation_setup.tree.World.Scenario import articulation_problems, floor_problems, parse_scenario, unnamed_model_problems
     from arena_simulation_setup.utils.cattrs import converter
 
     convert = converter if world is None else world.compact_world(dict.fromkeys(world.level_ids, (0.0, 0.0))).zone_converter(np.random.default_rng(0))
@@ -482,20 +491,23 @@ def _scenario_verdict(raw: object, world: World | None) -> dict[str, object]:
         if world is None:
             reason += " (zone references only resolve when the world is given)"
         return {"valid": False, "reason": reason}
-    problems = []
+    problems = unnamed_model_problems(scenario)
     if world is not None:
         for index, robot in enumerate(scenario.robots):
             problems.extend(f"robots[{index}].{key}: no level {value!r}, only {', '.join(world.level_ids)}" for key, value in (("level", robot.level), ("goal_level", robot.goal_level)) if value and value not in world.levels)
+        problems.extend(floor_problems(scenario, world))
         problems.extend(articulation_problems(scenario, (obj for level in world.levels.values() for obj in level.objects if obj.name)))
         if isinstance(raw, dict):
             from arena_simulation_setup.tree.World.lane_check import scenario_lane_problems
 
             problems.extend(scenario_lane_problems(raw.get("regions"), world))
+    starts = _start_warnings(scenario, world) if world is not None else []
     if problems:
-        return {"valid": False, "reason": "; ".join(problems)}
+        return {"valid": False, "reason": "; ".join(problems), "warnings": starts}
     nouns = _nouns(world) if world is not None else {}
     return {
         "valid": True,
+        "warnings": starts,
         "counts": {"objects": len(scenario.objects), "humans": len(scenario.humans), "sounds": len(scenario.sounds), "lights": len(scenario.lights), "robots": len(scenario.robots), "regions": len(scenario.regions), "timeline": len(scenario.timeline), "conditions": len(scenario.conditions)},
         "instructions": [render_phases(robot.phases, nouns, robot.conditions) for robot in scenario.robots],
     }

@@ -35,10 +35,16 @@ def test_rendered_control_yaml_carries_the_overlay_and_prefixed_frames():
     assert params['base_frame_id'] == 'env_0/r/base_link'
 
 
-def test_jackal_turns_on_its_gazebo_track_only_in_gazebo():
+def _authored_multiplier(sim: SimSimulator) -> float:
+    overlay = JACKAL.path / f'control.{sim.value}.yaml'
+    source = overlay if overlay.is_file() else JACKAL.path / 'control.yaml'
+    return yaml.safe_load(source.read_text())['jackal_velocity_controller']['ros__parameters']['wheel_separation_multiplier']
+
+
+def test_jackal_turns_on_each_simulators_track_only_in_that_simulator():
     multiplier = {sim: _controller(sim)['wheel_separation_multiplier'] for sim in SimSimulator}
-    assert multiplier.pop(SimSimulator.GAZEBO) == 1.106
-    assert set(multiplier.values()) == {1.5}
+    assert multiplier == {sim: _authored_multiplier(sim) for sim in SimSimulator}
+    assert multiplier[SimSimulator.GAZEBO] != multiplier[SimSimulator.FLATSIM]
 
 
 def _planar(**fields: object) -> PlanarSpec:

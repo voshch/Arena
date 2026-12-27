@@ -17,7 +17,9 @@ and the services that need no episode: `lifecycle/wait_for_world`, the asset
 [`testing/env_host.py`](../testing/env_host.py) hosts an `EnvNode` without a task layer
 for tests that need a live node to run managers on. `episode_on_dummy` there runs a real
 `EpisodeNode` on the dummy simulator, `spawn_robot` gives it a robot and `NodeLog` reads
-what it logs.
+what it logs. A SIGINT or SIGTERM to the test process while a rig runs tears the rig down,
+reaps every process the test started (robot bringups included) and then ends the process with
+that signal.
 
 ## `EpisodeNode`
 
@@ -75,17 +77,40 @@ robots given a task from outside (`SubmitTask`, `RunTask`) since the last task
 tick, so a task can reassign a robot the moment its task finishes and keep its
 hands off one assigned from outside. The node keeps that set, hands it over at
 each task tick and clears it at every reset. A task error in the tick is logged
-and does not stop the loop.
+and does not stop the loop. A phase the tick dispatches sends its goal in a task
+of its robot: the tick does not wait for it and judges the phase on every tick,
+without the planner's verdict and without the adapter's per-tick hook until the send
+ends, a failed send is one warning naming the robot and the action server, and a
+send whose phase is no longer active (ended, reset, stop, resubmit, a new phase)
+is canceled together with any goal its server accepts later. A phase submitted
+with `submit_task` waits for its send, a reset-time one inside the held reset.
 
 The sim ticks sit on a fixed grid of 1/30 s of sim time. When the node falls
 behind, it runs the missed ticks in order, each with the robot poses TF holds
 for its own time and the newest pedestrian frame stamped up to it, up to the
-newest pose of every placed robot and the newest pedestrian frame, at most 1 s
-back. Ticks before the start of the running episode are dropped. A robot
-that jumps, as on an elevator arrival, is judged where it was until TF has it at
+newest pose of every placed robot and the newest pedestrian frame, back to the
+oldest sample they still hold (the TF buffer keeps 10 s, the pedestrian history
+its own span), at most 1 s back when neither has dropped one. The sim time of
+the running episode older than its samples stays unjudged, and the episode
+record carries it as one integrity reason, `unjudged <total> s in <n> gaps,
+largest <gap> s`. Ticks before the start of the running episode are dropped. A
+robot that jumps, as on an elevator arrival, is judged where it was until TF has it at
 the other end. The `Robot.TIMEOUT` limit is checked on these ticks too. The episode ends
 at the sim time of the tick that found the task done or timed out, and the
 termination watcher wakes on that tick.
+
+While the env has a placed robot, it registers a hard lockstep channel `judge`
+(`state/judge`, period 1/30 s) and stamps a `LockstepHeartbeat` with the sim
+time each pass of the tick loop covered, so under lockstep the sim never runs
+ahead of the judge. The channel is cleared once no robot is placed, and an env
+that shuts down drops all its lockstep channels before it cancels the goals of
+its robots, which need sim time to end. The pedestrian simulator's loops end
+before the robots and the simulator shut down. Once the goals ended,
+navigation, map server and robot nodes stop together, under Gazebo one after the
+other. When the tick loop stays silent for
+2 s while the sim is ahead of it, the node stamps keepalive heartbeats that pace
+the sim at wall rate, with one warning, so a stalled env slows the lockstep but
+never deadlocks it.
 
 The next episode is one function of `EpisodeRuntime.pending` (a
 `TaskModeOverrides`, merged into by `queue_episode` and `reset_episode`) and an
@@ -133,7 +158,10 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
    alone. Then `robots_manager.set_up()` applies the queue (spawn and remove
    robots) and `launch_pending()` follows. A robot whose submodules, or those of
    a component it places, are not checked out is skipped with the `arena feature
-   robots add` command in the log, and no installed robot at all is an error. A
+   robots add` command in the log, and no installed robot at all is an error. In
+   an env that runs its own episodes, a robot process that crashes during
+   `launch_pending()` ends the reset there and fails the episode, and the robot
+   is set up again at the next reset, counting as one of its crashes in a row. A
    world that `apply_world` rejects fails the reset before this step.
 3. `environment_manager.before_reset_episode()` pauses the simulator. The sim
    is paused for the entire body below; only node-discovery and lifecycle
@@ -153,7 +181,11 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
    everything still `UNUSED` and puts the world static entities whose authored
    name no obstacle holds any more back at their world pose.
 7. Every `RobotManager.reset(...)` runs, placed at the `start_pose` of its entry. Failures are classified: the episode
-   fails with the reasons, and a run of consecutive reset failures raises.
+   fails with the reasons, and a run of consecutive reset failures raises
+   `EnvUnusable`, as do robots that crashed in three episodes in a row. An env
+   that runs its own episodes gives itself up on `EnvUnusable` (a
+   `ShutdownRequest` with reason `gave_up: <why>`, then it shuts down), any other
+   failed reset leaves it up for the next queued episode.
 8. `Task.after_reset()` calls `module.after_reset()` for every active module.
 9. The sim time is committed as the episode's `record.start_time`, then
    `environment_manager.after_reset_episode()` unpauses the simulator (Gazebo first
@@ -304,7 +336,11 @@ NEXT reset. `integrity` lists why the episode is compromised and starts empty:
 every manual mutation (`runtime/spawn_*`, `runtime/move`, `runtime/despawn_robot`,
 `set_robot_position`, `set_robot_goal`, task parameters changed mid-episode) and
 every failure the simulator adapter cannot recover from (`set_incident_callback`)
-adds a reason.
+adds a reason, and so does a DRL planner that ticked without an input it was owed,
+at the end of the episode, as `robot '<name>': planner ticks without inputs:
+<input> <ticks>, ...`, and each hard lockstep channel of the env whose
+registration went unanswered three times, as `lockstep channel unconfirmed:
+<channel>`.
 Consumers treat `not record.integrity` as intact.
 
 ### MCP domain `episode`
@@ -391,8 +427,8 @@ to its env ([`stream_watch.py`](stream_watch.py)). A robot is cut off when for m
 - the stamp of its `map -> base` pose stands still (robots with a `mobile` cap),
 - no global plan ends within 1 m of its current goal (`drl` planners with `depends.global_plan`, and
   `nav2` until the first plan to that goal, as not every behavior tree plans again). A plan to
-  another goal does not count, a request the planner server aborts does, so an unreachable goal is
-  not a fault,
+  another goal does not count, a request that finds no path does, so an unreachable goal is
+  not a fault (under `nav2` every request the planner server aborts),
 - its planner sends no command while it has a goal (`drl`, and `rosnav_rl` outside training, whose
   planners command every tick, a standstill included), or
 - it stays within 5 cm and 0.1 rad under commands of at least 0.1 m/s on average. A robot with an
@@ -405,6 +441,11 @@ starts with `env fault`, which the benchmark runner counts as the systemic step 
 `env_fault`. An episode does not start when no pose follows the reset teleport. With
 `task.episode.auto_reset` on (standalone) both are only logged, and under `sim:=dummy`, where robots
 never move, there is no check.
+
+An episode that ends on a `drl` planner without an answer to its plan requests for more than 3 sim s
+ends FATAL as an `env fault` with the robot, that time and whether the last request failed or has no
+answer. With `task.episode.stale_plan:=warn` or `task.episode.auto_reset` on (standalone) it only logs
+that as a warning.
 
 ## Map generator
 
@@ -440,7 +481,8 @@ the bracket.
 | Method / property | Purpose |
 | --- | --- |
 | `managers` | `dict[str, RobotManager]`: live instances keyed by robot name |
-| `set_up()` | apply `_diff`: destroy removed managers, update changed ones, create new ones; awaits `RobotManager.set_up_robot()` for each addition |
+| `crashes` | what crashed of each robot (process, exit code, last error line). A crash ends the episode, FATAL under a benchmark, and three episodes in a row with one end the env |
+| `set_up()` | replace the robots with a crashed process, then apply `_diff`: destroy removed managers, create new ones, one that returns under its name after its removal; awaits `RobotManager.set_up_robot()` for each addition |
 | `provide_node_paths(paths)` | context manager that polls `get_node_names_and_namespaces()` into a set while fleet setup runs |
 
 Parsing rules:
@@ -488,7 +530,7 @@ Key public surface:
 | `move(pose, stand=False)` | teleport the robot via `EnvironmentManager.move_robot`, blocking until TF shows it at the target, `stand` (set by the reset) also puts its joints at their initial positions |
 | `is_done` | whether the current task request is satisfied |
 | `accepts` | `frozenset[TaskKind]`: the set of task kinds this robot's adapter handles |
-| `set_up_robot(node_paths)` | async; spawn robot, bind adapter, start navigation stack |
+| `set_up_robot(node_paths)` | async; spawn robot, bind adapter, start navigation stack, raising `ProcessCrashed` as soon as one of its processes crashes |
 | `bring_up_controllers()` | async; drive the robot's ros2_control controllers to active, raises on an explicit controller_manager refusal |
 | `destroy()` | tear down adapter and remove robot from sim |
 
@@ -501,7 +543,9 @@ warning for a robot whose adapter is another kind.
 
 Before a teleport the robot gets a stop command. Under a hold the sim then steps
 until TF shows the robot standing still for 0.35 s, at most 1 s of sim time, and
-skips that when TF already shows this much rest.
+skips that when TF already shows this much rest (`RobotManager.come_to_rest`). A reset
+brings the whole fleet to rest before it teleports the first robot, so no legged robot
+stands at its start with a paused policy while the sim steps for another.
 A teleport under a hold (every reset) advances the held sim one physics step at
 a time through arena_runtime_node's `sim_lifecycle/step` until a TF sample newer than
 the step puts the robot within 0.3 m of the target, at most 5 steps per
@@ -537,7 +581,7 @@ obstacle and robot placement.
 | `world` | `World`: levels with their zones, walls, doors and objects, world-scope schedules and signals, the KG |
 | `map` | `WorldMap`: occupancy grid + resolution + origin |
 | `update_world(world_map, world_description)` | replace the active world; marks world-entity cells as occupied |
-| `get_positions_on_map(n, safe_dist, ...)` | sample `n` free positions with mutual safe distance. The obstacle clearance is cached per level, patched around newly blocked cells and recomputed in full once a cell frees |
+| `get_positions_on_map(n, safe_dist, ...)` | sample `n` free positions with mutual safe distance, `clearance` (`safe_dist` when not given) from obstacles and, without a `polygon`, inside the zones and as far from their outer edge (on every level, or on the whole map when every level has zones), and with a `polygon` and an explicit `clearance` as far from that edge where the polygon reaches into the zones. The obstacle clearance is cached per level, patched around newly blocked cells and recomputed in full once a cell frees |
 | `get_position_on_map(safe_dist, ...)` | single-position convenience wrapper |
 | `forbid(zones)` | mark `PositionRadius` zones as forbidden for subsequent sampling |
 | `forbid_clear()` | clear all dynamically forbidden cells |
@@ -553,6 +597,8 @@ the task generator namespace, logging by the env's `log_level` rule set. When th
 `ensure_map_server()` asks a server that answers `get_state` to configure or
 activate, and shuts that bringup down and launches a fresh one in the same
 namespace only when the server does not answer or is finalized.
+`revive_map_server()`, called at every reset, relaunches a server whose process
+crashed and loads the map it held.
 
 It also publishes the latched `world_markers` MarkerArray
 ([`world_manager/markers.py`](world_manager/markers.py)): zone outlines and
@@ -575,10 +621,10 @@ All obstacle/robot operations go through here.
 | Method | Purpose |
 | --- | --- |
 | `spawn_world_obstacles(world, detected_walls=None, world_map=None)` | spawn floors, walls, doors, static WORLD entities; under debug.map_source:=disk, per-level occupancy-derived walls in detected_walls are fed to the human-sim as collision-only geometry; `world_map` seeds `collision_grid` |
-| `collision_grid` | per-world labelled occupancy ([collision_grid.py](collision_grid.py)): the map's walls layer as MAP, doors/elevators cleared, authored walls rasterized as WALL, every spawned static footprint stamped as STATIC; the robot collision tracker reads it |
+| `collision_grid` | per-world static geometry ([collision_grid.py](collision_grid.py)): the solid wall bodies as WALL and every spawned static footprint as STATIC, both with their exact plan outline, and the remaining occupied cells of the map's walls layer as MAP, doors/elevators cleared; the robot collision tracker reads it, with the current door leaves from `door_leaves(floor_z)` ranked as WALL |
 | `spawn_obstacles(setups)` | spawn episode-scoped static obstacles (`INUSE`) |
 | `spawn_dynamic_obstacles(setups)` | spawn episode-scoped dynamic obstacles (`INUSE`) |
-| `spawn_robot(robots)` | spawn robots in both sim and human-sim layers |
+| `spawn_robot(robots)` | spawn robots in both sim and human-sim layers, raising when the simulator fails to spawn any of them |
 | `move_robot(robots, stand=False)` | teleport robots, with `stand` also to their initial joint positions |
 | `remove_robot(robots)` | remove robots from both layers |
 | `respawn(callback)` | `unuse_obstacles()` → `callback()` → `remove_obstacles(UNUSED)` |

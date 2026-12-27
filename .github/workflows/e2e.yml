@@ -112,6 +112,15 @@ jobs:
           source install/setup.bash
           export PATH=/opt/venv/bin:$PATH
           .github/ci/preflight.sh flatsim cadrl
+      - name: stop a typed launch with ctrl-c
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          cp "$INSTALLED" .installed
+          export PATH=/opt/venv/bin:$PATH ARENA_WS_DIR=/tmp/arena_ws ARENA_VENV_DIR=/opt/venv ARENA_DATA_DIR=$PWD/data
+          mkdir -p $ARENA_WS_DIR/src
+          ln -s $PWD $ARENA_WS_DIR/src/Arena
+          ln -s $PWD/build $PWD/install $ARENA_WS_DIR
+          .github/ci/typed-stop.py --setup "cd $ARENA_WS_DIR" --setup 'source src/Arena/_meta/tools/source' sim:=flatsim headless:=true robot:=jackal human:=arena world:=map_empty
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

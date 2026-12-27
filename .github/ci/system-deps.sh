@@ -6,7 +6,14 @@ if [ "$1" = --purge-dropped ]; then
   purge=true
   shift
 fi
-rosdep update --rosdistro jazzy
+for attempt in 1 2 3 4 5; do
+  rosdep update --rosdistro jazzy && break
+  if [ "$attempt" -eq 5 ]; then
+    echo "rosdep update failed 5 times, its sources stayed unreachable" >&2
+    exit 1
+  fi
+  sleep $((attempt * 5))
+done
 mapfile -t paths < <(colcon list --packages-up-to "$@" -p)
 keys=$(env -u AMENT_PREFIX_PATH -u ROS_PACKAGE_PATH rosdep keys --ignore-src --rosdistro jazzy --from-paths "${paths[@]}" | sort -u)
 record=/etc/arena-ci

@@ -5,25 +5,25 @@ import attrs
 import numpy as np
 from arena_rclpy_mixins.params import ParamHandle
 from arena_runtime.env.task_api import Stop
-from arena_runtime.shared import WORLD_ENTITY_PREFIX, DynamicObstacle, Obstacle, Position, Region
+from arena_runtime.shared import WORLD_ENTITY_PREFIX, DynamicObstacle, Obstacle, Pose, Position, Region
 from arena_simulation_setup.shared.lane import shift_lane_points
 from arena_simulation_setup.tree.assets.Animation import AnimationIdentifier
 from arena_simulation_setup.tree.World import WorldIdentifier, anchor_light, point_scenario_assets
 from arena_simulation_setup.tree.World.Scenario import Scenario, ScenarioView, articulation_problems
 
 from task_generator.tasks.mode import TaskModeKwargs
-from task_generator.tasks.obstacles import Obstacles, TM_Obstacles
+from task_generator.tasks.obstacles import Obstacles, RobotStarts, TM_Obstacles
 from task_generator.tasks.obstacles._itinerary import attach_itinerary
-from task_generator.tasks.obstacles._validation import make_is_valid
+from task_generator.tasks.obstacles._validation import IsValid, make_is_valid
 from task_generator.tasks.obstacles.scenario import ScenarioParams
-from task_generator.tasks.placement import resolve_on
+from task_generator.tasks.placement import RobotStart, resolve_on
 
 
 class TM_Scenario(TM_Obstacles):
     _params: ScenarioParams
     _config: ParamHandle[str]
 
-    async def reset(self, *, seed: int) -> Obstacles:
+    async def reset(self, *, seed: int, robots: RobotStarts | None = None) -> Obstacles:
         scenario_name = self._config.value
         await self._ctx.environment_manager.configure_contact(self._params.CONTACT_MODE.value, self._params.STANDING_DISTANCE.value)
         await self._ctx.environment_manager.configure_gestures(self._params.GESTURE_MODE.value)
@@ -37,7 +37,7 @@ class TM_Scenario(TM_Obstacles):
         scenario_view = WorldIdentifier(self._ctx.world_manager.loaded_world).resolve_sync().scenario(scenario_name).resolve_sync()
         point_scenario_assets(scenario_view.path)
         scenario = scenario_view.load(converter=zone_conv)
-        scenario.objects = await self._place_on_volumes(scenario.objects, rng)
+        scenario.objects = await self._place_on_volumes(scenario.objects, rng, robots or {}, is_valid)
         self.scenario = scenario
         self.lights = [anchor_light(light, scenario.objects) for light in scenario.lights]
         await self._check_clips(scenario_view, scenario)
@@ -63,13 +63,26 @@ class TM_Scenario(TM_Obstacles):
 
         return scenario.objects, [self._with_itinerary(obstacle) for obstacle in scenario.humans]
 
-    async def _place_on_volumes(self, objects: list[Obstacle], rng: np.random.Generator) -> list[Obstacle]:
-        """The scenario objects with each `on` one resting on a place volume of its target."""
-        if all(obj.on is None for obj in objects):
+    async def _place_on_volumes(self, objects: list[Obstacle], rng: np.random.Generator, robots: RobotStarts, is_valid: IsValid | None) -> list[Obstacle]:
+        """The scenario objects with each `on` one resting on a place volume of its target and each `near` one beside its object or robot."""
+        if all(obj.on is None and obj.near is None for obj in objects):
             return objects
         realizer = self._ctx.realizer
         world_objects = [attrs.evolve(obj, name=obj.name.removeprefix(WORLD_ENTITY_PREFIX), level=realizer.placement_level(obj.placement_zone, obj.level, level_id)) for level_id, level in self._ctx.world_manager.world.levels.items() for obj in level.objects]
-        return await resolve_on(objects, world_objects, rng, lambda obj: realizer.placement_level(obj.placement_zone, obj.level))
+
+        def level_of(obj: Obstacle) -> str:
+            return realizer.placement_level(obj.placement_zone, obj.level)
+
+        def robot_starts(obj: Obstacle) -> dict[str, RobotStart]:
+            ox, oy = realizer.get_level_origin(level_of(obj))
+            return {name: RobotStart(Pose(Position(pose.position.x - ox, pose.position.y - oy, pose.position.z), pose.orientation), self._ctx.robots[name].radius) for name, pose in robots.items()}
+
+        def is_free(position: Position, level: str) -> bool:
+            ox, oy = realizer.get_level_origin(level)
+            return is_valid is None or is_valid(Position(position.x + ox, position.y + oy, position.z))
+
+        near_rng = self._ctx.conf.RNG.stream("obstacles", "scenario", "near")
+        return await resolve_on(objects, world_objects, rng, level_of, near_rng=near_rng, robots=robot_starts, is_free=is_free)
 
     def _region_config(self, config: dict, polygon: typing.Sequence[Position]) -> dict:
         """Region config with its lane points moved from level-local to the map frame."""

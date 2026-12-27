@@ -49,8 +49,8 @@ def default_human(sim: str) -> str:
 
 
 def default_physics(sim: str) -> str:
-    """The physics simulator of a launch without sim.physics:=, MuJoCo under sim:=isaac when installed."""
-    if sim == SimSimulator.ISAAC.value and SimSimulator.MUJOCO.value in installed_features(os.environ.get("INSTALLED", "")):
+    """The physics simulator of a launch without sim.physics:=, MuJoCo under sim:=isaac and sim:=gazebo when installed."""
+    if sim in (SimSimulator.ISAAC.value, SimSimulator.GAZEBO.value) and SimSimulator.MUJOCO.value in installed_features(os.environ.get("INSTALLED", "")):
         return SimSimulator.MUJOCO.value
     return sim
 

@@ -74,6 +74,11 @@ async def _held_robot(fake_task_layer: FakeTaskLayer, events: list[str]) -> Asyn
             await env.release("early end cancel")
 
 
+async def _sent(manager: object) -> None:
+    while manager.goal_in_flight:
+        await asyncio.sleep(0.05)
+
+
 def _reach(**kwargs: object) -> ReachPhase:
     return ReachPhase(target=Pose.parse([0.4, 0.0, 0.8, 1.0, 0.0, 0.0, 0.0]), **kwargs)
 
@@ -81,6 +86,7 @@ def _reach(**kwargs: object) -> ReachPhase:
 def _run(fake_task_layer: FakeTaskLayer, phases: list, *positions: tuple[float, float, float]) -> tuple[list[str], Callable[[], object]]:
     events: list[str] = []
     outcome: list[object] = []
+    episode_events: list[str] = []
 
     async def episode() -> None:
         async with _held_robot(fake_task_layer, events) as (env, manager, _):
@@ -88,10 +94,12 @@ def _run(fake_task_layer: FakeTaskLayer, phases: list, *positions: tuple[float, 
             await asyncio.wait_for(manager.reset(ResetContext(rng=env.conf.General.RNG.stream("robot-adapter", ROBOT), start_pose=None, episode_index=0)), TIMEOUT)
             for t, position in enumerate(positions):
                 await asyncio.wait_for(manager.tick(Sample(t=float(t), robots={ROBOT: position}), HALL), TIMEOUT)
+                await asyncio.wait_for(_sent(manager), TIMEOUT)
             outcome.append(manager.runner)
+            episode_events.extend(events)
 
     asyncio.run(episode())
-    return events, lambda: outcome[0]
+    return episode_events, lambda: outcome[0]
 
 
 def test_a_loop_exit_cancels_the_running_reach_before_the_next_phase_dispatches(fake_task_layer: FakeTaskLayer) -> None:
@@ -116,6 +124,7 @@ def _abort_during(fake_task_layer: FakeTaskLayer, body: Callable[[object], Await
             manager.runner.submit([_reach(conditions=[guard])])
             await asyncio.wait_for(manager.reset(ResetContext(rng=env.conf.General.RNG.stream("robot-adapter", ROBOT), start_pose=None, episode_index=0)), TIMEOUT)
             await asyncio.wait_for(manager.tick(Sample(t=0.0, robots={ROBOT: OUTSIDE}), HALL), TIMEOUT)
+            await asyncio.wait_for(_sent(manager), TIMEOUT)
             server.answers.clear()
             tick = asyncio.create_task(manager.tick(Sample(t=1.0, robots={ROBOT: INSIDE}), HALL))
             try:
@@ -151,3 +160,43 @@ def test_a_reach_met_by_stop_stays_met_when_its_cancel_reports_canceled(fake_tas
     assert events == ["dispatch", "cancel", "dispatch"]
     assert runner().phases[0].outcome == "met"
     assert runner().phases[0].reason == ""
+
+
+class _Launch:
+    """The launch of a robot, logging whether a goal still ran when it was stopped."""
+
+    def __init__(self, manager: object, events: list[str]) -> None:
+        self._inner = manager._launch_handle
+        self._manager = manager
+        self._events = events
+
+    async def shutdown(self) -> None:
+        running = any(client.is_done() is False for adapter in self._manager._adapter_instances for client in adapter._clients.values())
+        self._events.append("stopped under a goal" if running else "stopped")
+        if self._inner is not None:
+            await self._inner.shutdown()
+
+
+@pytest.mark.parametrize("busy", [True, False])
+def test_a_robot_that_leaves_ends_its_goals_before_its_processes_stop(fake_task_layer: FakeTaskLayer, busy: bool) -> None:
+    events: list[str] = []
+    took: list[float] = []
+
+    async def episode() -> None:
+        async with _held_robot(fake_task_layer, events) as (env, manager, _):
+            if busy:
+                manager.runner.submit([_reach()])
+                await asyncio.wait_for(manager.reset(ResetContext(rng=env.conf.General.RNG.stream("robot-adapter", ROBOT), start_pose=None, episode_index=0)), TIMEOUT)
+                await asyncio.wait_for(manager.tick(Sample(t=0.0, robots={ROBOT: OUTSIDE}), HALL), TIMEOUT)
+                await asyncio.wait_for(_sent(manager), TIMEOUT)
+            else:
+                began = asyncio.get_running_loop().time()
+                await asyncio.gather(*(adapter.end_goals() for adapter in manager._adapter_instances))
+                took.append(asyncio.get_running_loop().time() - began)
+            manager._launch_handle = _Launch(manager, events)
+            env.robots_manager.managers.pop(ROBOT)
+            await asyncio.wait_for(manager.destroy(), TIMEOUT)
+
+    asyncio.run(episode())
+    assert events == (["dispatch", "cancel", "stopped"] if busy else ["stopped"])
+    assert busy or took[0] < 0.1

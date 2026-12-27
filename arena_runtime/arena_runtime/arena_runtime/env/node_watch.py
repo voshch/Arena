@@ -16,6 +16,9 @@ if TYPE_CHECKING:
 
 _PARAM_SERVICE = "/get_parameters"
 _STATE_SERVICE = "/get_state"
+_ACTION_STATUS = "/_action/status"
+_GOAL_SERVICE = "/_action/send_goal"
+_RETRY_S = 0.1
 _HELPER = re.compile(r"(_rclcpp_node|/moveit(_\d+)?)$")
 
 
@@ -28,6 +31,10 @@ class MissTally:
 
     def forget_absent(self, present: set[str]) -> None:
         self._misses = {name: count for name, count in self._misses.items() if name in present}
+
+    def forget(self, name: str) -> None:
+        """Stop tracking a node until it answers again."""
+        self._misses.pop(name, None)
 
     def forget_under(self, namespace: str) -> None:
         """Stop tracking the nodes under namespace until they answer again."""
@@ -71,6 +78,45 @@ class NodePinger:
             return reply is not None and reply.current_state.id == State.PRIMARY_STATE_ACTIVE
         return await self._clients[service].call_timeout(GetParameters.Request(), timeout) is not None
 
+    def present(self) -> set[str]:
+        """Names of the nodes under the root the graph lists, a node that died stays listed for some seconds."""
+        return set(self._targets())
+
+    def action_servers(self) -> dict[str, set[bytes]]:
+        """The endpoint ids of the servers the graph lists per action under the root, keyed by the action's status topic."""
+        topics = [name for name, _ in self._node.get_topic_names_and_types() if name.startswith(f"{self._root}/") and name.endswith(_ACTION_STATUS)]
+        return {topic: self._server_ids(topic) for topic in topics}
+
+    def _server_ids(self, topic: str) -> set[bytes]:
+        return {bytes(info.endpoint_gid) for info in self._node.get_publishers_info_by_topic(topic)}
+
+    async def replaced(self, names: set[str], servers: dict[str, set[bytes]], timeout: float) -> None:
+        """Wait until each named node answers or has left the graph, each ping bounded by timeout, and each action has a server besides the given ones or none."""
+        targets = self._targets()
+
+        async def one(name: str) -> None:
+            service = targets.get(name)
+            if service is None:
+                return
+            if service not in self._clients:
+                self._clients[service] = self._node.create_client_wrapper(GetState if service.endswith(_STATE_SERVICE) else GetParameters, service, timeout=timeout)
+            while self._node.count_services(service):
+                if await self._alive(service, timeout):
+                    return
+                await asyncio.sleep(_RETRY_S)
+
+        async def served(topic: str, old: set[bytes]) -> None:
+            goals = topic.removesuffix(_ACTION_STATUS) + _GOAL_SERVICE
+            while (ids := self._server_ids(topic)) and (ids <= old or self._node.count_services(goals) < len(ids)):
+                await asyncio.sleep(_RETRY_S)
+
+        await asyncio.gather(*(one(name) for name in names), *(served(topic, old) for topic, old in servers.items()))
+
+    def close(self) -> None:
+        for client in self._clients.values():
+            self._node.destroy_client(client.client)
+        self._clients.clear()
+
     def forget_under(self, namespace: str) -> None:
         """Stop pinging the nodes under the namespace of a removed robot until `track_under` names it again."""
         self._tally.forget_under(namespace)
@@ -87,6 +133,9 @@ class NodePinger:
             self._tally.forget_absent(set(targets))
         for service in self._clients.keys() - targets.values():
             self._node.destroy_client(self._clients.pop(service).client)
+            name = service.removesuffix(_STATE_SERVICE).removesuffix(_PARAM_SERVICE)
+            if name in targets:
+                self._tally.forget(name)
         for service in targets.values() - self._clients.keys():
             self._clients[service] = self._node.create_client_wrapper(GetState if service.endswith(_STATE_SERVICE) else GetParameters, service, timeout=timeout)
         names = sorted(targets)

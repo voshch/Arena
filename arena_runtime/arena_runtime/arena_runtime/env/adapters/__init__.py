@@ -32,8 +32,23 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 CANCEL_TIMEOUT = 5.0
+END_GOALS_TIMEOUT = 1.5
 
 INTEGRITY_REASON = "scripted_driver"
+MISSED_INPUTS_PREFIX = "planner ticks without inputs: "
+
+
+TASK_PHASE_TOPIC = RecordedTopic(
+    key="robot_task_phase",
+    topic="{ns}/task_phase",
+    msg_type="arena_runtime_msgs/msg/TaskPhase",
+    robot_scoped=True,
+    throttled=False,
+    qos_transient_local=True,
+    reliable=True,
+    depth=0,
+    recorded=True,
+)
 
 
 def scripted_recorded_topics(cap: str, instances: Iterable[str]) -> tuple[RecordedTopic, ...]:
@@ -308,6 +323,16 @@ class Adapter(ABC):
         except TimeoutError:
             _log.warning("adapter %r: goal cancel unanswered after %.0f s", self.kind, CANCEL_TIMEOUT)
 
+    async def end_goals(self) -> None:
+        """Cancel every in-flight goal and wait until its server is done with it, before that server is stopped."""
+        try:
+            async with asyncio.timeout(END_GOALS_TIMEOUT):
+                await self.cancel_and_wait()
+                while any(client.is_done() is False for client in self._clients.values()):
+                    await asyncio.sleep(0.02)
+        except TimeoutError:
+            _log.warning("adapter %r: a goal still ran %.1f s after its cancel", self.kind, END_GOALS_TIMEOUT)
+
     def on_phase_tick(
         self,
         phase: TaskPhase,
@@ -343,8 +368,16 @@ class Adapter(ABC):
     async def on_reset(self, robot: RobotManager, ctx: ResetContext) -> None:
         return None
 
+    async def hold_start(self) -> None:
+        """Called on every robot of an episode reset before the first is reset: send no motion until `on_start`."""
+        return None
+
     async def before_start(self) -> None:
         """Called last in a reset, the sim still held, before the episode's start time is taken."""
+        return None
+
+    async def on_start(self) -> None:
+        """Called on every robot at the episode's start time, after the last `before_start`."""
         return None
 
     async def on_cabin_open(self, robot: RobotManager) -> None:
@@ -369,6 +402,14 @@ class Adapter(ABC):
 
     def fault(self, now: Now, limit: float, *, ended: bool = False) -> str | None:
         """What cuts the robot off from its env for over `limit` sim seconds, None while nothing does, checked twice a wall second and once when the episode has `ended`."""
+        return None
+
+    def stale_plan(self, now: Now) -> str | None:
+        """What the planner drives without at the end of an episode, None while its plans keep coming."""
+        return None
+
+    def missed_inputs(self) -> str | None:
+        """The inputs the planner ticked without in this episode, None when every tick had them."""
         return None
 
     def release(self) -> None:

@@ -1,0 +1,12 @@
+format: arena-scenario/2
+robots:
+- name: jackal
+  model: jackal
+  start: [20.0, 5.0, 0.0]
+  phases:
+  - {goto: [20.0, 8.5, 1.5708]}
+objects:
+- {name: near_table, model: place_table, near: jackal, offset: [2.5, 0.0, 0.0], spread: [0.5, 0.5, 0.4]}
+- {name: near_cube, model: place_cube, on: near_table}
+- {name: near_crate, model: place_crate, near: near_table, offset: [0.0, 1.2, 0.0], spread: [0.2, 0.2, 3.1416]}
+- {name: near_book, model: place_book, near: jackal, offset: [0.0, -1.5, 1.5708]}

@@ -1,3 +1,93 @@
+diff --git a/nav2_behavior_tree/include/nav2_behavior_tree/plugins/decorator/rate_controller.hpp b/nav2_behavior_tree/include/nav2_behavior_tree/plugins/decorator/rate_controller.hpp
+index 29e77b888..96dd7b164 100644
+--- a/nav2_behavior_tree/include/nav2_behavior_tree/plugins/decorator/rate_controller.hpp
++++ b/nav2_behavior_tree/include/nav2_behavior_tree/plugins/decorator/rate_controller.hpp
+@@ -15,10 +15,10 @@
+ #ifndef NAV2_BEHAVIOR_TREE__PLUGINS__DECORATOR__RATE_CONTROLLER_HPP_
+ #define NAV2_BEHAVIOR_TREE__PLUGINS__DECORATOR__RATE_CONTROLLER_HPP_
+ 
+-#include <chrono>
+ #include <string>
+ 
+ #include "behaviortree_cpp/decorator_node.h"
++#include "rclcpp/rclcpp.hpp"
+ 
+ namespace nav2_behavior_tree
+ {
+@@ -68,7 +68,8 @@ private:
+    */
+   BT::NodeStatus tick() override;
+ 
+-  std::chrono::time_point<std::chrono::high_resolution_clock> start_;
++  rclcpp::Clock::SharedPtr clock_;
++  rclcpp::Time start_;
+   double period_;
+   bool first_time_;
+ };
+diff --git a/nav2_behavior_tree/plugins/decorator/rate_controller.cpp b/nav2_behavior_tree/plugins/decorator/rate_controller.cpp
+index 5263da09e..36b6995a7 100644
+--- a/nav2_behavior_tree/plugins/decorator/rate_controller.cpp
++++ b/nav2_behavior_tree/plugins/decorator/rate_controller.cpp
+@@ -12,10 +12,10 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
+-#include <chrono>
+ #include <string>
+ 
+ #include "nav2_behavior_tree/plugins/decorator/rate_controller.hpp"
++#include "nav2_util/rate.hpp"
+ 
+ namespace nav2_behavior_tree
+ {
+@@ -24,6 +24,9 @@ RateController::RateController(
+   const std::string & name,
+   const BT::NodeConfiguration & conf)
+ : BT::DecoratorNode(name, conf),
++  clock_(nav2_util::selectSteadyOrSimClock(
++      config().blackboard->get<rclcpp::Node::SharedPtr>("node"))),
++  start_(0, 0, clock_->get_clock_type()),
+   first_time_(false)
+ {
+ }
+@@ -44,25 +47,20 @@ BT::NodeStatus RateController::tick()
+   if (!BT::isStatusActive(status())) {
+     // Reset the starting point since we're starting a new iteration of
+     // the rate controller (moving from IDLE to RUNNING)
+-    start_ = std::chrono::high_resolution_clock::now();
++    start_ = clock_->now();
+     first_time_ = true;
+   }
+ 
+   setStatus(BT::NodeStatus::RUNNING);
+ 
+   // Determine how long its been since we've started this iteration
+-  auto now = std::chrono::high_resolution_clock::now();
+-  auto elapsed = now - start_;
+-
+-  // Now, get that in seconds
+-  typedef std::chrono::duration<float> float_seconds;
+-  auto seconds = std::chrono::duration_cast<float_seconds>(elapsed);
++  const double seconds = (clock_->now() - start_).seconds();
+ 
+   // The child gets ticked the first time through and any time the period has
+   // expired. In addition, once the child begins to run, it is ticked each time
+   // 'til completion
+   if (first_time_ || (child_node_->status() == BT::NodeStatus::RUNNING) ||
+-    seconds.count() >= period_)
++    seconds >= period_)
+   {
+     first_time_ = false;
+     const BT::NodeStatus child_state = child_node_->executeTick();
+@@ -74,7 +72,7 @@ BT::NodeStatus RateController::tick()
+         return child_state;
+ 
+       case BT::NodeStatus::SUCCESS:
+-        start_ = std::chrono::high_resolution_clock::now();  // Reset the timer
++        start_ = clock_->now();  // Reset the timer
+         return BT::NodeStatus::SUCCESS;
+ 
+       default:
 diff --git a/nav2_behavior_tree/src/behavior_tree_engine.cpp b/nav2_behavior_tree/src/behavior_tree_engine.cpp
 index a9b43c70..a455ed75 100644
 --- a/nav2_behavior_tree/src/behavior_tree_engine.cpp

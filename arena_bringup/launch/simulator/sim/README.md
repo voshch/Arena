@@ -85,15 +85,20 @@ arena_mujoco:  run_mujoco.launch.py                           (MuJoCo server)
   `arena_simulation_setup/worlds/<world>/worlds/<world>.world`; falls back to
   `arena_bringup/configs/gazebo/empty.sdf` if the file is absent.
 - Launches `ros_gz_sim gz_sim.launch.py` (gz-sim 8, dart physics, ogre
-  renderer). When `headless=True`, passes `-s` (server-only).
+  renderer). When `headless=True`, passes `-s` (server-only), with
+  `--headless-rendering` under ogre2. Under ogre with `DISPLAY` empty it starts an
+  Xvfb for gz to render on and ends it with the launch, and without Xvfb it fails
+  with one line.
 - Renders the GUI's `--gui-config` from `~/.gz/sim/8/gui.config` or the checked-in
   `configs/gazebo/gui.config` with the ViewportCamera plugin added. A
   `viewport.resolution:=WxH` swaps the docked panels for a hidden ViewportCamera and
   sizes the window so the 3D view is exactly `WxH` ([gazebo_gui.py](../../../arena_bringup/gazebo_gui.py)).
 - Injects the arena_gz_plugins `ObjectPoses` into the world, which publishes the poses of the non-static models without joints on `/gazebo/object_poses`.
+- Injects the arena_gz_plugins `RobotTeleport` into the world, which serves `/world/default/robot_teleport`: a robot placed through it stands still.
 - Injects the arena_gz_plugins `ClockPublisher` into the world, which publishes `/clock` from gz itself: at the end of every step request, at every pause and reset, and every `sim.dt.ros` of sim time in between.
 - With `render_only:=true` the world loses its physics systems (`gz-sim-physics-system`,
-  contact, imu, `CarryWeld`, `ClockPublisher`, `ObjectPoses`) and its `<physics>`, gets an ignored
+  contact, imu, `CarryWeld`, `ClockPublisher`, `ObjectPoses`,
+  `RobotTeleport`) and its `<physics>`, gets an ignored
   physics at real time factor 0 and the arena_gz_plugins `RenderPoses` plugin, so it
   steps once per pose packet of the physics simulator and publishes no `/clock`. The
   gz services bridge (create, remove, set_pose, control) starts alongside.

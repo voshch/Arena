@@ -1,0 +1,18 @@
+# Perception break-it: wheelchair, white cane, rolling cane, rollator and walking frame users, one walker for reference.
+# Targets: people the detectors were not trained on (no two-leg pattern, seated, a frame in front of the legs).
+format: arena-scenario/2
+robots:
+- start: [15.0, 9.5, 0.0]
+  phases:
+  - loop:
+    - {goto: [28.0, 9.5, 0.0], tolerance_radius: 1.0}
+    - {goto: [15.0, 9.5, 3.1416], tolerance_radius: 1.0}
+
+humans:
+- {name: wheelchair_m, model: casual_male_asian_middleage_wheelchair, pose: [19.0, 20.0, -1.5708], agent: {agent_type: wheelchair_manual}, waypoints: [[19.0, 20.0], [19.0, 2.0]]}
+- {name: wheelchair_e, model: casual_male_asian_middleage_wheelchair, pose: [29.0, 12.0, 3.1416], agent: {agent_type: wheelchair_electric}, waypoints: [[29.0, 12.0], [15.0, 12.0]]}
+- {name: white_cane, model: Common/casual_female_caucasian_middleage_whitecane, pose: [24.0, 2.0, 1.5708], agent: {agent_type: blind_white_cane}, waypoints: [[24.0, 2.0], [24.0, 20.0]]}
+- {name: rolling_cane, model: Common/casual_male_asian_young_rollingcane, pose: [15.0, 7.0, 0.0], agent: {agent_type: blind_rolling_cane}, waypoints: [[15.0, 7.0], [29.0, 7.0]]}
+- {name: rollator, model: Common/casual_male_caucasian_old_rollator, pose: [21.5, 16.0, -1.5708], agent: {agent_type: elder_rollator}, waypoints: [[21.5, 16.0] , [21.5, 3.0]]}
+- {name: walking_frame, model: Hospital/patient_female_asian_old_walkingframe, pose: [26.5, 4.0, 1.5708], agent: {agent_type: patient_walking_frame}, waypoints: [[26.5, 4.0], [26.5, 15.0]]}
+- {name: walker, model: Common/worker_male_caucasian_young, pose: [17.0, 3.0, 1.5708], agent: {agent_type: adult, desired_velocity: 1.1}, waypoints: [[17.0, 3.0], [17.0, 18.0]]}

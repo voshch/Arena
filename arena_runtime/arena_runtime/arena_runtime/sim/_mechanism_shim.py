@@ -10,6 +10,8 @@ from collections.abc import Sequence
 
 import attrs
 import rclpy.impl.rcutils_logger
+import shapely
+import shapely.affinity
 from arena_simulation_setup.shared.world import CABIN_DOOR_INSET as DOOR_INSET
 from arena_simulation_setup.shared.world import CABIN_DOOR_THRESHOLD, CABIN_DOOR_WIDTH, ActivationDistance, Stairs, StairsBox
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
@@ -393,6 +395,24 @@ def _leaf_poses(name: str, runtime: _DoorRuntime) -> dict[str, Pose]:
         return {name: pose}
     first, second = _leaf_names(name, runtime.effective_kind)
     return {first: pose, second: _mirrored(runtime.door, pose)}
+
+
+_LIFTING_KINDS = ('sliding_top', 'teleport')
+_LEVEL_TOLERANCE_M = 0.5
+
+
+def door_leaf_footprints(mech: MechanismITF, floor_z: float) -> dict[str, shapely.Geometry]:
+    """Plan outline of every door leaf that blocks the level at `floor_z` right now, by door name."""
+    leaves: dict[str, shapely.Geometry] = {}
+    for name, runtime in mech._door_runtime.items():
+        if abs(runtime.door.start.z - floor_z) > _LEVEL_TOLERANCE_M:
+            continue
+        if runtime.effective_kind in _LIFTING_KINDS and runtime.progress >= 1.0:
+            continue
+        (length, width, _), _ = _leaf_geometry(runtime.door, runtime.effective_kind)
+        outlines = [shapely.affinity.translate(shapely.affinity.rotate(shapely.box(-length / 2.0, -width / 2.0, length / 2.0, width / 2.0), pose.orientation.to_yaw(), origin=(0, 0), use_radians=True), pose.position.x, pose.position.y) for pose in _leaf_poses(name, runtime).values()]
+        leaves[name] = shapely.union_all(outlines)
+    return leaves
 
 
 def _hinge_angle(door: Door, progress: float) -> float:
@@ -833,11 +853,11 @@ async def _loop(mech: MechanismITF) -> None:
     with mech.node.sim_time_rate(MECHANISM_TICK_RATE) as (done, rate):
         while not done.is_set():
             try:
-                dt = await rate.get()
+                tick = await rate.get()
             except asyncio.CancelledError:
                 raise
             try:
-                await _tick(mech, dt)
+                await _tick(mech, tick, tick.at.to_seconds())
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -850,8 +870,8 @@ def _report_incident(mech: MechanismITF, reason: str) -> None:
         mech._incident_callback(reason)
 
 
-async def _tick(mech: MechanismITF, dt: float) -> None:
-    """Single tick: update triggers, advance state machines, dispatch move_box, articulated link moves and teleports."""
+async def _tick(mech: MechanismITF, dt: float, now: float | None = None) -> None:
+    """Single tick at sim time `now`, by default the current one: update triggers, advance state machines, dispatch move_box, articulated link moves and teleports."""
     from ._carry import follow
 
     await follow(mech)
@@ -860,7 +880,8 @@ async def _tick(mech: MechanismITF, dt: float) -> None:
     discs = robot_discs + ped_discs
     named_positions = [(name, xy) for name, xy, _radius in discs]
     ped_names: set[str] = {name for name, _xy, _radius in ped_discs}
-    now = mech.node.sim_time.to_seconds()
+    if now is None:
+        now = mech.node.sim_time.to_seconds()
 
     elev_occupant_idx: dict[str, set[int]] = {}
     all_occupant_idx: set[int] = set()

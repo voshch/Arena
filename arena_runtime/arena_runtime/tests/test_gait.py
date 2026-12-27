@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import pytest
 
-from arena_runtime.humans.gait import GaitGenerator
-from arena_runtime.humans.profile import PoseProfile, default_profile
+from arena_runtime.humans.gait import GaitGenerator, GaitStep
+from arena_runtime.humans.profile import PoseProfile, default_profile, resolve_pose_profile
 
 # Animation state constants matching Pedestrian.msg
 _IDLE = 0
@@ -270,3 +271,13 @@ def test_a_walker_held_at_standstill_stays_at_rest() -> None:
         gen.compute(1, _WALKING, 1.0, 0.1)
     shares = [_swing_share(gen, 1, 0.0) for _ in range(300)]
     assert max(shares[20:]) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_a_batch_steps_every_agent_as_it_would_alone() -> None:
+    profiles = [None, default_profile(), resolve_pose_profile({"walk": {"base": "walk_pushwheelchair"}}), *(resolve_pose_profile({"walk": {"cadence": {"base": 0.3 + 0.01 * i}, "joints": {"knee": {"scale": 0.8 + 0.01 * i}}}}) for i in range(40))]
+    alone, batch = GaitGenerator(), GaitGenerator()
+    for tick in range(30):
+        steps = [GaitStep(i, (i + tick // 10) % 3, 0.2 * (i % 9) - 0.3, 0.05, None if i % 4 else 0.3 * tick, profiles[(i + 2 * tick) % len(profiles)]) for i in range(24)]
+        expected = [list(alone.compute(s.agent_id, s.animation_state, s.speed, s.dt, phase=s.phase, profile=s.profile).values()) for s in steps]
+        assert batch.compute_many(steps) == pytest.approx(np.array(expected), abs=1e-12)
+    assert [batch.phase(i) for i in range(24)] == [alone.phase(i) for i in range(24)]

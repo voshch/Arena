@@ -16,11 +16,13 @@ def moving_links(urdf: str) -> tuple[tuple[str, str], ...]:
     return tuple((parent.attrib['link'], child.attrib['link']) for joint in ET.fromstring(urdf).iter('joint') if joint.attrib.get('type') != 'fixed' and (parent := joint.find('parent')) is not None and (child := joint.find('child')) is not None)
 
 
+WINDOW_PERIOD_S = 1 / 30
+
+
 class Renderer(BaseSim):
     """Mixin of a simulator adapter whose robots are visual only and whose scene follows pose packets on `/<sim>/render/poses`."""
 
     SENSORS: typing.ClassVar[frozenset[str]]
-    RENDER_PERIOD: typing.ClassVar[float] = 1 / 30
 
     if typing.TYPE_CHECKING:
         _NS_ROBOT: Namespace
@@ -28,6 +30,10 @@ class Renderer(BaseSim):
         async def setup(self) -> None: ...
 
         def _placement(self, obstacle: Obstacle) -> tuple[str, Pose]: ...
+
+    def render_cap(self) -> float:
+        """The longest frame period of an env with a camera or lidar."""
+        return WINDOW_PERIOD_S
 
     async def _loose_mass(self, obstacle: Obstacle) -> float | None:
         del obstacle

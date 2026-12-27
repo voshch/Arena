@@ -162,8 +162,13 @@ def test_unknown_bases_and_ids_name_the_valid_ones(tmp_path: Path, capsys: pytes
     assert "nope" in err and "u_001" in err
 
 
-def _run(*argv: str, **env: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([sys.executable, "-m", "arena_simulation_setup.generative.scenario.cli", *argv], env={**os.environ, "ARENA_WORLD_PATH": "", **env}, capture_output=True, text=True, timeout=300, check=False)
+def _run(tmp_path: Path, *argv: str, cwd: Path | None = None, **env: str) -> subprocess.CompletedProcess[str]:
+    """The CLI in a subprocess whose asset, writable and imported world roots lie under tmp_path unless env names them."""
+    roots = {key: tmp_path / "machine" / name for key, name in (("ARENA_ASSETS_DIR", "assets"), ("ARENA_ASSETS_DIR_LOCAL", "local"), ("ARENA_ASSETS_DIR_IMPORTED", "imported"))}
+    for root in roots.values():
+        root.mkdir(parents=True, exist_ok=True)
+    base = {key: str(root) for key, root in roots.items()}
+    return subprocess.run([sys.executable, "-m", "arena_simulation_setup.generative.scenario.cli", *argv], env={**os.environ, **base, "ARENA_WORLD_PATH": "", **env}, cwd=cwd, capture_output=True, text=True, timeout=300, check=False)
 
 
 def _checkout(tmp_path: Path) -> Path:
@@ -177,56 +182,77 @@ def test_listing_honors_arena_world_path(tmp_path: Path) -> None:
     arena = _checkout(tmp_path)
     extra = tmp_path / "extra"
     shutil.copytree(arena / "arena_simulation_setup" / "worlds" / "sbend", extra / "mine")
-    done = _run("zones", ARENA_DIR=str(arena), ARENA_WORLD_PATH=str(extra))
+    done = _run(tmp_path, "zones", ARENA_DIR=str(arena), ARENA_WORLD_PATH=str(extra))
     assert done.returncode == 2
     assert "mine, sbend" in done.stdout
 
 
 def test_writes_default_to_the_source_tree(tmp_path: Path) -> None:
     arena = _checkout(tmp_path)
-    done = _run("populate", "sbend", "--write", ARENA_DIR=str(arena))
+    done = _run(tmp_path, "populate", "sbend", "--write", ARENA_DIR=str(arena))
     assert done.returncode == 0, done.stdout + done.stderr
     assert (arena / "arena_simulation_setup" / "worlds" / "sbend" / "scenarios" / "normal" / "scenario.yaml").is_file()
-    done = _run("suite", "sbend", "--write", ARENA_DIR=str(arena))
+    assert "rebuild arena_simulation_setup" in done.stdout
+    done = _run(tmp_path, "suite", "sbend", "--write", ARENA_DIR=str(arena))
     assert done.returncode == 0, done.stdout + done.stderr
     assert (arena / "arena_evaluation" / "arena_evaluation" / "configs" / "suites" / "edge_case" / "suite.yaml").is_file()
+
+
+def test_a_write_through_a_relative_worlds_root_on_arena_world_path_asks_for_no_rebuild(tmp_path: Path) -> None:
+    roots = tmp_path / "roots"
+    shutil.copytree(_worlds(tmp_path) / "sbend", roots / "wp" / "sbend")
+    done = _run(tmp_path, "populate", "sbend", "--worlds", "wp", "--write", cwd=roots, ARENA_WORLD_PATH=str(roots / "wp"), ARENA_ASSETS_NET="off")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (roots / "wp" / "sbend" / "scenarios" / "normal" / "scenario.yaml").is_file()
+    assert "rebuild" not in done.stdout
 
 
 def test_without_a_root_the_verb_asks_for_one(tmp_path: Path) -> None:
     env = {k: v for k, v in os.environ.items() if k != "ARENA_DIR"}
     done = subprocess.run([sys.executable, "-m", "arena_simulation_setup.generative.scenario.cli", "populate", "sbend"], env={**env, "ARENA_WORLD_PATH": "", "ARENA_BUCKETS": ","}, capture_output=True, text=True, timeout=300, check=False)
     assert done.returncode == 1
-    assert "no resolver has it" in done.stderr
+    assert "not found among" in done.stderr
     assert "--worlds" in done.stderr and "ARENA_DIR" in done.stderr
 
 
-def test_a_world_outside_the_source_roots_is_read_through_the_resolvers_but_not_written(tmp_path: Path) -> None:
-    from arena_simulation_setup.tree.World import WorldIdentifier
-
+def test_an_installed_world_missing_from_the_checkout_is_read_but_not_written(tmp_path: Path) -> None:
     arena = _checkout(tmp_path)
     cache = tmp_path / "assets"
     cache.mkdir()
-    resolved = Path(WorldIdentifier("hospital_1").resolve_sync().path)
-    done = _run("zones", "hospital_1", ARENA_DIR=str(arena), ARENA_BUCKETS=",", ARENA_ASSETS_DIR=str(cache))
+    done = _run(tmp_path, "zones", "hospital_1", ARENA_DIR=str(arena), ARENA_BUCKETS=",", ARENA_ASSETS_DIR=str(cache))
     assert done.returncode == 0, done.stdout + done.stderr
     assert "transit" in done.stdout
-    done = _run("populate", "hospital_1", "--write", ARENA_DIR=str(arena), ARENA_BUCKETS=",", ARENA_ASSETS_DIR=str(cache))
+    done = _run(tmp_path, "populate", "hospital_1", "--write", ARENA_DIR=str(arena), ARENA_BUCKETS=",", ARENA_ASSETS_DIR=str(cache))
     assert done.returncode == 1
-    assert f"resolves to {resolved}, which is no source world root ({arena / 'arena_simulation_setup' / 'worlds'})" in done.stderr
+    assert "install prefix" in done.stderr
     assert not any(cache.rglob("*"))
+
+
+def test_writes_into_a_world_in_the_writable_root(tmp_path: Path) -> None:
+    arena = _checkout(tmp_path)
+    local = tmp_path / "local"
+    shutil.copytree(arena / "arena_simulation_setup" / "worlds" / "sbend", local / "worlds" / "generated_sbend")
+    done = _run(tmp_path, "populate", "generated_sbend", "--write", ARENA_DIR=str(arena), ARENA_ASSETS_DIR_LOCAL=str(local), ARENA_ASSETS_NET="off")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (local / "worlds" / "generated_sbend" / "scenarios" / "normal" / "scenario.yaml").is_file()
+    assert "rebuild" not in done.stdout
+    shutil.copytree(arena / "arena_simulation_setup" / "worlds" / "sbend", arena / "arena_simulation_setup" / "worlds" / ".scratch")
+    done = _run(tmp_path, "zones", ARENA_DIR=str(arena), ARENA_ASSETS_DIR_LOCAL=str(local), ARENA_ASSETS_NET="off")
+    assert "generated_sbend, sbend" in done.stdout
+    assert ".scratch" not in done.stdout
 
 
 def test_writes_into_an_install_prefix_or_the_asset_cache_are_refused(tmp_path: Path) -> None:
     src = _worlds(tmp_path)
     prefix = tmp_path / "install" / "pkg"
     shutil.copytree(src, prefix / "share" / "worlds")
-    done = _run("populate", "sbend", "--write", "--worlds", str(prefix / "share" / "worlds"), AMENT_PREFIX_PATH=f"{os.environ.get('AMENT_PREFIX_PATH', '')}:{prefix}")
+    done = _run(tmp_path, "populate", "sbend", "--write", "--worlds", str(prefix / "share" / "worlds"), AMENT_PREFIX_PATH=f"{os.environ.get('AMENT_PREFIX_PATH', '')}:{prefix}")
     assert done.returncode == 1
     assert "install prefix" in done.stderr
     assert not (prefix / "share" / "worlds" / "sbend" / "scenarios").exists()
     assets = tmp_path / "assets"
     shutil.copytree(src, assets / "worlds")
-    done = _run("suite", "sbend", "--worlds", str(assets / "worlds"), "--out", str(assets / "s.yaml"), "--write", ARENA_ASSETS_DIR=str(assets))
+    done = _run(tmp_path, "suite", "sbend", "--worlds", str(assets / "worlds"), "--out", str(assets / "s.yaml"), "--write", ARENA_ASSETS_DIR=str(assets))
     assert done.returncode == 1
     assert "asset cache" in done.stderr
 

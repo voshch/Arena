@@ -156,7 +156,9 @@ async def _current(endpoint: _Endpoint) -> _Shot:
     from arena_cam import curves
 
     last = _last.get(endpoint.ns)
-    if last is not None and last.following:
+    if last is None:
+        raise ToolError(f"the view of {endpoint.ns}/viewport is unknown to this process, it may follow a robot", hint="pass view, or aim it with view_set in the same process first")
+    if last.following:
         return last
     pose = (await ROS.latest(PoseStamped, f"{endpoint.ns}/viewport/camera_pose", qos=RELIABLE, timeout=3.0, hint=NO_VIEWPORT)).pose
     eye, quat = (pose.position.x, pose.position.y, pose.position.z), (pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z)
@@ -219,7 +221,7 @@ async def view_set(view: View, env_id: int | None = None, surface: Surface = "si
 
 @domain.tool(idempotent=True)
 async def view_capture(view: View | None = None, env_id: int | None = None, surface: Surface = "sim") -> list[Any]:
-    """One rendered frame of a viewport camera, aimed by view when given, else at its live pose, what the user sees in the sim GUI, or the last view_set while it follows a robot."""
+    """One rendered frame of a viewport camera, aimed by view when given, else as this process last aimed it: the live pose, or the followed robot. Without view it fails in a process that has not aimed the camera."""
     endpoint = await _endpoint(surface, env_id)
     shot = await _apply(endpoint, view, env_id) if view is not None else await _current(endpoint)
     image = await _capture(endpoint, shot)

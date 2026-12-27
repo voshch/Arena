@@ -59,6 +59,10 @@ class DummyHumanSimulator(NoopHumanSimulator):
 
         self._keepalive_task: asyncio.Task = asyncio.create_task(self._keepalive_loop())
 
+    async def shutdown(self) -> None:
+        await super().shutdown()
+        await self._end(self._keepalive_task)
+
     # possession hooks
 
     def _on_stream_merged(self, names: Sequence[str]) -> None:
@@ -89,7 +93,7 @@ class DummyHumanSimulator(NoopHumanSimulator):
 
     async def _keepalive_loop(self) -> None:
         try:
-            with self.node.sim_time_rate(_KEEPALIVE_HZ) as (done, rate):
+            with self.node.sim_time_rate(_KEEPALIVE_HZ, catch_up=False) as (done, rate):
                 while not done.is_set():
                     await rate.get()
                     self._publish_roster()

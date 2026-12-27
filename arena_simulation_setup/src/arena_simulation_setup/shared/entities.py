@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import typing
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import NotImplementedType
 from typing import TYPE_CHECKING, Union
@@ -44,6 +44,15 @@ def _resolve_elevator_point(name: str) -> Position:
         if '.' not in name:
             raise
         return resolve_zone_point(name.split('.', 1)[1])
+
+
+def box_footprint(x_range: Sequence[float], y_range: Sequence[float], pose: Pose) -> shapely.Polygon:
+    """Map-frame outline of a box given in the model's own axes, turned by the pose's yaw about the model origin and moved to the pose."""
+    import shapely
+    import shapely.affinity
+
+    poly = shapely.affinity.rotate(shapely.box(x_range[0], y_range[0], x_range[1], y_range[1]), pose.orientation.to_yaw(), origin=(0, 0), use_radians=True)
+    return shapely.affinity.translate(poly, pose.position.x, pose.position.y)
 
 
 @attrs.define(auto_attribs=True, kw_only=True)
@@ -221,18 +230,28 @@ def _index(value: object) -> int | None:
 
 
 def _standing(value: Mapping) -> dict:
-    """The raw object with a bare YAML `on` key restored, refused unless it gives a pose or stands on another object."""
+    """The raw object with a bare YAML `on` key restored, refused unless it gives exactly one of a pose, an on or a near."""
     result = {'on' if key is True else key: item for key, item in value.items()}
     name = result.get('name')
     _index(result.get('volume'))
-    if result.get('on') is None:
-        if 'volume' in result:
-            raise ValueError(f'object {name!r} gives volume without on')
-        if 'pose' not in result:
-            raise ValueError(f'object {name!r} needs a pose or an on')
-    elif 'pose' in result:
-        raise ValueError(f'object {name!r} takes on or pose, not both')
+    if result.get('on') is None and 'volume' in result:
+        raise ValueError(f'object {name!r} gives volume without on')
+    if result.get('near') is None and ('offset' in result or 'spread' in result):
+        raise ValueError(f'object {name!r} gives offset or spread without near')
+    if any(isinstance(result.get(key), str) for key in ('offset', 'spread')):
+        raise ValueError(f'object {name!r} offset and spread are [x, y, yaw] or a pose mapping, not a zone')
+    given = [key for key in ('pose', 'on', 'near') if result.get(key) is not None]
+    if not given:
+        raise ValueError(f'object {name!r} needs a pose, an on or a near')
+    if len(given) > 1:
+        raise ValueError(f'object {name!r} takes one of pose, on and near, got {" and ".join(given)}')
     return result
+
+
+def _optional_pose(value: Pose | Sequence[float] | Mapping[str, float] | None) -> Pose | None:
+    if value is None:
+        return None
+    return value if isinstance(value, Pose) else Pose.parse(value)
 
 
 @attrs.define
@@ -240,6 +259,9 @@ class Obstacle(Entity):
     pose: Pose = attrs.field(converter=Pose.converter, factory=Pose, kw_only=True)
     on: str | None = attrs.field(default=None, kw_only=True)
     volume: int | None = attrs.field(default=None, converter=_index, kw_only=True)
+    near: str | None = attrs.field(default=None, kw_only=True)
+    offset: Pose | None = attrs.field(default=None, converter=_optional_pose, kw_only=True)
+    spread: Pose | None = attrs.field(default=None, converter=_optional_pose, kw_only=True)
     scale: Scale | None = None
     light: ObjectLightSettings | None = None
     humansim: dict = attrs.field(factory=dict, converter=_humansim_object)
@@ -251,6 +273,14 @@ class Obstacle(Entity):
             raise ValueError(f'object {self.name!r} on names the object it stands on, got {self.on!r}')
         if self.volume is not None and self.on is None:
             raise ValueError(f'object {self.name!r} gives volume {self.volume} without on')
+        if self.near is not None and (not isinstance(self.near, str) or not self.near):
+            raise ValueError(f'object {self.name!r} near names an object or a robot, got {self.near!r}')
+        if self.near is not None and self.on is not None:
+            raise ValueError(f'object {self.name!r} takes on or near, not both')
+        if self.near is None and (self.offset is not None or self.spread is not None):
+            raise ValueError(f'object {self.name!r} gives offset or spread without near')
+        if self.near is not None and self.offset is None and self.spread is None:
+            raise ValueError(f'object {self.name!r} near {self.near!r} needs an offset or a spread')
 
     @classmethod
     def parse(cls, value: dict) -> Self:
@@ -258,7 +288,7 @@ class Obstacle(Entity):
 
     def serialize(self) -> dict:
         result = super().serialize()
-        if self.on is None:
+        if self.on is None and self.near is None:
             result['pose'] = converter.unstructure(self.pose)
         return result
 
@@ -337,6 +367,7 @@ class DynamicObstacle(Entity):
     agent: dict | str | None = None
     hunav: dict = attrs.field(factory=dict)
     spawn_delay: float = attrs.field(default=0.0, converter=float, validator=attrs.validators.ge(0.0))
+    lifetime: float | None = attrs.field(default=None, converter=attrs.converters.optional(float), validator=attrs.validators.optional(attrs.validators.gt(0.0)))  # s from its spawn, None = until removed otherwise
     semantic_alias: dict[str, str] = attrs.field(factory=dict)
     track: str = ''
     prespawn: bool = False

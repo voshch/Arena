@@ -295,7 +295,7 @@ editing `world.yaml` is enough. Use `touch_world --all` to also rewrite the
 canonical `world.yaml`.
 
 `map.world.yaml` is a Gazebo world file and is not produced by `touch_world`,
-it is hand-authored or produced by the `generate_world` pipeline.
+it is hand-authored.
 
 ## `scenarios/<name>/` schema
 
@@ -455,8 +455,9 @@ articulated asset and an object named in a task phase have one, an articulated
 one also `map -> <env>/<name>/<link>` per link (see
 [env/README.md](../../arena_runtime/arena_runtime/arena_runtime/env/README.md#object-frames)).
 A scenario object takes `on: <object>` in place of `pose`
-and an optional `volume: <index>` to rest on a place volume of another object
-(see [AUTHORING.md](../AUTHORING.md)), level `objects` refuse `on`.
+and an optional `volume: <index>` to rest on a place volume of another object,
+or `near: <object or robot>` to stand beside one
+(see [AUTHORING.md](../AUTHORING.md)), level `objects` refuse `on` and `near`.
 `humans` (`DynamicObstacle`) also takes
 `velocity` (m/s, default `1.0`), `waypoint_mode` (`repeat`, `reverse`, `once`,
 `random`), `level`, the humansim `agent:` block and a `hunav:` block for the
@@ -465,6 +466,7 @@ scenario ([shared/track.py](../src/arena_simulation_setup/shared/track.py)), whi
 place of simulating the pedestrian, and `prespawn: true` stands it on its first pose until the track begins.
 Its `stays:` list the timed legs of each continuous stay of that track (`start`, entry `pose` and `velocity`,
 `legs: [[x, y, speed, dwell], ...]`), which the scenario importers write for a path follower.
+Under `human:=arena_humansim` the pedestrian enters with its first stay's `velocity`, at rest without stays.
 Any other key fails the load. A waypoint is `[x, y[, z]]`,
 `{x, y[, z][, level]}` or a zone name.
 
@@ -702,6 +704,8 @@ wrapping whichever of the above resolved first. Call `view.load()` to parse
 
 ## Shipped worlds
 
+![hospital_1 from above, with the roof off](https://arena-rosnav.org/static/media/docs/hospital_1.webp)
+
 | Name | Notes |
 |---|---|
 | `airport` | Airport terminal layout |
@@ -715,3 +719,24 @@ wrapping whichever of the above resolved first. Call `view.load()` to parse
 | `stairs_demo` | Two levels joined by a stair, an up escalator on a belt and a down escalator on steps |
 | `ramp_demo` | One level with a 24 m ramp up to a level deck, a robot and two walkers shuttling over it |
 | `lever_door_testbed` | A room and a hall joined by a latched lever door, scenarios `pose_1` to `pose_3` for the arena_robots `lever_door_opener` on MuJoCo |
+
+### Curated Worlds
+
+Hosted on the asset store and pulled on demand. Launch one with `arena launch world:=curated/<name>`.
+
+| Name | Rooms | Notes |
+|---|---|---|
+| `curated/hospital_a` | 13 | Hospital floor with patient ward, operating room and laboratory, same room plan as `hospital_1` |
+| `curated/hospital_b` | 60 | Large hospital with operating rooms, ICU and 18 patient rooms |
+| `curated/hospital_c` | 34 | Long hospital wing with triage, imaging and 12 patient rooms |
+| `curated/hospital_d` | 14 | Small ward with 8 patient rooms |
+| `curated/hotel_a` | 25 | Hotel floor with restaurant, bar, conference room and guest rooms |
+| `curated/hotel_b` | 14 | Small hotel with breakfast room, lobby and 4 suites |
+| `curated/office_a` | 12 | Office floor with cafeteria and meeting rooms, same room plan as `office_1` |
+| `curated/office_b` | 26 | Large office with open work area, conference and huddle rooms, cafe |
+| `curated/office_c` | 19 | Office with 6 private offices and 3 meeting rooms |
+| `curated/residential_a` | 32 | Large house with 5 bedrooms, library and media room |
+| `curated/residential_b` | 14 | Family home with 3 bedrooms |
+| `curated/residential_c` | 8 | Small home with 3 bedrooms |
+
+The store also holds the worlds of the benchmark suites under `suites/`, see [benchmark](../../arena_evaluation/arena_evaluation/arena_evaluation/benchmark/README.md).

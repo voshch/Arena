@@ -24,6 +24,7 @@ def _ros_gate():
 
 class _Robots:
     managers: dict = {}
+    crashes: dict = {}
 
     def __init__(self, log: list[str]) -> None:
         self.log = log
@@ -56,8 +57,8 @@ class _TmObstacles:
         self.log = log
         self.error = error
 
-    async def reset(self, seed: int) -> tuple[list, list]:
-        del seed
+    async def reset(self, seed: int, robots: dict | None = None) -> tuple[list, list]:
+        del seed, robots
         self.log.append("tm_obstacles")
         if self.error is not None:
             raise self.error

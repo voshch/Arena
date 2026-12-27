@@ -258,6 +258,10 @@ class GestureLayer:
         self._dropped: dict[tuple[int, str], tuple] = {}  # last channel whose generator failed, not resubmitted until it changes
         self._look()
 
+    def active(self, agent_id: int) -> bool:
+        """Whether the agent has a live gesture slot, a releasing one included."""
+        return agent_id in self._agents
+
     def phases(self, agent_id: int) -> dict[str, tuple[str, str, str, str]]:
         """Overlay slot -> (gesture kind, wire channel, phase, clip name) for the agent's live gesture slots."""
         ag = self._agents.get(agent_id)

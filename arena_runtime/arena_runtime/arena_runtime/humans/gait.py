@@ -7,7 +7,11 @@ anatomical (sagittal flexion, antiphase baked into the emitted values).
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
+
+import attrs
+import numpy as np
 
 from .profile import JOINT_NAMES, GaitProfile, PoseProfile, default_profile
 
@@ -80,6 +84,80 @@ LIMITS: tuple[tuple[float, float], ...] = (
 )
 
 
+_LIMITS_LO = np.array([lo for lo, _ in LIMITS])
+_LIMITS_HI = np.array([hi for _, hi in LIMITS])
+_JOINT_INDEX = {name: i for i, name in enumerate(JOINT_NAMES)}
+_WAIST, _Y_HEAD, _P_HEAD = (_JOINT_INDEX[name] for name in ("waist", "y_head", "p_head"))
+
+
+def _grown(array: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
+    """The array in the low corner of a larger one of zeros."""
+    out = np.zeros(shape)
+    out[tuple(slice(size) for size in array.shape)] = array
+    return out
+
+
+class _GaitStack:
+    """The signals and limits of several gaits as arrays (gaits, joints) over JOINT_NAMES, harmonics (gaits, K, joints), with room to grow."""
+
+    def __init__(self) -> None:
+        self.index: dict[int, int] = {}  # row by id of the gait, which `_gaits` keeps alive
+        self._gaits: list[GaitProfile] = []
+        n = len(JOINT_NAMES)
+        self.mean, self.shift, self.lo, self.hi = (np.zeros((0, n)) for _ in range(4))
+        self.amp, self.phase = np.zeros((0, 1, n)), np.zeros((0, 1, n))
+        self._allocate(16, 1)
+
+    def _allocate(self, rows: int, orders: int) -> None:
+        n = len(JOINT_NAMES)
+        self.mean, self.shift = _grown(self.mean, (rows, n)), _grown(self.shift, (rows, n))
+        self.amp, self.phase = _grown(self.amp, (rows, orders, n)), _grown(self.phase, (rows, orders, n))
+        lo, hi = np.tile(_LIMITS_LO, (rows, 1)), np.tile(_LIMITS_HI, (rows, 1))
+        lo[: len(self.lo)], hi[: len(self.hi)] = self.lo, self.hi
+        self.lo, self.hi = lo, hi
+
+    def add(self, gait: GaitProfile) -> None:
+        """Take the gait in, nothing for one it has."""
+        if id(gait) in self.index:
+            return
+        g = len(self._gaits)
+        orders = max((len(js.signal.harmonics) for js in gait.joints.values()), default=0)
+        if g == len(self.mean) or orders > self.amp.shape[1]:
+            self._allocate(2 * g if g == len(self.mean) else len(self.mean), max(orders, self.amp.shape[1]))
+        for joint, js in gait.joints.items():
+            i = _JOINT_INDEX[joint]
+            self.mean[g, i], self.shift[g, i] = js.signal.mean, js.shift
+            for k, (amp, phase) in enumerate(js.signal.harmonics):
+                self.amp[g, k, i], self.phase[g, k, i] = amp, phase
+        for joint, (low, high) in gait.limits.items():
+            self.lo[g, _JOINT_INDEX[joint]], self.hi[g, _JOINT_INDEX[joint]] = low, high
+        self._gaits.append(gait)
+        self.index[id(gait)] = g
+
+    def __len__(self) -> int:
+        return len(self._gaits)
+
+    def evaluate(self, gaits: np.ndarray, phi: np.ndarray, gain: np.ndarray, stride: np.ndarray) -> np.ndarray:
+        """Clamped angles (N, joints) of N gait rows at their warped phases."""
+        at = phi[:, None] + self.shift[gaits]
+        value = self.mean[gaits]
+        for k in range(self.amp.shape[1]):
+            value += stride[:, None] * self.amp[gaits, k] * np.sin((k + 1) * at + self.phase[gaits, k])
+        return np.clip(gain[:, None] * value, self.lo[gaits], self.hi[gaits])
+
+
+@attrs.frozen
+class GaitStep:
+    """One agent's input to `GaitGenerator.compute`."""
+
+    agent_id: int
+    animation_state: int
+    speed: float
+    dt: float
+    phase: float | None = None
+    profile: PoseProfile | None = None
+
+
 class GaitGenerator:
     """Deterministic per-agent gait synthesis emitting semantic joint angles per the JOINTS.md wire contract."""
 
@@ -88,6 +166,7 @@ class GaitGenerator:
     def __init__(self) -> None:
         self._phase: dict[int, float] = {}
         self._stride: dict[int, tuple[float, float]] = {}  # agent -> (walking speed, stride share)
+        self._stack = _GaitStack()
 
     def _get_phase(self, agent_id: int) -> float:
         if agent_id not in self._phase:
@@ -140,6 +219,45 @@ class GaitGenerator:
 
         limits = gait.limits if gait is not None else {}
         return {name: _clamp(angles.get(name, 0.0), *limits.get(name, LIMITS[i])) for i, name in enumerate(self.JOINT_NAMES)}
+
+    def compute_many(self, steps: Sequence[GaitStep]) -> np.ndarray:
+        """`compute` of every step as one (N, JOINT_NAMES) array."""
+        out = np.empty((len(steps), len(self.JOINT_NAMES)))
+        cycles: list[tuple[int, GaitProfile, float, float, float]] = []
+        swaying: list[tuple[int, float]] = []
+        for row, step in enumerate(steps):
+            profile = default_profile() if step.profile is None else step.profile
+            if step.animation_state in (_WALKING, _RUNNING):
+                gait = profile.walk if step.animation_state == _WALKING else profile.run
+                speed = abs(step.speed)
+                phi = self._advance(step.agent_id, math.copysign(2.0 * math.pi * gait.cadence(speed) * step.dt, step.speed), step.phase)
+                gain, stride = gait.gain(speed), self._advance_stride(step.agent_id, speed, step.dt)
+            else:
+                phi = self._advance(step.agent_id, 2.0 * math.pi * 0.25 * step.dt, step.phase)
+                if profile.idle is None:
+                    swaying.append((row, phi))
+                    continue
+                gait, gain, stride = profile.idle, 1.0, 1.0
+            cycles.append((row, gait, gait.phase_warp(phi), gain, stride))
+        if cycles:
+            rows, gaits, phi, gain, stride = zip(*cycles, strict=True)
+            out[list(rows)] = self._stacked(gaits).evaluate(np.array([self._stack.index[id(gait)] for gait in gaits]), np.array(phi), np.array(gain), np.array(stride))
+        if swaying:
+            rows, phases = [row for row, _ in swaying], np.array([phi for _, phi in swaying])
+            sway = np.zeros((len(rows), len(self.JOINT_NAMES)))
+            sway[:, _WAIST] = 0.03 * np.sin(phases)
+            sway[:, _Y_HEAD] = 0.06 * np.sin(0.3 * phases)
+            sway[:, _P_HEAD] = 0.02 * np.sin(0.5 * phases + 1.0)
+            out[rows] = np.clip(sway, _LIMITS_LO, _LIMITS_HI)
+        return out
+
+    def _stacked(self, gaits: Sequence[GaitProfile]) -> _GaitStack:
+        """The stack with all of these gaits, started over once most of what it holds went unused."""
+        if len(self._stack) > 256 + 8 * len(gaits):
+            self._stack = _GaitStack()
+        for gait in gaits:
+            self._stack.add(gait)
+        return self._stack
 
     def _advance(self, agent_id: int, step: float, phase: float | None) -> float:
         if phase is None:

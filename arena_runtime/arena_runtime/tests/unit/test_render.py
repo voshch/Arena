@@ -11,12 +11,13 @@ from pathlib import Path
 import pytest
 from arena_bringup.constants import SimSimulator
 from arena_robots.served_urdf import ServedURDF
+from builtin_interfaces.msg import Time
 
 from arena_runtime.shared import Orientation, Pose, Position
 from arena_runtime.sim import SimKwargs, SimUnavailable
 from arena_runtime.sim._renderer import moving_links
 from arena_runtime.sim._robot import rendered_sensors, without_rendered_sensors
-from arena_runtime.sim.render import MovingBox, camera_channel, create, frame_period, next_frame, owned_cameras, resend
+from arena_runtime.sim.render import MovingBox, camera_channel, create, frame_period, next_frame, owned_cameras, resend, rests
 
 URDF = """<robot name="r">
   <link name="base"/><link name="wheel"/><link name="arm"/><link name="mount"/>
@@ -55,6 +56,14 @@ def test_next_frame_waits_out_the_render_period() -> None:
 
 def test_next_frame_follows_a_clock_that_goes_back() -> None:
     assert next_frame(0.02, 5.0, 0.1) == pytest.approx(0.1)
+
+
+def test_a_standing_clock_gets_one_packet() -> None:
+    held = Time(sec=1, nanosec=32_000_000)
+    assert rests(held, Time(sec=1, nanosec=32_000_000), Time(sec=1))
+    assert not rests(held, Time(sec=1, nanosec=30_000_000), Time(sec=1))
+    assert not rests(held, held, held)
+    assert not rests(None, None, None)
 
 
 def test_frame_period_is_the_fastest_camera_up_to_the_cap() -> None:

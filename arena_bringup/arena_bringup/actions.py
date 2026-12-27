@@ -2,6 +2,7 @@ import typing
 from collections.abc import Mapping
 
 import launch
+import launch.events.process
 import launch.launch_description_source
 import launch_ros.actions
 
@@ -100,3 +101,9 @@ def gz_services_bridge() -> launch_ros.actions.Node:
             '/world/default/control@ros_gz_interfaces/srv/ControlWorld',
         ],
     )
+
+
+def fail_without(event: launch.events.process.ProcessExited, context: launch.LaunchContext) -> None:
+    """The `on_exit` of a process that never ends by itself: fail the launch, unless it is shutting down already."""
+    if not context.is_shutdown:
+        raise RuntimeError(f'{event.process_name} exited with code {event.returncode}')

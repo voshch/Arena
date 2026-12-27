@@ -21,6 +21,14 @@ Typical use in `arena_runtime.launch.py` - the simulator is wrapped so its arg m
 IsolatedGroupAction([launch_simulator])
 ```
 
+### `fail_without`
+
+The `on_exit` handler of a process that never ends by itself, the simulator and
+the runtime node. When it does, the launch shuts down and exits with code 1,
+whatever the code of the process: a simulator's own launch exits with 0 even
+after a crash. While the launch is already shutting down it does nothing, so a
+normal stop exits with code 0.
+
 ## substitutions.py
 
 [`substitutions.py`](substitutions.py)

@@ -18,6 +18,7 @@ EXPECTED = {
     "task.episode.node_ping.period",
     "task.episode.node_ping.misses",
     "task.episode.silence_timeout",
+    "task.episode.stale_plan",
 }
 
 
@@ -39,6 +40,12 @@ def test_episode_params_are_the_declared_task_episode_parameters() -> None:
 
     declared = {name: param for group in _groups() for name, param in group.by_name().items() if name.startswith("task.episode.")}
     assert declared == EPISODE_PARAMS
+
+
+def test_missing_plans_fail_the_episode_by_default() -> None:
+    from arena_runtime.env.constants.runtime import RobotParams
+
+    assert RobotParams.STALE_PLAN.default == "fail"
 
 
 def test_no_parameter_name_is_declared_by_two_groups() -> None:

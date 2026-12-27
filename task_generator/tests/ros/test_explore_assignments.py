@@ -39,7 +39,7 @@ class _Manager:
 
 
 class _World:
-    def get_positions_on_map(self, n: int, safe_dist: float, forbidden_zones: object = None, polygon: object = None) -> list[object]:
+    def get_positions_on_map(self, n: int, safe_dist: float, forbidden_zones: object = None, polygon: object = None, clearance: float | None = None) -> list[object]:
         from arena_runtime.shared import Position
 
         return [Position(float(i), 0.0, 0.0) for i in range(n)]

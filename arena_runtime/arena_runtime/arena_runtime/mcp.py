@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import Field
 
-from arena_mcp.core import JOBS, LATCHED, ROS, Domain, ToolError, cli, env_table, msgs
+from arena_mcp.core import JOBS, LATCHED, ROS, Domain, ToolError, env_table, msgs
 from arena_mcp.core.envs import NO_RUNTIME, RUNTIME, tg
 from arena_mcp.core.jobs import FAILED, RUNNING, JobHandle
 
@@ -402,9 +402,22 @@ async def runtime_lockstep_advance(
 async def runtime_lockstep_gate(
     channels: Annotated[list[str], Field(description="preset names (engine, peds) or 'name|topic|type|period_s|role' with role hard or soft, {env} in a topic expands per env; empty clears")],
 ) -> dict[str, Any]:
-    """Replace the lockstep gate channels of the cli registration, global to all envs, through `arena lockstep gate`."""
-    done = await asyncio.to_thread(cli.run, "lockstep", "gate", *channels, timeout=90.0)
-    return {"command": done["command"], "output": done["stdout"].strip()}
+    """Replace the lockstep gate channels of the cli registration, global to all envs, with the request `arena lockstep gate` sends."""
+    from arena_runtime_msgs.msg import LockstepChannel, LockstepRegistration
+    from arena_runtime_msgs.srv import LockstepRegister
+
+    from arena_cli import lockstep_gate
+    from arena_cli.common import CLIError
+
+    try:
+        parsed = [lockstep_gate.parse_channel(spec) for spec in channels]
+    except CLIError as exc:
+        raise ToolError(str(exc)) from None
+    registration = LockstepRegistration(caller="cli", env="", channels=[LockstepChannel(**c) for c in parsed])
+    response = await ROS.call(LockstepRegister, f"{LOCKSTEP}/register", LockstepRegister.Request(registration=registration), timeout=30.0, ready=10.0, hint=NO_RUNTIME)
+    if not response.success:
+        raise ToolError(response.error_msg)
+    return {"output": lockstep_gate.summary(parsed)}
 
 
 @domain.tool(idempotent=True)

@@ -704,6 +704,11 @@ class Camera:
         path = record_path(out or default_name("take"))
         return self._run((str(path), float(fps)), force=bool(force), lockstep=bool(lockstep), mounts=mounts, env=env)
 
+    def starts_in_world(self, camera: RigCamera) -> bool:
+        """Whether `camera` sends a pose before any verb of its own sets the reference it is relative to."""
+        first = next((atom for action in camera.actions for atom in action.atoms() if isinstance(atom, _Look | _Segment | _Ref | _Pov)), None)
+        return isinstance(first, _Look | _Segment)
+
     async def prepare(self, take: CameraTake) -> None:
         """Let each queued action of `take`'s camera set up against a connected node before the timeline runs."""
         for action in take.camera.actions:

@@ -13,7 +13,7 @@ import pytest
 pytest.importorskip("arena_mcp")
 pytest.importorskip("rclpy")
 
-from arena_mcp.core import JOBS, ROS, ToolError, cli
+from arena_mcp.core import JOBS, ROS, ToolError
 
 from arena_runtime import mcp
 
@@ -321,21 +321,9 @@ def _cli_channels(status: dict) -> list[dict]:
     return [channel for reg in status["registrations"] if reg["caller"] == "cli" for channel in reg["channels"]]
 
 
-async def _gate_reachable() -> bool:
-    try:
-        await mcp.runtime_lockstep_gate([])
-    except ToolError as exc:
-        if "lockstep unreachable" in str(exc):
-            return False
-        raise
-    return True
-
-
-@pytest.mark.skipif(not cli.sourced(), reason="needs a shell that sourced arena")
-def test_lockstep_gate_runs_the_cli_verb_with_specs_and_presets(rig: Rig) -> None:
-    rig.run(rig.until(_gate_reachable, 60.0, "the ros2 cli to discover the register service"), timeout=120.0)
+def test_lockstep_gate_registers_specs_and_presets_as_the_cli_caller(rig: Rig) -> None:
     gated = rig.run(mcp.runtime_lockstep_gate([f"beat|/mcp/beat|{BEAT}|0.1|soft"]), timeout=120.0)
-    assert gated["command"].startswith("arena lockstep gate") and gated["output"] == "cli gates: beat"
+    assert gated["output"] == "cli gates: beat"
     status = rig.run(_status_where(rig, lambda status: [channel["name"] for channel in _cli_channels(status)] == ["beat"], "cli registration"))
     assert _cli_channels(status)[0]["hard"] is False
     with pytest.raises(ToolError, match="cannot resolve type"):

@@ -26,7 +26,7 @@ import sensor_msgs.msg
 import shapely
 import std_msgs.msg
 import tf2_ros
-from arena_rclpy_mixins.Async import LaunchHandle
+from arena_rclpy_mixins.Async import LaunchHandle, ProcessCrash, ProcessCrashed
 from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.shared import FrameNamespace, Namespace
 from arena_rclpy_mixins.Time import Time
@@ -43,6 +43,7 @@ from arena_simulation_setup.shared.task import condition_entities
 from arena_runtime._node import NodeInterface
 from arena_runtime.env.constants import Constants
 from arena_runtime.env.environment_manager import EnvironmentManager
+from arena_runtime.env.node_watch import NodePinger
 from arena_runtime.env.robot_manager.controller_manager_client import ControllerManagerClient
 from arena_runtime.env.robot_manager.controller_transitions import next_transition
 from arena_runtime.env.robot_manager.follow_goal import GOAL_ROTATION_RAD, FollowObserver
@@ -89,6 +90,8 @@ _COLLISION_MONITOR_RULES = '+[**/collision_monitor:info]'
 
 _CONTROLLER_POLL = 0.2
 _POLICY_TIMEOUT = 120.0
+_REPLACED_TIMEOUT = 60.0
+_REPLACED_PING = 1.0
 _CM_CALL_TIMEOUT = 10.0
 _CM_REFUSAL_GRACE_S = 20.0
 _CM_SWITCH_TIMEOUT = 60.0
@@ -329,6 +332,7 @@ class RobotManager(NodeInterface):
 
         self._config = robot.model.resolve_sync()
         self._caps = robot.caps_of(self._config)
+        self._base_link: str | None = None
 
         self._namespace = namespace
         self._environment_manager = environment_manager
@@ -345,6 +349,7 @@ class RobotManager(NodeInterface):
         self._robot.extra.setdefault('namespace', self.namespace)
 
         self._publish_goal_task: asyncio.Task | None = None
+        self._send: tuple[PhaseState, asyncio.Task[None]] | None = None
         self._watchers: list[Callable[[RobotManager], None]] = []
         self._launch_handle = None
         self._task_phase_pub = self.node.create_publisher(
@@ -470,6 +475,7 @@ class RobotManager(NodeInterface):
         kwargs.update(own)
         if cap == 'mobile':
             kwargs.setdefault('train_mode', declare(self.node, NodeParams.ROBOT_TRAIN).value)
+            kwargs.setdefault('headless', declare(self.node, NodeParams.HEADLESS).value)
         return kwargs
 
     async def set_up_robot(self):
@@ -516,7 +522,9 @@ class RobotManager(NodeInterface):
 
     @property
     def base_frame(self) -> str:
-        return self.frame(self.body.base_frame).raw()
+        if self._base_link is None:
+            self._base_link = self.body.base_frame
+        return self.frame(self._base_link).raw()
 
     @property
     def environment_manager(self) -> EnvironmentManager:
@@ -538,6 +546,7 @@ class RobotManager(NodeInterface):
 
     def _stop_current_task(self) -> None:
         self._runner.stop()
+        self._cancel_send()
         self._follow_observer = None
         self._phase_failure = None
         if self._publish_goal_task is not None:
@@ -581,6 +590,7 @@ class RobotManager(NodeInterface):
 
     def begin_episode(self) -> None:
         self._judge_epoch += 1
+        self._cancel_send()
         self._stopping = False
         self._judged_pose = None
         self._runner.begin_episode()
@@ -591,6 +601,11 @@ class RobotManager(NodeInterface):
         self._phase_failure = None
         self._cabin_to_clear = ""
         self._adapterless_holds = set()
+
+    @property
+    def goal_in_flight(self) -> bool:
+        """Whether the goal of a phase the tick dispatched is still being sent."""
+        return self._send is not None and not self._send[1].done()
 
     @property
     def placed(self) -> bool:
@@ -720,30 +735,72 @@ class RobotManager(NodeInterface):
         self._task_phase_pub.publish(message)
 
     async def _dispatch(self, state_index: int) -> None:
-        """Dispatch one phase to its adapter, a hold or ped-target phase first taking its pose from the live state, a judge-only goto to none."""
-        from arena_runtime.env.adapters.mobile import MobileAdapter
-        from arena_runtime.env.request import ElevatorRidePhase, FollowPhase, GoToPhase, kind_of
+        """Dispatch one phase to its adapter and wait until its goal is sent."""
+        goal = self._begin_dispatch(state_index)
+        if goal is not None:
+            await self._send_goal(*goal)
 
+    def _dispatch_in_background(self, state_index: int) -> None:
+        """Dispatch one phase to its adapter, sending its goal in a task the tick does not wait for."""
+        goal = self._begin_dispatch(state_index)
+        if goal is not None:
+            self._send = (goal[0], asyncio.ensure_future(self._send_goal_warning(*goal)))
+
+    async def _send_goal_warning(self, state: PhaseState, adapter: Adapter, dispatched: TaskPhase) -> None:
+        from arena_runtime.env.request import kind_of
+
+        try:
+            await self._send_goal(state, adapter, dispatched)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            kind = kind_of(state.phase)
+            self._logger.warning(f"robot {self.name!r}: sending its {kind.name} goal to {adapter.client_for(kind).action_endpoint()} failed: {exc!r}")
+
+    def _cancel_send(self) -> None:
+        """Stop waiting for the goal of a phase that is no longer active, a goal its server accepts later is canceled."""
+        if self._send is not None:
+            self._send[1].cancel()
+            self._send = None
+
+    def _sending(self, state: PhaseState) -> bool:
+        """Whether the goal of `state` is still being sent, dropping a send whose phase is no longer the active one."""
+        if self._send is None:
+            return False
+        sent, task = self._send
+        if sent is not state:
+            self._cancel_send()
+            return False
+        if not task.done():
+            return True
+        self._send = None
+        return False
+
+    def _begin_dispatch(self, state_index: int) -> tuple[PhaseState, Adapter, TaskPhase] | None:
+        """Mark one phase dispatched, a hold or ped-target phase taking its pose from the live state, and return what its goal is sent with if it has one."""
+        from arena_runtime.env.request import ElevatorRidePhase, GoToPhase, kind_of
+
+        self._cancel_send()
         state = self._runner.phases[state_index]
         phase = state.phase
         self._follow_observer = None
         self._publish_task_phase(state)
         if isinstance(phase, GoToPhase) and not phase.dispatch:
             state.dispatched = True
-            return
+            return None
         if self.is_drone and isinstance(phase, GoToPhase) and phase.pose is not None:
             altitude = phase.pose.position.z
             band = self._caps.drone.altitude
             if altitude != 0.0 and not band.min <= altitude <= band.max:
                 state.dispatched = True
                 self.fail_phase(f"goal altitude {altitude:g} m is outside the drone flight band [{band.min:g}, {band.max:g}] m")
-                return
+                return None
         if isinstance(phase, GoToPhase) and phase.hold and kind_of(phase) not in self._adapters:
             self._adapterless_holds.add(state_index)
         if isinstance(phase, GoToPhase) and phase.pose is None:
             pose = self._dispatch_pose(phase)
             if pose is None:
-                return
+                return None
             phase = attrs.evolve(phase, pose=pose)
             state.phase = phase
             state.monitor.phase = phase
@@ -756,18 +813,28 @@ class RobotManager(NodeInterface):
         adapter = self._adapters.get(kind)
         if adapter is None:
             if state_index in self._adapterless_holds:
-                return
+                return None
             if kind not in self._unsupported_kinds_logged:
                 self._unsupported_kinds_logged.add(kind)
                 self._logger.warning(f"robot {self.name!r} has no adapter for phase kind {kind.name!r}; synthesizing UNSUPPORTED_CAP failure on next tick")
-            return
+            return None
         dispatched = attrs.evolve(phase, pose=self.to_map_pose(phase.pose)) if isinstance(phase, GoToPhase) and phase.pose is not None else phase
+        return state, adapter, dispatched
+
+    async def _send_goal(self, state: PhaseState, adapter: Adapter, dispatched: TaskPhase) -> None:
+        """Send the goal of `state` through its adapter, cancel it if the phase stopped being active meanwhile."""
+        from arena_runtime.env.adapters.mobile import MobileAdapter
+        from arena_runtime.env.request import FollowPhase
+
         await adapter.dispatch_phase(dispatched, self)
+        if self._runner.active_state is not state:
+            adapter.cancel_goals()
+            return
         if self._publish_goal_task is not None:
             self._publish_goal_task.cancel()
             self._publish_goal_task = None
         self._note_goal_inputs(state)
-        if isinstance(adapter, MobileAdapter) and not isinstance(phase, FollowPhase):
+        if isinstance(adapter, MobileAdapter) and not isinstance(dispatched, FollowPhase):
             self._publish_goal_task = asyncio.create_task(adapter.publish_goal_loop())
 
     async def _tick_follow(self, phase: FollowPhase, state: PhaseState, sample: Sample, adapter: MobileAdapter) -> None:
@@ -805,10 +872,11 @@ class RobotManager(NodeInterface):
             return await self._settle(self._runner.step(sample, zones, None, (None, None)))
         self._publish_task_phase(state)
         if not state.dispatched:
-            await self._dispatch(state.index)
+            self._dispatch_in_background(state.index)
             state = self._runner.active_state
             if self._judge_epoch != epoch or state is None or not state.dispatched:
                 return Transition()
+        sending = self._sending(state)
         kind = kind_of(state.phase)
         adapter = self._adapters.get(kind)
         failure, self._phase_failure = self._phase_failure, None
@@ -820,17 +888,17 @@ class RobotManager(NodeInterface):
             transition = self._runner.fail_active(self._outcome_for_phase(state.phase)[1] or "")
         elif isinstance(state.phase, FollowPhase):
             transition = self._runner.step(sample, zones, None, (None, None))
-            if not transition.stop and transition.ended is None and isinstance(adapter, MobileAdapter):
+            if not sending and not transition.stop and transition.ended is None and isinstance(adapter, MobileAdapter):
                 await self._tick_follow(state.phase, state, sample, adapter)
         else:
-            action_done = None if isinstance(state.phase, GoToPhase) else bool(adapter.client_for(kind).is_done())
-            dispatched = self.active_dispatch_phase()
+            action_done = None if isinstance(state.phase, GoToPhase) else not sending and bool(adapter.client_for(kind).is_done())
+            dispatched = None if sending else self.active_dispatch_phase()
             if dispatched is not None:
                 adapter.on_phase_tick(dispatched, self)
             ride = state.phase if isinstance(state.phase, ElevatorRidePhase) else None
             boarded = state.monitor.held
-            unjudged = ride is not None or (isinstance(state.phase, GoToPhase) and not state.phase.dispatch)
-            transition = self._runner.step(sample, zones, action_done, (None, None) if unjudged else self._outcome_for_phase(state.phase), adapter.signal)
+            unjudged = sending or ride is not None or (isinstance(state.phase, GoToPhase) and not state.phase.dispatch)
+            transition = self._runner.step(sample, zones, action_done, (None, None) if unjudged else self._outcome_for_phase(state.phase), None if sending else adapter.signal)
             if ride is not None and transition.ended is state:
                 self._set_elevator_target(ride, release=True)
                 if state.outcome == "met":
@@ -843,6 +911,8 @@ class RobotManager(NodeInterface):
         ended = transition.ended
         if ended is not None:
             self._follow_observer = None
+            if self._send is not None and self._send[0] is ended:
+                self._cancel_send()
         if ended is not None and ended.outcome == "failed":
             self._logger.info(f"robot {self.name!r} phase {ended.index} ({ended.phase.kind}) failed ({ended.reason})")
         elif ended is not None and ended.outcome == "dropped" and ended.loop is not None:
@@ -867,7 +937,7 @@ class RobotManager(NodeInterface):
         if ended is not None:
             self._release_adapter(ended, state)
         if state is not None and not state.dispatched:
-            await self._dispatch(state.index)
+            self._dispatch_in_background(state.index)
         return transition
 
     async def _cancel_ended(self, ended: PhaseState) -> None:
@@ -910,10 +980,26 @@ class RobotManager(NodeInterface):
         if self.node._set_semantic(phase.target, 'target', value):
             self._logger.debug(f"robot {self.name!r}: elevator {phase.target!r} target -> {value!r}")
 
+    async def hold_start(self) -> None:
+        """Keep each adapter from moving the robot until `on_start`."""
+        for adapter in dict.fromkeys(self._adapters.values()):
+            await adapter.hold_start()
+
+    async def come_to_rest(self, pose: Pose) -> None:
+        """Stop the robot and let it come to rest before a teleport to `pose`."""
+        await asyncio.gather(*(a.before_move(pose, self) for a in self._adapter_instances))
+        self._stop_pub.publish(geometry_msgs.msg.Twist())
+        await self._await_rest()
+
     async def before_start(self) -> None:
         """Let each adapter act last in the reset, before the episode's start time is taken."""
         for adapter in dict.fromkeys(self._adapters.values()):
             await adapter.before_start()
+
+    async def on_start(self) -> None:
+        """Let each adapter move the robot from the episode's start time on."""
+        for adapter in dict.fromkeys(self._adapters.values()):
+            await adapter.on_start()
 
     @property
     async def is_done(self) -> bool:
@@ -1246,16 +1332,15 @@ class RobotManager(NodeInterface):
 
         # TF reports the realized map frame, pose is env-local
         target = self._environment_manager.realize(pose)
-        await asyncio.gather(*(a.before_move(pose, self) for a in self._adapter_instances))
-        self._stop_pub.publish(geometry_msgs.msg.Twist())
-        await self._await_rest()
+        if not stand:
+            await self.come_to_rest(pose)
         if not await self._teleport_stepped(target, stand=stand):
             await self._teleport_windowed(target, stand=stand)
 
         await asyncio.gather(*(a.on_move(pose, self) for a in self._adapter_instances))
 
     async def move(self, pose: Pose, *, stand: bool = False) -> None:
-        """Teleport the robot to ``pose``, stand puts its joints at their initial positions. Positioning only, no task dispatch."""
+        """Teleport the robot to ``pose``, stand puts its joints at their initial positions and takes the robot as resting. Positioning only, no task dispatch."""
         self._start_pos = pose
         await self._apply_pose(pose, stand=stand)
         self._notify()
@@ -1282,6 +1367,17 @@ class RobotManager(NodeInterface):
             if stamp != 0 and (stale := self._pose_watch.fault(stamp, now, limit)) is not None:
                 return stale
         return next((fault for adapter in self._adapter_instances if (fault := adapter.fault(now, limit, ended=ended)) is not None), None)
+
+    def missed_inputs(self) -> str | None:
+        """The inputs a planner of the robot ticked without in this episode, None when every tick had them."""
+        return next((missed for adapter in self._adapter_instances if (missed := adapter.missed_inputs()) is not None), None)
+
+    def stale_plan(self) -> str | None:
+        """What a planner of the robot drives without at the end of an episode, None while its plans keep coming."""
+        if not self._environment_manager.moves_robots:
+            return None
+        now = Now.of(self.node)
+        return next((stale for adapter in self._adapter_instances if (stale := adapter.stale_plan(now)) is not None), None)
 
     def _notify(self) -> None:
         for fn in self._watchers:
@@ -1381,14 +1477,41 @@ class RobotManager(NodeInterface):
 
         async with self.node.unpause_window():
             await self.node.await_sim_step()
-            self._launch_handle = await self.node.do_launch_tracked(launch_description)
-            ready_timeout = self.node.conf.Robot.READY_TIMEOUT.value
-            await asyncio.gather(*(a.await_ready(self, node_paths, ready_timeout) for a in self._adapter_instances))
-            await self.bring_up_controllers()
-            if self._runs_policy:
-                await self._await_policy(min(ready_timeout, _POLICY_TIMEOUT))
-            for adapter in self._adapter_instances:
-                await adapter.on_controllers_active(self)
+            pinger = NodePinger(self.node, str(self.namespace), 1)
+            listed, servers = pinger.present(), pinger.action_servers()
+            handle = await self.node.do_launch_tracked(launch_description)
+            self._launch_handle = handle
+            try:
+                await handle.unless_crashed(self._await_launched(node_paths, pinger, listed, servers))
+            except ProcessCrashed as crash:
+                adapters = ", ".join(f"{cap} {kind}" for cap, kind in self._cap_adapters.items())
+                raise ProcessCrashed(f"robot {self.name!r} ({adapters}) failed to start, the env itself is up: {crash}") from None
+
+    async def _await_launched(self, node_paths: set[str], pinger: NodePinger, listed: set[str], servers: dict[str, set[bytes]]) -> None:
+        """Wait until the launched adapters, controllers and policy are ready."""
+        ready_timeout = self.node.conf.Robot.READY_TIMEOUT.value
+        await asyncio.gather(*(a.await_ready(self, node_paths, ready_timeout) for a in self._adapter_instances))
+        await self.bring_up_controllers()
+        if self._runs_policy:
+            await self._await_policy(min(ready_timeout, _POLICY_TIMEOUT))
+        await self._await_replaced(pinger, listed, servers, min(ready_timeout, _REPLACED_TIMEOUT))
+        for adapter in self._adapter_instances:
+            await adapter.on_controllers_active(self)
+
+    @property
+    def crashes(self) -> tuple[ProcessCrash, ...]:
+        """The processes of the robot's launch that crashed since it was set up."""
+        return () if self._launch_handle is None else self._launch_handle.crashes
+
+    async def _await_replaced(self, pinger: NodePinger, listed: set[str], servers: dict[str, set[bytes]], timeout: float) -> None:
+        """Wait until the nodes and action servers listed before the launch, left by an earlier robot of this name, are the launched ones or gone."""
+        try:
+            async with asyncio.timeout(timeout):
+                await pinger.replaced(listed, servers, _REPLACED_PING)
+        except TimeoutError:
+            self._logger.warning(f"robot {self.name!r}: not all of {sorted(listed)} are replaced after {timeout:.0f}s")
+        finally:
+            pinger.close()
 
     @property
     def _publishes_acoustics(self) -> bool:
@@ -1465,13 +1588,19 @@ class RobotManager(NodeInterface):
         while self._publishers:
             self.node.destroy_publisher(self._publishers.pop())
 
+    async def end_goals(self) -> None:
+        self._cancel_send()
+        await asyncio.gather(*(a.end_goals() for a in self._adapter_instances), return_exceptions=True)
+
     async def destroy(self):
+        self._cancel_send()
         if self._publish_goal_task is not None:
             self._publish_goal_task.cancel()
             self._publish_goal_task = None
         if self._fall_tracker is not None:
             self._fall_tracker.destroy()
             self._fall_tracker = None
+        await self.end_goals()
         results = await asyncio.gather(
             *(a.teardown() for a in self._adapter_instances),
             return_exceptions=True,

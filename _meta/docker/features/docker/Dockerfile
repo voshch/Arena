@@ -27,7 +27,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 
 RUN PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin \
-    pipx install git+https://github.com/voshch/vcstool.git
+    pipx install git+https://github.com/voshch/vcstool.git@9f4b8098fa04d6d434cde5d6e04104c7dc3c7565
 
 WORKDIR /opt/arena_ws
 

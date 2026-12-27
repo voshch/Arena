@@ -2,11 +2,13 @@
 
 import abc
 import asyncio
+import contextvars
 import typing
 from collections.abc import Collection, Iterable, Mapping, Sequence
 
 import rclpy.subscription
 import rclpy.time
+import shapely
 import tf2_ros
 from arena_people_msgs.msg import PedestrianFrame
 from arena_rclpy_mixins.Time import Time
@@ -29,6 +31,7 @@ from arena_runtime.shared import (
     Wall,
 )
 from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
+from arena_runtime.tf_wire import BatchTransformListener
 
 if typing.TYPE_CHECKING:
     import arena_robots.caps
@@ -143,6 +146,10 @@ class SimLifecycle(abc.ABC):
         raise NotImplementedError('lockstep stepping unsupported')
 
 
+MID_EPISODE: contextvars.ContextVar[bool] = contextvars.ContextVar('mid_episode', default=False)
+"""True while obstacles spawn into a running episode, which must not wait for anything slow."""
+
+
 class ObstacleITF(abc.ABC):
     """Abstract base class for obstacle management in simulators."""
 
@@ -169,6 +176,11 @@ class PedestrianITF(abc.ABC):
     async def pedestrian_spawn(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
         """Spawn pedestrians."""
         raise NotImplementedError()
+
+    def pedestrian_expect(self, pedestrians: Sequence[DynamicObstacle]) -> bool:
+        """Announce pedestrians that may join during the episode, True when the next `pedestrian_spawn`, an empty one too, prepares their bodies."""
+        del pedestrians
+        return False
 
     @abc.abstractmethod
     async def pedestrian_move(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
@@ -331,7 +343,7 @@ class MechanismITF:
         _semantics: SemanticsManager
         _agent_robots: dict[str, tuple[str, float]]
         _mechanism_tf_buffer: tf2_ros.Buffer | None
-        _mechanism_tf_listener: tf2_ros.TransformListener | None
+        _mechanism_tf_listener: BatchTransformListener | None
         _lights: dict[str, Light]
         _light_outputs: dict[str, tuple[float, float]]
         _light_poses: dict[str, tuple[Position, float]]
@@ -405,7 +417,7 @@ class MechanismITF:
         """Track a spawned robot for disc and pose reads, bringing up the TF machinery on first use."""
         if self._mechanism_tf_buffer is None:
             self._mechanism_tf_buffer = tf2_ros.Buffer()
-            self._mechanism_tf_listener = tf2_ros.TransformListener(self._mechanism_tf_buffer, self.node)
+            self._mechanism_tf_listener = BatchTransformListener(self._mechanism_tf_buffer, self.node)
         self._agent_robots[robot.sim_path] = (
             robot.frame.tf(robot.body_of(view).base_frame),
             robot_footprint_radius(robot.caps_of(view)),
@@ -420,6 +432,12 @@ class MechanismITF:
     def attach_human_simulator(self, hs: HumanSimulator) -> None:
         """Attach a human simulator for ped position reads and teleport dispatch."""
         self._human_simulator = hs
+
+    def door_leaves(self, floor_z: float) -> dict[str, shapely.Geometry]:
+        """Plan outline of every door leaf that blocks the level at `floor_z` right now, by door name."""
+        from ._mechanism_shim import door_leaf_footprints
+
+        return door_leaf_footprints(self, floor_z)
 
     def stair_travel(self) -> dict[str, float]:
         """How far the treads of each spawned stair half have moved, by stair name."""

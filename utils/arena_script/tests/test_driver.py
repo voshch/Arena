@@ -23,6 +23,7 @@ import tf2_ros
 from arena_runtime_msgs.msg import PhaseObject, TaskPhase
 from control_msgs.msg import GripperCommand
 from geometry_msgs.msg import PoseStamped, TransformStamped, Twist
+from rclpy.duration import Duration
 from rclpy.executors import SingleThreadedExecutor
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import JointState
@@ -108,6 +109,21 @@ class Rig:
         for _ in range(rounds):
             self.executor.spin_once(timeout_sec=0.005)
 
+    def _drain(self) -> None:
+        """Take in every command and status the driver has published so far."""
+        topics = {str(self.params["command_topic"]), str(self.params["status_topic"])}
+        for publisher in self.driver.publishers:
+            if publisher.topic_name in topics:
+                assert publisher.wait_for_all_acked(Duration(seconds=5.0)), f"the test node did not acknowledge {publisher.topic_name} within 5 s"
+        self.executor.remove_node(self.driver)
+        try:
+            received = -1
+            while received != len(self.commands) + len(self.statuses):
+                received = len(self.commands) + len(self.statuses)
+                self.executor.spin_once(timeout_sec=0.05)
+        finally:
+            self.executor.add_node(self.driver)
+
     def _connect(self) -> None:
         deadline = time.monotonic() + 15.0
         wanted: list[Callable[[], int]] = [
@@ -158,7 +174,9 @@ class Rig:
         for _ in range(round(seconds / DT)):
             self.step()
             if until is not None and until():
+                self._drain()
                 return True
+        self._drain()
         return until is None
 
     @property

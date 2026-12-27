@@ -3,11 +3,12 @@ import os
 import launch
 import launch.event_handlers
 import launch_ros.actions
-from arena_bringup.actions import IsolatedGroupAction
+from arena_bringup.actions import IsolatedGroupAction, fail_without
 from arena_bringup.defaults import SIM_ORDER, default_physics, default_sim, gz_discovery_env, render_slot, unused_options
 from arena_bringup.extensions.NodeLogLevelExtension import SetGlobalLogLevelAction
 from arena_bringup.substitutions import deprecated_launch_args
 from arena_rclpy_mixins.launch_argument import LaunchArgument
+from arena_rclpy_mixins.stop_budget import launch_sigterm_timeout, parent_teardown_timeout_s
 from arena_simulation_setup import params as world_params
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
@@ -66,7 +67,7 @@ def generate_launch_description():
     LaunchArgument(
         name='sim.physics',
         default_value='',
-        description='Simulator that runs the physics, the clock, odometry, contacts and IMUs. Empty = mujoco under sim:=isaac when installed, else the same as sim.',
+        description='Simulator that runs the physics, the clock, odometry, contacts and IMUs. Empty = mujoco under sim:=isaac and sim:=gazebo when installed, else the same as sim.',
     )
 
     render_shared = LaunchArgument(
@@ -112,6 +113,24 @@ def generate_launch_description():
         name='record.auto',
         default_value='true',
         description='Spawn the data recorder per env when record.dir is set.',
+    )
+
+    LaunchArgument(
+        name='record.mode',
+        default_value='',
+        description='Recording mode override: parquet, hybrid, or mcap (empty = data_recorder_config.yaml).',
+    )
+
+    LaunchArgument(
+        name='record.mcap_on_failure',
+        default_value='',
+        description='Keep the raw recording of episodes that did not end in SUCCESS or SKIPPED, in parquet and hybrid mode (true/false; empty = data_recorder_config.yaml).',
+    )
+
+    LaunchArgument(
+        name='record.topics',
+        default_value='',
+        description="Rules choosing the recorded topics, separated by commas, the last match deciding: '^' excludes, then a topic glob and/or a [type] glob, such as '^[*Image],**/scan'. Quote the value. Presets: metrics, all (empty = all, the default topics).",
     )
 
     for key, description in (
@@ -199,10 +218,23 @@ def generate_launch_description():
         deprecated_launch_args(context)
         given_args.update(context.launch_configurations)
 
+    def _check_recording(context: launch.LaunchContext) -> None:
+        if mode := context.launch_configurations['record.mode']:
+            from arena_evaluation.ingestion.topics import parse_recording_mode
+
+            parse_recording_mode(mode)
+        if rules := context.launch_configurations['record.topics']:
+            from arena_evaluation.ingestion.rule_check import refuse_rules
+
+            refuse_rules(rules, given_args.get('robot', ''))
+
     def _resolve_physics(context: launch.LaunchContext) -> None:
         configs = context.launch_configurations
         sim = configs['sim']
-        physics = configs['sim.physics'] = configs['sim.physics'] or default_physics(sim)
+        given = configs['sim.physics']
+        physics = configs['sim.physics'] = given or default_physics(sim)
+        if not given and physics != sim:
+            launch.logging.get_logger('arena').info(f'sim:={sim} shows the world, {physics} runs the physics. sim.physics:={sim} runs both in {sim}')
         for option, why in unused_options((key for key, value in given_args.items() if value), sim, physics).items():
             launch.logging.get_logger('arena').warning(f'{option}:={given_args[option]} has no effect under sim:={sim} sim.physics:={physics}, {why}')
 
@@ -229,12 +261,13 @@ def generate_launch_description():
             params['bootstrap_timeout_sec'] = float(bootstrap_timeout)
         if heartbeat_timeout := context.launch_configurations.get('env.heartbeat_timeout', ''):
             params['heartbeat_timeout_sec'] = float(heartbeat_timeout)
-        arena_runtime_node = launch_ros.actions.LifecycleNode(
+        arena_runtime_node = launch_ros.actions.Node(
             package='arena_runtime',
             executable='arena_runtime_node',
             name='arena',
             namespace='',
             output='screen',
+            sigterm_timeout=launch_sigterm_timeout(parent_teardown_timeout_s()),
             parameters=[params],
         )
         return [
@@ -242,7 +275,7 @@ def generate_launch_description():
             launch.actions.RegisterEventHandler(
                 launch.event_handlers.OnProcessExit(
                     target_action=arena_runtime_node,
-                    on_exit=[launch.actions.Shutdown(reason='arena_runtime_node exited')],
+                    on_exit=fail_without,
                 )
             ),
         ]
@@ -252,6 +285,7 @@ def generate_launch_description():
             launch.actions.OpaqueFunction(function=_aliases),
             launch.actions.OpaqueFunction(function=_gz_env),
             *ld_items,
+            launch.actions.OpaqueFunction(function=_check_recording),
             SetGlobalLogLevelAction(log_level.substitution),
             launch.actions.OpaqueFunction(function=_resolve_physics),
             IsolatedGroupAction([launch_sim]),

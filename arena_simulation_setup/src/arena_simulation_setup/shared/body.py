@@ -223,7 +223,7 @@ def _curl_axis(s: str, digit: str) -> np.ndarray:
 
 
 def _factors() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Per posed joint, the cross-product matrices of the axes, the DOF indices and the gains of the up to three rotations its semantic rotation composes."""
+    """Per posed joint, the unit axes, the DOF indices and the gains of the up to three rotations its semantic rotation composes."""
     chains: dict[str, list[tuple[np.ndarray, str, float]]] = {group.joint: [(axis, dof, 1.0) for dof, axis in zip(group.dofs, group.axes, strict=True)] for group in _GROUPS}
     for s, side in _SIDES.items():
         chains[f"{side}_shoulder"] = [(_Z, f"{s}_y_shoulder", 1.0), (-_Y, f"{s}_p_shoulder", 1.0), (-_Z, f"{s}_r_shoulder", 1.0)]
@@ -232,46 +232,18 @@ def _factors() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
                 curl = (_curl_axis(s, digit), f"{s}_curl_{digit}", _CURL_GAIN[k - 1])
                 chains[f"{side}_{digit}{k}"] = [(-_Y, f"{s}_spread", _SPREAD_SPLIT[digit]), curl] if k == 1 and digit in _SPREAD_SPLIT else [curl]
     chains.update({joint: list(chain) for joint, chain in _HEAD_CHAINS.items()})
-    cross = np.zeros((len(POSED_JOINTS), 3, 3, 3))
+    axes = np.zeros((len(POSED_JOINTS), 3, 3))
     dof = np.zeros((len(POSED_JOINTS), 3), dtype=np.intp)
     gain = np.zeros((len(POSED_JOINTS), 3))
     for j, joint in enumerate(POSED_JOINTS):
         for slot, (axis, name, g) in enumerate(chains.get(joint, ())):
-            x, y, z = unit(axis)
-            cross[j, slot] = ((0.0, -z, y), (z, 0.0, -x), (-y, x, 0.0))
+            axes[j, slot] = unit(axis)
             dof[j, slot] = SEMANTIC_DOFS.index(name)
             gain[j, slot] = g
-    return cross, dof, gain
+    return axes, dof, gain
 
 
-_CROSS, _FACTOR_DOF, _FACTOR_GAIN = _factors()
-_CROSS_SQUARED = _CROSS @ _CROSS
-
-
-@attrs.frozen(eq=False)
-class CompiledStance:
-    """A stance as the constant rotations around each posed joint's semantic one, `left @ semantic @ right` in POSED_JOINTS order."""
-
-    left: np.ndarray
-    right: np.ndarray
-
-
-def compile_stance(stance: Mapping[str, np.ndarray]) -> CompiledStance:
-    """The stance factors `semantic_to_bodies` poses over."""
-    identity = np.eye(3)
-    left: list[np.ndarray] = []
-    right: list[np.ndarray] = []
-    for joint, parent in BODY_PARENTS.items():
-        left.append(stance.get(parent, identity).T if parent is not None else identity)
-        right.append(stance.get(joint, identity))
-    for joint in _WRIST_OF:
-        frame = _digit_frame(stance, joint)
-        left.append(_held(stance, OPTIONAL_PARENTS[joint]).T @ frame)
-        right.append(frame.T @ _held(stance, joint))
-    return CompiledStance(left=np.array(left), right=np.array(right))
-
-
-DEFAULT_COMPILED_STANCE = compile_stance(DEFAULT_STANCE)
+_FACTOR_AXIS, _FACTOR_DOF, _FACTOR_GAIN = _factors()
 
 
 def _matrices_to_quats(m: np.ndarray) -> np.ndarray:
@@ -299,16 +271,68 @@ def _matrices_to_quats(m: np.ndarray) -> np.ndarray:
     return q / np.copysign(np.linalg.norm(q, axis=-1), w)[..., None]
 
 
+@attrs.frozen(eq=False)
+class CompiledStance:
+    """A stance as the constant rotations around each posed joint's semantic one, `left @ semantic @ right` in POSED_JOINTS order."""
+
+    left: np.ndarray
+    right: np.ndarray
+    left_quat: np.ndarray = attrs.field(init=False, default=attrs.Factory(lambda self: _matrices_to_quats(self.left), takes_self=True))  # (POSED_JOINTS, 4) x y z w
+    right_quat: np.ndarray = attrs.field(init=False, default=attrs.Factory(lambda self: _matrices_to_quats(self.right), takes_self=True))
+    still: np.ndarray = attrs.field(init=False, default=attrs.Factory(lambda self: _matrices_to_quats(self.left @ self.right), takes_self=True))  # the pose at zero angles
+
+
+def compile_stance(stance: Mapping[str, np.ndarray]) -> CompiledStance:
+    """The stance factors `semantic_to_bodies` poses over."""
+    identity = np.eye(3)
+    left: list[np.ndarray] = []
+    right: list[np.ndarray] = []
+    for joint, parent in BODY_PARENTS.items():
+        left.append(stance.get(parent, identity).T if parent is not None else identity)
+        right.append(stance.get(joint, identity))
+    for joint in _WRIST_OF:
+        frame = _digit_frame(stance, joint)
+        left.append(_held(stance, OPTIONAL_PARENTS[joint]).T @ frame)
+        right.append(frame.T @ _held(stance, joint))
+    return CompiledStance(left=np.array(left), right=np.array(right))
+
+
+DEFAULT_COMPILED_STANCE = compile_stance(DEFAULT_STANCE)
+
+
+def _product(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Hamilton products of quaternion columns (4, M), x y z w first."""
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return np.stack(
+        (
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz,
+        )
+    )
+
+
 def semantic_to_bodies(angles: np.ndarray, stances: Sequence[CompiledStance]) -> np.ndarray:
     """Local x y z w quaternions (N, POSED_JOINTS, 4) of N bodies from their (N, SEMANTIC_DOFS) angles, each over its own stance."""
     if not stances:
         return np.empty((0, len(POSED_JOINTS), 4))
     theta = np.asarray(angles, dtype=float)[:, _FACTOR_DOF] * _FACTOR_GAIN
-    factors = np.eye(3) + np.sin(theta)[..., None, None] * _CROSS + (1.0 - np.cos(theta))[..., None, None] * _CROSS_SQUARED
-    semantic = factors[:, :, 0] @ factors[:, :, 1] @ factors[:, :, 2]
-    left = np.stack([stance.left for stance in stances])
-    right = np.stack([stance.right for stance in stances])
-    return _matrices_to_quats(left @ semantic @ right)
+    quats = np.stack([stance.still for stance in stances])
+    row, joint = np.nonzero(theta.any(axis=2))
+    if not len(row):
+        return quats
+    half = 0.5 * theta[row, joint]
+    factors = np.concatenate((_FACTOR_AXIS[joint] * np.sin(half)[..., None], np.cos(half)[..., None]), axis=-1).transpose(1, 2, 0)
+    unique = {id(stance): stance for stance in stances}
+    index = {key: i for i, key in enumerate(unique)}
+    of = np.array([index[id(stance)] for stance in stances])[row]
+    left = np.stack([stance.left_quat for stance in unique.values()])[of, joint].T
+    right = np.stack([stance.right_quat for stance in unique.values()])[of, joint].T
+    q = _product(_product(left, _product(_product(factors[0], factors[1]), factors[2])), right)
+    quats[row, joint] = (q / np.copysign(np.sqrt((q * q).sum(axis=0)), q[3])).T
+    return quats
 
 
 def _wrap(angle: float) -> float:

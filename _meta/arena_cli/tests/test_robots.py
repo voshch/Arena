@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from arena_cli.complete import Context, _expand
 from arena_cli.features import planners, robots
 
@@ -208,8 +210,44 @@ def test_request_needs_its_base_robot_and_each_placed_component(tmp_path):
     assert robots._spec_ready(arena, "mpo700", ready)
 
 
+def test_the_benchmark_accepts_the_preflight_suite():
+    config = pytest.importorskip("arena_evaluation.benchmark.config")
+    config.Suite.parse("preflight", planners.preflight_suite(["go1"]))
+
+
 def test_planner_preflight_suite_keeps_each_contestant_robot():
     assert [(stage["name"], stage["robot"]) for stage in planners.preflight_suite()["stages"]] == [("preflight", "auto")]
+
+
+_CONTESTANTS = [
+    {"name": "navid", "mobile": {"driver": "vla", "planner": "navid"}},
+    {"name": "cadrl", "mobile": {"driver": "drl", "planner": "cadrl"}},
+    {"name": "dwb", "mobile": {"driver": "nav2", "controller": "dwb"}},
+]
+
+
+def _env_deadlines(passthrough: dict[str, str]) -> dict[str, str]:
+    config = pytest.importorskip("arena_evaluation.benchmark.config")
+    runner_plan = pytest.importorskip("arena_evaluation.benchmark.runner_plan")
+    suite = config.Suite.parse("preflight", planners.preflight_suite(contestant_deadlines=True))
+    contest = config.Contest.parse("preflight", planners.preflight_contestants(_CONTESTANTS))
+    merged = runner_plan.runtime_launch_args(suite.launch_args, passthrough)
+    deadlines = {}
+    for step in runner_plan._all_steps(contest, suite, 1.0):
+        args = runner_plan.build_launch_args(step, "mujoco", passthrough=merged)
+        deadlines[step.contestant.name] = [arg.split(":=", 1)[1] for arg in args if arg.startswith("robot.mobile.deadline:=")][-1]
+    return deadlines
+
+
+def test_planner_preflight_gives_vla_planners_the_longer_deadline():
+    vla, other = str(planners._VLA_PREFLIGHT_DEADLINE_S), str(planners._PREFLIGHT_DEADLINE_S)
+    assert _env_deadlines({}) == {"navid": vla, "cadrl": other, "dwb": other}
+    assert "robot.mobile.deadline" not in planners.preflight_suite(contestant_deadlines=True)["launch"]
+    assert planners.preflight_suite(["go1"])["launch"]["robot.mobile.deadline"] == planners._PREFLIGHT_DEADLINE_S
+
+
+def test_planner_preflight_deadline_given_on_the_command_line_wins():
+    assert _env_deadlines({"robot.mobile.deadline": "45"}) == {"navid": "45", "cadrl": "45", "dwb": "45"}
 
 
 _RUNTIME_MANIFEST = {"launch": {"arena_bringup/arena_runtime.launch.py": {"sim": {"desc": "simulator", "default": "gazebo"}}}, "values": {"sim": ["gazebo", "isaac", "mujoco", "flatsim"]}}

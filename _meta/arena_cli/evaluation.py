@@ -1,6 +1,7 @@
 """arena evaluation: recording, metrics, benchmarking."""
 
 from arena_cli import common
+from arena_cli.build import require_built_interfaces
 from arena_cli.common import CLIError, Verb, make_verb
 
 DESCRIPTION = "arena_evaluation for recording, metrics, and benchmarking."
@@ -19,6 +20,7 @@ def benchmark(argv: list[str]) -> None:
     if n is None:
         if any(a == "--lane-cpus" or a.startswith("--lane-cpus=") for a in rest):
             raise CLIError("--lane-cpus pins the lanes of a --lanes run: add --lanes N, or drop --lane-cpus")
+        require_built_interfaces("arena_evaluation")
         common._exec(*benchmark_argv(rest))
     else:
         fork.run_shared(n, rest)
@@ -89,6 +91,11 @@ def query(argv: list[str]) -> None:
     common._exec("ros2", "run", "arena_evaluation", "evaluation", "query", *argv)
 
 
+def perception(argv: list[str]) -> None:
+    """score the robots' perceived pedestrians against the simulator's (robot.mobile.peds:=perceived)"""
+    common._exec("ros2", "run", "arena_evaluation", "evaluation", "perception", *argv)
+
+
 def kill(argv: list[str]) -> None:
     """stop arena processes by PID, --kind KIND or --all, SIGINT first (bare kill stops nothing and lists them)"""
     common._exec("ros2", "run", "arena_evaluation", "evaluation_cli", "kill", *argv)
@@ -112,5 +119,6 @@ COMMANDS: dict[str, Verb] = {
         make_verb("plot", plot, passthrough=True),
         make_verb("query", query, passthrough=True),
         make_verb("acoustic", acoustic, passthrough=True),
+        make_verb("perception", perception, passthrough=True),
     ]
 }

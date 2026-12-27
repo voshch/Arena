@@ -4,25 +4,28 @@ import abc
 import asyncio
 import contextlib
 import threading
+import time
 import traceback
 import typing
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 import arena_runtime_msgs.msg
 import arena_runtime_msgs.srv
 import arena_simulation_setup.tree.World as World
 import attrs
 import rclpy
+import rclpy.duration
 import rclpy.lifecycle
 import rclpy.qos
+import rclpy.time
 import tf2_ros
-from arena_bringup.constants import SimSimulator
+from arena_bringup.constants import GAVE_UP_REASON, SimSimulator
 from arena_rclpy_mixins import ArenaMixinNode
 from arena_rclpy_mixins.Async import ClientWrapper
 from arena_rclpy_mixins.params import Param, declare
 from arena_rclpy_mixins.shared import Namespace
 from arena_robots.Sensor import SensorType
-from arena_runtime_msgs.msg import AdapterDisplay, AdapterEntry, AdapterVizManifest, RecordedTopic, RecordedTopics
+from arena_runtime_msgs.msg import AdapterDisplay, AdapterEntry, AdapterVizManifest, RecordedTopics
 from arena_simulation_setup.shared import Stairs
 from arena_simulation_setup.shared.judge import Sample, WallGrid, floor_clearance
 from arena_simulation_setup.tree.World import Level
@@ -34,6 +37,7 @@ from rclpy.impl.implementation_singleton import rclpy_implementation
 from rclpy.lifecycle import TransitionCallbackReturn
 
 from arena_runtime.acoustics import AcousticsSimulatorRegistry, BaseAcousticsSimulator
+from arena_runtime.env.adapters import TASK_PHASE_TOPIC
 from arena_runtime.env.catalogs import LISTERS
 from arena_runtime.env.colors import RobotColors
 from arena_runtime.env.constants import Constants
@@ -47,11 +51,13 @@ from arena_runtime.env.world_manager.world_manager_ros import WorldManagerROS as
 from arena_runtime.flags import flag_enabled
 from arena_runtime.hearing import BaseHearing, HearingRegistry
 from arena_runtime.humans import BaseHumanSimulator, HumanSimulatorRegistry
+from arena_runtime.lockstep import drop_channels, register_channels
 from arena_runtime.node_params import NodeParams
 from arena_runtime.safe_callback import SafeCallbackNode
 from arena_runtime.shared import Orientation, Pose, Position
 from arena_runtime.sim import BaseSim, SimulatorRegistry
 from arena_runtime.static_tf import StaticTransformBroadcaster
+from arena_runtime.tf_wire import BatchTransformListener
 
 if typing.TYPE_CHECKING:
     from arena_rclpy_mixins.node import AiomonitorConfig
@@ -73,9 +79,14 @@ _SIM_TICK_RATE = 30.0
 _TICK_NS = round(1e9 / _SIM_TICK_RATE)
 _TICK_CATCH_UP_NS = 1_000_000_000
 _TICK_TF_LAG_NS = 500_000_000
+_TF_CACHE_NS = 10_000_000_000
+_JUDGE_GRACE_S = 2.0
+_JUDGE_KEEPALIVE_S = 0.2
+UNJUDGED_PREFIX = "unjudged "
 _CLOCK_POLL_S = 0.002
 _ONE_TICK = 1e-6
 _STEP_TIMEOUT = 10.0
+_HEARTBEAT_STOP_S = 2.0
 
 
 class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, metaclass=abc.ABCMeta):
@@ -90,6 +101,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
     _prespawn_offset: tuple[float, float]
     _world_manager: WorldManager
     _human_simulator: BaseHumanSimulator
+    _stop_humans: Callable[[], Awaitable[None]] | None = None
     _acoustics_simulator: BaseAcousticsSimulator
     _hearing: BaseHearing
     _environment_manager: EnvironmentManager
@@ -116,8 +128,8 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
 
         self._namespace = Namespace(self.get_namespace())
 
-        self.tf_buffer = tf2_ros.Buffer()
-        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.tf_buffer = tf2_ros.Buffer(cache_time=rclpy.duration.Duration(nanoseconds=_TF_CACHE_NS))
+        self.tf_listener = BatchTransformListener(self.tf_buffer, self)
         self._static_tf_broadcaster = StaticTransformBroadcaster(self)
 
         self._initialized = declare(self, Param[bool]("initialized", False, "true once the env finished setting up its managers."))
@@ -144,6 +156,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._sample = Sample(t=0.0)
         self._judged_ns: int | None = None
         self._judge_from_ns = 0
+        self._unjudged_gaps: list[int] = []
         self._tick_ns = 0
         self._base_heights: dict[str, float] = {}
         self._tick_loop_task: asyncio.Task | None = None
@@ -187,10 +200,21 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         )
 
         self._heartbeat_stop = threading.Event()
-        threading.Thread(target=self._heartbeat_loop, name="heartbeat", daemon=True).start()
+        self._heartbeat_thread = threading.Thread(target=self._heartbeat_loop, name="heartbeat", daemon=True)
+        self._heartbeat_thread.start()
 
         self._arena_seen = False
         self._arena_watchdog_timer = self.wall_timer(1.0, self._cb_arena_watchdog)
+
+        self._pub_judge = self.create_publisher(arena_runtime_msgs.msg.LockstepHeartbeat, self.service_namespace("state", "judge"), 10)
+        self._judge_lock = threading.Lock()
+        self._judge_gated = False
+        self._judge_gate_task: asyncio.Task[bool] | None = None
+        self._judge_pulse_wall = time.monotonic()
+        self._judge_keepalive_wall = self._judge_pulse_wall
+        self._judge_horizon_ns: int | None = None
+        self._judge_covered_ns = 0
+        self.wall_timer(_JUDGE_KEEPALIVE_S, self._judge_keepalive)
 
         self._sub_shutdown_request = self.create_subscription(
             arena_runtime_msgs.msg.ShutdownRequest,
@@ -198,6 +222,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
             self._cb_shutdown_request,
             10,
         )
+        self._pub_shutdown_request = self.create_publisher(arena_runtime_msgs.msg.ShutdownRequest, "/arena/shutdown_request", 10)
 
         self._pub_state_robots_pending.publish(arena_runtime_msgs.msg.RobotQueue())
 
@@ -307,9 +332,18 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         if self._tick_loop_task is not None and not self._tick_loop_task.done():
             self._tick_loop_task.cancel()
             await asyncio.gather(self._tick_loop_task, return_exceptions=True)
+        if self._judge_gate_task is not None:
+            self._judge_gate_task.cancel()
+        with self._judge_lock:
+            self._judge_gated = False
+        await drop_channels(self, self.get_fully_qualified_name(), timeout=1.0)
         await self._teardown_episode()
+        if self._stop_humans is not None:
+            await self._stop_humans()
         if self._robots_manager is not None:
-            await self._robots_manager.teardown()
+            await self._robots_manager.end_goals()
+            overlapped = () if SimSimulator.GAZEBO in (self.physics, SimSimulator(self.conf.Arena.SIM.value)) else (self.kill_launches(),)
+            await asyncio.gather(self._robots_manager.teardown(), *overlapped)
         if self._simulator is not None:
             await self._simulator.shutdown()
 
@@ -364,6 +398,18 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self.get_logger().info(f"shutdown request received (reason={msg.reason!r}); shutting down")
         self._heartbeat_stop.set()
         self.request_shutdown(msg.reason)
+
+    def give_up(self, reason: str) -> None:
+        """Shut the env down for good, announcing why on the shutdown request topic."""
+        self.get_logger().error(f"giving up the env: {reason}")
+        self._pub_shutdown_request.publish(arena_runtime_msgs.msg.ShutdownRequest(env_id=self._env_id, reason=f"{GAVE_UP_REASON}: {reason}"))
+        self._heartbeat_stop.set()
+        self.request_shutdown(f"{GAVE_UP_REASON}: {reason}")
+
+    def destroy_node(self) -> None:
+        self._heartbeat_stop.set()
+        self._heartbeat_thread.join(timeout=_HEARTBEAT_STOP_S)
+        super().destroy_node()
 
     def on_configure(self, state: rclpy.lifecycle.State) -> TransitionCallbackReturn:
         return TransitionCallbackReturn.SUCCESS
@@ -468,6 +514,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
 
         self._logger.info("Setting up human simulator")
         self._human_simulator = await self._build_human_simulator(realizer)
+        self._stop_humans = self._human_simulator.shutdown
         self._simulator.set_semantics_callback(self._on_semantics_changed)
         self._human_simulator.set_incident_callback(self._compromise)
 
@@ -759,12 +806,15 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
 
     async def _run_tick_loop(self) -> None:
         """Sim-paced node tick: robot judging, the episode loop's tick and the semantics flush at the mechanism rate."""
-        with self.sim_time_rate(_SIM_TICK_RATE) as (done, rate):
+        with self.sim_time_rate(_SIM_TICK_RATE, catch_up=False) as (done, rate):
             while not done.is_set():
                 try:
                     await rate.get()
                 except asyncio.CancelledError:
                     raise
+                while not rate.empty():
+                    rate.get_nowait()
+                seen_ns = self.sim_time.to_nanoseconds()
                 try:
                     poses = self._environment_manager.object_poses()
                     self._object_frames.tick({**poses, **self._environment_manager.link_poses(poses)}, self.sim_time)
@@ -780,9 +830,80 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                     raise
                 except Exception as exc:
                     self.get_logger().warning(f"sim tick failed: {exc!r}")
+                self._gate_judge()
+                self._pulse_judge(seen_ns)
+
+    def _gate_judge(self) -> None:
+        """Hold the lockstep on this env's judge while it has a placed robot, release it when it has none."""
+        if self._judge_gate_task is not None and not self._judge_gate_task.done():
+            return
+        placed = self._robots_manager is not None and any(manager.placed for manager in self._robots_manager.managers.values())
+        if placed == self._judge_gated:
+            return
+        with self._judge_lock:
+            self._judge_gated = placed
+            self._judge_pulse_wall = time.monotonic()
+        channels = [
+            arena_runtime_msgs.msg.LockstepChannel(
+                name="judge",
+                topic=str(self.service_namespace("state", "judge")),
+                type="arena_runtime_msgs/msg/LockstepHeartbeat",
+                period_s=1.0 / _SIM_TICK_RATE,
+                hard=True,
+            )
+        ]
+        self._judge_gate_task = asyncio.create_task(register_channels(self, channels if placed else [], env=str(self._namespace), caller=f"{self.get_fully_qualified_name()}/judge"))
+
+    def _pulse_judge(self, covered_ns: int) -> None:
+        """Tell the lockstep the sim time a pass of the tick loop covered."""
+        msg = arena_runtime_msgs.msg.LockstepHeartbeat()
+        msg.header.stamp = rclpy.time.Time(nanoseconds=covered_ns).to_msg()
+        with self._judge_lock:
+            self._judge_pulse_wall = time.monotonic()
+            self._judge_horizon_ns = None
+            self._judge_covered_ns = covered_ns
+            self._pub_judge.publish(msg)
+
+    def _judge_keepalive(self) -> None:
+        """Pace the sim at wall rate with keepalive stamps once the gated tick loop left the sim's newest time uncovered for `_JUDGE_GRACE_S`."""
+        with self._judge_lock:
+            if not self._judge_gated:
+                return
+            wall = time.monotonic()
+            silent = wall - self._judge_pulse_wall
+            sim_ns = self.sim_time.to_nanoseconds()
+            if silent < _JUDGE_GRACE_S or sim_ns <= self._judge_covered_ns:
+                return
+            period_ns = _TICK_NS
+            if self._judge_horizon_ns is None:
+                self._judge_horizon_ns = sim_ns
+                self._judge_keepalive_wall = wall - _JUDGE_KEEPALIVE_S
+                self.get_logger().warning(f"sim tick silent for {silent:.1f} s, pacing the lockstep at wall rate")
+            self._judge_horizon_ns = min(self._judge_horizon_ns, sim_ns + period_ns) + round((wall - self._judge_keepalive_wall) * 1e9)
+            self._judge_keepalive_wall = wall
+            msg = arena_runtime_msgs.msg.LockstepHeartbeat()
+            msg.header.stamp = rclpy.time.Time(nanoseconds=max(self._judge_horizon_ns - period_ns, 0)).to_msg()
+            self._pub_judge.publish(msg)
+
+    def _sample_horizon_ns(self) -> int | None:
+        """Oldest sim time the TF of every placed robot and the pedestrian history still cover, None when neither dropped a sample."""
+        bounds: list[int] = []
+        if self._robots_manager is not None:
+            for manager in self._robots_manager.managers.values():
+                stamped = manager.pose_stamped if manager.placed else None
+                if stamped is not None:
+                    bounds.append(stamped[1].nanoseconds - _TF_CACHE_NS)
+        peds_ns = self._human_simulator.pedestrian_history_from_ns()
+        if peds_ns is not None:
+            bounds.append(peds_ns)
+        return max(bounds) if bounds else None
+
+    def _note_unjudged(self, gap_ns: int) -> None:
+        """Book a span of the running episode whose ticks no sample covers any more."""
+        self._unjudged_gaps.append(gap_ns)
 
     def _due_ticks(self) -> list[int]:
-        """Sim times of the ticks due on the `_TICK_NS` grid since the last one, up to the newest TF of every placed robot and the newest pedestrian frame, just now during a reset."""
+        """Sim times of the ticks due on the `_TICK_NS` grid since the last one, up to the newest TF of every placed robot and the newest pedestrian frame, back to the oldest sample they still hold, just now during a reset."""
         now = self.sim_time.to_nanoseconds()
         if self._reset_lock.locked() or self._judged_ns is None or now < self._judged_ns:
             self._judged_ns = now - now % _TICK_NS
@@ -799,10 +920,18 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         if peds_ns is not None and peds_ns >= now - _TICK_TF_LAG_NS:
             limit = min(limit, peds_ns)
         first = (self._judged_ns // _TICK_NS + 1) * _TICK_NS
-        if limit - first > _TICK_CATCH_UP_NS:
-            if placed:
-                self.get_logger().warning(f"sim tick {(limit - first) / 1e9:.2f} s behind the sim, skipping ahead", throttle_duration_sec=5.0)
-            first = limit - limit % _TICK_NS - _TICK_CATCH_UP_NS
+        horizon = self._sample_horizon_ns()
+        if horizon is None:
+            if limit - first > _TICK_CATCH_UP_NS:
+                first = limit - limit % _TICK_NS - _TICK_CATCH_UP_NS
+        elif first < horizon:
+            start = min(-(-horizon // _TICK_NS) * _TICK_NS, limit - limit % _TICK_NS)
+            lost_ns = start - max(first, self._judge_from_ns)
+            if lost_ns > 0:
+                self._note_unjudged(lost_ns)
+                if placed:
+                    self.get_logger().warning(f"sim tick {(limit - first) / 1e9:.2f} s behind the sim, {lost_ns / 1e9:.2f} s of it older than its samples left unjudged", throttle_duration_sec=5.0)
+            first = start
         ticks = list(range(first, limit + 1, _TICK_NS))
         if ticks:
             self._judged_ns = ticks[-1]
@@ -910,7 +1039,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         """Publish the backends' recorder rows, each robot's task phase and its adapters' rows, one per key."""
         rows = [*self._acoustics_simulator.recorded_topics(), *self._hearing.recorded_topics()]
         if self._robots_manager is not None:
-            rows.append(RecordedTopic(key="robot_task_phase", topic="{ns}/task_phase", msg_type="arena_runtime_msgs/msg/TaskPhase", robot_scoped=True, throttled=False, qos_transient_local=True, reliable=True, depth=0, recorded=True))
+            rows.append(TASK_PHASE_TOPIC)
             for mgr in self._robots_manager.managers.values():
                 for adapter in mgr._adapter_instances:
                     rows.extend(adapter.recorded_topics())

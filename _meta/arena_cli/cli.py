@@ -15,11 +15,14 @@ from arena_cli import evaluation as _evaluation_mod
 from arena_cli import features as _features
 from arena_cli import fork as _fork_mod
 from arena_cli import healthcheck as _healthcheck_mod
+from arena_cli import host as _host
 from arena_cli import human as _human_mod
+from arena_cli import lockstep_gate as _lockstep_gate
 from arena_cli import mcp as _mcp_mod
 from arena_cli import robot as _robot_mod
 from arena_cli import semantics as _semantics_mod
 from arena_cli import settings as _settings_mod
+from arena_cli import upgrade as _upgrade_mod
 from arena_cli import viz as _viz_mod
 from arena_cli.build import require_built_interfaces
 from arena_cli.common import (
@@ -46,7 +49,7 @@ the underlying launch file or tool."""
 SECTIONS = {
     "Simulation": ["runtime", "env", "viz", "cleanup", "launch", "train", "demo", "lockstep"],
     "Attach": ["human", "robot", "cam", "web", "mcp"],
-    "Workspace": ["healthcheck", "build", "rebuild", "test", "deps", "update", "preload", "uninstall", "settings", "fork"],
+    "Workspace": ["healthcheck", "build", "rebuild", "test", "deps", "update", "upgrade", "preload", "uninstall", "settings", "fork"],
     "Data": ["asset", "evaluation"],
     "Features": ["feature", "registry"],
     "Shell": ["deactivate", "resource", "repair"],
@@ -124,6 +127,7 @@ def _root_help() -> str:
             rows.append((name, v.short))
         if rows:
             out += ["", f"{title}:", _listing(rows)]
+    out += ["", "Run outside the container, from any shell (the container is recreated, 'source arena' enters the new one):", _listing(_host.listing())]
     return "\n".join(out)
 
 
@@ -143,6 +147,9 @@ def main(prog_name: str = "arena") -> None:
         if not argv or argv[0] in ("-h", "--help"):
             print(_root_help())
             sys.exit(0)
+        escaped = _host.intercept(argv)
+        if escaped is not None:
+            sys.exit(escaped)
         name, rest = argv[0], argv[1:]
         v = _VERBS.get(name)
         if v is None:
@@ -325,6 +332,7 @@ _register(
         complete=Sub(_asset_mod.COMMANDS),
     )
 )
+_register(make_verb("upgrade", _upgrade_mod.run, passthrough=True, help_text=_upgrade_mod.HELP))
 _register(
     make_verb(
         "settings",
@@ -429,30 +437,6 @@ def cam(args: list[str]) -> None:
     _exec("ros2", "run", "arena_cam", "cam", *args)
 
 
-_LOCKSTEP_PRESETS = {
-    "engine": {"name": "engine", "topic": "/arena/{env}/arena_env_node/agent_states", "type": "arena_humansim_msgs/msg/AgentFrame", "period_s": 0.05, "hard": True},
-    "peds": {"name": "peds", "topic": "/arena/{env}/arena_peds", "type": "arena_people_msgs/msg/PedestrianFrame", "period_s": 0.15, "hard": True},
-}
-
-
-def _lockstep_parse_channel(spec: str) -> dict:
-    if spec in _LOCKSTEP_PRESETS:
-        return _LOCKSTEP_PRESETS[spec]
-    fields = spec.split("|")
-    if len(fields) != 5:
-        raise CLIError(f"bad channel spec '{spec}', want name|topic|type|period_s|role")
-    name, topic, type_, period_s, role = fields
-    try:
-        period = float(period_s)
-    except ValueError:
-        raise CLIError(f"bad channel spec '{spec}', period_s must be a number") from None
-    if period <= 0:
-        raise CLIError(f"bad channel spec '{spec}', period_s must be > 0")
-    if role not in ("hard", "soft"):
-        raise CLIError(f"bad channel spec '{spec}', role must be hard or soft")
-    return {"name": name, "topic": topic, "type": type_, "period_s": period, "hard": role == "hard"}
-
-
 def _lockstep_yq(s: str) -> str:
     """YAML single-quoted scalar, safe for a bash double-quoted string."""
     return "'" + s.replace("'", "''") + "'"
@@ -470,7 +454,7 @@ _LOCKSTEP_SPEC = Sub(
         "pause": Nothing(),
         "resume": Nothing(),
         "status": Nothing(),
-        "gate": Static({k: v["topic"] for k, v in _LOCKSTEP_PRESETS.items()}),
+        "gate": Static({k: v["topic"] for k, v in _lockstep_gate.PRESETS.items()}),
     }
 )
 
@@ -561,10 +545,10 @@ def lockstep(args: list[str]) -> None:
             f"{srv_guard(action)}; {_srv_call(f"/arena/sim_lifecycle/lockstep/{action}", "std_srvs/srv/Trigger")}; grep -q \"success=True\" <<< \"$R\" && echo \"lockstep {action}d\" || {{ echo \"lockstep not running\"; exit 1; }}",
         )
     if action == "gate":
-        channels = [_lockstep_parse_channel(a) for a in rest]
+        channels = [_lockstep_gate.parse_channel(a) for a in rest]
         reg = "registration: {caller: 'cli', env: ''" + f", channels: [{', '.join(_lockstep_channel_yaml(c) for c in channels)}]}}"
         register = f"{srv_guard('register')}; {_srv_call("/arena/sim_lifecycle/lockstep/register", f'arena_runtime_msgs/srv/LockstepRegister "{reg}"')}; grep -q \"success=True\" <<< \"$R\" || {{ grep -oE \"error_msg=.*\" <<< \"$R\"; exit 1; }}"
-        msg = "cli gates: " + ", ".join(c["name"] for c in channels) if channels else "cli gates cleared"
+        msg = _lockstep_gate.summary(channels)
         _exec("bash", "-c", f'{register} && echo "{msg}"')
 
     rtf = duration = None
@@ -609,15 +593,17 @@ def lockstep(args: list[str]) -> None:
                 "--object": "also this object, repeatable",
                 "--dry-run": "report what is missing without downloading",
                 "--sounds": "also preload the default sound of every sound kind",
+                "--no-pieces": "skip the collision pieces and converted meshes MuJoCo needs",
+                "--record": "write how each collision mesh was cut to this YAML file",
             },
-            valued=("--scenario", "--human", "--object"),
+            valued=("--scenario", "--human", "--object", "--record"),
         ),
     ),
 )
 def preload(args: list[str]) -> None:
     """Preload a world's assets ahead of launch. `arena launch` and the benchmark runner do this for you.
 
-    `arena preload [<world_name>] [--no-scenarios | --scenario NAME] [--human NAME] [--object NAME] [--dry-run] [--sounds]`.
+    `arena preload [<world_name>] [--no-scenarios | --scenario NAME] [--human NAME] [--object NAME] [--dry-run] [--sounds] [--no-pieces] [--record FILE]`.
     """
     if not args:
         raise CLIError("missing argument WORLD (or --sounds)")
@@ -683,12 +669,12 @@ TEST_DEFAULT_SELECT = ("--packages-select-regex", "^arena_", "^task_generator$")
     "test",
     passthrough=True,
     complete=Packages(),
-    help_text=f"Run colcon test and print a summary.\n\nDefaults to `{' '.join(TEST_DEFAULT_SELECT)}` unless a selection flag is given. Bare package names are shorthand for --packages-select. Asset store traffic goes to a dead loopback port unless ARENA_ASSETS_URL is set.",
+    help_text=f"Run colcon test and print a summary.\n\nDefaults to `{' '.join(TEST_DEFAULT_SELECT)}` unless a selection flag is given. Bare package names are shorthand for --packages-select. Asset store traffic goes to a dead loopback port unless ARENA_ASSETS_URL is set. A package that holds test files but ran no test fails, naming its test folders, a package without test files is listed as having none.",
 )
 def test(args: list[str]) -> None:
     import re
 
-    from arena_cli.build import resolve_packages, workspace
+    from arena_cli.build import package_paths, resolve_packages, workspace
 
     argv = _select_args(args)
     if not any(re.match(r"^--packages-(select|select-regex|up-to|above|ignore)", a) for a in argv):
@@ -700,13 +686,16 @@ def test(args: list[str]) -> None:
         pkgs = []
     os.environ.setdefault("ARENA_ASSETS_URL", "http://127.0.0.1:9")
     test_rc = _run("colcon", "test", "--base-paths", *ws.base_paths, "--build-base", ws.build_base, "--install-base", ws.install_base, "--event-handlers", "console_direct+", *argv)
-    from arena_cli.testsum import summarize
+    from pathlib import Path
 
-    summary = [ws.build_base]
+    from arena_cli.testsum import check_collection, summarize
+
+    summary = ["arena test", ws.build_base]
     if pkgs:
         summary += ["--packages", *pkgs]
     summary_rc = summarize(summary)
-    sys.exit(test_rc or summary_rc)
+    collection_rc = check_collection(Path(ws.build_base), package_paths(pkgs))
+    sys.exit(test_rc or summary_rc or collection_rc)
 
 
 @verb("deps", passthrough=True)

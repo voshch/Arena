@@ -54,7 +54,7 @@ def _positive_or_inf(v: object) -> float:
 
 class ArenaParams(ParamGroup):
     SIM = Param[SimSimulator]('sim', SimSimulator.DUMMY, 'Simulator that shows the env and draws its visual sensors.')
-    PHYSICS = Param[str]('sim.physics', '', 'Simulator that runs the physics (empty = mujoco under sim:=isaac when installed, else sim, resolved by the launch).', constraint=Choices('', *(sim.value for sim in SimSimulator)))
+    PHYSICS = Param[str]('sim.physics', '', 'Simulator that runs the physics (empty = mujoco under sim:=isaac and sim:=gazebo when installed, else sim, resolved by the launch).', constraint=Choices('', *(sim.value for sim in SimSimulator)))
     HUMAN = Param[Constants.HumanSimulator]('human', Constants.HumanSimulator.DUMMY, 'Pedestrian simulator of the env.')
     ACOUSTICS = Param[Constants.AcousticsSimulator]('acoustics', Constants.AcousticsSimulator.NONE, 'Acoustics backend of the env.')
     RECORD_DIR = Param[str]('record.dir', '', 'Episode recording directory (empty = no recording).')
@@ -86,6 +86,7 @@ class RobotParams(ParamGroup):
     NODE_PING_PERIOD = Param[float]('task.episode.node_ping.period', 10.0, 'Wall seconds between pings of the nodes of this env, also the time a node has to answer.')
     NODE_PING_MISSES = Param[int]('task.episode.node_ping.misses', 3, 'Pings in a row a node may miss before it counts as hung, 0 turns the check off.')
     SILENCE_TIMEOUT = Param[float]('task.episode.silence_timeout', 10.0, 'Sim seconds a robot may go without its pose, a global plan to its goal or any motion under commands before its env counts as broken (-1 = off).', parse=_positive_or_inf)
+    STALE_PLAN = Param[str]('task.episode.stale_plan', 'fail', 'What an episode does that ends on a planner whose global plans stopped coming: fail as a broken env, or warn.', constraint=Choices('fail', 'warn'))
     SPAWN_ROBOT_SAFE_DIST = Param[float]('task.episode.spawn.robot_clearance', 0.25, 'Clearance in metres added to the robot radius when placing robot spawns and goals.')
     TIMEOUT = Param[float]('task.episode.timeout', -1.0, 'Episode time limit in sim seconds (-1 = none).', parse=_positive_or_inf)
     NO_PROGRESS_TIMEOUT = Param[float]('task.episode.goto_pose.timeout.no_progress', -1.0, 'Fail a goto_pose episode after this many sim seconds without goal progress (-1 = off).', parse=_positive_or_inf)

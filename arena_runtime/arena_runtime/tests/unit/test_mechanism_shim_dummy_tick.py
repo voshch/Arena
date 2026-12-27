@@ -10,6 +10,12 @@ import pytest
 DT = 0.25
 
 
+def _take(human, roster) -> None:
+    from arena_runtime.humans.wire import pedestrian_frame
+
+    human._on_arena_peds(pedestrian_frame(roster.pedestrians, roster.header))
+
+
 @pytest.fixture
 def shim():
     from arena_runtime.sim import _mechanism_shim
@@ -343,7 +349,7 @@ def test_pedestrian_rides_to_the_same_offset_in_the_destination_cabin(shim, on_d
         walker.pose.position.x = 0.5
         walker.pose.position.y = 0.3
         walker.pose.orientation.w = 1.0
-        human._on_arena_peds(Pedestrians(pedestrians=[walker]))
+        _take(human, Pedestrians(pedestrians=[walker]))
         _place(sim, jackal, -0.4, -0.2)
         a, _ = _elevator(shim, sim, "a", 0.0, "b")
         b, _ = _elevator(shim, sim, "b", 10.0, "a")
@@ -373,8 +379,9 @@ def test_pedestrians_at_a_tick_come_from_the_newest_frame_stamped_up_to_it(shim,
             walker.pose.orientation.w = 1.0
             frame = Pedestrians(pedestrians=[walker])
             frame.header.stamp = Time(sec=sec)
-            human._on_arena_peds(frame)
+            _take(human, frame)
         assert human.newest_pedestrians_ns() == 3_000_000_000
+        assert human.pedestrian_history_from_ns() is None
         discs, _ = human.pedestrians_at(2_500_000_000)
         assert [(name, xy) for name, xy, _ in discs] == [("walker", (2.0, 0.0))]
         discs, _ = human.pedestrians_at(500_000_000)
@@ -408,14 +415,14 @@ def test_cabin_door_reports_to_the_human_simulator_only_when_it_turns_open_or_st
         acoustics = await AcousticsSimulatorRegistry.get(Constants.AcousticsSimulator.NONE, node=sim.node, namespace=sim._namespace)
         human = DoorLog(node=sim.node, namespace=sim._namespace, simulator=sim, realizer=sim._realizer, acoustics=acoustics)
         _elevator(shim, sim, "a", 0.0, "b")
-        human._on_arena_peds(walker_at(1.6))
+        _take(human, walker_at(1.6))
         for _ in range(3):
             await shim._tick(sim, DT)
         assert human.door_calls == []
         for _ in range(3):
             await shim._tick(sim, DT)
         assert human.door_calls == [{"a": True}]
-        human._on_arena_peds(walker_at(20.0))
+        _take(human, walker_at(20.0))
         shim.reset_mechanisms(sim)
         await shim._tick(sim, DT)
         await shim._tick(sim, DT)
@@ -442,7 +449,7 @@ def test_loaded_cabin_reopens_only_for_a_body_in_its_door_threshold(shim, on_dum
         acoustics = await AcousticsSimulatorRegistry.get(Constants.AcousticsSimulator.NONE, node=sim.node, namespace=sim._namespace)
         human = NoopHumanSimulator(node=sim.node, namespace=sim._namespace, simulator=sim, realizer=sim._realizer, acoustics=acoustics)
         sim.attach_human_simulator(human)
-        human._on_arena_peds(Pedestrians(pedestrians=[at("rider", 0.5, 0.3), at("bystander", bystander_x, 0.0)]))
+        _take(human, Pedestrians(pedestrians=[at("rider", 0.5, 0.3), at("bystander", bystander_x, 0.0)]))
         a, _ = _elevator(shim, sim, "a", 0.0, "b")
         _elevator(shim, sim, "b", 10.0, "a")
         await shim._tick(sim, DT)

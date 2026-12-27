@@ -115,6 +115,17 @@ def test_ball_angles_rebuild_the_rotation(seed: int) -> None:
     np.testing.assert_allclose(rebuilt, quat_to_matrix(q), atol=1e-9)
 
 
+def test_ball_angles_of_a_stack_match_those_of_each_rotation() -> None:
+    rng = np.random.default_rng(7)
+    stack = np.array([[matrix_to_quat(_Raxis(rng.normal(size=3), float(rng.uniform(-3.0, 3.0)))) for _ in range(52)] for _ in range(4)])
+    stack[2, 5] = 0.0
+    got = ball_angles(stack)
+    assert got.shape == (4, 52, 3)
+    np.testing.assert_allclose(got[2, 5], 0.0)
+    for want, row in zip(got.reshape(-1, 3), stack.reshape(-1, 4), strict=True):
+        np.testing.assert_allclose(ball_angles(row), want, atol=1e-12)
+
+
 def test_ped_positions_read_the_body_pose_off_the_wire() -> None:
     pose = semantic_to_body({"l_elbow": 1.1, "r_curl_index": 0.9}, DEFAULT_STANCE)
     rotations = np.array([[float(v) for v in q] for q in pose.values()], dtype=np.float32)

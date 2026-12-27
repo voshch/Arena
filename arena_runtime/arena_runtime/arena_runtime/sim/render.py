@@ -22,6 +22,7 @@ from arena_bringup.constants import SimSimulator
 from arena_people_msgs.msg import PedestrianFrame
 from arena_rclpy_mixins.params import declare
 from arena_runtime_msgs.msg import LockstepChannel
+from builtin_interfaces.msg import Time as TimeMsg
 from geometry_msgs.msg import Transform, TransformStamped
 from rosgraph_msgs.msg import Clock
 from std_msgs.msg import String
@@ -31,7 +32,7 @@ from arena_runtime.lockstep import register_channels
 from arena_runtime.node_params import NodeParams
 from arena_runtime.shared import Ceiling, DynamicObstacle, Floor, Obstacle, Orientation, Pose, Position, Robot, Wall
 from arena_runtime.sim import BaseSim, SimKwargs, SimUnavailable
-from arena_runtime.sim._renderer import Renderer
+from arena_runtime.sim._renderer import WINDOW_PERIOD_S, Renderer
 from arena_runtime.sim._robot import render_robot
 
 if typing.TYPE_CHECKING:
@@ -46,7 +47,8 @@ else:
 
 WORLD = 'world'
 _TF_WAIT_S = 0.25
-_WINDOW_PERIOD_S = 1 / 30
+_REST_S = 0.05
+_CAPTURE = '/arena/viewport/capture'
 _LATCHED = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
 _RELIABLE = rclpy.qos.QoSProfile(depth=100, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE)
 _CLOCK = rclpy.qos.QoSProfile(depth=10, reliability=rclpy.qos.ReliabilityPolicy.BEST_EFFORT)
@@ -100,9 +102,14 @@ def next_frame(t: float, due: float, period: float) -> float | None:
     return (math.floor(t / period + 1e-6) + 1) * period
 
 
+def rests(clock: TimeMsg | None, seen: TimeMsg | None, queued: TimeMsg | None) -> bool:
+    """Whether the clock stood still since it was `seen`, at a time no packet has been queued for."""
+    return clock is not None and clock == seen and clock != queued
+
+
 def frame_period(cameras: Sequence[Mapping[str, typing.Any]], cap: float) -> float:
     """Render period of an env with `cameras`: its shortest camera period above 0, `cap` at most, 33.3 ms without a camera."""
-    return min((*(period for camera in cameras if (period := float(camera['period'])) > 0.0), cap if cameras else _WINDOW_PERIOD_S))
+    return min((*(period for camera in cameras if (period := float(camera['period'])) > 0.0), cap if cameras else WINDOW_PERIOD_S))
 
 
 def owned_cameras(manifest: Sequence[Mapping[str, typing.Any]], namespaces: Sequence[str]) -> list[Mapping[str, typing.Any]]:
@@ -128,6 +135,9 @@ class Rendered(_Physics):
     _render_pending: list[tuple[rclpy.time.Time, float]]
     _render_period: float
     _render_next: float
+    _render_clock: TimeMsg | None
+    _render_seen: TimeMsg | None
+    _render_queued: TimeMsg | None
     _render_channels: list[LockstepChannel]
     _render_register: asyncio.Lock
     _render_tasks: set[asyncio.Task[None]]
@@ -138,13 +148,15 @@ class Rendered(_Physics):
     def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
         super().__init__(**kwargs)
         self._render = self.RENDERER(**kwargs)
+        self._render._missing_materials = self._missing_materials
         self._rendered_robots = {}
         self._render_poses = {}
         self._render_moving = {}
         self._render_joints = {}
         self._render_pending = []
-        self._render_period = declare(self.node, NodeParams.RENDER_DT).value or _WINDOW_PERIOD_S
+        self._render_period = declare(self.node, NodeParams.RENDER_DT).value or WINDOW_PERIOD_S
         self._render_next = 0.0
+        self._render_clock = self._render_seen = self._render_queued = None
         self._render_channels = []
         self._render_register = asyncio.Lock()
         self._render_tasks = set()
@@ -164,6 +176,7 @@ class Rendered(_Physics):
         self.node.create_subscription(String, self._render.cameras_topic, self._on_cameras, _LATCHED)
         self.node.create_subscription(Clock, '/clock', self._on_clock, _CLOCK)
         self._render_timer = self.node.create_timer(0.002, self._flush, clock=rclpy.clock.Clock(clock_type=rclpy.clock.ClockType.STEADY_TIME), autostart=False)
+        self.node.create_timer(_REST_S, self._on_rest, clock=rclpy.clock.Clock(clock_type=rclpy.clock.ClockType.STEADY_TIME))
 
     def _namespaces(self) -> list[str]:
         return [robot.namespace for robot in self._rendered_robots.values()]
@@ -174,7 +187,7 @@ class Rendered(_Physics):
 
     def _claim_cameras(self) -> None:
         cameras = owned_cameras(self._render_manifest, self._namespaces())
-        self._render_period = declare(self.node, NodeParams.RENDER_DT).value or frame_period(cameras, self.RENDERER.RENDER_PERIOD)
+        self._render_period = declare(self.node, NodeParams.RENDER_DT).value or frame_period(cameras, self._render.render_cap())
         channels = [camera_channel(camera, self._render_period) for camera in cameras]
         if channels == self._render_channels:
             return
@@ -197,14 +210,26 @@ class Rendered(_Physics):
     def _render_caller(self) -> str:
         return f'{self.node.get_fully_qualified_name()}/render'
 
+    def _on_rest(self) -> None:
+        """Queue the poses a held sim stands at while a client captures the viewport, its capture waits for a frame of exactly that time."""
+        clock = self._render_clock
+        if clock is not None and rests(clock, self._render_seen, self._render_queued) and self.node.count_clients(_CAPTURE):
+            self._queue(clock)
+        self._render_seen = clock
+
+    def _queue(self, clock: TimeMsg) -> None:
+        self._render_queued = clock
+        self._render_pending.append((rclpy.time.Time.from_msg(clock), time.monotonic()))
+        self._flush()
+
     def _on_clock(self, msg: Clock) -> None:
+        self._render_clock = msg.clock
         t = msg.clock.sec + msg.clock.nanosec * 1e-9
         due = next_frame(t, self._render_next, self._render_period)
         if due is None:
             return
         self._render_next = due
-        self._render_pending.append((rclpy.time.Time.from_msg(msg.clock), time.monotonic()))
-        self._flush()
+        self._queue(msg.clock)
 
     def _lookup(self, target: str, source: str, stamp: rclpy.time.Time, expired: bool) -> Transform | None:
         if self._mechanism_tf_buffer is None:

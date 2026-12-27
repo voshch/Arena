@@ -34,9 +34,13 @@ already up, and refusing `env.n:=0` then) and is the canonical entry point
 for most sessions. When an env
 it started fails (its `arena_env_node` exits non-zero, a configure error for
 example), it stops everything it started and exits with that env's exit code.
-An env that shuts down cleanly (`arena env <id> down`, an eviction) does not
+An env that shuts down cleanly (`arena env <id> down`) does not
 fail it: a launch that started the runtime keeps running, an attached one ends
-with 0 once none of its children is left.
+with 0 once none of its children is left. When the runtime evicts an env for
+missing heartbeats (`env.heartbeat_timeout`), or an env that runs its own
+episodes gives up (its robots crashed, or failed to reset, in three episodes in
+a row), the launch names it with the reason and its log file, and exits with 1
+if no env is left.
 
 ---
 
@@ -80,16 +84,16 @@ arena launch \
     sim:=gazebo \
     world:=map_empty \
     robot:=jackal \
-    robot.mobile.controller:=teb \
+    robot.mobile.controller:=mppi \
     task.robots:=explore \
     task.obstacles:=random
 ```
 
 | Arg | Implication |
 |---|---|
-| `sim:=gazebo` | Starts gz-sim 8 (dart physics, ogre renderer). `human` defaults to `arena` (arena_humansim) |
+| `sim:=gazebo` | Starts gz-sim 8 (ogre renderer), on MuJoCo physics when installed, else its own dart physics. `human` defaults to `arena` (arena_humansim) |
 | `world:=map_empty` | Resolved to `arena_simulation_setup/worlds/map_empty/worlds/map_empty.world`; falls back to `configs/gazebo/empty.sdf` if absent |
-| `robot.mobile.controller:=teb` | TEB controller; `mobile` adapter defaults to `nav2` for gazebo, the override lands as ROS param `robot.mobile.controller` and is forwarded to nav2's bringup |
+| `robot.mobile.controller:=mppi` | MPPI controller; `mobile` adapter defaults to `nav2` for gazebo, the override lands as ROS param `robot.mobile.controller` and is forwarded to nav2's bringup |
 | `headless` | Omitted → `false` (sim GUI visible, rviz shown). Pass `headless:=true` to hide the sim GUI (viz also suppressed unless `viz:=true` is set explicitly) |
 | `lockstep:=false` | Free-run the sim instead of the default lockstep scheduler, which advances it tick by tick, gated on every registered hard channel, from bringup on. `arena train` brings the runtime up without it. Toggle later with `arena lockstep on\|off` |
 | `lockstep.paused:=true` | The autostarted lockstep comes up paused (frozen at tick zero) until `arena lockstep resume` |
@@ -240,6 +244,17 @@ survives, and refuses when none runs. A foreground runtime stops with Ctrl-C,
 or with `arena runtime down --all`, which also stops the untracked foreground
 runtimes and supervisors of this ROS domain.
 
+On the first SIGINT `arena launch` stops its children in order: it stops lockstep,
+SIGINTs each env launch and viewer and waits up to 20 s for them while the
+simulator still runs, despawns the envs the runtime spawned (`arena env --bg`) and
+waits up to 20 s for their processes to end (one on another machine only while its
+node answers within 1 s), then SIGINTs the runtime launch with its
+simulator and waits up to `ARENA_SHUTDOWN_TIMEOUT` (30 s), then SIGTERMs and SIGKILLs the process
+groups still alive. What a launch that exited left running gets its own SIGINT, SIGTERM after 5 s and
+SIGKILL after 8 s. A second Ctrl-C sends SIGTERM to every group, a third SIGKILL.
+Last it ends whatever the launch left behind in any process group and names it. A process that even
+outlives SIGKILL is named too, and the exit code is then nonzero.
+
 To remove an env's sim entities by id, call the cleanup service (or use
 `arena cleanup <env_id>`, see [CLI verbs](#cli-verbs)).
 
@@ -262,7 +277,7 @@ via `/arena/spawn_env`.
 
 | Arg | Default | Meaning |
 |---|---|---|
-| `headless` | `false` | `true` = hide the sim GUI (server-only mode for Gazebo). Implicitly sets `viz:=false` unless `viz:=true` is explicit. |
+| `headless` | `false` | `true` = hide the sim GUI (server-only mode for Gazebo) and the steering window of `robot.mobile:=manual`. Implicitly sets `viz:=false` unless `viz:=true` is explicit. |
 | `viz` | `true` | Controls whether `arena viz --all` is called after envs come up. Ignored when `headless:=true` unless overridden. |
 | `human.steering` | `auto` | Per-env `human_steering` panel. `auto` = attach when the resolved `human` backend is `dummy` (and not headless). `true` = always attach, wins over `headless`. `false` = never. |
 | `human.robots.visible` | `true` | `false` = pedestrians of the `arena` human backend are not told where the robots are and walk as if none were there. Possessed pedestrians stay visible to the crowd. |
@@ -349,17 +364,17 @@ Add, remove, and list robots in a running fleet at runtime, on top of the
 launch-time `robot:=` seed.
 
 ```bash
-arena robot jackal                       # spawn one jackal (unique auto name)
-arena robot jackal mobile:=manual        # per-instance adapter selection
-arena robot jackal count:=2              # two jackals
-arena robot rm jackal_0                  # despawn by name
-arena robot ls                           # list the current fleet
-arena robot paths 'jackal[top=arm/ur5e]' # list the cap override paths of an entry
+arena robot jackal                        # spawn one jackal (unique auto name)
+arena robot jackal mobile.adapter:=manual # per-instance adapter selection
+arena robot jackal count:=2               # two jackals
+arena robot rm jackal_0                   # despawn by name
+arena robot ls                            # list the current fleet
+arena robot paths 'jackal[top=arm/ur5e]'  # list the cap override paths of an entry
 ```
 
 `<key>:=<value>` tokens describe the robot and are forwarded to the spawn
 service: `name` sets the instance name, `count` spawns that many, and every
-other key reaches `Robot.parse` (e.g. `mobile:=`, `arm:=`). `--flags` control
+other key reaches `Robot.parse` (e.g. `mobile.adapter:=`, `arm:=`). `--flags` control
 the command. Target an env with `--env <id>` or `--ns <ns>` (required when more
 than one env is running); `arena robot ls --all` lists every env.
 
@@ -396,7 +411,7 @@ Default is `arena settings sim [auto|dummy|<simulator>]`, read by every launch w
 
 | Value | Meaning |
 |---|---|
-| `gazebo` | gz-sim 8, dart physics, ogre renderer. `human` defaults to `arena` (arena_humansim). |
+| `gazebo` | gz-sim 8, ogre renderer, on MuJoCo physics when installed, else dart (`sim.physics:=gazebo` always takes dart). `human` defaults to `arena` (arena_humansim). |
 | `isaac` | Isaac Sim via `arena feature isaac launch`. `mobile` defaults to `nav2`. |
 | `flatsim` | [flatsim](../flatsim/README.md) server, 2D Box2D with no renderer, one world for every env. Needs `arena feature flatsim install`. Odom, tf, laserscans, point clouds, IMU and contacts are computed from geometry, it shows nothing, so `sim:=isaac sim.physics:=flatsim` (or another simulator to see) gives it camera images. `human` defaults to `arena`, `mobile` to `nav2`. |
 | `dummy` | No physics engine; a static `map->dummy` TF is published. For plumbing-only checks (no GPU, no controllers). The default when no simulator is installed. |
@@ -409,7 +424,7 @@ the server's UNIX socket when it answers, else ROS, `socket` the socket only,
 
 ### sim.physics:=
 
-`sim:=` is the simulator you see: the window, lights, ceilings, doors, pedestrians, cameras and other visual sensors. `sim.physics:=` is the one that runs the physics: robot dynamics, ros2_control, odometry, tf, joint states, IMU, contacts and `/clock`. Without it MuJoCo runs the physics of `sim:=isaac` when installed, else Isaac, every other simulator runs its own.
+`sim:=` is the simulator you see: the window, lights, ceilings, doors, pedestrians, cameras and other visual sensors. `sim.physics:=` is the one that runs the physics: robot dynamics, ros2_control, odometry, tf, joint states, IMU, contacts and `/clock`. Without it MuJoCo runs the physics of `sim:=isaac` and `sim:=gazebo` when installed, and the launch logs one line that says so. Otherwise a simulator runs its own. `sim.physics:=gazebo` under `sim:=gazebo`, or `sim.physics:=isaac` under `sim:=isaac`, runs both in one simulator.
 
 | `sim.physics` \ `sim` | `isaac` | `gazebo` | `mujoco` |
 |---|---|---|---|
@@ -443,8 +458,8 @@ warning for every period it moves (see
 |---|---|---|
 | `sim.dt` | simulator default | Period of every loop the keys below leave empty. `0` is an error. |
 | `sim.dt.physics` | `sim.dt`, else the simulator's: MuJoCo 2 ms, Isaac 4 ms, Gazebo and dummy 33.3 ms, flatsim the server's | Step of the physics simulator. `0` is an error. |
-| `sim.dt.render` | `sim.dt` | Frame of the simulator you see, the camera frame period. `0`: every physics step, or as close as the simulator can run. With another `sim.physics` it defaults to the period of the env's fastest camera, at most 33.3 ms outside `sim:=isaac`, and 33.3 ms when the env has no camera, and `0` means that default. |
-| `sim.dt.ros` | `sim.dt`, else `0.02` raised to the physics step (33.3 ms under Gazebo and dummy) | `/clock` and the ROS exchange: joint states, sensors and commands. `0`: every physics step, or as close as the simulator can run. `/clock` also goes out at every step end and pause. |
+| `sim.dt.render` | `sim.dt` | Frame of the simulator you see, the camera frame period. `0`: every physics step, or as close as the simulator can run. With another `sim.physics` it defaults to the period of the env's fastest camera or lidar, at most 33.3 ms under `sim:=mujoco` and in a Gazebo window, and 33.3 ms when the env has neither, and `0` means that default. |
+| `sim.dt.ros` | `sim.dt`, else `0.02` raised to the physics step (33.3 ms under Gazebo physics and dummy) | `/clock` and the ROS exchange: joint states, sensors and commands. `0`: every physics step, or as close as the simulator can run. `/clock` also goes out at every step end and pause. |
 
 `sim.dt.physics:=0.005 sim.dt.ros:=0.02` runs MuJoCo or Isaac at the 200 Hz
 physics and 50 Hz exchange of an Isaac Lab locomotion policy.
@@ -537,7 +552,7 @@ shapes of argument:
 | Shape | Example | Lands as | Purpose |
 |---|---|---|---|
 | `robot.<cap>:=<kind>` | `robot.mobile:=rosnav_rl`, `robot.mobile:=drl`, `robot.mobile:=meshnav` | `robot.<cap>_adapter` | Pick which `Bringup` runs for the cap. |
-| `robot.<cap>.<key>:=<val>` | `robot.mobile.controller:=teb`, `robot.mobile.agent:=jackal_pretrained` | `robot.<cap>.<key>` | Override a value from the `<cap>` section of `caps.yaml`. Nav2 keys `local_planner` and `global_planner` are deprecated spellings of `controller` and `planner`. |
+| `robot.<cap>.<key>:=<val>` | `robot.mobile.controller:=mppi`, `robot.mobile.agent:=jackal_pretrained` | `robot.<cap>.<key>` | Override a value from the `<cap>` section of `caps.yaml`. Nav2 keys `local_planner` and `global_planner` are deprecated spellings of `controller` and `planner`. |
 | `robot.<cap>.<kind>.<key>:=<val>` | `robot.mobile.nav2.controller:=mppi`, `robot.mobile.nav2.composition:=false` | `robot.<cap>.<kind>.<key>` | The same for one adapter kind, like its nested block in `caps.yaml`. Wins over the flat key, and warns on a robot bound to another kind. Keys only nav2 reads: `controller`, `planner`, `inter_planner`, `params_overlay`, `composition`. The flat forms keep working. |
 | `robot.<cap>.planner:=<name>` | `robot.mobile.planner:=drlvo`, `robot.mobile:=drl robot.mobile.planner:=drlvo` | `robot.<cap>.<driver>.<key>` | Search the drivers of the cap for the name (only the given driver when `robot.<cap>:=<driver>` is set) and write the key it fits. A name that fits none is an error listing the names that fit. `robot.planner:=<name>` is the same search over every planner, and the most specific level wins, with a warning when two contradict. |
 | `<adapter-kwarg>:=<val>` | `global_planner:=nav2/navfn` | `robot.<cap>.<key>` (via the adapter's launch file) | Adapter-internal launch kwargs (nav2 planner names, or the `<family>/<kind>` form consumed by the `drl` adapter). |
@@ -562,7 +577,7 @@ planner's declared `action_type` and `sensor_needs`:
 
 | Condition | Resolved robot |
 |---|---|
-| `action_type: omnidirectional` | `ridgeback_plus` |
+| `action_type: omnidirectional` | `mpo700` |
 | `action_type: differential_drive` | `jackal` |
 | `sensor_needs` includes `image` or `depth` | `turtlebot` (overrides kinematics match) |
 | `mobile.kind` is not `drl`, or no planner set | `jackal` (fallback) |
@@ -570,7 +585,7 @@ planner's declared `action_type` and `sensor_needs`:
 The resolution result is printed to the boot log:
 
 ```
-arena: auto -> planner=rlrvo robot=ridgeback_plus [...]
+arena: auto -> planner=rlrvo robot=jackal [...]
 ```
 
 `auto` is composable as a per-token value in multi-robot lists. Any `auto`
@@ -659,16 +674,21 @@ None of these verbs killall anything. `arena launch` checks for an existing
 runtime via `/arena/register_env`: if present, it attaches additively
 (spawning `env.n` more envs against the existing runtime) and errors out
 only if `sim:=` on the command line mismatches the running runtime's `sim`
-parameter. `arena runtime` will fail if another `/arena` node is already
+parameter. The search for one takes 5 s when none runs, the assets of `world:=` are
+checked and fetched meanwhile. `arena runtime` will fail if another `/arena` node is already
 registered (ROS doesn't allow duplicate node names); kill the prior one
 manually or call `arena cleanup` on its envs first.
 
-`arena launch`, `arena demo`, `arena runtime`, `arena env` and `arena train`
-refuse to start while an interface package they depend on is stale by the rule
-`arena build` uses: never built, last build failed, or sources newer than the
-install. The message names the packages and the `arena build <package>` that
-rebuilds them and their dependents. `ARENA_ALLOW_STALE=1` turns the refusal
-into a warning. Python sources follow the symlink install, generated message
+`arena launch`, `arena demo`, `arena runtime`, `arena env`, `arena train`,
+`arena evaluation benchmark` and a benchmark the web dashboard starts refuse to start while an interface package they
+depend on is stale: never built, last build failed, or built from other message
+definitions than the sources hold now (comments and file times do not count).
+The message names the packages and the `arena rebuild <package>` that
+cleans and rebuilds them and their dependents, since a definition older than
+its generated code does not regenerate under `arena build`. `arena fork new`
+rebuilds them the same way. `ARENA_ALLOW_STALE=1` turns the refusal
+into a warning. A check that passed is repeated once a file it read has another
+size or date. Python sources follow the symlink install, generated message
 code does not.
 
 ### Shell completion

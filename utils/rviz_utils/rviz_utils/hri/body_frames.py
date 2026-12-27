@@ -196,16 +196,19 @@ class BodyFrames:
             _LOG.warning("%d bodies over max_bodies=%d have no joint frames", len(waiting) - free, self._max_bodies)
         self._over_cap = over_cap
 
+    def due(self, body_id: str, stamp: Time) -> bool:
+        """Whether the body is animated and its last joint transforms are a publish interval old."""
+        if body_id not in self._animated:
+            return False
+        last = self._bodies[body_id].last_stamp_ns
+        return last is None or not 0 <= stamp.sec * 1_000_000_000 + stamp.nanosec - last < PUBLISH_INTERVAL_NS
+
     def moving_transforms(self, body_id: str, positions: dict[str, float], stamp: Time) -> TFMessage | None:
         """The transforms of the joints in `positions`, None if not animated or within the 20 Hz publish interval."""
-        if body_id not in self._animated:
+        if not self.due(body_id, stamp):
             return None
         body = self._bodies[body_id]
-        stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
-        last = body.last_stamp_ns
-        if last is not None and 0 <= stamp_ns - last < PUBLISH_INTERVAL_NS:
-            return None
-        body.last_stamp_ns = stamp_ns
+        body.last_stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
         transforms = []
         for name, position in positions.items():
             joint = body.moving.get(name)

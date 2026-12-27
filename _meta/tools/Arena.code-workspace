@@ -59,6 +59,18 @@
   ],
   "settings": {
     "python.defaultInterpreterPath": "${workspaceFolder:Arena}/.venv/bin/python",
+    "C_Cpp.workspaceParsingPriority": "low",
+    "C_Cpp.files.exclude": {
+      "**/.venv": true,
+      "**/site-packages": true,
+      "**/build": true,
+      "**/install": true,
+      "**/log": true,
+      "**/.uv": true,
+      "**/.uv-python": true,
+      "**/.isaac-cache": true,
+      "**/data": true
+    },
     "files.associations": {
       "*.ejs": "html",
       "cctype": "cpp",

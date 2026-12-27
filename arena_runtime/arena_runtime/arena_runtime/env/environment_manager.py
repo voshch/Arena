@@ -10,6 +10,7 @@ import shapely
 from arena_robots.helpers import Helper
 from arena_simulation_setup.shared import Ceiling, Light, Placement, Stairs
 from arena_simulation_setup.shared.navmesh import NavLevel, nav_floors, nav_walls
+from arena_simulation_setup.shared.walls import wall_bodies
 from arena_simulation_setup.tree.World import Level, World, entity_lights
 from arena_simulation_setup.tree.World.model import render_door_polygons, render_elevator_polygons
 from arena_simulation_setup.tree.World.Scenario import TimelineEntry
@@ -41,6 +42,7 @@ from arena_runtime.shared import (
     Wall,
 )
 from arena_runtime.sim import BaseSim, ObjectPose
+from arena_runtime.sim._interface import MID_EPISODE
 from arena_runtime.sim._semantics import _SEMANTIC_KINDS
 
 EntityT = typing.TypeVar('EntityT', bound=Entity)
@@ -274,9 +276,13 @@ class EnvironmentManager(NodeInterface):
         """Floors, blocking walls, stair halves and doors under their authored names of every level of the spawned world, in the simulator frame."""
         return self._nav_levels
 
+    def door_leaves(self, floor_z: float) -> dict[str, shapely.Geometry]:
+        """Plan outline of every door leaf that blocks the level at `floor_z` right now, by door name."""
+        return self._simulator.door_leaves(floor_z)
+
     @property
     def collision_grid(self) -> CollisionGrid | None:
-        """Map-frame labelled occupancy of the loaded world plus every spawned static, None until a world is loaded."""
+        """Map-frame walls and occupied cells of the loaded world plus every spawned static, None until a world is loaded."""
         return self._collision_grid
 
     @property
@@ -497,7 +503,7 @@ class EnvironmentManager(NodeInterface):
 
         if world_map is not None:
             cutouts = [p for d in doors for p in render_door_polygons(d)] + [p for e in elevators for p in render_elevator_polygons(e)]
-            self._collision_grid = CollisionGrid.build(world_map, origin=self._realizer.realize(world_map.origin), walls=walls, cutouts=cutouts)
+            self._collision_grid = CollisionGrid.build(world_map, origin=self._realizer.realize(world_map.origin), walls=walls, bodies=await wall_bodies(walls), cutouts=cutouts)
 
         await self._cache_polygons(statics)
 
@@ -576,7 +582,11 @@ class EnvironmentManager(NodeInterface):
             await self._human_simulator.withdraw_obstacles(withdrawn)
             self._sync_static_polygons()
         await self._cache_polygons([*own, *worn])
-        await self._human_simulator.spawn_obstacles(own)
+        running = MID_EPISODE.set(self._held is None)
+        try:
+            await self._human_simulator.spawn_obstacles(own)
+        finally:
+            MID_EPISODE.reset(running)
         if worn:
             await self._human_simulator.spawn_obstacles(worn, layer=ObstacleLayer.WORLD)
         worn_names = {obstacle.name.removeprefix(WORLD_ENTITY_PREFIX) for obstacle in worn}
@@ -678,10 +688,11 @@ class EnvironmentManager(NodeInterface):
         self._human_simulator.check_stimuli(scenario, humans, timeline)
 
     async def spawn_robot(self, robots: Sequence[Robot]) -> Sequence[Robot]:
-        """
-        Loads given robot into the simulator
-        """
-        await self._human_simulator.spawn_robot(robots=tuple(map(self.realize, robots)))
+        """Loads the robots into the simulator, raising when any of them does not spawn."""
+        spawned = await self._human_simulator.spawn_robot(robots=tuple(map(self.realize, robots)))
+        failed = [robot.name for robot, ok in zip(robots, spawned, strict=True) if not ok]
+        if failed:
+            raise RuntimeError(f"robots {failed} did not spawn in the simulator")
         return robots
 
     def robot_controllers(self, robot: Robot) -> list[str]:
@@ -831,4 +842,5 @@ class EnvironmentManager(NodeInterface):
         try:
             return await self._simulator.after_reset_episode()
         finally:
-            await self._human_simulator.unpause()
+            if not self.node.stopping:
+                await self._human_simulator.unpause()

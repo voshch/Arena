@@ -147,7 +147,7 @@ def _on_stage(body: Callable[[Stage], Awaitable[None]]) -> None:
             await body(stage)
         finally:
             if human is not None:
-                human._keepalive_task.cancel()
+                await human.shutdown()
             stop.set()
             thread.join(timeout=2.0)
             executor.remove_node(node)
@@ -183,6 +183,20 @@ def test_roster_follows_the_sim_clock(rclpy_context, tmp_path: Path) -> None:
         batches = stage.bus[before : await stage.quiet()]
         assert 2 <= len(batches) <= 61
         assert all(sorted(ped.name for ped in msg.pedestrians) == [f"{PREFIX}/anna", f"{PREFIX}/ben"] for msg in batches)
+
+    _on_stage(body)
+
+
+def test_no_roster_follows_a_shutdown(rclpy_context, tmp_path: Path) -> None:
+    first = _scenario(tmp_path, "first", {"anna": (1.0, 3.0)})
+
+    async def body(stage: Stage) -> None:
+        await stage.play(first)
+        await stage.roster(["anna"])
+        await stage.environment._human_simulator.shutdown()
+        ended = await stage.quiet()
+        await stage.advance(stage.now + 1.0)
+        assert await stage.quiet() == ended
 
     _on_stage(body)
 

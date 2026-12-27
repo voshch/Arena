@@ -1,9 +1,11 @@
 [![Discord](https://img.shields.io/badge/Discord-Join%20chat-5865F2?logo=discord&logoColor=white)](https://discord.gg/GNTTf9DKyp)
-[![Docs](https://img.shields.io/badge/Docs-Read%20online-8CA1AF?logo=readthedocs&logoColor=white)](https://arena-dev.readthedocs.io/)
+[![Docs](https://img.shields.io/badge/Docs-Read%20online-8CA1AF?logo=readthedocs&logoColor=white)](https://docs.arena-rosnav.org/en/latest/)
 
 # Arena-Rosnav
 
-A modular ROS 2 (Jazzy) platform for researching and benchmarking autonomous robot navigation in 2D and 3D simulated environments. It supports classical planners (Nav2), deep-RL planners ([rosnav_rl](https://github.com/Arena-Rosnav/rosnav-rl)), and a variety of simulators (Gazebo, Isaac Sim, MuJoCo, flatsim).
+Arena-Rosnav (Arena 5.0) is an open-source ROS 2 platform for social robot navigation. It generates worlds, simulates pedestrians, trains navigation planners, and benchmarks them in Isaac Sim, Gazebo, MuJoCo, and flatsim.
+
+On ROS 2 Jazzy, it runs [Nav2](https://nav2.org) controllers and learned planners from [arena-planners](https://github.com/arena-planners) on robots from [arena-robots](https://github.com/arena-robots), with live views in RViz 2 and Rerun.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
 
@@ -12,15 +14,34 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
 ## Installation
 
 Prerequisites: [Docker](https://docs.docker.com/engine/install/) or [Podman](https://podman.io/docs/installation) installation with [nvidia-container-toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) for GPU support. With Docker, the current user must be in group `docker`. With Podman, install the `podman-docker` alias package and enable the API socket (`systemctl --user enable --now podman.socket`, or `sudo systemctl enable --now podman.socket` when rootful), and for GPU support generate the CDI spec once with `sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml`.
-Afterwards, run the following commands to install Arena:
 
 ### Basic Installation
 
+Install Arena with the MuJoCo simulator into `~/arena_ws`:
+
 ```sh
-curl https://raw.githubusercontent.com/voshch/Arena/jazzy/install.sh > install.sh
+curl -fsSL https://raw.githubusercontent.com/voshch/Arena/HEAD/install.sh | bash -s 'arena feature mujoco install'
+```
+
+Every argument is one command that runs in the container after the install:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/voshch/Arena/HEAD/install.sh | bash -s 'arena feature isaac install' 'arena feature planners add drlvo'
+```
+
+Then enter the container and launch:
+
+```sh
+cd ~/arena_ws && source arena
+arena launch sim:=mujoco
+```
+
+To pick another folder or branch, set it for the installer (`| ARENA_WS_DIR=~/my_ws ARENA_BRANCH=jazzy bash -s ...`) and use that folder in the other commands. To read the script first, download it and run it in a terminal, where it asks for the folder:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/voshch/Arena/jazzy/install.sh > install.sh
 bash install.sh
 ```
-and follow the prompts. This will create a ROS 2 workspace at your target location and instruct you how to proceed (yellow text).
 
 
 ### Optional Features
@@ -28,7 +49,7 @@ and follow the prompts. This will create a ROS 2 workspace at your target locati
 cd ~/arena_ws # replace with your actual workspace path
 source arena
 arena feature isaac install # optional, installs mujoco for its physics (also on `arena update` of an existing isaac install)
-arena feature gazebo install # optional, installs mujoco for sim.physics:=mujoco (also on `arena update` of an existing gazebo install)
+arena feature gazebo install # optional, installs mujoco too, which runs its physics unless sim.physics:=gazebo (also on `arena update` of an existing gazebo install)
 arena feature mujoco install # optional: MuJoCo simulator (sim:=mujoco), uninstalling it is refused while gazebo or isaac is installed
 arena feature flatsim install # optional: 2D simulator without a renderer (sim:=flatsim)
 arena feature meshnav install # optional: 3D mesh navigation over stairs and escalators (robot.mobile:=meshnav)
@@ -43,7 +64,7 @@ arena settings rmw cyclonedds # optional: run Cyclone DDS instead of Fast DDS
 arena settings sim # optional: shows or sets the simulator a launch without sim:= uses
 ```
 
-We recommend installing at least one simulator. A launch without `sim:=` uses `arena settings sim`, by default the first installed simulator in `SIM_ORDER` ([defaults.py](arena_bringup/arena_bringup/defaults.py)), or `dummy` when none is installed.
+We recommend installing at least one simulator. A launch without `sim:=` uses `arena settings sim`, by default the first installed simulator in `SIM_ORDER` ([defaults.py](arena_bringup/arena_bringup/defaults.py)), or `dummy` when none is installed. [Simulators](SIMULATORS.md) shows the four side by side.
 
 GPU passthrough takes effect on the next `source arena`, which recreates the container.
 
@@ -57,11 +78,21 @@ arena update --commit   # the same, then commit the container to its image when 
 arena build
 ```
 
-`arena update` ends with a summary of the system packages it installed, the venv check, the image and the steps it skipped, and exits 2 when it skipped one. The tree, `build`, `install` and the venv are mounted from the host and outlive the container. System packages, installed by `arena update` and `arena deps` through rosdep, land in the container's own layer: a recreated container (`source arena` after a compose change, `arena feature docker down`) loses them unless `arena feature docker commit` or `arena update --commit` wrote them into the image. A fork keeps its system packages until `arena fork down`. `arena healthcheck` names missing system packages (`rosdep`) and venv packages that miss a requirement the tree declares or differ from the locks (`python`), each with the command that fixes it.
+`arena update` ends with a summary of the system packages it installed, the venv check, the image and the steps it skipped, and exits 2 when it skipped one. The tree, `build`, `install` and the venv are mounted from the host and outlive the container. System packages, installed by `arena update` and `arena deps` through rosdep, land in the container's own layer: a recreated container (`source arena` after a compose change, `arena feature docker down`) loses them unless `arena feature docker commit` or `arena update --commit` wrote them into the image. A fork keeps its system packages until `arena fork down`, and its `arena feature docker build` and `commit` change no image. In a fork, `arena feature isaac install` or `update` builds the fork's own `arena_isaac:<tag>-<fork>`, which `arena fork down` removes, and a fork without one runs on the shared image. `arena healthcheck` names missing system packages (`rosdep`) and venv packages that miss a requirement the tree declares or differ from the locks (`python`), each with the command that fixes it.
 
-`arena update` also puts patched upstream packages over their apt release. [`_meta/repos/overlays.repos`](_meta/repos/overlays.repos) lists the overlay clones (`deps/nav2/navigation2` and `deps/gz_ros2_control`, on their `jazzy` branches) and `_meta/repos/overlays/<clone>.patch` holds the patch of each ([`deps/nav2/navigation2.patch`](_meta/repos/overlays/deps/nav2/navigation2.patch) runs nav2 on the sim clock, and its lifecycle managers take a `service_timeout` parameter, default 5 s: a transition that gets no answer in that time is not failed but waited on through the node's state until it reaches the target, settles in another state or 24 times that time has passed, [`deps/gz_ros2_control.patch`](_meta/repos/overlays/deps/gz_ros2_control.patch) sets the clock of Gazebo's controller manager to the time of the physics step it updates on). After the other repos and before the feature updates (which build), `arena update` clones what is missing, takes the apt release of the first patched package apt knows (installed, else candidate), checks out that release tag, merges the patch onto it with a 3-way apply, and puts a `COLCON_IGNORE` into every package of the clone the patch leaves alone, deleting their `build` and `install` dirs, so `arena build` builds only the patched packages, without their tests, and the rest comes from apt. With no apt release, no such tag, or a patch that does not merge, the clone is left clean with every package ignored and the workspace uses apt's packages. The `overlays` row of the summary shows each clone's state (`deps/nav2/navigation2 patched onto 1.3.13`, `deps/nav2/navigation2 apt, the patch does not apply to 1.3.14`). Only a failed step, a missing clone, a clone that is no git checkout or a git error (a failed tag fetch included), counts as skipped. A rerun on the same release and patch leaves the clone as it is, a new release or a changed patch takes the old one off first. The overlay state lives in the clone's git dir, `src/deps/nav2/navigation2/.git/arena-overlay.patch` (the merged patch applied), `arena-overlay.source` (a copy of the Arena patch it was merged from) and `arena-overlay.ignores` (the `COLCON_IGNORE` files it placed). A clone the step refuses (`the previous patch did not come off`, `the merged patch did not apply`) recovers with `git -C src/deps/nav2/navigation2 reset --hard` and another `arena update`.
+`arena update` also puts patched upstream packages over their apt release. [`_meta/repos/overlays.repos`](_meta/repos/overlays.repos) lists the overlay clones (`deps/nav2/navigation2`, `deps/gz_ros2_control` and `deps/launch_ros`, on their `jazzy` branches) and `_meta/repos/overlays/<clone>.patch` holds the patch of each ([`deps/nav2/navigation2.patch`](_meta/repos/overlays/deps/nav2/navigation2.patch) runs nav2 on the sim clock, and its lifecycle managers take a `service_timeout` parameter, default 5 s: a transition that gets no answer in that time is not failed but waited on through the node's state until it reaches the target, settles in another state or 24 times that time has passed, [`deps/gz_ros2_control.patch`](_meta/repos/overlays/deps/gz_ros2_control.patch) sets the clock of Gazebo's controller manager to the time of the physics step it updates on, [`deps/launch_ros.patch`](_meta/repos/overlays/deps/launch_ros.patch) carries [ros2/launch_ros#391](https://github.com/ros2/launch_ros/pull/391), so Ctrl-C while components load raises no `InvalidHandle` in launch_ros). After the other repos and before the feature updates (which build), `arena update` clones what is missing, takes the apt release of the first patched package apt knows (installed, else candidate), checks out that release tag, merges the patch onto it with a 3-way apply, and puts a `COLCON_IGNORE` into every package of the clone the patch leaves alone, deleting their `build` and `install` dirs, so `arena build` builds only the patched packages, without their tests, and the rest comes from apt. With no apt release, no such tag, or a patch that does not merge, the clone is left clean with every package ignored and the workspace uses apt's packages. The `overlays` row of the summary shows each clone's state (`deps/nav2/navigation2 patched onto 1.3.13`, `deps/nav2/navigation2 apt, the patch does not apply to 1.3.14`). Only a failed step, a missing clone, a clone that is no git checkout or a git error (a failed tag fetch included), counts as skipped. A rerun on the same release and patch leaves the clone as it is, a new release or a changed patch takes the old one off first. The overlay state lives in the clone's git dir, `src/deps/nav2/navigation2/.git/arena-overlay.patch` (the merged patch applied), `arena-overlay.source` (a copy of the Arena patch it was merged from) and `arena-overlay.ignores` (the `COLCON_IGNORE` files it placed). A clone the step refuses (`the previous patch did not come off`, `the merged patch did not apply`) recovers with `git -C src/deps/nav2/navigation2 reset --hard` and another `arena update`.
 
-ROS 2 traffic stays on loopback by default (`arena settings net local`), which keeps multi-interface hosts from flooding discovery. `arena settings net lan` opens every interface, Gazebo's own transport always stays local; new shells pick it up on `source arena`, running nodes keep theirs until restarted. The scope lives in the profiles `_meta/docker/fastdds.<net>.xml` and `cyclonedds.<net>.xml`, so `source arena` sets `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`. `arena settings rmw fastrtps|cyclonedds` picks the middleware (Fast DDS by default), `source arena` sets `RMW_IMPLEMENTATION` from it, and every process of one domain must use the same one. `sim:=isaac` passes `RMW_IMPLEMENTATION`, both profile variables and `ROS_AUTOMATIC_DISCOVERY_RANGE` into the Isaac container, so Isaac Sim's bridge follows the same middleware and scope. Do not export `LOCALHOST` after it: rmw_fastrtps then adds a shared-memory transport to every process, which takes approx. 60 MB of `/dev/shm` per stack and leaves segments behind when processes are killed. `arena launch`, `arena runtime` and `arena train` on Fast DDS run `fastdds shm clean` first when `/dev/shm` holds Fast DDS segments, which removes only those of dead processes. The Fast DDS profiles probe 120 participant ids on unicast, so a domain with more than 32 processes still discovers under `LOCALHOST`.
+ROS 2 traffic stays on loopback by default (`arena settings net local`), which keeps multi-interface hosts from flooding discovery. `arena settings net lan` opens every interface, Gazebo's own transport always stays local; new shells pick it up on `source arena`, running nodes keep theirs until restarted. The scope lives in the profiles `_meta/docker/fastdds.<net>.xml` and `cyclonedds.<net>.xml`, so `source arena` sets `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`. With Fast DDS a node that stands still for less than 120 s stays known to the others. After a crash a dead node can stay listed for up to 120 s (`leaseDuration` in these profiles). `arena settings rmw fastrtps|cyclonedds` picks the middleware (Fast DDS by default), `source arena` sets `RMW_IMPLEMENTATION` from it, and every process of one domain must use the same one. `sim:=isaac` passes `RMW_IMPLEMENTATION`, both profile variables and `ROS_AUTOMATIC_DISCOVERY_RANGE` into the Isaac container, so Isaac Sim's bridge follows the same middleware and scope. Do not export `LOCALHOST` after it: rmw_fastrtps then adds a shared-memory transport to every process, which takes approx. 60 MB of `/dev/shm` per stack and leaves segments behind when processes are killed. `arena launch`, `arena runtime` and `arena train` on Fast DDS run `fastdds shm clean` first when `/dev/shm` holds Fast DDS segments, which removes only those of dead processes. The Fast DDS profiles probe 120 participant ids on unicast, so a domain with more than 32 processes still discovers under `LOCALHOST`.
+
+### Upgrading to another distro
+
+```sh
+source arena
+arena upgrade           # prints the checks and the plan, changes nothing
+arena upgrade lyrical   # moves the workspace to the lyrical branch
+```
+
+`arena upgrade <branch>` moves an existing workspace to another distro branch of Arena. It runs outside the dev container, in a helper container `<project>-host` on the host's engine, and refuses while Arena or one of its submodules holds uncommitted changes or commits no remote has, while git fails in one of them, or while forks exist. It also refuses a branch that has no `.ros-distro` and upgrade code of its own, or that is of the distro the workspace is on, and names the branches it can go to. It records the distro and branch it leaves, the installed features and the checked-out submodules in `.arena-host/upgrade.json` (format `arena-upgrade/1`), switches Arena to the branch and hands over to that branch's own `arena upgrade --arrive <state file>`, which keeps the old image and trees, builds the image, recreates the container and brings the workspace back up. An upgrade that stopped halfway is resumed by the same command. The shell ends when the container is recreated, and `source arena` follows the helper and enters the new container by itself. Removing what was kept (`arena upgrade --clean`) is a verb of the branch upgraded to. The log is `.arena-host/last.log` in the workspace.
 
 #### vllm
 
@@ -117,7 +148,7 @@ arena evaluation benchmark ... --lanes 4   # one benchmark run across 4 lanes, e
 
 Planner venvs live once in `$ARENA_WS_DIR/.uv/venvs`, keyed by a hash of each planner's inputs and hardlinked from the uv cache in `$ARENA_WS_DIR/.uv/cache`. Every build tree, dev, releases and forks, links `build/<planner>/venv` to its entry, so a fork rebuilds a planner only when the planner's content changes. Containers see the store read-only at `/opt/arena_ws/.venvs`, and `arena build` and fork cleanup delete entries no build tree has linked for a day.
 
-`arena fork new` inside a fork forks that fork after building its stale packages. `--from <fork>` in the dev container instead snapshots that fork as it stands, without building it: a helper container on the dev container's mounts reads the fork's volumes read-only, so the source may run any older release and nothing in it changes. Every fork sees `build/.forks` at `/opt/arena_ws/.forks`, and a release cut from a fork keeps the git objects the fork added, so its commits resolve in the new fork. Such a release never becomes the latest one the dev container forks from.
+`arena fork new` inside a fork forks that fork after building its stale packages. `--from <fork>` in the dev container instead snapshots that fork as it stands, without building it, then rebuilds in the new fork the interface packages of the launch whose built code does not match their definitions and names the planner weights the source lacks: a helper container on the dev container's mounts reads the fork's volumes read-only, so the source may run any older release and nothing in it changes. Every fork sees `build/.forks` at `/opt/arena_ws/.forks`, and a release cut from a fork keeps the git objects the fork added, so its commits resolve in the new fork. Such a release never becomes the latest one the dev container forks from.
 
 `ARENA_FORK_CPUS`, `ARENA_FORK_MEM`, `ARENA_FORK_SHM` (the fork's `/dev/shm`, default `1g`) and `ARENA_FORK_DOMAIN_BASE` (default 20) in `.env` tune forks. A new fork takes the lowest domain from that base up that `arena fork domains` does not list: no fork holds it, no running container sets it, no ROS process on the host has bound it (any UDP port in the domain's RTPS range), no process on the host runs with it as `ROS_DOMAIN_ID`, and no claim file `<owner>__<lane>__d<domain>.claim` in `ARENA_DOMAIN_CLAIMS_DIR` (default `~/tmp/box-lanes` on the host) books it. The dev and fork containers mount that directory at the same path and set `ARENA_DOMAIN_CLAIMS_DIR` to it, so `lanes: true` training books its lane domains where `arena fork` reads them. A run on its own domain that has not started yet stays safe only with such a claim file. `ARENA_FORK_DOMAINS` narrows the domains forks may take and `ARENA_FORK_DOMAINS_DENY` keeps some out, both comma-separated domains and ranges (`ARENA_FORK_DOMAINS=20-69,90-99`, `ARENA_FORK_DOMAINS_DENY=81,83-85`), so domains other workspaces or hand-started runs use stay free. A shell in a fork runs on the fork's domain unless `ROS_DOMAIN_ID` is set before `source`, which then keeps it and moves `GZ_PARTITION` along.
 
@@ -182,7 +213,7 @@ The container is this or last week's `ghcr.io/voshch/arena-ci:jazzy-<ISO week>` 
 
 The `coverage` job of [`.github/workflows/tests.yml`](.github/workflows/tests.yml) gates the changed lines under the `GATED` paths (inside a submodule, the diff between the old and new pin): at least 90% of them must be covered, a partially taken branch counting as uncovered. When a change touches them ([`.github/ci/gated-diff.sh`](.github/ci/gated-diff.sh)), the packages that own the `GATED` paths, found by [`.github/ci/owning-packages.sh`](.github/ci/owning-packages.sh) from the nearest `package.xml`, run their suites under branch coverage of those paths, each `suites` job uploads its coverage data, and the `coverage` job combines it once the suites end. Only the lines a package's `tests/unit` runs count where it has one ([`.github/ci/scope-coverage.py`](.github/ci/scope-coverage.py)). Changes outside `GATED` run the suites without coverage and end the `coverage` job after the diff.
 
-[`.github/workflows/e2e.yml`](.github/workflows/e2e.yml) builds the same packages in the same container and launches Arena. [`.github/ci/preflight.sh <sim> [planner]`](.github/ci/preflight.sh) runs the two preflight episodes of `arena healthcheck` (the jackal drives 5 m in `map_empty` past two pedestrians, 20 s of sim time) and fails when the robot does not get there. The job runs it in `flatsim`, under the default nav2 planner and under the learned planner `cadrl`, whose weights are 0.7 MB. No asset store is reachable, Gazebo, Isaac and MuJoCo are not launched. A failed run uploads its benchmark directory and ROS logs as the `e2e` artifact.
+[`.github/workflows/e2e.yml`](.github/workflows/e2e.yml) builds the same packages in the same container and launches Arena. [`.github/ci/preflight.sh <sim> [planner]`](.github/ci/preflight.sh) runs the two preflight episodes of `arena healthcheck` (the jackal drives 5 m in `map_empty` past two pedestrians, 20 s of sim time) and fails when the robot does not get there. The job runs it in `flatsim`, under the default nav2 planner and under the learned planner `cadrl`, whose weights are 0.7 MB. [`.github/ci/typed-stop.py <launch args>`](.github/ci/typed-stop.py) then types `arena launch` into a bash on a terminal, sends one Ctrl-C once an episode runs, and fails when a process is left after 15 s or shared memory stays behind. No asset store is reachable, Gazebo, Isaac and MuJoCo are not launched. A failed run uploads its benchmark directory and ROS logs as the `e2e` artifact.
 
 ## Troubleshooting
 

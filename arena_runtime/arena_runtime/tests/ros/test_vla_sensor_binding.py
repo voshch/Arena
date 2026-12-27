@@ -29,7 +29,7 @@ def test_vla_binds_its_camera_and_the_scan_period(tmp_path: Path, rclpy_context:
             assert isinstance(rig.adapter, VlaAdapter)
             robot = rig.manager
             sensors = robot._config.effective_sensors(robot._robot.resolved_request, frames=robot._robot.frames)
-            manifest = rig.adapter._bind_sensor_topics(sensors, str(robot.namespace), robot.node.get_logger(), scan_period=SCAN_PERIOD_S)
+            manifest = rig.adapter._bind_sensor_topics(sensors, str(robot.namespace), robot.node.get_logger(), urdf=robot.caps.rendered_urdf, base_frame=robot.body.base_frame, scan_period=SCAN_PERIOD_S)
             datasources = manifest["observations"]["datasources"]
             assert datasources["scan"]["params"]["period_s"] == SCAN_PERIOD_S
             assert datasources["image"]["params"]["topic"]

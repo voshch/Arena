@@ -38,6 +38,16 @@ def clear_generated_leftovers(root: str, paths: tuple[str, ...]) -> list[str]:
     return kept
 
 
+def update_submodules(root: str, env: dict[str, str]) -> list[str]:
+    """Check out every initialized submodule of root at its pin, recursively, each by itself, returning the paths that failed."""
+    listed = subprocess.run(["git", "submodule", "status"], cwd=root, env=env, capture_output=True, text=True, check=False)
+    if listed.returncode:
+        print(listed.stderr.strip(), file=sys.stderr)
+    paths = [line[1:].split()[1] for line in listed.stdout.splitlines() if line and not line.startswith("-")]
+    failed = [path for path in paths if subprocess.run(["git", "submodule", "update", "--checkout", "--recursive", "--", path], cwd=root, env=env, check=False).returncode]
+    return [*failed, "(git submodule status)"] if listed.returncode else failed
+
+
 def restore_branches(root: str, env: dict[str, str]) -> bool:
     """Put every pinned submodule back on its .gitmodules branch, printing each one that keeps unpushed commits instead."""
     listing = 'printf "%s\\t%s\\t%s\\n" "$displaypath" "$PWD" "$(git config -f "$toplevel/.gitmodules" "submodule.$name.branch")"'
@@ -343,9 +353,9 @@ def pull_main(argv: list[str]) -> int:
                 print(f"failed to init/update {', '.join(CORE_SUBMODULES)}, ignoring")
                 skipped.append("core submodules")
 
-            if subprocess.run(["git", "submodule", "update", "--checkout", "--recursive"], env=env, check=False).returncode:
-                print("submodule checkout had issues, resolve manually")
-                skipped.append("recursive submodules")
+            if failed := update_submodules(arena_dir, env):
+                print(f"submodule checkout had issues in {', '.join(failed)}, resolve manually")
+                skipped.append(f"recursive submodules in {' '.join(failed)}")
 
             if not restore_branches(arena_dir, env):
                 print("submodule branch reset had issues, ignoring")
@@ -377,6 +387,9 @@ def pull_main(argv: list[str]) -> int:
                 skipped.extend(f"overlay {rel}" for rel, (ok, _) in states.items() if not ok)
                 overlays = ", ".join(f"{rel} {state}" for rel, (_, state) in states.items()) or "none"
 
+            if do_python and sync_python(arena_dir, env):
+                print("python deps are not up to date for the feature updates, continuing", file=sys.stderr)
+
             for name in _reg_list():
                 if features.load(name) is None:
                     continue
@@ -398,11 +411,7 @@ def pull_main(argv: list[str]) -> int:
 
         python = "not run (PYTHON=0)"
         if do_python:
-            print("updating python deps...")
-            rc = subprocess.run([sys.executable, os.path.join(arena_dir, "_meta", "tools", "uv_workspace.py"), "compose"], env=env, check=False).returncode
-            if rc:
-                return rc
-            rc = subprocess.run(depcheck.uv_sync_argv(Path(arena_dir)), env=env, check=False).returncode
+            rc = sync_python(arena_dir, env)
             if rc:
                 return rc
             ok, python = depcheck.python(Path(arena_dir), Path(_env("ARENA_VENV_DIR")))
@@ -436,6 +445,13 @@ def pull_main(argv: list[str]) -> int:
         return INCOMPLETE if skipped else 0
     finally:
         os.chdir(prev_cwd)
+
+
+def sync_python(arena_dir: str, env: dict[str, str]) -> int:
+    """Compose the uv workspace of the checked-out packages and install it into the active venv."""
+    print("updating python deps...", flush=True)
+    rc = subprocess.run([sys.executable, os.path.join(arena_dir, "_meta", "tools", "uv_workspace.py"), "compose"], env=env, check=False).returncode
+    return rc or subprocess.run(depcheck.uv_sync_argv(Path(arena_dir)), env=env, check=False).returncode
 
 
 def install_system_deps(ws_dir: Path, env: dict[str, str]) -> str:

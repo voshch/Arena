@@ -140,6 +140,27 @@ async def _ungated_run(rig: Rig) -> None:
     await probe.stop_run()
 
 
+async def _hold_freezes_a_running_run(rig: Rig) -> None:
+    """A hold granted under an ungated run leaves the clock frozen until its release."""
+    from arena_runtime_msgs.srv import LifecycleHold
+
+    probe = rig.probe
+    caller = probe.get_fully_qualified_name()
+    acquire = LifecycleHold.Request(action=LifecycleHold.Request.ACQUIRE, caller_id=caller, reason="test")
+    release = LifecycleHold.Request(action=LifecycleHold.Request.RELEASE, caller_id=caller, reason="test")
+    await probe.start_run(ungated=True)
+    await rig.until(lambda: probe.status is not None and probe.status.active, 30.0, "active status")
+    for _ in range(20):
+        t0 = probe.clock()
+        await rig.until(lambda t0=t0: probe.clock() > t0, 30.0, "running clock")
+        response = await probe.hold.call_timeout(acquire)
+        assert response is not None and response.paused
+        await rig.frozen(0.1)
+        response = await probe.hold.call_timeout(release)
+        assert response is not None
+    await probe.stop_run()
+
+
 async def _channel_dropped_after_its_last_beat(rig: Rig) -> None:
     """A hard channel deregistered right after its last beat never stalls the run."""
     from arena_runtime_msgs.msg import LockstepChannel
@@ -321,6 +342,10 @@ def test_paced_run(arena_rig) -> None:
 
 def test_ungated_run(arena_rig) -> None:
     arena_rig(_ungated_run)
+
+
+def test_hold_freezes_a_running_run(arena_rig) -> None:
+    arena_rig(_hold_freezes_a_running_run)
 
 
 def test_channel_dropped_after_its_last_beat(arena_rig) -> None:

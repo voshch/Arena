@@ -1,0 +1,28 @@
+# Perception break-it: groups. g1 three abreast crossing, g2 a pair shoulder to shoulder,
+# g3 four standing in a circle, g4 a 2 x 2 block crossing.
+# Targets: neighbours merged into one person, ids swapped between neighbours.
+format: arena-scenario/2
+robots:
+- start: [15.0, 9.5, 0.0]
+  phases:
+  - loop:
+    - {goto: [28.0, 9.5, 0.0], tolerance_radius: 1.0}
+    - {goto: [15.0, 9.5, 3.1416], tolerance_radius: 1.0}
+
+humans:
+- {name: g1_a, model: Common/worker_male_caucasian_young, pose: [20.3, 22.0, -1.5708], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[20.3, 22.0], [20.3, 2.0]]}
+- {name: g1_b, model: Common/casual_female_caucasian_young, pose: [21.0, 22.0, -1.5708], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[21.0, 22.0], [21.0, 2.0]]}
+- {name: g1_c, model: Office/office_male_african_young, pose: [21.7, 22.0, -1.5708], agent: {agent_type: adult, desired_velocity: 1.0}, waypoints: [[21.7, 22.0], [21.7, 2.0]]}
+
+- {name: g2_a, model: Office/office_female_asian_young, pose: [29.0, 11.2, 3.1416], agent: {agent_type: adult, desired_velocity: 0.9}, waypoints: [[29.0, 11.2], [15.0, 11.2]]}
+- {name: g2_b, model: Common/worker_male_asian_middleage, pose: [29.0, 11.8, 3.1416], agent: {agent_type: adult, desired_velocity: 0.9}, waypoints: [[29.0, 11.8], [15.0, 11.8]]}
+
+- {name: g3_a, model: Common/worker_male_african_young, pose: [24.0, 6.0, 1.5708], agent: {agent_type: ./grouper.yaml}, waypoints: [[24.0, 6.0]]}
+- {name: g3_b, model: Office/office_female_caucasian_young, pose: [24.5, 6.5, 3.1416], agent: {agent_type: ./grouper.yaml}, waypoints: [[24.5, 6.5]]}
+- {name: g3_c, model: Common/worker_male_caucasian_middleage, pose: [24.0, 7.0, -1.5708], agent: {agent_type: ./grouper.yaml}, waypoints: [[24.0, 7.0]]}
+- {name: g3_d, model: Common/casual_female_african_young, pose: [23.5, 6.5, 0.0], agent: {agent_type: ./grouper.yaml}, waypoints: [[23.5, 6.5]]}
+
+- {name: g4_a, model: Hospital/nurse_female_caucasian_young, pose: [26.0, 1.5, 1.5708], agent: {agent_type: adult, desired_velocity: 1.1}, waypoints: [[26.0, 1.5], [26.0, 22.0]]}
+- {name: g4_b, model: Common/worker_male_caucasian_young, pose: [26.7, 1.5, 1.5708], agent: {agent_type: adult, desired_velocity: 1.1}, waypoints: [[26.7, 1.5], [26.7, 22.0]]}
+- {name: g4_c, model: Office/office_male_african_young, pose: [26.0, 0.8, 1.5708], agent: {agent_type: adult, desired_velocity: 1.1}, waypoints: [[26.0, 0.8], [26.0, 21.3]]}
+- {name: g4_d, model: Common/casual_female_caucasian_young, pose: [26.7, 0.8, 1.5708], agent: {agent_type: adult, desired_velocity: 1.1}, waypoints: [[26.7, 0.8], [26.7, 21.3]]}

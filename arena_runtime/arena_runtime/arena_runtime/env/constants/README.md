@@ -46,8 +46,8 @@ constraint (see `arena_rclpy_mixins.params`), so `episode_params`,
 `episode_config` and `ros2 param describe` list every one with its text.
 `WORLD` is the one required parameter. The enum-valued `SIM`, `HUMAN` and
 `ACOUSTICS` derive their choices from the enum. `PHYSICS` (`sim.physics`) names the
-simulator that runs the physics, empty meaning MuJoCo under `sim:=isaac` when
-installed, else `sim` itself, with the `SimSimulator`
+simulator that runs the physics, empty meaning MuJoCo under `sim:=isaac` and
+`sim:=gazebo` when installed, else `sim` itself, with the `SimSimulator`
 values and empty as choices. A `-1` for the timeouts,
 `task.episode.count` and the obstacle radius means unbounded (`inf` after
 parsing).

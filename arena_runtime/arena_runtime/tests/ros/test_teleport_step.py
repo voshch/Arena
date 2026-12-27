@@ -36,8 +36,9 @@ def _body_node(manager: typing.Any, *, follows: bool) -> typing.Any:
         """Stands in for the sim's robot body: the commanded pose applies on the next sim tick, TF is stamped per tick."""
 
         def __init__(self) -> None:
-            super().__init__("teleport_body")
+            super().__init__(f"teleport_body_{manager.name}")
             self.pose = START
+            self.drift = 0.0
             self._commanded = manager.robot.pose
             self._last: Time | None = None
             self._tf = tf2_ros.TransformBroadcaster(self)
@@ -51,8 +52,10 @@ def _body_node(manager: typing.Any, *, follows: bool) -> typing.Any:
             if self._last is not None and follows and commanded is not self._commanded:
                 landed = manager.environment_manager.realize(commanded)
                 self.pose = (landed.position.x, landed.position.y)
+                self.drift = 0.0
                 self._commanded = commanded
             self._last = stamp
+            self.pose = (self.pose[0] + self.drift, self.pose[1])
             tf = geometry_msgs.msg.TransformStamped()
             tf.header.stamp = msg.clock
             tf.header.frame_id = "map"
@@ -204,3 +207,68 @@ def test_a_robot_with_a_mobile_adapter_leaves_its_placement_to_the_adapter() -> 
         await env.release("reset")
 
     asyncio.run(asyncio.wait_for(_run(scenario, follows=True), timeout=120.0))
+
+
+def test_a_resting_robot_is_put_at_its_start_without_another_rest() -> None:
+    from arena_runtime.env.robot_manager import robot_manager
+
+    async def scenario(arena: typing.Any, body: typing.Any, env: typing.Any, robot: typing.Any) -> None:
+        await env.hold("reset")
+        before = await _frozen(env, 0.2)
+        body.pose = (body.pose[0] + 0.2, body.pose[1])
+        await env.step_tick()
+        await robot.come_to_rest(_target())
+        rested = await _frozen(env, 0.2)
+        assert robot_manager._REST_TIME <= rested - before <= robot_manager._REST_TIMEOUT + 2 * DT
+        assert _landed(robot) != pytest.approx(TARGET)
+        body.pose = (body.pose[0] + 0.2, body.pose[1])
+        await robot.reset(_reset_context(env))
+        after = await _frozen(env, 0.2)
+        assert _ticks(after - rested) <= robot_manager._TELEPORT_TICK_CAP
+        assert _landed(robot) == pytest.approx(TARGET)
+        await env.release("reset")
+
+    asyncio.run(asyncio.wait_for(_run(scenario, follows=True, args={"mobile.drive": "false"}), timeout=120.0))
+
+
+def test_a_fleet_reset_lands_a_resting_robot_no_earlier_than_a_moving_one(fake_task_layer: typing.Any) -> None:
+    from arena_rclpy_mixins.Time import Time
+
+    from arena_runtime.env.robot_manager import robot_manager
+    from arena_runtime.env.task_layer import ResetPlan, RobotReset
+    from arena_runtime.shared import Pose, Position
+    from arena_runtime.testing.env_host import episode_on_dummy, spawn_robot
+
+    starts = {"resting": Pose(Position(3.0, 4.0)), "moving": Pose(Position(6.0, 4.0))}
+
+    async def reset_robots(record: object) -> ResetPlan:
+        del record
+        return ResetPlan(robots={name: RobotReset(start_pose=pose) for name, pose in starts.items()})
+
+    async def scenario() -> None:
+        async with episode_on_dummy({"robot.mobile_adapter": "none"}, on_taken=pytest.skip) as (env, rig):
+            managers = {name: await spawn_robot(env, rig, "jackal", name, {"mobile.drive": "false"}) for name in starts}
+            bodies = {name: _body_node(manager, follows=True) for name, manager in managers.items()}
+            for body in bodies.values():
+                rig.executor.add_node(body)
+            try:
+                for manager in managers.values():
+                    await _until(lambda manager=manager: env.tf_buffer.can_transform("map", manager.base_frame, Time()), 30.0, "body TF")
+                rested = env.sim_time.to_seconds() + 2 * robot_manager._REST_TIME
+                await _until(lambda: env.sim_time.to_seconds() > rested, 30.0, "TF history over the rest time")
+                landed: dict[str, float] = {}
+                for name, manager in managers.items():
+                    manager.watch(lambda _robot, name=name: landed.setdefault(name, env.sim_time.to_seconds()))
+                bodies["moving"].drift = 0.01
+                fake_task_layer.task.reset_robots = reset_robots
+                episode = asyncio.ensure_future(env._run_episode())
+                await _until(lambda: len(landed) == len(starts), 60.0, "both robots to land")
+                assert abs(landed["moving"] - landed["resting"]) <= robot_manager._TELEPORT_TICK_CAP * DT + 1e-6
+                fake_task_layer.task.finished = True
+                await asyncio.wait_for(episode, 60.0)
+            finally:
+                for body in bodies.values():
+                    rig.executor.remove_node(body)
+                    body.destroy_node()
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=180.0))

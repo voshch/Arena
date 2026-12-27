@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
@@ -437,14 +436,51 @@ def test_world_format_tells_format_1_directories_from_format_2(tmp_path: Path) -
     assert WorldView(current).world_format == FORMAT
 
 
-def test_world_dir_takes_a_directory_or_a_name_under_the_repo_worlds(tmp_path: Path) -> None:
-    previous = os.environ.get('ARENA_DIR')
-    os.environ['ARENA_DIR'] = str(tmp_path / 'repo')
-    try:
-        assert world_dir(str(tmp_path)) == tmp_path.resolve()
-        assert world_dir('mcp_named') == tmp_path / 'repo' / 'arena_simulation_setup' / 'worlds' / 'mcp_named'
-    finally:
-        if previous is None:
-            del os.environ['ARENA_DIR']
-        else:
-            os.environ['ARENA_DIR'] = previous
+@pytest.fixture
+def world_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """An empty writable world root and an empty checkout, with the asset store switched off."""
+    local, checkout = tmp_path / 'local', tmp_path / 'repo' / 'arena_simulation_setup' / 'worlds'
+    monkeypatch.setenv('ARENA_ASSETS_DIR_LOCAL', str(local))
+    monkeypatch.setenv('ARENA_DIR', str(tmp_path / 'repo'))
+    monkeypatch.setenv('ARENA_ASSETS_NET', 'off')
+    return local / 'worlds', checkout
+
+
+def _a_world(root: Path, name: str) -> Path:
+    (root / name).mkdir(parents=True)
+    (root / name / 'world.yaml').write_text(yaml.safe_dump({'format': FORMAT, 'levels': []}), encoding='utf-8')
+    return root / name
+
+
+def test_world_dir_takes_a_directory_as_it_is(tmp_path: Path, world_roots: tuple[Path, Path]) -> None:
+    assert world_dir(str(tmp_path)) == tmp_path.resolve()
+
+
+def test_world_dir_finds_a_generated_world_in_the_writable_root(world_roots: tuple[Path, Path]) -> None:
+    local, _ = world_roots
+    world = _a_world(local, 'generated_here')
+    assert world_dir('generated_here') == world
+
+
+def test_world_dir_edits_a_shipped_world_in_its_checkout(world_roots: tuple[Path, Path]) -> None:
+    _, checkout = world_roots
+    world = _a_world(checkout, 'map_empty')
+    assert world_dir('map_empty') == world
+
+
+def test_world_dir_finds_a_world_written_in_the_checkout_before_it_is_built(world_roots: tuple[Path, Path]) -> None:
+    _, checkout = world_roots
+    world = _a_world(checkout, 'authored_not_built')
+    assert world_dir('authored_not_built') == world
+
+
+def test_world_dir_takes_a_local_world_over_the_shipped_one_of_its_name(world_roots: tuple[Path, Path]) -> None:
+    local, checkout = world_roots
+    _a_world(checkout, 'map_empty')
+    world = _a_world(local, 'map_empty')
+    assert world_dir('map_empty') == world
+
+
+def test_world_dir_names_every_place_it_looked_for_an_unknown_world(world_roots: tuple[Path, Path]) -> None:
+    with pytest.raises(FileNotFoundError, match='not found among'):
+        world_dir('no_such_world_anywhere')

@@ -293,3 +293,88 @@ def test_place_gallery_scenario_places_every_item_on_its_surface_for_any_seed():
             for name in ("drawer_cube", "drawer_book"):
                 position = placed[name].pose.position
                 assert 19.75 <= position.x <= 20.25 and 11.4 <= position.y <= 11.84 and 0.47 - 1e-9 <= position.z <= 0.62
+
+
+def _near(objects, robots=None, seed: int = 0, is_free=None):
+    from task_generator.tasks.placement import RobotStart, resolve_on
+
+    starts = {name: RobotStart(pose, radius) for name, (pose, radius) in (robots or {}).items()}
+    return asyncio.run(resolve_on(objects, (), np.random.default_rng(seed), lambda _obj: "", robots=lambda _obj: starts, is_free=is_free))
+
+
+def test_near_places_beside_robots_and_objects_and_chains_with_on_both_ways(assets):
+    from arena_runtime.shared import Pose
+
+    table = assets("table", bounding_box=[[-0.5, 0.5], [-0.3, 0.3], [0.0, 0.75]], place=[OPEN_TOP])
+    cube = assets("cube", bounding_box=CUBE)
+    objects = [
+        _obstacle("desk", table, near="jackal", offset=[2.0, 0.0, 0.0]),
+        _obstacle("mug", cube, on="desk"),
+        _obstacle("box", cube, near="mug", offset={"x": 1.0, "y": 0.0, "yaw": 1.5708}),
+        _obstacle("wall_crate", cube, pose=[1.0, 4.4, 0.0]),
+    ]
+    placed = _by_name(_near(objects, robots={"jackal": (Pose.parse([1.0, 1.0, 1.5708]), 0.3)}))
+    assert list(placed) == ["desk", "mug", "box", "wall_crate"]
+    assert all(obj.near is None and obj.on is None and obj.offset is None for obj in placed.values())
+    desk, mug, box = placed["desk"].pose, placed["mug"].pose, placed["box"].pose
+    assert (desk.position.x, desk.position.y, desk.position.z, desk.orientation.to_yaw()) == pytest.approx((1.0, 3.0, 0.0, 1.5708), abs=1e-4)
+    assert abs(mug.position.x - 1.0) <= 0.3 and abs(mug.position.y - 3.0) <= 0.5 and mug.position.z == pytest.approx(0.755)
+    turn = mug.orientation.to_yaw()
+    assert (box.position.x, box.position.y, box.position.z) == pytest.approx((mug.position.x + math.cos(turn), mug.position.y + math.sin(turn), 0.0), abs=1e-6)
+    assert math.remainder(box.orientation.to_yaw() - turn - 1.5708, 2 * math.pi) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_near_keeps_clear_of_a_fixed_object_listed_later(assets):
+    cube = assets("cube", bounding_box=CUBE)
+    objects = [_obstacle("anchor", cube, pose=[0.0, 0.0, 0.0]), _obstacle("crate", cube, near="anchor", offset=[1.0, 0.0, 0.0], spread=[0.3, 0.0, 0.0]), _obstacle("post", cube, pose=[1.0, 0.0, 0.0])]
+    for seed in range(10):
+        assert abs(_near(objects, seed=seed)[1].pose.position.x - 1.0) >= 0.1 - 1e-9
+
+
+def test_near_spread_draws_the_same_free_poses_for_the_same_seed(assets):
+    cube = assets("cube", bounding_box=CUBE)
+    objects = [_obstacle("anchor", cube, pose=[0.0, 0.0, 0.0])] + [_obstacle(f"crate_{i}", cube, near="anchor", offset=[1.0, 0.0, 0.0], spread=[0.4, 0.4, 3.1]) for i in range(4)]
+
+    def poses(seed: int) -> list[tuple[float, float, float]]:
+        return [(obj.pose.position.x, obj.pose.position.y, obj.pose.orientation.to_yaw()) for obj in _near(objects, seed=seed)[1:]]
+
+    assert poses(3) == poses(3) and poses(3) != poses(4)
+    for x, y, _ in poses(3):
+        assert 0.6 - 1e-9 <= x <= 1.4 + 1e-9 and -0.4 - 1e-9 <= y <= 0.4 + 1e-9
+    xy = poses(3)
+    assert all(max(abs(a[0] - b[0]), abs(a[1] - b[1])) >= 0.1 - 1e-6 for i, a in enumerate(xy) for b in xy[i + 1 :] if abs(a[2]) < 1e-9 and abs(b[2]) < 1e-9)
+
+
+@pytest.mark.parametrize(
+    ("near", "robots", "is_free", "message"),
+    [
+        ("ghost", {}, None, "neither an earlier scenario object, a world object nor a robot"),
+        ("jackal", {"jackal": 1.5}, None, "finds no free pose in 50 draw"),
+        ("anchor", {}, False, "finds no free pose in 50 draw"),
+    ],
+)
+def test_near_without_room_or_target_fails_naming_the_object(assets, near: str, robots: dict, is_free, message: str):
+    from arena_runtime.shared import Pose
+
+    cube = assets("cube", bounding_box=CUBE)
+    objects = [_obstacle("anchor", cube, pose=[0.0, 0.0, 0.0]), _obstacle("crate", cube, near=near, offset=[0.5, 0.0, 0.0], spread=[0.2, 0.2, 0.0])]
+    starts = {name: (Pose.parse([0.0, 0.0, 0.0]), radius) for name, radius in robots.items()}
+    with pytest.raises(ValueError, match=f"object 'crate'.*{message}"):
+        _near(objects, robots=starts, is_free=None if is_free is None else lambda _position, _level: is_free)
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ({"near": "a", "pose": [0, 0]}, "takes one of pose, on and near"),
+        ({"near": "a", "on": "b"}, "takes one of pose, on and near"),
+        ({"offset": [1, 0, 0], "pose": [0, 0]}, "offset or spread without near"),
+        ({"near": "a", "spread": "zone"}, "offset and spread are"),
+        ({"near": "a"}, "needs an offset or a spread"),
+    ],
+)
+def test_near_parse_refuses_mixed_or_stray_keys(raw: dict, message: str):
+    from arena_runtime.shared import Obstacle
+
+    with pytest.raises(ValueError, match=message):
+        Obstacle.parse({"name": "crate", "model": "cube", **raw})

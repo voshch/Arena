@@ -23,6 +23,7 @@ import gz.transport13
 import launch
 import launch_ros
 import rclpy.impl.rcutils_logger
+import rclpy.publisher
 import rclpy.time
 from arena_bringup.constants import SimSimulator
 from arena_people_msgs.msg import PedestrianFrame
@@ -32,15 +33,17 @@ from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.Time import Time
 from arena_robots.helpers import Helper
 from arena_robots.served_urdf import ServedURDF
+from arena_runtime_msgs.srv import LifecycleStep
 from arena_simulation_setup.shared import Ceiling, Light, cct_to_rgb
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
 from arena_simulation_setup.tree.Wall import WallSegment
 from arena_simulation_setup.utils.articulation import Joint, JointType, Values
 from arena_simulation_setup.utils.geometry import Scale, Vector3
-from arena_simulation_setup.utils.material import MdlUtil
+from arena_simulation_setup.utils.material import Look
+from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Quaternion, TransformStamped
 from geometry_msgs.msg import Pose as RosPose
-from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
+from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, odometry_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
 from launch import LaunchDescription
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from ros_gz_interfaces.msg import Entity as EntityMsg
@@ -75,9 +78,10 @@ from arena_runtime.sim._control import (
     twist_stamper,
 )
 from arena_runtime.sim._interface import resolve_obstacle_box
-from arena_runtime.sim._renderer import Renderer, moving_links
+from arena_runtime.sim._renderer import WINDOW_PERIOD_S, Renderer, moving_links
 from arena_runtime.sim._robot import render_robot, rendered_sensors, without_rendered_sensors
 from arena_runtime.sim._walls import realize_renderable, sloped_box
+from arena_runtime.sim.gazebo_simulator.tiled_box import tiled_box
 from arena_runtime.sim.loop_rates import DEFAULT_ROS, LoopConstraints, LoopRates, resolve
 from arena_runtime.static_tf import StaticTransformBroadcaster
 
@@ -111,8 +115,10 @@ _BATCH_POLL_S = 0.05
 _UNPAUSE_CONFIRM_S = 2.0
 _UNPAUSE_RESENDS = 3
 _RESET_STEP_CONFIRM_S = 2.0
+_HELD_TICK_S = 1e-6
 _FREE_RUN_GUARD_S = 10.0
 _FREE_RUN_GUARD_WALL_S = 60.0
+_WINDOW_NODE = 'arena_viewport_camera'
 
 _LATCHED_QOS = QoSProfile(
     depth=1,
@@ -164,6 +170,7 @@ class GazeboHost(SimLifecycle):
         self._unpauses = 0
         self._stepping = 0
         self._steps_idle = asyncio.Event()
+        self._step_lock = asyncio.Lock()
         self._steps_idle.set()
         self._stats: world_stats_pb2.WorldStatistics | None = None
         self._stats_count = 0
@@ -339,7 +346,11 @@ class GazeboHost(SimLifecycle):
                 return False
 
     async def step_seconds(self, seconds: float) -> float:
-        """Advance sim time by paused ControlWorld multi_step requests. Raises on service failure."""
+        """Advance sim time by paused ControlWorld multi_step requests, one call at a time. Raises on service failure."""
+        async with self._step_lock:
+            return await self._multi_step_seconds(seconds)
+
+    async def _multi_step_seconds(self, seconds: float) -> float:
         n = round(seconds / self.step_dt)
         if seconds > 0:
             n = max(1, n)
@@ -472,7 +483,7 @@ class GazeboSimulator(BaseSim):
         self._material_publisher = self._gz_node.advertise(_MATERIAL_COLOR_TOPIC, material_color_pb2.MaterialColor)
         self._glow_visuals: dict[str, tuple[str, dict[str, tuple[str, tuple[float, float, float]]]]] = {}
         self._glow_lights: dict[str, tuple[Light, float]] = {}
-        self._material_texture_cache: dict[str, dict[str, str]] = {}
+        self._looks: dict[str, Look | None] = {}
         self._spawned_names: set[str] = set()
         self._ghosts: set[str] = set()
         self._entity_ids: dict[str, int] = {}
@@ -484,6 +495,7 @@ class GazeboSimulator(BaseSim):
         # gz leaves a model unactuated after a SetEntityPose issued while the
         # world is paused; re-issuing the same pose once it runs wakes it.
         self._repin: dict[str, Robot] = {}
+        self._rests_teleports = False
         self._paused: bool | None = None
 
         self._viewport_camera_pose: Pose | None = None
@@ -492,6 +504,7 @@ class GazeboSimulator(BaseSim):
         self._odom_frames: dict[str, str] = {}
         self._odom_broadcaster = StaticTransformBroadcaster(self.node)
         self._velocity_publishers: dict[str, gz.transport13.Publisher] = {}
+        self._initialpose_publishers: dict[str, rclpy.publisher.Publisher] = {}
 
     def _robot_urdf(self, robot: Robot) -> ServedURDF:
         robot_config = arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync()
@@ -677,7 +690,7 @@ class GazeboSimulator(BaseSim):
         del stand
 
         async def impl(robot: Robot) -> bool:
-            if not await self._move_entity(robot):
+            if not await self._teleport_robot(robot.sim_path, robot.pose):
                 return False
             self._track_level(robot.sim_path, robot.pose)
             if self._paused:
@@ -692,7 +705,7 @@ class GazeboSimulator(BaseSim):
             return
         robots = list(self._repin.values())
         self._repin.clear()
-        await asyncio.gather(*map(self._move_entity, robots))
+        await asyncio.gather(*(self._teleport_robot(robot.sim_path, robot.pose) for robot in robots))
 
     async def obstacle_delete(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
         for obstacle in obstacles:
@@ -741,6 +754,9 @@ class GazeboSimulator(BaseSim):
         for robot in robots:
             self._forget_agent_robot(robot.sim_path)
             self._sensor_periods.pop(robot.sim_path, None)
+            publisher = self._initialpose_publishers.pop(robot.sim_path, None)
+            if publisher is not None:
+                self.node.destroy_publisher(publisher)
         await self._stop_robot_stacks(r.sim_path for r in robots)
         return await asyncio.gather(*(self._delete_entity(robot.sim_path) for robot in robots))
 
@@ -751,8 +767,8 @@ class GazeboSimulator(BaseSim):
     async def spawn_floors(self, floors: Sequence[Floor]) -> bool:
         for floor in floors:
             name = self._realizer.realize(f"floor_{next(self._wall_counter)}")
-            textures = await self._resolve_wall_textures(floor.material)
-            floor_sdf = _generate_floor_sdf(name, floor, textures)
+            look = await self._look(floor.material)
+            floor_sdf = _generate_floor_sdf(name, floor, look)
             async with self._semaphore:
                 if not await self._spawn_sdf(name, floor_sdf, self._offset(floor.pos.x, floor.pos.y)):
                     raise RuntimeError(f"spawn_floors: {name} did not spawn")
@@ -762,8 +778,8 @@ class GazeboSimulator(BaseSim):
     async def spawn_ceilings(self, ceilings: Sequence[Ceiling]) -> bool:
         for ceiling in ceilings:
             name = self._realizer.realize(f"ceiling_{next(self._wall_counter)}")
-            textures = await self._resolve_wall_textures(ceiling.material)
-            ceiling_sdf = _generate_ceiling_sdf(name, ceiling, textures)
+            look = await self._look(ceiling.material)
+            ceiling_sdf = _generate_ceiling_sdf(name, ceiling, look)
             async with self._semaphore:
                 if not await self._spawn_sdf(name, ceiling_sdf, self._offset(ceiling.pos.x, ceiling.pos.y)):
                     raise RuntimeError(f"spawn_ceilings: {name} did not spawn")
@@ -862,23 +878,16 @@ class GazeboSimulator(BaseSim):
     async def set_robot_pose(self, sim_path: str, pose: Pose) -> bool:
         if sim_path not in self._agent_robots:
             return False
-        req = SetEntityPose.Request()
-        req.entity = EntityMsg(name=sim_path, type=EntityMsg.MODEL)
-        req.pose = self._placed(pose).to_msg()
-        try:
-            res = await self._service_set_entity_pose.call_timeout(req)
-            if res and res.success:
-                self._track_level(sim_path, pose)
-            return bool(res and res.success)
-        except Exception as e:
-            self._logger.warning(f"set_robot_pose({sim_path!r}) failed: {e}")
-            return False
+        moved = await self._teleport_robot(sim_path, pose)
+        if moved:
+            self._track_level(sim_path, pose)
+        return moved
 
     async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False, in_wall: bool = False) -> bool:
-        textures = await self._resolve_wall_textures(material)
+        look = await self._look(material)
         if velocity is not None:
             self._moving_boxes[name] = pose.orientation
-        sdf = _generate_box_sdf(name, size, textures=textures, velocity=None if velocity is None else _body_frame(pose.orientation, velocity), comb=comb, in_wall=in_wall)
+        sdf = _generate_box_sdf(name, size, look=look, velocity=None if velocity is None else _body_frame(pose.orientation, velocity), comb=comb, in_wall=in_wall)
         async with self._semaphore:
             return await self._spawn_sdf(name, sdf, self._placed(pose))
 
@@ -1020,37 +1029,48 @@ class GazeboSimulator(BaseSim):
 
     # IMPL
 
-    async def _move_entity(self, entity: Entity, entity_type: int = EntityMsg.MODEL) -> bool:
-        async with self._semaphore:
-            if entity.sim_path in self._id_wanted and entity.sim_path not in self._entity_ids:
-                await self._resolve_entity_id(entity.sim_path, timeout=0.0)
-            self._logger.debug(f"Attempting to move entity: {entity.sim_path}")
-            self._logger.debug(f"Moving entity {entity.sim_path} to position: {entity.pose}")
+    async def _teleport_robot(self, sim_path: str, pose: Pose) -> bool:
+        """Place a robot with its base and joints at rest, keeping its velocity when the world has no RobotTeleport plugin."""
+        if not self._rests_teleports:
+            return await self._set_pose(sim_path, pose)
+        for _ in range(_GZ_POSE_TRIES):
+            async with self._semaphore:
+                request = _teleport_request(sim_path, await self._entity_id(sim_path), self._placed(pose), time.time())
+                ok, reply = await asyncio.get_running_loop().run_in_executor(None, self._gz_node.request, _ROBOT_TELEPORT_SERVICE, request, odometry_pb2.Odometry, boolean_pb2.Boolean, _GZ_POSE_TIMEOUT_MS)
+            if ok and reply.data:
+                return True
+        self._logger.error(f"robot teleport of {sim_path} failed {_GZ_POSE_TRIES} times on {_ROBOT_TELEPORT_SERVICE}")
+        return False
 
-            request = SetEntityPose.Request()
-            request.entity = EntityMsg(
-                id=self._entity_ids.get(entity.sim_path, 0),
-                name=entity.sim_path,
-                type=entity_type,
-            )
-            request.pose = self._placed(entity.pose).to_msg()
-
-            try:
-                await self._service_set_entity_pose.ensure()
-                result = await self._service_set_entity_pose.call_timeout(request)
-
-                if result is None:
-                    self._logger.error(f"Move service call failed for {entity.sim_path}")
-                    return False
-
-                self._logger.debug(f"Move result for {entity.sim_path}: {result.success}")
-
-                return result.success
-
-            except Exception as e:
-                self._logger.error(f"Error moving entity {entity.sim_path}: {str(e)}")
-                traceback.print_exc()
+    async def _serves(self, service: str) -> bool:
+        """Whether gz lists `service` within `_GZ_SERVICE_TIMEOUT` wall seconds."""
+        deadline = time.monotonic() + _GZ_SERVICE_TIMEOUT
+        while service not in await asyncio.get_running_loop().run_in_executor(None, self._gz_node.service_list):
+            if time.monotonic() >= deadline:
                 return False
+            await asyncio.sleep(_GZ_SERVICE_POLL)
+        return True
+
+    async def _entity_id(self, sim_path: str) -> int:
+        """The gz entity id of a model spawned under `sim_path`, 0 when unknown."""
+        if sim_path in self._id_wanted and sim_path not in self._entity_ids:
+            await self._resolve_entity_id(sim_path, timeout=0.0)
+        return self._entity_ids.get(sim_path, 0)
+
+    async def _move_entity(self, entity: Entity) -> bool:
+        return await self._set_pose(entity.sim_path, entity.pose)
+
+    async def _set_pose(self, sim_path: str, pose: Pose) -> bool:
+        """Place a model through gz set_pose, at most `_GZ_POSE_TRIES` requests of `_GZ_POSE_TIMEOUT_MS` each."""
+        self._logger.debug(f"Moving entity {sim_path} to position: {pose}")
+        for _ in range(_GZ_POSE_TRIES):
+            async with self._semaphore:
+                request = _pose_request(sim_path, await self._entity_id(sim_path), self._placed(pose))
+                ok, reply = await asyncio.get_running_loop().run_in_executor(None, self._gz_node.request, _SET_POSE_SERVICE, request, pose_pb2.Pose, boolean_pb2.Boolean, _GZ_POSE_TIMEOUT_MS)
+            if ok and reply.data:
+                return True
+        self._logger.error(f"Move service call failed for {sim_path} after {_GZ_POSE_TRIES} tries")
+        return False
 
     async def _spawn_entity(self, entity: Entity) -> bool:
         async with self._semaphore:
@@ -1231,23 +1251,13 @@ class GazeboSimulator(BaseSim):
             await asyncio.sleep(_ENTITY_ID_POLL)
 
     async def step(self, n: int = 1) -> bool:
-        async with self._semaphore:
-            request = ControlWorld.Request()
-            request.world_control = WorldControl()
-            # gz queues multi_step only if already paused, so pause is applied first from
-            # this same message, then the runner steps n iterations and re-pauses
-            request.world_control.pause = True
-            request.world_control.multi_step = n
-            try:
-                result = await self._service_control_world.call_timeout(request)
-                if result is None:
-                    self._logger.error("Step service call failed")
-                    return False
-                return result.success
-            except Exception as e:
-                self._logger.error(f"Error stepping simulation: {str(e)}")
-                traceback.print_exc()
+        """Advance the held sim `n` physics steps through the runtime's `sim_lifecycle/step`, False when it refuses or does not answer."""
+        for _ in range(n):
+            result = await self._service_held_step.call_timeout(LifecycleStep.Request(seconds=_HELD_TICK_S))
+            if result is None or not result.success:
+                self._logger.warning(f"held step not taken: {'no answer' if result is None else result.error_msg}")
                 return False
+        return True
 
     async def after_reset_episode(self) -> bool:
         """Step the held world one sensor period so every robot sensor publishes for the new episode."""
@@ -1266,27 +1276,20 @@ class GazeboSimulator(BaseSim):
             half_step = Time.from_float((self.node.sim_time - before).to_seconds() / 2)
         return True
 
-    async def _resolve_wall_textures(self, material: MaterialIdentifier | None) -> dict[str, str]:
-        """Resolve a wall material to absolute PBR texture paths, cached per identifier. Empty for unset/unresolvable materials."""
+    async def _look(self, material: MaterialIdentifier | None) -> Look | None:
+        """What a material shows, cached per identifier. None for an unset or unresolvable one and for one that states no look."""
         if material is None:
-            return {}
+            return None
         key = f"{material!r}|{material.modifiers!r}"
-        cached = self._material_texture_cache.get(key)
-        if cached is not None:
-            return cached
-        result: dict[str, str] = {}
-        try:
-            resolved = await material.resolve()
-            mdl = MdlUtil(Path(resolved.path))
-            for name, slot in (("albedo", "diffuse_texture"), ("normal", "normalmap_texture")):
-                tex = mdl.texture(slot)
-                if tex is not None and tex.exists():
-                    result[name] = str(tex)
-        except Exception as e:
-            self._logger.warning(f"Failed to resolve wall material textures for {material!r}: {e}")
-            result = {}
-        self._material_texture_cache[key] = result
-        return result
+        if key not in self._looks:
+            try:
+                resolved = await self._material(material)
+                look = None if resolved is None else Look.of(Path(resolved.path))
+                self._looks[key] = None if look is None else look.existing()
+            except Exception as e:
+                self._logger.warning(f"Failed to resolve the look of material {material!r}: {e}")
+                self._looks[key] = None
+        return self._looks[key]
 
     async def spawn_walls(self, walls: Sequence[Wall], clear_existing: bool = True) -> bool:
         if clear_existing:
@@ -1295,7 +1298,7 @@ class GazeboSimulator(BaseSim):
             segments, obstacles = await realize_renderable(wall, (ModelType.SDF,))
             boxes = []
             for segment in segments:
-                boxes.append((segment, await self._resolve_wall_textures(segment.material)))
+                boxes.append((segment, await self._look(segment.material)))
             wall_name = self._realizer.realize(f"wall_{next(self._wall_counter)}")
             if boxes:
                 wall_sdf = _generate_wall_sdf(wall_name, boxes)
@@ -1326,13 +1329,14 @@ class GazeboSimulator(BaseSim):
         robot_config = arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync()
 
         prefix = f"/model/{robot.sim_path}"
-        urdf = robot.caps_of(robot_config).rendered_urdf()
+        caps = robot.caps_of(robot_config)
+        urdf = caps.rendered_urdf()
         rendered = rendered_sensors(urdf, self.RENDERED_SENSORS)
         rows = [
             *(row for row in arena_robots.Sensor.plugin_bridge_rows(urdf, prefix) if row[1] != 'odom' or not self.ideal.odom),
             *arena_robots.Sensor.bridge_rows([sensor for sensor in robot_config.effective_sensors(robot.resolved_request, frames=robot.frames) if sensor.sensor not in rendered], prefix),
         ]
-        commands = arena_robots.Sensor.plugin_command_rows(urdf, prefix)
+        commands = arena_robots.Sensor.plugin_command_rows(urdf, prefix) if 'drone' in caps.available else []
         mappings = BridgeConfiguration(
             [
                 *(_TopicMapping(gz_topic=gz_topic, ros_topic=ros_topic, ros_type=ros_type, gz_type=gz_type, direction=MappingDirection.GZ_TO_ROS) for gz_topic, ros_topic, ros_type, gz_type in dict.fromkeys(rows)),
@@ -1402,11 +1406,14 @@ class GazeboSimulator(BaseSim):
         pose.pose.pose = robot.pose.to_msg()
         pose.header.frame_id = "map"
 
-        self.node.create_publisher(
-            PoseWithCovarianceStamped,
-            self.node.service_namespace(robot.name, "initialpose"),
-            qos_profile=1,
-        ).publish(pose)
+        publisher = self._initialpose_publishers.get(robot.sim_path)
+        if publisher is None:
+            publisher = self._initialpose_publishers[robot.sim_path] = self.node.create_publisher(
+                PoseWithCovarianceStamped,
+                self.node.service_namespace(robot.name, "initialpose"),
+                qos_profile=1,
+            )
+        publisher.publish(pose)
 
     async def _robot_move(self, robot: Robot) -> bool:
         name = robot.name
@@ -1457,16 +1464,16 @@ class GazeboSimulator(BaseSim):
             SetEntityPose,
             "/world/default/set_pose",
         )
-        self._service_control_world = self.node.create_client_wrapper(
-            ControlWorld,
-            "/world/default/control",
+        self._service_held_step = self.node.create_client_wrapper(
+            LifecycleStep,
+            "/arena/sim_lifecycle/step",
         )
         self._logger.info("Waiting for gazebo services...")
         services = (
             (self._service_spawn_entity, "spawn entity"),
             (self._service_delete_entity, "delete entity"),
             (self._service_set_entity_pose, "set entity pose"),
-            (self._service_control_world, "control world"),
+            (self._service_held_step, "held step"),
         )
 
         for service, name in services:
@@ -1504,6 +1511,9 @@ class GazeboSimulator(BaseSim):
     async def create(cls, **kwargs: typing.Unpack[SimKwargs]) -> "GazeboSimulator":
         simulator = cls(**kwargs)
         await simulator._set_up_services()
+        simulator._rests_teleports = await simulator._serves(_ROBOT_TELEPORT_SERVICE)
+        if not simulator._rests_teleports:
+            simulator._logger.warning("this arena_gz_plugins build has no RobotTeleport, robots keep their velocity across a teleport until it is rebuilt")
         return simulator
 
 
@@ -1515,10 +1525,33 @@ class GazeboRenderer(Renderer, GazeboSimulator):
     def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
         super().__init__(**kwargs)
         self._cameras: dict[str, list[dict[str, object]]] = {}
+        self._drawn_rates: dict[str, set[float]] = {}
         self._cameras_pub = self.node.create_publisher(String, self.cameras_topic, _LATCHED_QOS)
+        self._clock_left = False
+        self._window = False
 
     async def setup(self) -> None:
         await self._set_up_services()
+        if not os.environ.get('ARENA_RENDER_SHARED'):
+            self.node.create_subscription(Duration, '/gazebo/render/offset', self._on_offset, _LATCHED_QOS)
+
+    def render_cap(self) -> float:
+        if self._window or os.environ.get('ARENA_RENDER_SHARED'):
+            return WINDOW_PERIOD_S
+        return sensor_cap(set(itertools.chain.from_iterable(self._drawn_rates.values())))
+
+    def _on_viewport_camera_pose(self, msg: PoseStamped) -> None:
+        super()._on_viewport_camera_pose(msg)
+        if not self._window and any(publisher.node_name == _WINDOW_NODE for publisher in self.node.get_publishers_info_by_topic('/arena/viewport/camera_pose')):
+            self._window = True
+            self._publish_cameras()
+
+    def _on_offset(self, offset: Duration) -> None:
+        """Warn once that this runtime's own Gazebo clock left the runtime's."""
+        if self._clock_left or not (offset.sec or offset.nanosec):
+            return
+        self._clock_left = True
+        self._logger.warning('Gazebo stamps its frames ahead of the runtime clock, arena_gz_plugins is probably older than the runtime, update it with `arena feature gazebo update`')
 
     @property
     def cameras_topic(self) -> str:
@@ -1553,6 +1586,7 @@ class GazeboRenderer(Renderer, GazeboSimulator):
             sensors = [sensor for sensor in view.effective_sensors(robot.resolved_request, frames=robot.frames) if sensor.sensor in rates]
             namespace = str(self.node.service_namespace(robot.name))
             self._cameras[robot.sim_path] = render_manifest(sensors, rates, namespace)
+            self._drawn_rates[robot.sim_path] = {rates[sensor.sensor] for sensor in sensors if sensor.sensor is not None}
             rows = arena_robots.Sensor.bridge_rows(sensors, prefix)
             if rows:
                 mappings = BridgeConfiguration(_TopicMapping(gz_topic=gz_topic, ros_topic=ros_topic, ros_type=ros_type, gz_type=gz_type, direction=MappingDirection.GZ_TO_ROS) for gz_topic, ros_topic, ros_type, gz_type in dict.fromkeys(rows))
@@ -1573,6 +1607,7 @@ class GazeboRenderer(Renderer, GazeboSimulator):
     async def robot_delete(self, robots: Sequence[Robot]) -> Sequence[bool]:
         for robot in robots:
             self._cameras.pop(robot.sim_path, None)
+            self._drawn_rates.pop(robot.sim_path, None)
         self._publish_cameras()
         return await super().robot_delete(robots)
 
@@ -1586,6 +1621,14 @@ def _render_bridge(mappings: BridgeConfiguration, shared: bool) -> list[launch_r
         launch_ros.actions.Node(package='ros_gz_bridge', executable='parameter_bridge', name='render_bridge', output='screen', arguments=relayed.as_args(), remappings=relayed.as_remappings(), parameters=[{'use_sim_time': True}]),
         launch_ros.actions.Node(package='arena_gz_plugins', executable='render_restamp', name='render_restamp', output='screen', parameters=[{'topics': rows}]),
     ]
+
+
+def sensor_cap(rates: Collection[float]) -> float:
+    """The period of the fastest drawn sensor when its rate is a multiple of every other, else the window's."""
+    fastest = max(rates, default=0.0)
+    if fastest <= 0.0 or not all(rate > 0.0 and math.isclose(fastest / rate, round(fastest / rate), abs_tol=1e-3) for rate in rates):
+        return WINDOW_PERIOD_S
+    return 1.0 / fastest
 
 
 def root_link(urdf: str) -> str:
@@ -1618,19 +1661,21 @@ def _visual_urdf(urdf: str, sensors: Collection[str]) -> str:
     return xml.etree.ElementTree.tostring(root, encoding='unicode')
 
 
-def _wall_material_sdf(textures: dict[str, str] | None) -> str:
-    """PBR metal block when an albedo map is available, else the flat-gray fallback.
+def _wall_material_sdf(look: Look | None) -> str:
+    """PBR metal block of a look with a picture or a color, else the flat-gray fallback.
 
     The diffuse/ambient base colors double as the albedo under ogre2 (its PBR path renders
     an ambient-only material black), so they keep walls visible under both render engines.
     """
-    if textures and textures.get("albedo"):
-        normal = f"<normal_map>{textures['normal']}</normal_map>" if textures.get("normal") else ""
+    if look is not None and (look.texture or look.color):
+        red, green, blue = look.linear_color or (1.0, 1.0, 1.0)
+        albedo = f"<albedo_map>{look.texture}</albedo_map>" if look.texture else ""
+        normal = f"<normal_map>{look.normal_texture}</normal_map>" if look.normal_texture else ""
         return f"""<material>
-                    <diffuse>1 1 1 1</diffuse>
+                    <diffuse>{red:g} {green:g} {blue:g} 1</diffuse>
                     <pbr>
                         <metal>
-                            <albedo_map>{textures["albedo"]}</albedo_map>
+                            {albedo}
                             {normal}
                             <roughness>0.8</roughness>
                             <metalness>0.0</metalness>
@@ -1644,8 +1689,15 @@ def _wall_material_sdf(textures: dict[str, str] | None) -> str:
                 </material>"""
 
 
-def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]]) -> str:
-    """SDF model with one box link per (WallSegment, textures) pair, each at the segment's own z/height."""
+def _box_geometry(size: tuple[float, float, float], look: Look | None) -> str:
+    """The shape of a box, its pictures repeated by their own size when it has any."""
+    if look is not None and (look.texture or look.normal_texture):
+        return f"<mesh><uri>{tiled_box(size, look.texture_size).as_uri()}</uri><scale>{size[0]} {size[1]} {size[2]}</scale></mesh>"
+    return f"<box><size>{size[0]} {size[1]} {size[2]}</size></box>"
+
+
+def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, Look | None]]) -> str:
+    """SDF model with one box link per (WallSegment, look) pair, each at the segment's own z/height."""
     sdf_template = """
         <sdf version="1.6">
             <model name="{name}">
@@ -1659,9 +1711,7 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]
         <link name="wall_segment_{index}">
             <visual name="visual">
                 <geometry>
-                    <box>
-                        <size>{length} {thickness} {height}</size>
-                    </box>
+                    {geometry}
                 </geometry>
                 <cast_shadows>{cast_shadows}</cast_shadows>
                 {material}
@@ -1678,7 +1728,7 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]
                 </geometry>
             </collision>"""
     links = []
-    for i, (segment, textures) in enumerate(boxes):
+    for i, (segment, look) in enumerate(boxes):
         sloped = sloped_box(segment)
         if sloped is not None:
             (length, thickness, height), pose = sloped
@@ -1686,16 +1736,14 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]
             links.append(
                 link_template.format(
                     index=i,
-                    length=length,
-                    thickness=thickness,
-                    height=height,
+                    geometry=_box_geometry((length, thickness, height), look),
                     x=pose.position.x,
                     y=pose.position.y,
                     z=pose.position.z,
                     roll=roll,
                     pitch=pitch,
                     yaw=yaw,
-                    material=_wall_material_sdf(textures),
+                    material=_wall_material_sdf(look),
                     cast_shadows=str(segment.shadows).lower(),
                     collision=collision_template.format(length=length, thickness=thickness, height=height) if segment.solid else "",
                 )
@@ -1709,16 +1757,14 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]
         links.append(
             link_template.format(
                 index=i,
-                length=length,
-                thickness=segment.width,
-                height=segment.height,
+                geometry=_box_geometry((length, segment.width, segment.height), look),
                 x=(x1 + x2) / 2,
                 y=(y1 + y2) / 2,
                 z=segment.start.z + segment.height / 2.0,
                 roll=0,
                 pitch=0,
                 yaw=orientation,
-                material=_wall_material_sdf(textures),
+                material=_wall_material_sdf(look),
                 cast_shadows=str(segment.shadows).lower(),
                 collision=collision_template.format(length=length, thickness=segment.width, height=segment.height) if segment.solid else "",
             )
@@ -1729,7 +1775,7 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]
     return sdf_template.format(name=name, links="\n".join(links))
 
 
-def _generate_floor_sdf(name: str, floor: Floor, textures: dict[str, str]) -> str:
+def _generate_floor_sdf(name: str, floor: Floor, look: Look | None) -> str:
     """SDF model with one thin box link: visual raised above the level base, collision top flush with it."""
     thickness = 0.02
     collision_depth = 0.5
@@ -1741,11 +1787,9 @@ def _generate_floor_sdf(name: str, floor: Floor, textures: dict[str, str]) -> st
                     <visual name="visual">
                         <pose>0 0 {thickness / 2.0 + 0.001} 0 0 0</pose>
                         <geometry>
-                            <box>
-                                <size>{floor.x_length} {floor.y_length} {thickness}</size>
-                            </box>
+                            {_box_geometry((floor.x_length, floor.y_length, thickness), look)}
                         </geometry>
-                        {_wall_material_sdf(textures)}
+                        {_wall_material_sdf(look)}
                     </visual>
                     <collision name="collision">
                         <pose>0 0 {-collision_depth / 2.0} 0 0 0</pose>
@@ -1764,9 +1808,14 @@ def _generate_floor_sdf(name: str, floor: Floor, textures: dict[str, str]) -> st
         """
 
 
-def _generate_ceiling_sdf(name: str, ceiling: Ceiling, textures: dict[str, str]) -> str:
+def _generate_ceiling_sdf(name: str, ceiling: Ceiling, look: Look | None) -> str:
     """SDF model with a single downward-facing plane, visible only from below."""
     cast_shadows = 'true' if ceiling.cast_shadows else 'false'
+    size = (ceiling.x_length, ceiling.y_length, 1.0)
+    if look is not None and (look.texture or look.normal_texture):
+        geometry = f"<mesh><uri>{tiled_box(size, look.texture_size, underside=True).as_uri()}</uri><scale>{size[0]} {size[1]} 1</scale></mesh>"
+    else:
+        geometry = f"<plane><normal>0 0 -1</normal><size>{size[0]} {size[1]}</size></plane>"
     return f"""
         <sdf version="1.6">
             <model name="{name}">
@@ -1775,12 +1824,9 @@ def _generate_ceiling_sdf(name: str, ceiling: Ceiling, textures: dict[str, str])
                     <visual name="visual">
                         <cast_shadows>{cast_shadows}</cast_shadows>
                         <geometry>
-                            <plane>
-                                <normal>0 0 -1</normal>
-                                <size>{ceiling.x_length} {ceiling.y_length}</size>
-                            </plane>
+                            {geometry}
                         </geometry>
-                        {_wall_material_sdf(textures)}
+                        {_wall_material_sdf(look)}
                     </visual>
                     <pose>{ceiling.pos.x} {ceiling.pos.y} {ceiling.z} 0 0 0</pose>
                 </link>
@@ -1796,6 +1842,12 @@ _SET_POSE_VECTOR_SERVICE = '/world/default/set_pose_vector'
 _POSE_BATCH_TIMEOUT_MS = 1000
 _CARRY_WELD_SERVICE = '/world/default/carry_weld'
 _CARRY_WELD_TIMEOUT_MS = 2000
+_ROBOT_TELEPORT_SERVICE = '/world/default/robot_teleport'
+_SET_POSE_SERVICE = '/world/default/set_pose'
+_GZ_POSE_TIMEOUT_MS = 5000
+_GZ_POSE_TRIES = 4
+_GZ_SERVICE_TIMEOUT = 5.0
+_GZ_SERVICE_POLL = 0.25
 _GLOW_VISUAL_PREFIX = 'glow_'
 _GZ_GLOW_RESPONSE = 0.65
 _LIGHT_LINK_TIMEOUT = 5.0
@@ -2118,7 +2170,7 @@ _BOX_SDF_TEMPLATE = """
         <link name="link">
             <pose>{cx} {cy} {cz} 0 0 0</pose>{body}
             <visual name="{visual}">
-                <geometry><box><size>{sx} {sy} {sz}</size></box></geometry>
+                <geometry>{geometry}</geometry>
                 {material}
             </visual>
             <collision name="collision">
@@ -2154,7 +2206,7 @@ def _generate_box_sdf(
     name: str,
     size: tuple[float, float, float],
     center: tuple[float, float, float] = (0.0, 0.0, 0.0),
-    textures: dict[str, str] | None = None,
+    look: Look | None = None,
     velocity: tuple[float, float, float] | None = None,
     comb: bool = False,
     in_wall: bool = False,
@@ -2171,13 +2223,34 @@ def _generate_box_sdf(
         body = _MOVING_BOX_BODY_SDF.format(mass=m, ixx=m * (sy * sy + sz * sz) / 12.0, iyy=m * (sx * sx + sz * sz) / 12.0, izz=m * (sx * sx + sy * sy) / 12.0)
         plugin = _MOVING_BOX_PLUGIN_SDF.format(vx=velocity[0], vy=velocity[1], vz=velocity[2])
     static = 'true' if velocity is None else 'false'
-    return _BOX_SDF_TEMPLATE.format(name=name, visual="in_wall" if in_wall else "visual", static=static, sx=sx, sy=sy, sz=sz, cx=cx, cy=cy, cz=cz, material=_wall_material_sdf(textures), body=body, plugin=plugin, surface=surface)
+    return _BOX_SDF_TEMPLATE.format(name=name, visual="in_wall" if in_wall else "visual", static=static, sx=sx, sy=sy, sz=sz, cx=cx, cy=cy, cz=cz, geometry=_box_geometry(size, look), material=_wall_material_sdf(look), body=body, plugin=plugin, surface=surface)
 
 
 def _body_frame(orientation: Orientation, velocity: tuple[float, float, float]) -> tuple[float, float, float]:
     """A world-frame vector in the frame of a body with `orientation`."""
     local = Orientation(orientation.w, -orientation.x, -orientation.y, -orientation.z) * Vector3(*velocity)
     return local.x, local.y, local.z
+
+
+def _teleport_request(name: str, entity_id: int, pose: Pose, sent: float) -> odometry_pb2.Odometry:
+    """One robot_teleport request to rest at `pose`, by name when `entity_id` is 0, stamped with the wall time `sent`."""
+    request = odometry_pb2.Odometry()
+    request.header.stamp.sec, request.header.stamp.nsec = int(sent), int((sent % 1) * 1e9)
+    request.header.data.add(key='name', value=[name])
+    if entity_id:
+        request.header.data.add(key='id', value=[str(entity_id)])
+    position, orientation = request.pose.position, request.pose.orientation
+    position.x, position.y, position.z = pose.position.x, pose.position.y, pose.position.z
+    orientation.w, orientation.x, orientation.y, orientation.z = pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z
+    return request
+
+
+def _pose_request(name: str, entity_id: int, pose: Pose) -> pose_pb2.Pose:
+    """One gz set_pose request, by name when `entity_id` is 0."""
+    request = pose_pb2.Pose(name=name, id=entity_id)
+    request.position.x, request.position.y, request.position.z = pose.position.x, pose.position.y, pose.position.z
+    request.orientation.w, request.orientation.x, request.orientation.y, request.orientation.z = pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z
+    return request
 
 
 def _pose_vector(poses: Mapping[str, Pose]) -> pose_v_pb2.Pose_V:

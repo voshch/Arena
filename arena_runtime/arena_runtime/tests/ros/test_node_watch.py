@@ -10,6 +10,8 @@ import sys
 import threading
 import time
 import typing
+import uuid
+from pathlib import Path
 
 import pytest
 
@@ -32,6 +34,39 @@ node = LifecycleNode(sys.argv[1], namespace=sys.argv[2])
 if sys.argv[3] == "activate":
     node.trigger_configure()
     node.trigger_activate()
+rclpy.spin(node)
+"""
+
+
+_LATE_STATE_CHILD = """
+import os, rclpy, sys
+from lifecycle_msgs.msg import State
+from lifecycle_msgs.srv import GetState
+rclpy.init()
+node = rclpy.create_node(sys.argv[1], namespace=sys.argv[2])
+def unconfigured(_request, reply):
+    reply.current_state.id = State.PRIMARY_STATE_UNCONFIGURED
+    return reply
+def offer_state():
+    if os.path.exists(sys.argv[3]):
+        node.create_service(GetState, f"{sys.argv[1]}/get_state", unconfigured)
+        timer.cancel()
+timer = node.create_timer(0.1, offer_state)
+rclpy.spin(node)
+"""
+
+
+_LATE_ACTION_CHILD = """
+import os, rclpy, sys
+from arena_robots_msgs.action import GotoPose
+from rclpy.action import ActionServer
+rclpy.init()
+node = rclpy.create_node(sys.argv[1], namespace=sys.argv[2])
+def offer_action():
+    if os.path.exists(sys.argv[3]):
+        node.server = ActionServer(node, GotoPose, "goto_pose", lambda goal: GotoPose.Result())
+        timer.cancel()
+timer = node.create_timer(0.1, offer_action)
 rclpy.spin(node)
 """
 
@@ -112,6 +147,18 @@ async def _until_all_answer(pinger: typing.Any, count: int) -> None:
     raise AssertionError(f"only {sorted(pinger._tally._misses)} answered")
 
 
+async def _named_after_three_misses(pinger: typing.Any, victim: str) -> str:
+    """Ping until a node is named, `victim` missing every round but those that time out for most nodes and count for nobody."""
+    for _ in range(20):
+        misses, started = pinger._tally._misses[victim], time.monotonic()
+        hung = await _ping(pinger)
+        if hung is not None:
+            assert misses == 2
+            return hung
+        assert pinger._tally._misses[victim] == misses + 1 or (pinger._tally._misses[victim] == misses and time.monotonic() - started >= TIMEOUT)
+    raise AssertionError("no node was named in 20 rounds")
+
+
 def _with_pinger(scenario: typing.Callable[[typing.Any, dict[str, subprocess.Popen]], typing.Coroutine[typing.Any, typing.Any, None]]) -> None:
     from arena_rclpy_mixins.Async import AsyncNode
     from rclpy.executors import SingleThreadedExecutor
@@ -140,7 +187,7 @@ def test_a_frozen_process_is_named(rclpy_context: object) -> None:
     async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
         await _until_all_answer(pinger, 4)
         os.kill(children["victim"].pid, signal.SIGSTOP)
-        assert [await _ping(pinger) for _ in range(3)] == [None, None, f"{NS}/victim"]
+        assert await _named_after_three_misses(pinger, f"{NS}/victim") == f"{NS}/victim"
 
     _with_pinger(scenario)
 
@@ -163,13 +210,78 @@ def test_a_removed_robots_frozen_node_is_neither_pinged_nor_named(rclpy_context:
     _with_pinger(scenario)
 
 
+def test_a_killed_node_counts_as_replaced_once_its_successor_answers(rclpy_context: object) -> None:
+    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        await _until_all_answer(pinger, 4)
+        listed = {f"{NS}/victim"}
+        assert listed <= pinger.present()
+        children["victim"].kill()
+        children["victim"].wait()
+        assert listed <= pinger.present()
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(1.5):
+                await pinger.replaced(listed, {}, 0.5)
+        children.update(_spawn("victim"))
+        async with asyncio.timeout(15.0):
+            await pinger.replaced(listed, {}, 0.5)
+        pinger.close()
+
+    _with_pinger(scenario)
+
+
+def test_a_node_without_a_successor_counts_as_replaced_once_it_left(rclpy_context: object) -> None:
+    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        children["silent"] = subprocess.Popen([sys.executable, "-c", _SILENT_CHILD, NS, "silent"])
+        await _until_all_answer(pinger, 4)
+        listed = {f"{NS}/silent"}
+        while not listed <= pinger.present():
+            await asyncio.sleep(0.2)
+        waiting = asyncio.create_task(pinger.replaced(listed, {}, 0.5))
+        await asyncio.sleep(1.5)
+        assert not waiting.done()
+        children["silent"].send_signal(signal.SIGINT)
+        async with asyncio.timeout(15.0):
+            await waiting
+        pinger.close()
+
+    _with_pinger(scenario)
+
+
+def test_a_killed_action_server_counts_as_replaced_once_its_successor_offers_the_action(rclpy_context: object, tmp_path: Path) -> None:
+    def server(offer: Path) -> subprocess.Popen:
+        return subprocess.Popen([sys.executable, "-c", _LATE_ACTION_CHILD, "tasks", NS, str(offer)])
+
+    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        now, later = tmp_path / "now", tmp_path / "later"
+        now.touch()
+        children["tasks"] = server(now)
+        await _until_all_answer(pinger, 5)
+        while not (servers := pinger.action_servers()):
+            await asyncio.sleep(0.2)
+        assert list(servers) == [f"{NS}/goto_pose/_action/status"]
+        children["tasks"].kill()
+        children["tasks"].wait()
+        children["tasks"] = server(later)
+        listed = {f"{NS}/tasks"}
+        async with asyncio.timeout(15.0):
+            await pinger.replaced(listed, {}, 0.5)
+        waiting = asyncio.create_task(pinger.replaced(listed, servers, 0.5))
+        await asyncio.sleep(1.5)
+        assert not waiting.done()
+        later.touch()
+        async with asyncio.timeout(10.0):
+            await waiting
+        pinger.close()
+
+    _with_pinger(scenario)
+
+
 def test_a_node_that_dies_mid_episode_is_named(rclpy_context: object) -> None:
     async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
         await _until_all_answer(pinger, 4)
         children["victim"].kill()
         children["victim"].wait()
-        results = [await _ping(pinger) for _ in range(3)]
-        assert results == [None, None, f"{NS}/victim"]
+        assert await _named_after_three_misses(pinger, f"{NS}/victim") == f"{NS}/victim"
 
     _with_pinger(scenario)
 
@@ -193,7 +305,7 @@ def test_a_deactivated_lifecycle_node_is_named(rclpy_context: object) -> None:
         request = ChangeState.Request()
         request.transition.id = Transition.TRANSITION_DEACTIVATE
         assert (await client.call_timeout(request)).success
-        assert [await _ping(pinger) for _ in range(3)] == [None, None, f"{NS}/planner"]
+        assert await _named_after_three_misses(pinger, f"{NS}/planner") == f"{NS}/planner"
 
     _with_pinger(scenario)
 
@@ -204,6 +316,26 @@ def test_a_lifecycle_node_that_never_went_active_is_not_tracked(rclpy_context: o
         await _until_all_answer(pinger, 4)
         assert [await _ping(pinger) for _ in range(4)] == [None] * 4
         assert f"{NS}/idle" not in pinger._tally._misses
+
+    _with_pinger(scenario)
+
+
+def test_a_lifecycle_node_seen_before_its_state_service_is_not_tracked(rclpy_context: object, tmp_path: Path) -> None:
+    offer = tmp_path / "offer_state"
+    late = f"late_{uuid.uuid4().hex[:8]}"
+
+    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        children[late] = subprocess.Popen([sys.executable, "-c", _LATE_STATE_CHILD, late, NS, str(offer)])
+        await _until_all_answer(pinger, 5)
+        offer.touch()
+        for _ in range(150):
+            if f"{NS}/{late}/get_state" in {name for name, _ in pinger._node.get_service_names_and_types()}:
+                break
+            await asyncio.sleep(0.2)
+        else:
+            raise AssertionError("the late get_state never showed up in the graph")
+        assert [await _ping(pinger) for _ in range(5)] == [None] * 5
+        assert f"{NS}/{late}" not in pinger._tally._misses
 
     _with_pinger(scenario)
 
