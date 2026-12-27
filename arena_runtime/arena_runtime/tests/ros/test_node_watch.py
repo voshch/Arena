@@ -18,6 +18,7 @@ import pytest
 
 NS = "/node_watch_probe"
 TIMEOUT = 1.0
+RETIRE_S = 60.0
 _CHILD = """
 import rclpy, sys
 rclpy.init()
@@ -77,6 +78,12 @@ rclpy.init()
 nodes = [rclpy.create_node(name, namespace=sys.argv[1]) for name in sys.argv[2:]]
 time.sleep(3600)
 """
+
+
+@pytest.fixture(autouse=True)
+def _own_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test's nodes in a namespace of their own."""
+    monkeypatch.setattr(sys.modules[__name__], "NS", f"/node_watch_probe_{uuid.uuid4().hex[:8]}")
 
 
 def _tally(limit: int = 3) -> typing.Any:
@@ -366,13 +373,15 @@ def test_moveit_helper_nodes_cost_a_round_no_timeout(rclpy_context: object) -> N
 
 
 def _retire(child: subprocess.Popen) -> None:
+    """Stop a child so that its node leaves the graph at once, failing on one that ignores SIGINT."""
     child.send_signal(signal.SIGCONT)
     child.send_signal(signal.SIGINT)
     try:
-        child.wait(timeout=5.0)
+        child.wait(timeout=RETIRE_S)
     except subprocess.TimeoutExpired:
         child.kill()
         child.wait()
+        raise AssertionError(f"child {child.args[3]} ignored SIGINT for {RETIRE_S:.0f} s") from None
 
 
 def _on_running_env(scenario: typing.Callable[[typing.Any, typing.Any, dict[str, subprocess.Popen]], typing.Coroutine[typing.Any, typing.Any, None]], *, auto_reset: bool = False, period: float = 1.0, misses: int = 2, spawn: bool = True) -> None:
@@ -405,7 +414,8 @@ def _on_running_env(scenario: typing.Callable[[typing.Any, typing.Any, dict[str,
                 finally:
                     for child in children.values():
                         _retire(child)
-                    await _until(lambda: not children.keys() & set(rig.probe.get_node_names()), "the children to leave the graph")
+                    mine = {(name, env.get_namespace()) for name in children}
+                    await _until(lambda: not mine & set(rig.probe.get_node_names_and_namespaces()), "the children to leave the graph")
                     await asyncio.wait_for(env.teardown(), 60.0)
             finally:
                 rig.executor.remove_node(env)
