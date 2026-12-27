@@ -63,6 +63,16 @@ arena build
 
 ROS 2 traffic stays on loopback by default (`arena settings net local`), which keeps multi-interface hosts from flooding discovery. `arena settings net lan` opens every interface, Gazebo's own transport always stays local; new shells pick it up on `source arena`, running nodes keep theirs until restarted. The scope lives in the profiles `_meta/docker/fastdds.<net>.xml` and `cyclonedds.<net>.xml`, so `source arena` sets `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`. With Fast DDS a node that stands still for less than 120 s stays known to the others. After a crash a dead node can stay listed for up to 120 s (`leaseDuration` in these profiles). `arena settings rmw fastrtps|cyclonedds` picks the middleware (Fast DDS by default), `source arena` sets `RMW_IMPLEMENTATION` from it, and every process of one domain must use the same one. `sim:=isaac` passes `RMW_IMPLEMENTATION`, both profile variables and `ROS_AUTOMATIC_DISCOVERY_RANGE` into the Isaac container, so Isaac Sim's bridge follows the same middleware and scope. Do not export `LOCALHOST` after it: rmw_fastrtps then adds a shared-memory transport to every process, which takes approx. 60 MB of `/dev/shm` per stack and leaves segments behind when processes are killed. `arena launch`, `arena runtime` and `arena train` on Fast DDS run `fastdds shm clean` first when `/dev/shm` holds Fast DDS segments, which removes only those of dead processes. The Fast DDS profiles probe 120 participant ids on unicast, so a domain with more than 32 processes still discovers under `LOCALHOST`.
 
+### Upgrading to another distro
+
+```sh
+source arena
+arena upgrade           # prints the checks and the plan, changes nothing
+arena upgrade lyrical   # moves the workspace to the lyrical branch
+```
+
+`arena upgrade <branch>` moves an existing workspace to another distro branch of Arena. It runs outside the dev container, in a helper container `<project>-host` on the host's engine, and refuses while Arena or one of its submodules holds uncommitted changes or commits no remote has, while git fails in one of them, or while forks exist. It also refuses a branch that has no `.ros-distro` and upgrade code of its own, or that is of the distro the workspace is on, and names the branches it can go to. It records the distro and branch it leaves, the installed features and the checked-out submodules in `.arena-host/upgrade.json` (format `arena-upgrade/1`), switches Arena to the branch and hands over to that branch's own `arena upgrade --arrive <state file>`, which keeps the old image and trees, builds the image, recreates the container and brings the workspace back up. An upgrade that stopped halfway is resumed by the same command. The shell ends when the container is recreated, and `source arena` follows the helper and enters the new container by itself. Removing what was kept (`arena upgrade --clean`) is a verb of the branch upgraded to. The log is `.arena-host/last.log` in the workspace.
+
 #### vllm
 
 Runs a local vLLM server plus a LiteLLM proxy that speaks the Gemini API, so GPT consumers in `task_generator` transparently hit local inference instead of Google. Defaults target an 11 GB 2080 Ti (Qwen3-0.6B, 40% GPU util).

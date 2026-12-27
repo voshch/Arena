@@ -21,10 +21,11 @@ export ARENA_ISAAC_TAG
 
 export ARENA_ENV_FILE="${ARENA_WS_DIR:-$HOST_ARENA_WS_DIR}/.env"
 
-HOST_VIDEO_GID=$(stat -c '%g' /dev/dri/card0 2>/dev/null || printf '%s' "$HOST_GID")
-export HOST_VIDEO_GID
-HOST_RENDER_GID=$(stat -c '%g' /dev/dri/renderD128 2>/dev/null || printf '%s' "$HOST_VIDEO_GID")
-export HOST_RENDER_GID
+if [ -z "${ARENA_HOST_HELPER:-}" ]; then
+    HOST_VIDEO_GID=$(stat -c '%g' /dev/dri/card0 2>/dev/null || printf '%s' "$HOST_GID")
+    HOST_RENDER_GID=$(stat -c '%g' /dev/dri/renderD128 2>/dev/null || printf '%s' "$HOST_VIDEO_GID")
+fi
+export HOST_VIDEO_GID HOST_RENDER_GID
 
 [ -n "${ARENA_GPU+x}" ] && export ARENA_GPU
 
