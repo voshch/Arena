@@ -197,7 +197,7 @@ def depart(argv: list[str]) -> int:
     dry = "--dry-run" in argv or not rest
     branch = rest[0] if rest else TARGET
     old, image = _env("ARENA_ROS_DISTRO"), _env("ARENA_IMAGE")
-    fetched = _git("Arena", "fetch", "origin", branch).returncode == 0 and bool(_lines("Arena", "rev-parse", "--verify", "--quiet", f"{REMOTE}{branch}"))
+    fetched = _git("Arena", "fetch", "--recurse-submodules=no", "origin", branch).returncode == 0 and bool(_lines("Arena", "rev-parse", "--verify", "--quiet", f"{REMOTE}{branch}"))
     reachable = targets()
     path = os.path.join(_env("ARENA_WS_DIR"), host.STATE_DIR, STATE_FILE)
     resumed = prior_state(path, old, branch) if fetched and branch in reachable else None

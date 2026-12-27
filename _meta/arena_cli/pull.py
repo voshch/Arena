@@ -38,6 +38,11 @@ def clear_generated_leftovers(root: str, paths: tuple[str, ...]) -> list[str]:
     return kept
 
 
+def pull_checkout(root: str, env: dict[str, str]) -> bool:
+    """Fast-forward root to its upstream, fetching no submodule."""
+    return subprocess.run(["git", "pull", "--ff-only", "--autostash", "--recurse-submodules=no"], cwd=root, env=env, check=False).returncode == 0
+
+
 def update_submodules(root: str, env: dict[str, str]) -> list[str]:
     """Check out every initialized submodule of root at its pin, recursively, each by itself, returning the paths that failed."""
     listed = subprocess.run(["git", "submodule", "status"], cwd=root, env=env, capture_output=True, text=True, check=False)
@@ -336,7 +341,7 @@ def pull_main(argv: list[str]) -> int:
             has_upstream = subprocess.run(["git", "rev-parse", "--verify", "-q", "@{u}"], env=env, check=False, capture_output=True).returncode == 0
             if has_upstream:
                 before = subprocess.run(["git", "rev-parse", "HEAD"], env=env, capture_output=True, text=True, check=False).stdout
-                if subprocess.run(["git", "pull", "--ff-only", "--autostash"], env=env, check=False).returncode:
+                if not pull_checkout(arena_dir, env):
                     print("Arena pull failed, continuing with current checkout", file=sys.stderr)
                     skipped.append("Arena pull")
                 if carried is None and subprocess.run(["git", "rev-parse", "HEAD"], env=env, capture_output=True, text=True, check=False).stdout != before:

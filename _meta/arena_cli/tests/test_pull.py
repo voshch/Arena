@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from arena_cli.pull import apply_patches, attach_branch, clear_generated_leftovers, restart_command, restore_branches, update_submodules
+from arena_cli.pull import apply_patches, attach_branch, clear_generated_leftovers, pull_checkout, restart_command, restore_branches, update_submodules
 
 ENV = {
     **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
@@ -151,6 +151,34 @@ def test_a_submodule_that_cannot_update_is_named_and_later_ones_still_move(tmp_p
     assert run(work / "z", "rev-parse", "HEAD") == run(tops[2], "rev-parse", "HEAD")
     assert run(work / "p", "rev-parse", "HEAD") == run(tops[1], "rev-parse", "HEAD")
     assert run(work / "p" / "n1", "rev-parse", "HEAD") != run(work / "p", "rev-parse", "HEAD:n1")
+
+
+def test_pull_passes_when_another_branch_pins_a_submodule_commit_the_remote_lacks(tmp_path):
+    env = {**ENV, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.file.allow", "GIT_CONFIG_VALUE_0": "always"}
+
+    def run(repo: Path, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(repo), *args], env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+    sub, meta, work, draft = (tmp_path / name for name in ("sub", "meta", "work", "draft"))
+    for repo in (sub, meta):
+        repo.mkdir()
+        run(repo, "init", "-q", "-b", "jazzy")
+    run(sub, "commit", "-q", "--allow-empty", "-m", "one")
+    run(meta, "submodule", "add", "-q", str(sub), "sub")
+    run(meta, "commit", "-q", "-m", "add sub")
+    run(tmp_path, "clone", "-q", "--recursive", str(meta), str(work))
+    run(tmp_path, "clone", "-q", str(sub), str(draft))
+    run(draft, "commit", "-q", "--allow-empty", "-m", "never pushed")
+    run(meta, "switch", "-q", "-c", "other")
+    run(meta, "update-index", "--cacheinfo", f"160000,{run(draft, 'rev-parse', 'HEAD')},sub")
+    run(meta, "commit", "-q", "-m", "pin the unpushed commit")
+    run(meta, "switch", "-q", "jazzy")
+    run(meta, "commit", "-q", "--allow-empty", "-m", "two")
+
+    assert pull_checkout(str(work), env)
+
+    assert run(work, "rev-parse", "HEAD") == run(meta, "rev-parse", "jazzy")
+    assert run(work, "rev-parse", "origin/other") == run(meta, "rev-parse", "other")
 
 
 def test_a_submodule_list_git_cannot_read_is_a_failure(tmp_path, capsys):
