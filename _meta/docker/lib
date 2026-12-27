@@ -116,6 +116,7 @@ arena_docker_compose(){
     esac
     arena_podman && podman=1
     _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.yaml"
+    [ -d /dev/snd ] && _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.snd.yaml"
     [ -d /dev/dri ] && _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.dri.yaml"
     [ -d /dev/dri ] && [ "$HOST_RENDER_GID" != "$HOST_VIDEO_GID" ] && _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.dri-render.yaml"
     arena_gpu > /dev/null && _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.gpu.yaml"

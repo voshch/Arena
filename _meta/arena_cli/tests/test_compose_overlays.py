@@ -8,6 +8,7 @@ ARENA_DIR = Path(__file__).resolve().parents[3]
 LIB = ARENA_DIR / "_meta" / "docker" / "lib"
 GCLOUD_OVERLAY = str(ARENA_DIR / "_meta" / "docker" / "docker-compose.gcloud.yaml")
 RENDER_OVERLAY = str(ARENA_DIR / "_meta" / "docker" / "docker-compose.dri-render.yaml")
+SOUND_OVERLAY = str(ARENA_DIR / "_meta" / "docker" / "docker-compose.snd.yaml")
 
 
 def _compose_files(tmp_path: Path, **host: str) -> list[str]:
@@ -37,3 +38,7 @@ def test_a_render_group_of_its_own_is_added_where_the_host_has_dri_devices(tmp_p
 
 def test_a_render_group_equal_to_the_video_group_is_added_once(tmp_path: Path) -> None:
     assert RENDER_OVERLAY not in _compose_files(tmp_path, ARENA_HOST_HELPER="1", HOST_VIDEO_GID="44", HOST_RENDER_GID="44")
+
+
+def test_sound_devices_are_passed_where_the_host_has_them(tmp_path: Path) -> None:
+    assert (SOUND_OVERLAY in _compose_files(tmp_path)) == Path("/dev/snd").is_dir()
