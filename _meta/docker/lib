@@ -221,10 +221,18 @@ arena_container_wait(){
     done
 }
 
+arena_container_follow(){
+    if arena_podman && [ "$(arena_docker inspect -f '{{.HostConfig.LogConfig.Type}}' "$1")" = journald ]; then
+        ${arena_compose_sudo} podman --events-backend journald logs --follow "$1"
+    else
+        arena_docker logs --follow "$1"
+    fi
+}
+
 arena_container_rm(){
     arena_containers -a "$1" | xargs -r ${arena_compose_sudo} docker rm -f
 }
-export -f _arena_compose_file arena_project_containers arena_docker_compose arena_compose_build arena_gpu arena_ssh_agent arena_podman arena_docker arena_containers arena_container_state arena_container_health arena_container_wait arena_container_rm 2>/dev/null || true
+export -f _arena_compose_file arena_project_containers arena_docker_compose arena_compose_build arena_gpu arena_ssh_agent arena_podman arena_docker arena_containers arena_container_state arena_container_health arena_container_follow arena_container_wait arena_container_rm 2>/dev/null || true
 
 arena_podman_env(){
     arena_podman || return 0
