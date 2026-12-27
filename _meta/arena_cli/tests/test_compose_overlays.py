@@ -7,6 +7,7 @@ from pathlib import Path
 ARENA_DIR = Path(__file__).resolve().parents[3]
 LIB = ARENA_DIR / "_meta" / "docker" / "lib"
 GCLOUD_OVERLAY = str(ARENA_DIR / "_meta" / "docker" / "docker-compose.gcloud.yaml")
+RENDER_OVERLAY = str(ARENA_DIR / "_meta" / "docker" / "docker-compose.dri-render.yaml")
 
 
 def _compose_files(tmp_path: Path, **host: str) -> list[str]:
@@ -27,3 +28,12 @@ def test_gcloud_config_on_the_host_mounts_it(tmp_path: Path) -> None:
 
 def test_no_gcloud_config_leaves_the_overlay_out(tmp_path: Path) -> None:
     assert GCLOUD_OVERLAY not in _compose_files(tmp_path)
+
+
+def test_a_render_group_of_its_own_is_added_where_the_host_has_dri_devices(tmp_path: Path) -> None:
+    files = _compose_files(tmp_path, ARENA_HOST_HELPER="1", HOST_VIDEO_GID="44", HOST_RENDER_GID="990")
+    assert (RENDER_OVERLAY in files) == Path("/dev/dri").is_dir()
+
+
+def test_a_render_group_equal_to_the_video_group_is_added_once(tmp_path: Path) -> None:
+    assert RENDER_OVERLAY not in _compose_files(tmp_path, ARENA_HOST_HELPER="1", HOST_VIDEO_GID="44", HOST_RENDER_GID="44")
