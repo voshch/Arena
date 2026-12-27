@@ -125,6 +125,10 @@ class PlanWatch:
         self._last = now.sim
         self._silence.heard(now)
 
+    def arrived(self) -> None:
+        """Count the goal as answered, a robot that stands at it needs no plan."""
+        self._answered = True
+
     def stale(self, now: Now, limit: float) -> float | None:
         """Sim seconds a replanning robot had been without an answer, now or when it was done with its goal, None up to `limit`."""
         age = self._age_at_goal if self._goal is None else now.sim - self._last
