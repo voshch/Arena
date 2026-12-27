@@ -17,6 +17,7 @@ if typing.TYPE_CHECKING:
     from arena_simulation_setup.kg import Scene
     from arena_simulation_setup.shared.conditions import Node
     from arena_simulation_setup.tree.World import Level, World, WorldView
+    from arena_simulation_setup.tree.World.Scenario import Scenario
 
 domain = Domain(
     "worlds",
@@ -467,6 +468,13 @@ def worlds_scenarios(name: WorldName) -> list[dict[str, object]]:
     return rows
 
 
+def _start_warnings(scenario: Scenario, world: World) -> list[str]:
+    from arena_simulation_setup.tree import Identifier
+    from arena_simulation_setup.tree.World.start_check import model_outline, start_warnings
+
+    return Identifier._run_sync(start_warnings(scenario, world, {index: model_outline(robot.model) for index, robot in enumerate(scenario.robots) if robot.model}))
+
+
 def _scenario_verdict(raw: object, world: World | None) -> dict[str, object]:
     """Parse a format 2 scenario mapping, its zone references sampled from the world's zones when one is given."""
     import numpy as np
@@ -493,11 +501,13 @@ def _scenario_verdict(raw: object, world: World | None) -> dict[str, object]:
             from arena_simulation_setup.tree.World.lane_check import scenario_lane_problems
 
             problems.extend(scenario_lane_problems(raw.get("regions"), world))
+    starts = _start_warnings(scenario, world) if world is not None else []
     if problems:
-        return {"valid": False, "reason": "; ".join(problems)}
+        return {"valid": False, "reason": "; ".join(problems), "warnings": starts}
     nouns = _nouns(world) if world is not None else {}
     return {
         "valid": True,
+        "warnings": starts,
         "counts": {"objects": len(scenario.objects), "humans": len(scenario.humans), "sounds": len(scenario.sounds), "lights": len(scenario.lights), "robots": len(scenario.robots), "regions": len(scenario.regions), "timeline": len(scenario.timeline), "conditions": len(scenario.conditions)},
         "instructions": [render_phases(robot.phases, nouns, robot.conditions) for robot in scenario.robots],
     }

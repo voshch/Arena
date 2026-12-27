@@ -1494,7 +1494,10 @@ This raises `FileNotFoundError` if `world.yaml` is missing and `ValueError`
 naming the YAML path if it is malformed. The MCP `worlds_scenario_validate`
 checks a scenario text against its world: its zone references, that every
 robot start and `goto` pose lies on the map and in no wall, and the articulated
-objects its `joints:`, conditions and timeline name. The JSON Schema of the KG
+objects its `joints:`, conditions and timeline name. A robot `start` given as
+a pose on a wall, too close to one for the robot's footprint, or outside every
+zone, door and elevator of its level is also listed under `warnings`. An env
+that loads the scenario logs the same lines and runs it. The JSON Schema of the KG
 comes from `arena_simulation_setup.kg.schema_for`.
 
 List all scenarios:

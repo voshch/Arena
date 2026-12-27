@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 ORIGINS = {"0": (0.0, 0.0), "1": (0.0, -40.0)}
@@ -153,3 +155,22 @@ def test_scenario_follow_overrides_reach_every_follow_phase_and_keep_the_rest():
     assert (observed.phases[0].noise, observed.phases[0].delay) == (0.3, 0.0)
     kept = observed_phase(_follow(noise=0.1, delay=0.2), -1.0, -1.0)
     assert (kept.noise, kept.delay) == (0.1, 0.2)
+
+
+@pytest.mark.parametrize(("footprint", "said"), [([[0.3, 0.2], [-0.3, 0.2], [-0.3, -0.2], [0.3, -0.2]], "is too close to a wall"), ([[0.3, 0.0], [-0.3, 0.0]], "robot starts not checked")])
+def test_a_start_check_that_fails_warns_and_goes_on(footprint: list[list[float]], said: str, capfd: pytest.CaptureFixture[str]):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from arena_runtime.shared import Position
+    from arena_simulation_setup.tree.World import Level, World
+    from arena_simulation_setup.tree.World.model import WallPath
+    from arena_simulation_setup.tree.World.Scenario import RobotGoal, Scenario
+    from robot_fakes import namespace, node
+    from task_generator.tasks.robots.scenario.impl import TM_Scenario
+
+    world = World(levels={"0": Level(id="0", walls=[WallPath(path=[Position(0.0, -5.0), Position(0.0, 5.0)])])})
+    mode = TM_Scenario(ctx=SimpleNamespace(world_manager=SimpleNamespace(loaded_world="hall", world=world)), namespace=namespace(), node=node())
+    robot = SimpleNamespace(name="scout", model_name="scout", caps=SimpleNamespace(available=("mobile",), mobile=SimpleNamespace(footprint=footprint, radius=None)))
+    asyncio.run(mode._check_starts(SimpleNamespace(path=Path("by_the_wall")), Scenario(robots=[RobotGoal(start=_pose(0.2, 0.0))]), {0: robot}))
+    assert said in capfd.readouterr().err
