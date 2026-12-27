@@ -74,8 +74,8 @@ unset -f exit
 if [ -f "/opt/ros/${ARENA_ROS_DISTRO}/setup.${shell}" ] ; then
     . "/opt/ros/${ARENA_ROS_DISTRO}/setup.${shell}"
 fi
-if [ -f install/local_setup.${shell} ] ; then
-    . "install/local_setup.${shell}"
+if [ -f "$ARENA_WS_DIR/install/local_setup.${shell}" ] ; then
+    . "$ARENA_WS_DIR/install/local_setup.${shell}"
 fi
 if [ -f "/opt/ros/${ARENA_ROS_DISTRO}/setup.${shell}" ] ; then
     . "/opt/ros/${ARENA_ROS_DISTRO}/setup.${shell}"
