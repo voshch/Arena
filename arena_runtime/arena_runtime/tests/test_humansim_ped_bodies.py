@@ -265,7 +265,8 @@ def test_the_people_of_limited_sources_are_announced_before_the_episode(rig: Bri
     ):
         rig.bridge._known_regions[region.name] = region
     rig.run(rig.bridge.spawn_dynamic_obstacles([]))
-    assert rig.simulator.expected == ["arenian"] * 5
+    (shown,) = rig.run(rig.bridge._ensure_spawnable([_walker("adult")]))
+    assert rig.simulator.expected == [shown.model.name] * 5
     assert rig.simulator.spawned == [[]]
     rig.bridge._known_regions.clear()
     rig.run(rig.bridge.spawn_dynamic_obstacles([]))

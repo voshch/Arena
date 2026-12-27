@@ -1,0 +1,15 @@
+asa: 1
+bounding_box:
+- - -0.2
+  - 0.2
+- - -0.6
+  - 0.6
+- - 0.0
+  - 1.76
+desc: Plain person in a blue shirt and dark trousers, the pedestrian of an Arena without its asset store.
+face: +x
+name: mannequin
+path: Human/mannequin
+tags:
+- domain::common
+- origin::arena
