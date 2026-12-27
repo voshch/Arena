@@ -590,6 +590,8 @@ the task generator namespace, logging by the env's `log_level` rule set. When th
 `ensure_map_server()` asks a server that answers `get_state` to configure or
 activate, and shuts that bringup down and launches a fresh one in the same
 namespace only when the server does not answer or is finalized.
+`revive_map_server()`, called at every reset, relaunches a server whose process
+crashed and loads the map it held.
 
 It also publishes the latched `world_markers` MarkerArray
 ([`world_manager/markers.py`](world_manager/markers.py)): zone outlines and

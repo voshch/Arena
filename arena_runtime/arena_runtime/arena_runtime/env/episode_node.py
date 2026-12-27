@@ -773,6 +773,7 @@ class EpisodeNode(EnvNode):
                 manager.begin_episode()
             self._known_subjects.clear()
             try:
+                await self._world_manager.revive_map_server()
                 if record.world:
                     if not await self._world_manager.apply_world(record.world):
                         raise RuntimeError(f"world {record.world!r} could not be applied")
