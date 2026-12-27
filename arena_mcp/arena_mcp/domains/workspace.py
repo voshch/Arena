@@ -6,7 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Annotated, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 from pydantic import Field
 
@@ -202,8 +202,8 @@ def _setting(args: tuple[str, ...], value: str | None, values: list[str]) -> dic
 
 
 @domain.tool(destructive=True, idempotent=True)
-def workspace_settings_net(value: Annotated[str | None, Field(description="local (DDS on loopback) or lan (every interface), None to read")] = None) -> dict[str, Any]:
-    """Read or set the ROS 2 network scope through `arena settings net`, persisted as ARENA_NET in the workspace .env."""
+def workspace_settings_net(value: Annotated[str | None, Field(description="isolated (a network of the container's own), local (the host's network, DDS on loopback) or lan (the host's network, every interface), None to read")] = None) -> dict[str, Any]:
+    """Read or set the container's network and the ROS 2 scope through `arena settings net`, persisted as ARENA_NET in the workspace .env."""
     from arena_cli import settings
 
     return _setting(("settings", "net"), value, list(settings.NET_MODES))
@@ -258,7 +258,7 @@ def domain_rows(text: str) -> dict[int, list[str]]:
 
 @domain.tool(read_only=True)
 def workspace_fork_domains() -> dict[str, Any]:
-    """ROS domains in use or held on this machine with what holds each (forks, containers, bound RTPS ports, host processes, claim files), from `arena fork domains`; `workspace_fork_new` takes none of them."""
+    """ROS domains in use or held on the host's network with what holds each (forks and containers without a network of their own, bound RTPS ports, processes, claim files), from `arena fork domains`; `workspace_fork_new` with net host takes none of them."""
     text = cli.run("fork", "domains", timeout=120)["stdout"]
     return {"domains": domain_rows(text), "text": text}
 
@@ -267,9 +267,10 @@ def workspace_fork_domains() -> dict[str, Any]:
 async def workspace_fork_new(
     name: Annotated[str | None, Field(description="fork name, the lowest free pN when None, an existing stopped fork is started")] = None,
     from_fork: Annotated[str | None, Field(description="fork to snapshot instead of the dev tree, with its robots, features, builds, commits and uncommitted edits; only creates")] = None,
+    net: Annotated[Literal["isolated", "host"] | None, Field(description="isolated (a network of its own) or host (the host's network, for a renderer shared by several forks or ROS tools outside), None for isolated unless ARENA_NET is lan; only for a new fork")] = None,
 ) -> dict[str, Any]:
-    """Run `arena fork new [<name>] [--from <from_fork>]` as a job."""
-    args = [*([name] if name else []), *(["--from", _fork_name(from_fork)] if from_fork else [])]
+    """Run `arena fork new [<name>] [--from <from_fork>] [--net <net>]` as a job."""
+    args = [*([name] if name else []), *(["--from", _fork_name(from_fork)] if from_fork else []), *(["--net", net] if net else [])]
     return (await cli.job("fork", " ".join(["arena fork new", *args]), "fork", "new", *args)).as_dict()
 
 

@@ -171,7 +171,7 @@ do_uninstall(){
     if [ -n "$container_ids" ]; then
         printf '%s\n' "$container_ids" | xargs -r docker rm -f > /dev/null 2>&1
     fi
-    docker network ls -q --filter "$project_filter" 2>/dev/null | xargs -r docker network rm > /dev/null 2>&1
+    { docker network ls -q --filter "$project_filter" ; docker network ls -q --filter "name=^$ARENA_NETWORK\$" ; } 2>/dev/null | xargs -r docker network rm > /dev/null 2>&1
 
     local survivors
     survivors=$(arena_project_containers 2>/dev/null | awk '$3 == "own" { print $2 }')
@@ -272,8 +272,18 @@ _teardown_in_flight(){
              } 2>/dev/null )" ]
 }
 
+_foreign_workspace(){
+    local id ws
+    id=$(arena_containers -a "$arena_service" | head -n1)
+    [ -n "$id" ] || return 1
+    ws=$(arena_docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$id" 2>/dev/null | sed -n 's/^HOST_ARENA_WS_DIR=//p')
+    [ -n "$ws" ] && [ "$(realpath -m -- "$ws")" != "$(realpath -m -- "$HOST_ARENA_WS_DIR")" ] || return 1
+    echo "arena: container $ARENA_PROJECT_NAME-$arena_service-1 belongs to the workspace $ws. Containers are named after the workspace folder, so rename $HOST_ARENA_WS_DIR, or remove that container if its workspace is gone" >&2
+}
+
 do_run(){
     local waited=0
+    _foreign_workspace && return 1
     if _teardown_in_flight; then
         echo "waiting for teardown to finish..."
         while _teardown_in_flight; do
@@ -296,7 +306,10 @@ do_run(){
     arena_docker_compose \
         up -d --timeout 0 $nobuild \
         "$arena_service"
-    arena_shared_in_ram && echo "arena: this container keeps temporary files in RAM. To move them to disk: 'arena feature docker down', then 'source arena' (stops everything running in it, and system packages since the last 'arena feature docker commit' are lost)"
+    local kept=""
+    [ "$(arena_network)" = host ] && ! grep -qE '^[[:space:]]*ARENA_NET=.' "$ARENA_ENV_FILE" 2>/dev/null && [ -z "${ARENA_NET:-}" ] && kept="shares the host's network, so other users see its ROS traffic"
+    arena_shared_in_ram && kept="${kept:+$kept, and }keeps temporary files in RAM"
+    [ -n "$kept" ] && echo "arena: this container $kept. To change that: 'arena feature docker down', then 'source arena' (stops everything running in it, and system packages since the last 'arena feature docker commit' are lost)"
 
     local ID
     ID=$(arena_containers -a "$arena_service" | head -n1)

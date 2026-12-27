@@ -1,0 +1,3 @@
+services:
+  isaac:
+    network_mode: container:${ARENA_PROJECT_NAME}-arena-1

@@ -1,0 +1,15 @@
+services:
+  arena:
+    network_mode: !reset null
+    networks: [workspace]
+    ports: !reset []
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment:
+      - ARENA_ISOLATED=1
+      - ARENA_FORK_NET=isolated
+      - CYCLONEDDS_URI=file:///opt/arena_ws/src/Arena/_meta/docker/cyclonedds.local.xml
+      - FASTDDS_DEFAULT_PROFILES_FILE=/opt/arena_ws/src/Arena/_meta/docker/fastdds.local.xml
+networks:
+  workspace:
+    name: ${ARENA_NETWORK}
+    external: true

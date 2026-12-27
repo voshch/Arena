@@ -455,6 +455,38 @@ def test_free_domain_skips_a_domain_a_ros_process_has_bound(ws: pathlib.Path) ->
     assert domain not in fork._dds_domains()
 
 
+def test_an_isolated_fork_takes_a_domain_only_other_forks_do_not_have(ws: pathlib.Path) -> None:
+    add_fork(ws, "a", "r", 60)
+    os.environ["ARENA_FORK_DOMAIN_BASE"] = "60"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 7400 + 250 * 61 + 10))
+        assert fork._free_domain("isolated") == 61
+        assert fork._free_domain("host") > 61
+
+
+def test_an_isolated_fork_holds_no_domain_of_the_host(ws: pathlib.Path) -> None:
+    add_fork(ws, "a", "r", 131)
+    add_fork(ws, "b", "r", 132)
+    write(ws / "build" / ".forks" / "b" / "net", "isolated\n")
+    held = fork._held_domains()
+    assert "fork a" in held[131]
+    assert 132 not in held or "fork b" not in held[132]
+    assert fork._fork_env("a")["ARENA_FORK_NET"] == "host"
+    assert fork._fork_env("b")["ARENA_FORK_NET"] == "isolated"
+
+
+@pytest.mark.parametrize(("argv", "net", "rest"), [(["a"], None, ["a"]), (["a", "--net", "host"], "host", ["a"]), (["--net=isolated", "a", "--from", "b"], "isolated", ["a", "--from", "b"])])
+def test_the_net_option_is_taken_out_of_the_arguments(argv: list[str], net: str | None, rest: list[str]) -> None:
+    assert fork._split_net(argv) == (net, rest)
+    with pytest.raises(CLIError, match="--net is"):
+        fork._split_net(["a", "--net", "lan"])
+
+
+@pytest.mark.parametrize(("args", "net"), [([], "isolated"), (["sim.render.shared:="], "isolated"), (["--suite", "x", "sim.render.shared:=99"], "host")])
+def test_lanes_that_show_in_a_shared_renderer_run_on_the_hosts_network(args: list[str], net: str) -> None:
+    assert fork._lanes_net(args) == net
+
+
 def test_free_domain_takes_the_lowest_allowed_domain_no_fork_holds(ws: pathlib.Path) -> None:
     add_fork(ws, "a", "r", 150)
     os.environ["ARENA_FORK_DOMAINS"] = "150-152, 160"
@@ -510,9 +542,9 @@ def test_host_scan_skips_lanes_claims_whose_launch_died(tmp_path: pathlib.Path) 
     assert held[144] == ["claim arena-lanes-6__d144.claim"]
 
 
-def test_host_scan_without_a_claims_dir_reports_processes_only(tmp_path: pathlib.Path) -> None:
+def test_host_scan_without_a_claims_dir_reports_no_claims(tmp_path: pathlib.Path) -> None:
     out = subprocess.run([sys.executable, "-c", fork._HOST_SCAN, str(tmp_path), "missing", "/proc"], capture_output=True, text=True, check=True).stdout
-    assert all(line.startswith("process ") for line in out.splitlines())
+    assert all(line.startswith(("process ", "port ")) for line in out.splitlines())
 
 
 def test_scan_holders_skips_malformed_lines() -> None:

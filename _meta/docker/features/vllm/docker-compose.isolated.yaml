@@ -1,0 +1,13 @@
+services:
+  vllm:
+    network_mode: !reset null
+    networks: [workspace]
+    ipc: !reset null
+    shm_size: 8g
+    ports: ["127.0.0.1:${VLLM_PROXY_PORT:-4000}:${VLLM_PROXY_PORT:-4000}"]
+  vllm-proxy:
+    network_mode: service:vllm
+networks:
+  workspace:
+    name: ${ARENA_NETWORK}
+    external: true

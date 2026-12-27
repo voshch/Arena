@@ -65,8 +65,8 @@ def _shell_source() -> str:
 
     lines = [f"export VLLM_{k.upper()}={shlex.quote(str(v))}" for k, v in _config().items()]
     lines += [
-        'export LLM_API_ENDPOINT="http://localhost:${VLLM_PROXY_PORT}"',
-        'if [ "$(arena_container_health vllm)" != healthy ] || [ "$(arena_container_health vllm-proxy)" != healthy ] ; then',
+        'export LLM_API_ENDPOINT="http://$(arena_vllm_host):${VLLM_PROXY_PORT}"',
+        'if [ -z "${ARENA_FORK:-}" ] && { [ "$(arena_container_health vllm)" != healthy ] || [ "$(arena_container_health vllm-proxy)" != healthy ] ; } ; then',
         "    arena_docker_compose --profile vllm up -d vllm vllm-proxy && arena_container_wait vllm vllm-proxy",
         "fi",
     ]

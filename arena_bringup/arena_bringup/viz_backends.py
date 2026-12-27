@@ -7,8 +7,13 @@ Shared by `arena_bringup.supervisor` (used during `arena launch`) and
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import time
 from typing import Callable
+
+DEFAULT_WEB_PORT = 9090
+DEFAULT_GRPC_PORT = 9876
 
 BackendFn = Callable[[str, int, dict[str, str]], list[tuple[str, list[str]]]]
 
@@ -69,13 +74,24 @@ def _rviz_commands(ns: str, env_idx: int, args: dict[str, str]) -> list[tuple[st
     return [(f'rviz_{ns}', [*base, f'robot:={robot}'])]
 
 
+def open_doors(*ports: int) -> list[int]:
+    """`ports`, all raised to the next numbers free here and on the host, published on the host's 127.0.0.1 by `arena proxy`."""
+    env = {**os.environ, 'PYTHONPATH': os.pathsep.join([os.path.join(os.environ['ARENA_DIR'], '_meta'), os.environ.get('PYTHONPATH', '')])}
+    done = subprocess.run([sys.executable, '-m', 'arena_cli.proxy', '--free', *map(str, ports)], env=env, capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise RuntimeError(done.stderr.strip())
+    return [int(port) for port in done.stdout.split()]
+
+
 def rerun_launch_argv(ns: str, web_port: int, grpc_port: int, extras: list[str] | None = None) -> list[str]:
     return ['ros2', 'launch', 'rerun_utils', 'rerun_bridge.launch.py', f'ns:={ns}', f'web_port:={web_port}', f'grpc_port:={grpc_port}', *(extras or [])]
 
 
 def _rerun_commands(ns: str, env_idx: int, args: dict[str, str]) -> list[tuple[str, list[str]]]:
-    web = int(args.get('web_port', 9090)) + env_idx
-    grpc = int(args.get('grpc_port', 9876)) + env_idx
+    web = int(args.get('web_port', DEFAULT_WEB_PORT)) + env_idx
+    grpc = int(args.get('grpc_port', DEFAULT_GRPC_PORT)) + env_idx
+    if os.environ.get('ARENA_ISOLATED') == '1':
+        web, grpc = open_doors(web, grpc)
     extras = [f'{k}:={v}' for k, v in args.items() if k not in ('web_port', 'grpc_port')]
     return [(f'rerun_{ns}', rerun_launch_argv(ns, web, grpc, extras))]
 

@@ -481,7 +481,7 @@ def _srv_call(service: str, request: str) -> str:
     passthrough=True,
     complete=Flags(
         {
-            "--port": "listen port, 8760 by default",
+            "--port": "listen port, by default the first free one from 8760",
             "--listen": "bind address, 127.0.0.1 by default",
             "--prefix": "serve under this path, for a reverse proxy",
             "--only": "show only forks whose name matches this regex",
@@ -497,12 +497,31 @@ def web(args: list[str]) -> int:
     Usage:
       web [--port N] [--listen ADDR] [--prefix PATH] [--only REGEX] [--no-open]
 
-    Listens on http://127.0.0.1:8760 until Ctrl-C and opens it in the browser when a display is set.
+    Listens on http://127.0.0.1:8760, or the next free port, until Ctrl-C and opens it in the browser when a display is set.
     Each container's dashboard starts on first use through docker exec and ends with the hub.
     """
     from arena_cli import web as _web_mod
 
     return _web_mod.main(args)
+
+
+@verb("proxy", passthrough=True, complete=Flags({"--free": "take the next free numbers when one is taken, print them and return"}))
+def proxy(args: list[str]) -> int:
+    """Publish ports of this container on the host's 127.0.0.1.
+
+    \b
+    Usage:
+      proxy <port>... [--free]
+
+    A dev container or fork with a network of its own (`arena settings net`)
+    is reached from a browser only through such a door, a small container
+    beside it. `arena web`, rerun views and the evaluation dashboard open
+    theirs themselves. Runs until Ctrl-C, or until the program on the first
+    port is gone for 20 s. The program has to listen on 0.0.0.0.
+    """
+    from arena_cli import proxy as _proxy_mod
+
+    return _proxy_mod.main(args)
 
 
 @verb("lockstep", complete=_LOCKSTEP_SPEC)

@@ -20,7 +20,7 @@ from arena_mcp.core import JOBS, Domain, JobHandle, ToolError
 
 from .worlds import level_preview, path_component, world_verdict
 
-DEFAULT_URL = "http://localhost:3000"
+DEFAULT_URL = f"http://{'host.docker.internal' if os.environ.get('ARENA_ISOLATED') else 'localhost'}:3000"
 DEPLOY_HINT = "deploy the stack on the host with `cd ~/airchitect && ./airchitect deploy up --cpu --arena text_kg`, or point AIRCHITECT_URL at a running webapp"
 DOMAINS = ("residential", "hospital", "office")
 STAGES = ("prompt", "floorplan", "decoration", "scenario")
@@ -33,13 +33,13 @@ COST_UNAVAILABLE = "unavailable: the stack reports cost only in its SSE events, 
 
 
 def base_url() -> str:
-    """The airchitect webapp, AIRCHITECT_URL or localhost:3000."""
+    """The airchitect webapp, AIRCHITECT_URL or port 3000 of the host."""
     return (os.environ.get("AIRCHITECT_URL") or DEFAULT_URL).rstrip("/")
 
 
 domain = Domain(
     "airchitect",
-    """The airchitect generation stack over its webapp HTTP API (AIRCHITECT_URL, default http://localhost:3000).
+    """The airchitect generation stack over its webapp HTTP API (AIRCHITECT_URL, default port 3000 of the host).
     Sessions live in the stack's Redis for one hour per uuid, stages run prompt, floorplan, decoration, scenario.
     airchitect_generate runs the whole pipeline as a job and saves the world under the writable world root, checked with strict parsing, NAV@r and a preview.
     Stage responses of every job are kept as JSON under $ARENA_DATA_DIR/mcp/airchitect/<run id>/.""",

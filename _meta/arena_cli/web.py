@@ -7,6 +7,7 @@ import concurrent.futures
 import contextlib
 import dataclasses
 import datetime
+import errno
 import http.client
 import http.server
 import json
@@ -16,6 +17,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -23,7 +25,8 @@ import time
 import typing
 import urllib.parse
 
-from arena_cli import cli, fork
+from arena_cli import cli, fork, proxy
+from arena_cli.common import CLIError
 
 DEFAULT_PORT = 8760
 SERVICE_LABEL = "com.docker.compose.service=arena"
@@ -32,6 +35,7 @@ CONTROL_HEADER = "X-Arena-Dashboard"
 CONNECT_TIMEOUT_S = 90.0
 PROXY_TIMEOUT_S = 90.0
 STATUS_TIMEOUT_S = 6.0
+RELAY_TIMEOUT_S = 15.0
 REFRESH_S = 1.0
 DISCOVER_S = 10.0
 SOURCED = "source /opt/arena_ws/source >/dev/null 2>&1"
@@ -55,6 +59,19 @@ class HubError(Exception):
         self.hint = hint
 
 
+class _SocketConnection(http.client.HTTPConnection):
+    """An HTTP connection over a unix socket."""
+
+    def __init__(self, path: pathlib.Path, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self.path = path
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(str(self.path))
+
+
 @dataclasses.dataclass
 class Target:
     """One arena container: the dev container or a fork, with the dashboard the hub runs inside it."""
@@ -66,6 +83,10 @@ class Target:
     dashboard: subprocess.Popen[str] | None = None
     log: pathlib.Path | None = None
     port: int | None = None
+    isolated: bool = False
+    workspace: str = ""
+    socket: pathlib.Path | None = None
+    relay: subprocess.Popen[str] | None = None
     error: str | None = None
     lock: threading.Lock = dataclasses.field(default_factory=threading.Lock)
 
@@ -77,6 +98,12 @@ class Target:
     @property
     def url(self) -> str:
         return f'/t/{urllib.parse.quote(self.id)}'
+
+    def connection(self, timeout: float) -> http.client.HTTPConnection:
+        """An unopened connection to the target's dashboard, over its socket file when the two containers do not share a network."""
+        if self.socket is not None:
+            return _SocketConnection(self.socket, timeout)
+        return http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
 
     def exec_argv(self, script: str, *, stdin: bool = False) -> list[str]:
         return ['docker', 'exec', *(['-i'] if stdin else []), self.container, '/entrypoint.sh', 'bash', '--norc', '-c', f'{SOURCED}; {script}']
@@ -95,7 +122,7 @@ def parse_containers(inspected: list[dict[str, typing.Any]]) -> list[Target]:
     for entry in inspected:
         env = dict(item.split("=", 1) for item in entry["Config"]["Env"] if "=" in item)
         fork = env.get("ARENA_FORK", "")
-        targets.append(Target(container=entry["Name"].lstrip("/"), name=fork or "dev", kind="fork" if fork else "dev", state=entry["State"]["Status"]))
+        targets.append(Target(container=entry["Name"].lstrip("/"), name=fork or "dev", kind="fork" if fork else "dev", state=entry["State"]["Status"], isolated=env.get("ARENA_ISOLATED") == "1", workspace=env.get("HOST_ARENA_WS_DIR", "")))
     return sorted(targets, key=lambda target: (target.kind != "dev", target.name))
 
 
@@ -297,10 +324,41 @@ class Hub:
                 raise HubError(502, target.error, f"the dashboard's log is {target.log}")
             target.port = urllib.parse.urlsplit(line[len(VIZ_PREFIX) :].strip()).port
             assert target.port is not None
+            self._bridge(target)
         self.poke()
         return target.port
 
+    def _bridge(self, target: Target) -> None:
+        """Reach the dashboard of a fork through a socket file in the forks folder both containers mount, unless they share a network."""
+        if target.name == os.environ.get("ARENA_FORK", "dev") or not (target.isolated or proxy.isolated()):
+            return
+        if target.kind != "fork" or target.workspace != os.environ.get("HOST_ARENA_WS_DIR", ""):
+            self.stop(target)
+            target.error = f"{target.id} has a network of its own, only 'arena web' in its own workspace {target.workspace} reaches it"
+            raise HubError(502, target.error)
+        name = f"web-{os.getpid()}.sock"
+        path = pathlib.Path(fork._root(), target.name, name)
+        argv = ["docker", "exec", "-i", target.container, "python3", "-c", proxy.RELAY, "until-eof", f"/opt/arena_ws/.forks/{target.name}/{name}=127.0.0.1:{target.port}"]
+        target.relay = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+        deadline = time.monotonic() + RELAY_TIMEOUT_S
+        while not path.is_socket():
+            if target.relay.poll() is not None or time.monotonic() > deadline:
+                self.stop(target)
+                target.error = f"no relay to the dashboard of {target.id} came up at {path}"
+                raise HubError(502, target.error)
+            time.sleep(0.05)
+        target.socket = path
+
     def stop(self, target: Target) -> None:
+        relay, target.relay, target.socket = target.relay, None, None
+        if relay is not None and relay.poll() is None:
+            with contextlib.suppress(OSError):
+                assert relay.stdin is not None
+                relay.stdin.close()
+            try:
+                relay.wait(5)
+            except subprocess.TimeoutExpired:
+                relay.kill()
         proc, target.dashboard, target.port = target.dashboard, None, None
         self.poke()
         if proc is None or proc.poll() is not None:
@@ -421,7 +479,7 @@ class Hub:
 
 def _runtime(target: Target) -> dict[str, typing.Any] | None:
     with contextlib.suppress(OSError, ValueError, http.client.HTTPException):
-        connection = http.client.HTTPConnection("127.0.0.1", target.port, timeout=STATUS_TIMEOUT_S)
+        connection = target.connection(STATUS_TIMEOUT_S)
         connection.request("GET", "/api/runtime")
         response = connection.getresponse()
         if response.status == 200:
@@ -554,13 +612,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def _proxy(self, method: str, container: str, rest: list[str]) -> None:
         hub = self.hub
         target = hub.target(container)
-        port = hub.connect(target)
+        hub.connect(target)
         upstream = f"/{'/'.join(rest)}" if rest else "/"
         if query := urllib.parse.urlsplit(self.path).query:
             upstream += f"?{query}"
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)) if method == "POST" else None
         headers = {key: value for key, value in self.headers.items() if key in ("Content-Type", CONTROL_HEADER)}
-        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=PROXY_TIMEOUT_S)
+        connection = target.connection(PROXY_TIMEOUT_S)
         try:
             connection.request(method, upstream, body=body, headers=headers)
             response = connection.getresponse()
@@ -614,13 +672,32 @@ def open_browser(url: str) -> str | None:
     return None
 
 
+def _serve(host: str, port: int | None, hub: Hub, prefix: str) -> HubServer:
+    """The listening hub on `port`, or on the first port from DEFAULT_PORT that is free here and on the host."""
+    if port is None and proxy.isolated():
+        return HubServer((proxy.listen_host(), proxy.open_free([DEFAULT_PORT])[0]), hub, prefix)
+    if port is None:
+        for candidate in range(DEFAULT_PORT, DEFAULT_PORT + proxy.TRIES):
+            try:
+                return HubServer((host, candidate), hub, prefix)
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:
+                    raise
+        port = DEFAULT_PORT
+    server = HubServer((proxy.listen_host(host), port), hub, prefix)
+    if port and (problem := proxy.open_door([port])):
+        server.server_close()
+        raise OSError(errno.EADDRINUSE, problem)
+    return server
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="arena web",
         description="One web hub over this machine's Arena runtimes: the dev container and its forks, each with its runtime and benchmark pages. Runs until Ctrl-C.",
     )
-    parser.add_argument("--listen", default="127.0.0.1", help="address to listen on (default 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port to listen on (default {DEFAULT_PORT})")
+    parser.add_argument("--listen", default="127.0.0.1", help="address to listen on (default 127.0.0.1), a container with a network of its own is reached on 127.0.0.1 only")
+    parser.add_argument("--port", type=int, default=None, help=f"port to listen on (default the first free one from {DEFAULT_PORT})")
     parser.add_argument("--only", default=None, metavar="REGEX", help="only forks whose name matches REGEX, dev containers always show")
     parser.add_argument("--serve-command", default=SERVE_COMMAND, help="the command each container runs for its dashboard, in a sourced shell")
     parser.add_argument("--prefix", default="", metavar="PATH", help="serve under this path when a reverse proxy mounts the hub there, e.g. /arena")
@@ -630,9 +707,9 @@ def main(argv: list[str] | None = None) -> int:
     hub = Hub(args.serve_command, args.only)
     server: HubServer | None = None
     try:
-        server = HubServer((args.listen, args.port), hub, args.prefix)
+        server = _serve(args.listen, args.port, hub, args.prefix)
         hub.start()
-        link = f"http://{'127.0.0.1' if args.listen in ('', '0.0.0.0') else args.listen}:{server.server_address[1]}{server.prefix}/"
+        link = f"http://{'127.0.0.1' if proxy.isolated() or args.listen in ('', '0.0.0.0') else args.listen}:{server.server_address[1]}{server.prefix}/"
         print(f"arena web: {link} over this machine, {len(hub.targets)} containers", flush=True)
         if not args.no_open and (reason := open_browser(link)) is not None:
             print(f"arena web: not opening a browser, {reason}", file=sys.stderr)
@@ -642,13 +719,17 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as exc:
         if server is not None:
             raise
-        print(f"arena web: cannot listen on {args.listen}:{args.port}: {exc.strerror}, pick another with --port", file=sys.stderr)
+        print(f"arena web: cannot listen on {args.listen}:{args.port or DEFAULT_PORT}: {exc.strerror}, pick another with --port", file=sys.stderr)
+        return 2
+    except CLIError as exc:
+        print(f"arena web: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         pass
     finally:
         if server is not None:
             server.server_close()
+            proxy.close_door([server.server_address[1]])
         hub.close()
         for signum, handler in previous.items():
             signal.signal(signum, handler)

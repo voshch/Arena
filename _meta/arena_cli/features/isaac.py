@@ -230,6 +230,15 @@ def rmw_env_args(environ: Mapping[str, str]) -> list[str]:
     return [f"--env={key}={environ[key]}" for key in RMW_ENV if key in environ]
 
 
+def _lost_network() -> bool:
+    """Whether the isaac container joined the network of an arena container that is gone, so the engine cannot start it."""
+    owner, own = features.containers("arena"), features.containers("isaac", all_states=True)
+    if not owner or not own:
+        return False
+    joined = (features.engine_output(["inspect", "--format", "{{.HostConfig.NetworkMode}}", own[0]]) or "").strip()
+    return joined.startswith("container:") and not joined.removeprefix("container:").startswith(owner[0])
+
+
 def launch_container(argv: list[str]) -> None:
     """Launch Isaac Sim in its container, on bridge messages built from this workspace."""
     import signal
@@ -239,7 +248,7 @@ def launch_container(argv: list[str]) -> None:
     if rc:
         sys.exit(rc)
     versions = _arena_ros_versions()
-    rc = features.compose(["up", "-d", "isaac"])
+    rc = features.compose(["up", "-d", *(["--force-recreate"] if _lost_network() else []), "isaac"])
     if rc:
         sys.exit(rc)
     signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(143))

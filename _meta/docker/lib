@@ -10,6 +10,7 @@ arena_podman(){
 
 ARENA_IMAGE_TAG="arena-$(basename "${HOST_ARENA_WS_DIR:-$ARENA_WS_DIR}")"
 export ARENA_IMAGE_TAG
+export ARENA_NETWORK="$ARENA_IMAGE_TAG"
 export ARENA_PROJECT_NAME="$ARENA_IMAGE_TAG${ARENA_FORK:+-$ARENA_FORK}"
 export ARENA_IMAGE="arena:${ARENA_IMAGE_TAG}"
 arena_podman && export ARENA_IMAGE="localhost/$ARENA_IMAGE"
@@ -71,10 +72,27 @@ arena_ssh_agent(){
     esac
 }
 
+# prints isolated (own network) or host for this project: a fork's record, else ARENA_NET, else the network of the existing dev container, else isolated
+arena_network(){
+    local net id
+    if [ -n "${ARENA_FORK:-}" ]; then
+        printf '%s\n' "${ARENA_FORK_NET:-host}"
+        return
+    fi
+    net=$(sed -n 's/^[[:space:]]*ARENA_NET=//p' "$ARENA_ENV_FILE" 2>/dev/null | tail -n1)
+    [ -z "$net" ] && [ -z "${ARENA_CONTAINER:-}" ] && net=${ARENA_NET:-}
+    case "$net" in
+        isolated) echo isolated ; return ;;
+        local|lan) echo host ; return ;;
+    esac
+    id=$(arena_containers -a arena | head -n1)
+    [ -n "$id" ] && [ "$(arena_docker inspect --format '{{.HostConfig.NetworkMode}}' "$id" 2>/dev/null)" = host ] && echo host || echo isolated
+}
+
 # ${ARENA_WS_DIR} client-side, $HOST_ARENA_WS_DIR for volume sources
 _arena_compose_file(){
     local f
-    for f in "$1" ${podman:+"${1%.yaml}.podman.yaml"} ${ARENA_RELEASE:+"${1%.yaml}.fork.yaml"}; do
+    for f in "$1" ${podman:+"${1%.yaml}.podman.yaml"} ${ARENA_RELEASE:+"${1%.yaml}.fork.yaml"} ${isolated:+"${1%.yaml}.isolated.yaml"}; do
         [ -f "$f" ] || continue
         files="${files:+$files:}$f"
     done
@@ -97,8 +115,19 @@ arena_shared_in_ram(){
     [ "$(arena_docker volume inspect --format '{{index .Options "type"}}' "${ARENA_PROJECT_NAME}_shared" 2>/dev/null)" = tmpfs ]
 }
 
+# reads the output of a compose dry run, removes the containers in the network of each container it would replace, which podman refuses to do
+arena_free_replaced(){
+    local name id other
+    sed -n 's/.*Container \([^ ]*\) *Recreate *$/\1/p' | while read -r name; do
+        id=$(arena_docker inspect --format '{{.Id}}' "$name" 2>/dev/null) || continue
+        arena_project_containers | while read -r other _; do
+            [ "$(arena_docker inspect --format '{{.HostConfig.NetworkMode}}' "$other" 2>/dev/null)" = "container:$id" ] && arena_docker rm -f "$other" >/dev/null
+        done
+    done
+}
+
 arena_docker_compose(){
-    local podman files feature arg verb="" skip="" foreign
+    local podman isolated files feature arg verb="" skip="" foreign
     for arg in "$@"; do
         if [ -n "$skip" ]; then
             skip=""
@@ -121,6 +150,12 @@ arena_docker_compose(){
             ;;
     esac
     arena_podman && podman=1
+    if [ "$(arena_network)" = isolated ]; then
+        isolated=1
+        case "$verb" in
+            up|create|run) arena_docker network inspect "$ARENA_NETWORK" >/dev/null 2>&1 || arena_docker network create "$ARENA_NETWORK" >/dev/null || return 1 ;;
+        esac
+    fi
     _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.yaml"
     [ "$verb" = up ] && arena_shared_in_ram && arena_docker volume rm "${ARENA_PROJECT_NAME}_shared" >/dev/null 2>&1
     arena_shared_in_ram && _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.ram.yaml"
@@ -134,6 +169,10 @@ arena_docker_compose(){
         while read -r feature; do
             _arena_compose_file "$ARENA_DIR/_meta/docker/features/$feature/docker-compose.yaml"
         done < "$ARENA_DIR/.installed"
+    fi
+    if [ -n "$podman" ] && [ "$verb" = up ] && arena_project_containers | grep -q .; then
+        ${arena_compose_sudo} env ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-1}" COMPOSE_FILE="$files" \
+            docker compose --dry-run --env-file "$ARENA_ENV_FILE" --project-name "$ARENA_PROJECT_NAME" "${@/#quiet/plain}" 2>&1 < /dev/null | arena_free_replaced
     fi
     ${arena_compose_sudo} env ${podman:+DOCKER_BUILDKIT=0} ${podman:+COMPOSE_BAKE=false} ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-1}" COMPOSE_FILE="$files" \
         docker compose \
@@ -207,6 +246,17 @@ arena_container_health(){
     arena_container_state "$id" | cut -d" " -f1
 }
 
+# prints the host name under which this container reaches the dev container's vllm, the only one of the workspace
+arena_vllm_host(){
+    if [ -z "${ARENA_ISOLATED:-}" ]; then
+        echo localhost
+    elif [ "$(arena_docker inspect --format '{{.HostConfig.NetworkMode}}' "$ARENA_IMAGE_TAG-vllm-1" 2>/dev/null)" = host ]; then
+        echo host.docker.internal
+    else
+        echo "$ARENA_IMAGE_TAG-vllm-1"
+    fi
+}
+
 arena_container_wait(){
     local svc id health run
     for svc in "$@"; do
@@ -231,7 +281,7 @@ arena_container_wait(){
 arena_container_rm(){
     arena_containers -a "$1" | xargs -r ${arena_compose_sudo} docker rm -f
 }
-export -f _arena_compose_file arena_project_containers arena_shared_in_ram arena_docker_compose arena_compose_build arena_gpu arena_ssh_agent arena_podman arena_docker arena_containers arena_container_state arena_container_health arena_container_wait arena_container_rm 2>/dev/null || true
+export -f _arena_compose_file arena_network arena_project_containers arena_shared_in_ram arena_free_replaced arena_docker_compose arena_compose_build arena_gpu arena_ssh_agent arena_podman arena_docker arena_containers arena_container_state arena_container_health arena_vllm_host arena_container_wait arena_container_rm 2>/dev/null || true
 
 arena_podman_env(){
     arena_podman || return 0

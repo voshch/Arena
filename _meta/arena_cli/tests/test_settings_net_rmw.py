@@ -28,7 +28,7 @@ def _rows(out: str) -> dict[str, str]:
     return {key: value.strip() for key, _, value in (line.partition(":") for line in out.splitlines() if ":" in line and not line.startswith("set it"))}
 
 
-@pytest.mark.parametrize(("verb", "default", "other"), [("net", "local", "lan"), ("rmw", "fastrtps", "cyclonedds")])
+@pytest.mark.parametrize(("verb", "default", "other"), [("net", "isolated", "local|lan"), ("rmw", "fastrtps", "cyclonedds")])
 def test_bare_verb_shows_the_default_and_the_values(tmp_path: Path, verb: str, default: str, other: str) -> None:
     done = _settings(tmp_path, verb)
     assert done.returncode == 0, done.stderr

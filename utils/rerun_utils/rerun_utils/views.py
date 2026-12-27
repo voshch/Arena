@@ -12,7 +12,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from arena_bringup.viz_backends import rerun_launch_argv
+from arena_bringup.viz_backends import DEFAULT_GRPC_PORT, DEFAULT_WEB_PORT, open_doors, rerun_launch_argv
 
 from arena_mcp.core import proc
 
@@ -39,6 +39,14 @@ def log_dir() -> Path:
     if os.environ.get("ROS_LOG_DIR"):
         return Path(os.environ["ROS_LOG_DIR"])
     return Path(os.environ.get("ROS_HOME") or Path.home() / ".ros") / "log"
+
+
+def published(web_port: int, grpc_port: int) -> tuple[int, int]:
+    """The ports of a view that are free here and on the host, open to the host's browser when this container has a network of its own."""
+    if os.environ.get("ARENA_ISOLATED") != "1":
+        return web_port or free_port(), grpc_port or free_port()
+    web, grpc = open_doors(web_port or DEFAULT_WEB_PORT, grpc_port or DEFAULT_GRPC_PORT)
+    return web, grpc
 
 
 def free_port() -> int:
@@ -113,8 +121,7 @@ def forget(env_id: int) -> None:
 
 def spawn(env_id: int, ns: str, web_port: int, grpc_port: int, extras: list[str] | None = None, timeout: float = START_TIMEOUT_S) -> View:
     """Start the bridge detached, record it, and wait until its web port accepts connections."""
-    web_port = web_port or free_port()
-    grpc_port = grpc_port or free_port()
+    web_port, grpc_port = published(web_port, grpc_port)
     log = log_dir() / f"rerun_view_env_{env_id}_{time.strftime('%Y%m%d-%H%M%S')}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("ab") as out:

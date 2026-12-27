@@ -10,6 +10,7 @@ import pytest
 
 pytest.importorskip("arena_cli")
 
+from arena_cli import settings
 from arena_mcp.core import JOBS, cli
 from arena_mcp.core.errors import ToolError
 from arena_mcp.domains import workspace
@@ -137,7 +138,7 @@ def test_feature_and_setting_arguments_are_validated() -> None:
     assert "update" in action.value.hint
     with pytest.raises(ToolError, match="unknown value") as net:
         workspace.workspace_settings_net("wan")
-    assert net.value.hint == "values: local, lan"
+    assert net.value.hint == f"values: {', '.join(settings.NET_MODES)}"
     with pytest.raises(ToolError, match="unknown value") as rmw:
         workspace.workspace_settings_rmw("zenoh")
     assert rmw.value.hint == "values: fastrtps, cyclonedds"
@@ -164,7 +165,7 @@ def test_feature_and_setting_arguments_are_validated() -> None:
 @pytest.mark.usefixtures("arena_shell")
 def test_net_setting_reads_through_the_real_verb() -> None:
     read = workspace.workspace_settings_net()
-    assert read["net"] in ("local", "lan") and read["values"] == ["local", "lan"]
+    assert read["net"] in settings.NET_MODES and read["values"] == list(settings.NET_MODES)
     assert "applies" not in read
 
 
@@ -245,7 +246,7 @@ def test_status_of_the_live_workspace() -> None:
     status = workspace.workspace_status()
     assert status["repos"][0]["path"] == "."
     assert {"planners", "robots"} <= set(status["features"])
-    assert status["settings"]["net"]["net"] in ("local", "lan")
+    assert status["settings"]["net"]["net"] in settings.NET_MODES
     assert "gpu" in status["settings"]["gpu"] or "unavailable" in status["settings"]["gpu"]
 
 

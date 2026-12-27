@@ -37,6 +37,7 @@ _DEV_SRC = "/opt/arena_ws/.dev-src"
 _SOURCED = 'source /opt/arena_ws/source >/dev/null; eval "$1"'
 _SOURCE_DIR = "/opt/arena_ws/.fork-source"
 _DOMAIN_RE = re.compile(r"(\d+)(?:-(\d+))?")
+_BOUND = "bound RTPS port"
 _CLAIM_RE = re.compile(r"__d(\d+)\.claim$")
 _CPU_LIST_RE = re.compile(r"\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*")
 _HOST_SCAN = """
@@ -51,8 +52,24 @@ for name in sorted(os.listdir(claims)) if os.path.isdir(claims) else []:
     except OSError:
         pass
     print("claim", name)
+def network(pid):
+    try:
+        return os.readlink(os.path.join(proc, pid, "ns", "net"))
+    except OSError:
+        return None
+host, ports = network("self"), set()
+for table in ("udp", "udp6"):
+    try:
+        with open(os.path.join(proc, "self", "net", table)) as f:
+            ports.update(int(row.split()[1].rsplit(":", 1)[1], 16) for row in f.readlines()[1:])
+    except OSError:
+        continue
+for port in sorted(ports):
+    print("port", port)
 counts = {}
 for pid in filter(str.isdigit, os.listdir(proc)):
+    if network(pid) not in (host, None):
+        continue
     try:
         with open(os.path.join(proc, pid, "environ"), "rb") as f:
             env = f.read().split(b"\\0")
@@ -360,9 +377,24 @@ def _require_dev() -> None:
         raise CLIError(f"this is fork {os.environ['ARENA_FORK']}, manage forks from the dev container")
 
 
+def _net(fork: str) -> str:
+    """`isolated` or `host`, as recorded when the fork was made, host for a fork from before the record."""
+    record = pathlib.Path(_root(), fork, "net")
+    return record.read_text().strip() if record.is_file() else "host"
+
+
+def _default_net() -> str:
+    """The network of a new fork: the host's with ARENA_NET=lan in .env, else its own."""
+    if os.environ.get("ARENA_NET") != "lan":
+        return "isolated"
+    print("warning: ARENA_NET is lan, so this fork shares the host's network and its ROS traffic is visible to others, '--net isolated' gives it its own", flush=True)
+    return "host"
+
+
 def _fork_env(fork: str, release: str | None = None, domain: int | None = None) -> dict[str, str]:
     env = dict(os.environ)
     env["ARENA_FORK"] = fork
+    env["ARENA_FORK_NET"] = _net(fork)
     env["ARENA_PROJECT_NAME"] = f"{_env('ARENA_IMAGE_TAG')}-{fork}"
     if release is not None:
         env["ARENA_RELEASE"] = release
@@ -375,12 +407,17 @@ def _domain(fork: str) -> int:
     return int(pathlib.Path(_root(), fork, "domain").read_text())
 
 
-def _dds_domains() -> set[int]:
-    """ROS domains with a bound RTPS port (7400 + 250 * domain + offset) in this network namespace, below the ephemeral port range."""
+def _port_domain(port: int) -> int | None:
+    """The ROS domain an RTPS port (7400 + 250 * domain + offset) below the ephemeral port range belongs to."""
     try:
         ephemeral = int(pathlib.Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split()[0])
     except (OSError, ValueError, IndexError):
         ephemeral = 32768
+    return (port - 7400) // 250 if 7400 <= port < ephemeral else None
+
+
+def _dds_domains() -> set[int]:
+    """ROS domains with a bound RTPS port in this network namespace."""
     domains: set[int] = set()
     for table in ("/proc/net/udp", "/proc/net/udp6"):
         try:
@@ -388,9 +425,9 @@ def _dds_domains() -> set[int]:
         except OSError:
             continue
         for row in rows:
-            port = int(row.split()[1].rsplit(":", 1)[1], 16)
-            if 7400 <= port < ephemeral:
-                domains.add((port - 7400) // 250)
+            domain = _port_domain(int(row.split()[1].rsplit(":", 1)[1], 16))
+            if domain is not None:
+                domains.add(domain)
     return domains
 
 
@@ -406,12 +443,15 @@ def _domains(var: str) -> set[int]:
 
 
 def _scan_holders(text: str) -> dict[int, list[str]]:
-    """Domain -> holders in the claim and process lines of the host scan."""
+    """Domain -> holders in the claim, port and process lines of the host scan."""
     held: dict[int, list[str]] = {}
     for line in text.splitlines():
         kind, _, rest = line.partition(" ")
         if kind == "claim" and (m := _CLAIM_RE.search(rest)):
             held.setdefault(int(m[1]), []).append(f"claim {rest}")
+        elif kind == "port" and rest.isdigit() and (domain := _port_domain(int(rest))) is not None:
+            if _BOUND not in held.setdefault(domain, []):
+                held[domain].append(_BOUND)
         elif kind == "process" and len(rest.split()) == 2 and rest.split()[0].isdigit():
             value, n = rest.split()
             held.setdefault(int(value), []).append(f"{n} process{'' if n == '1' else 'es'}")
@@ -419,12 +459,12 @@ def _scan_holders(text: str) -> dict[int, list[str]]:
 
 
 def _host_holders() -> dict[int, list[str]]:
-    """Domain -> claim files in ARENA_DOMAIN_CLAIMS_DIR (default ~/tmp/box-lanes on the host) and host processes running with it as ROS_DOMAIN_ID, read by a helper container, empty without a container engine."""
+    """Domain -> claim files in ARENA_DOMAIN_CLAIMS_DIR (default ~/tmp/box-lanes on the host) with bound RTPS ports and processes running with it as ROS_DOMAIN_ID on the host's network, read by a helper container, empty without a container engine."""
     if features.engine_output(["ps", "-q"]) is None:
         return {}
     claims = os.environ.get("ARENA_DOMAIN_CLAIMS_DIR")
     source, rel = (claims, ".") if claims else (os.path.dirname(_env("HOST_ARENA_WS_DIR")), os.path.join("tmp", "box-lanes"))
-    argv = ["run", "--rm", "--pid", "host", "--network", "none", "--user", "0", "--cap-add", "SYS_PTRACE", "-v", f"{source}:/claims:ro"]
+    argv = ["run", "--rm", "--pid", "host", "--network", "host", "--user", "0", "--cap-add", "SYS_PTRACE", "-v", f"{source}:/claims:ro"]
     out = features.engine_output([*argv, "--entrypoint", "python3", _env("ARENA_IMAGE"), "-c", _HOST_SCAN, "/claims", rel, "/proc"])
     if out is None:
         raise CLIError(f"could not read the claim files in {os.path.join(source, rel)} and the host's process environments through a helper container on {_env('ARENA_IMAGE')}")
@@ -432,26 +472,32 @@ def _host_holders() -> dict[int, list[str]]:
 
 
 def _held_domains() -> dict[int, list[str]]:
-    """Domain -> what holds it: forks, running containers' ROS_DOMAIN_ID, bound RTPS ports, claim files and host processes' ROS_DOMAIN_ID."""
+    """Domain -> what holds it on the host's network: forks, running containers' ROS_DOMAIN_ID, bound RTPS ports, claim files and processes' ROS_DOMAIN_ID. Isolated forks and containers hold none."""
     root = _root()
     held: dict[int, list[str]] = {}
     for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
-        if os.path.isfile(os.path.join(root, name, "domain")):
+        if os.path.isfile(os.path.join(root, name, "domain")) and _net(name) == "host":
             held.setdefault(_domain(name), []).append(f"fork {name}")
     for domain, container in _used_domains().items():
         if domain.isdigit():
             held.setdefault(int(domain), []).append(f"container {container}")
-    for domain in _dds_domains():
-        held.setdefault(domain, []).append("bound RTPS port")
+    if not os.environ.get("ARENA_ISOLATED"):
+        for domain in _dds_domains():
+            held.setdefault(domain, []).append(_BOUND)
     for domain, holders in _host_holders().items():
-        held.setdefault(domain, []).extend(holders)
+        held.setdefault(domain, []).extend(holder for holder in holders if holder not in held[domain])
     return dict(sorted(held.items()))
 
 
-def _free_domain() -> int:
-    """Lowest ROS domain in ARENA_FORK_DOMAINS (default ARENA_FORK_DOMAIN_BASE up to 232) and not in ARENA_FORK_DOMAINS_DENY that nothing in `_held_domains` holds."""
+def _fork_domains() -> set[int]:
+    root = _root()
+    return {_domain(name) for name in (os.listdir(root) if os.path.isdir(root) else []) if os.path.isfile(os.path.join(root, name, "domain"))}
+
+
+def _free_domain(net: str = "host") -> int:
+    """Lowest ROS domain in ARENA_FORK_DOMAINS (default ARENA_FORK_DOMAIN_BASE up to 232) and not in ARENA_FORK_DOMAINS_DENY that no fork has and, on the host's network, nothing in `_held_domains` holds."""
     allowed = _domains("ARENA_FORK_DOMAINS") if os.environ.get("ARENA_FORK_DOMAINS") else set(range(int(os.environ.get("ARENA_FORK_DOMAIN_BASE", "20")), 233))
-    free = sorted(allowed - _domains("ARENA_FORK_DOMAINS_DENY") - _held_domains().keys())
+    free = sorted(allowed - _domains("ARENA_FORK_DOMAINS_DENY") - _fork_domains() - (_held_domains().keys() if net == "host" else set()))
     if not free:
         raise CLIError("no free ROS domain in ARENA_FORK_DOMAINS (default ARENA_FORK_DOMAIN_BASE up to 232) minus ARENA_FORK_DOMAINS_DENY, delete a fork or widen the range in .env")
     return free[0]
@@ -483,13 +529,14 @@ def _forks() -> dict[str, dict[str, str]]:
             "release": pathlib.Path(path, "release").read_text().strip(),
             "kind": "kept" if os.path.exists(os.path.join(path, "kept")) else "pool",
             "domain": str(_domain(name)),
+            "net": _net(name),
             "state": containers.get(name, {}).get("state", "no container"),
         }
     return dict(sorted(forks.items()))
 
 
 def _used_domains() -> dict[str, str]:
-    """ROS_DOMAIN_ID -> container name for every running container this engine shows."""
+    """ROS_DOMAIN_ID -> container name for every running container of this engine without a network of its own."""
     ids = (features.engine_output(["ps", "-q"]) or "").split()
     if not ids:
         return {}
@@ -497,20 +544,23 @@ def _used_domains() -> dict[str, str]:
     used: dict[str, str] = {}
     for line in out.splitlines():
         name, envs = line.split("\t", 1)
-        for e in json.loads(envs):
+        entries = json.loads(envs)
+        for e in entries if "ARENA_ISOLATED=1" not in entries else []:
             if e.startswith("ROS_DOMAIN_ID="):
                 used[e.split("=", 1)[1]] = name.lstrip("/")
     return used
 
 
-def _create(fork: str, release: str, kind: str) -> None:
+def _create(fork: str, release: str, kind: str, net: str) -> None:
     root = os.path.join(_root(), fork)
     for part in _OVERLAYS:
         os.makedirs(os.path.join(root, "upper", part), exist_ok=True)
         os.makedirs(os.path.join(root, "work", part), exist_ok=True)
     if kind == "kept":
         pathlib.Path(root, "kept").touch()
-    pathlib.Path(root, "domain").write_text(f"{_free_domain()}\n")
+    domain = _free_domain(net)
+    pathlib.Path(root, "net").write_text(f"{net}\n")
+    pathlib.Path(root, "domain").write_text(f"{domain}\n")
     pathlib.Path(root, "release").write_text(f"{release}\n")
 
 
@@ -518,14 +568,14 @@ def _start(fork: str, release: str) -> None:
     if not os.path.isdir(os.path.join(_releases(), release)):
         raise CLIError(f"{fork} sits on release {release}, which is gone, 'arena fork down {fork}' deletes the fork")
     domain = _domain(fork)
-    used = _used_domains()
+    used = _used_domains() if _net(fork) == "host" else {}
     if str(domain) in used:
         raise CLIError(f"domain {domain} of {fork} is in use by {used[str(domain)]}, stop that container or 'arena fork down {fork}'")
     t0 = time.monotonic()
     env = _fork_env(fork, release, domain)
     if features.compose(["--progress", "quiet", "up", "-d", "arena"], env=env) or features.wait_healthy("arena", env=env):
         raise CLIError(f"{fork} failed to start, see 'arena fork exec {fork}' or the engine logs")
-    print(f"{fork}: up on release {release}, domain {domain} ({time.monotonic() - t0:.1f}s)", flush=True)
+    print(f"{fork}: up on release {release}, domain {domain}, {_net(fork)} network ({time.monotonic() - t0:.1f}s)", flush=True)
 
 
 def _delete(fork: str, forks: dict[str, dict[str, str]]) -> None:
@@ -564,22 +614,36 @@ def _pool_forks(n: int, forks: dict[str, dict[str, str]], busy: Collection[str])
     return pool
 
 
-def _pool(n: int, busy: Collection[str] = ()) -> list[str]:
-    """Run N pool forks that are not busy on a release of the dev tree as it is now, recreating pool forks on older releases."""
+def _pool(n: int, busy: Collection[str], net: str) -> list[str]:
+    """Run N pool forks on network net that are not busy on a release of the dev tree as it is now, recreating pool forks on older releases or another network."""
     release = _release()
     forks = _forks()
     pool = _pool_forks(n, forks, busy)
     for fork in pool:
-        if fork in forks and forks[fork]["release"] != release:
+        if fork in forks and (forks[fork]["release"] != release or _net(fork) != net):
             _delete(fork, forks)
             del forks[fork]
         if fork in forks and forks[fork]["state"] == "running":
             print(f"{fork}: up on release {release}, domain {forks[fork]['domain']}", flush=True)
             continue
         if fork not in forks:
-            _create(fork, release, "pool")
+            _create(fork, release, "pool", net)
         _start(fork, release)
     return pool
+
+
+def _split_net(argv: list[str]) -> tuple[str | None, list[str]]:
+    """Take `--net host|isolated` out of argv, returning (the network or None, the rest)."""
+    net = _flag(argv, "--net")
+    if net is None:
+        return None, list(argv)
+    if net not in ("host", "isolated"):
+        raise CLIError(f"--net is 'isolated' (a network of its own, the default) or 'host' (the host's network), got '{net}'")
+    rest = [a for a in argv if not a.startswith("--net=")]
+    if "--net" in rest:
+        i = rest.index("--net")
+        rest = rest[:i] + rest[i + 2 :]
+    return net, rest
 
 
 def _split_from(argv: list[str]) -> tuple[str | None, list[str]]:
@@ -597,7 +661,7 @@ def _split_from(argv: list[str]) -> tuple[str | None, list[str]]:
 def new(argv: list[str]) -> None:
     """Create a fork of this tree or of another fork, or start a stopped one.
 
-    `arena fork new [<fork>] [--from <source>]`, the lowest free pN when no
+    `arena fork new [<fork>] [--from <source>] [--net isolated|host]`, the lowest free pN when no
     name is given. The source is the tree the verb runs in: the dev tree in
     the dev container, the fork itself inside a fork. `--from <source>` in the
     dev container snapshots that fork as it stands, on any release, read-only
@@ -610,16 +674,21 @@ def new(argv: list[str]) -> None:
     snapshot of the built source tree, so it starts with the
     source's robots, features, builds, commits and uncommitted edits, and its
     own edits, builds and commits land in build/.forks/<fork> without touching
-    the source. It has its own hostname, gz partition and the lowest ROS domain
-    that `arena fork domains` does not list as held, among
+    the source. It has its own hostname, gz partition, ROS domain and network:
+    nothing outside sees its ROS traffic, web pages reach the host through
+    `arena proxy`. `--net host` shares the host's network instead, for a
+    renderer shared by several forks or ROS tools outside, as ARENA_NET=lan in
+    .env does for every new fork. The domain is the lowest no other fork has
+    and, with `--net host`, `arena fork domains` does not list as held, among
     ARENA_FORK_DOMAINS (comma-separated domains and a-b ranges, default
     ARENA_FORK_DOMAIN_BASE, 20, up to 232) minus ARENA_FORK_DOMAINS_DENY,
     and ARENA_FORK_CPUS and ARENA_FORK_MEM in .env cap it, ARENA_FORK_SHM
     sizes its /dev/shm (default 1g). It stays until `arena fork down <fork>`
     names it.
     """
-    usage = "usage: arena fork new [<fork>] [--from <source>]"
-    source, rest = _split_from(argv)
+    usage = "usage: arena fork new [<fork>] [--from <source>] [--net isolated|host]"
+    net, rest = _split_net(argv)
+    source, rest = _split_from(rest)
     bad = [a for a in rest if a.startswith("--")]
     if bad or len(rest) > 1:
         raise CLIError(f"unexpected argument {(bad or rest[1:])[0]}, {usage}")
@@ -635,22 +704,25 @@ def new(argv: list[str]) -> None:
     fork = name if name is not None else next(f"p{i}" for i in range(1, len(forks) + 2) if f"p{i}" not in forks)
     if fork in forks and source is not None:
         raise CLIError(f"fork {fork} exists, --from only creates, 'arena fork down {fork}' first")
+    if fork in forks and net not in (None, forks[fork]["net"]):
+        raise CLIError(f"fork {fork} exists on the {forks[fork]['net']} network, --net only applies to a new fork")
     if fork in forks:
         if forks[fork]["state"] == "running":
-            print(f"{fork}: up on release {forks[fork]['release']}, domain {forks[fork]['domain']}", flush=True)
+            print(f"{fork}: up on release {forks[fork]['release']}, domain {forks[fork]['domain']}, {forks[fork]['net']} network", flush=True)
             return
         _start(fork, forks[fork]["release"])
         return
+    net = net or _default_net()
     if source in (None, here):
         release = _release()
-        _create(fork, release, "kept")
+        _create(fork, release, "kept", net)
         _start(fork, release)
         _isaac_note(fork, here)
         return
     release = _snapshot_fork(source, forks[source]["release"], fork)
     tree = os.path.join(_releases(), release)
     stale = build.stale_launch_interfaces(build.tree_workspace(tree))
-    _create(fork, release, "kept")
+    _create(fork, release, "kept", net)
     _start(fork, release)
     _isaac_note(fork, source)
     if stale:
@@ -692,7 +764,7 @@ def ls(argv: list[str]) -> None:
     """List forks and the releases they run on.
 
     `arena fork ls`. Forks show whether they are kept (until named) or pool
-    forks, their release, ROS domain and container state. Releases show
+    forks, their release, ROS domain, network and container state. Releases show
     what each one changed against its parent and which forks use it.
     """
     _require_dev()
@@ -702,9 +774,9 @@ def ls(argv: list[str]) -> None:
     forks = _forks()
     if forks:
         w = max(6, *(len(name) + 2 for name in forks))
-        print(f"{'FORK':<{w}}{'KIND':<6}{'RELEASE':<17}{'DOMAIN':<8}STATE")
+        print(f"{'FORK':<{w}}{'KIND':<6}{'RELEASE':<17}{'DOMAIN':<8}{'NET':<10}STATE")
         for name, fork in forks.items():
-            print(f"{name:<{w}}{fork['kind']:<6}{fork['release']:<17}{fork['domain']:<8}{fork['state']}")
+            print(f"{name:<{w}}{fork['kind']:<6}{fork['release']:<17}{fork['domain']:<8}{fork['net']:<10}{fork['state']}")
         print()
     else:
         print("no forks, 'arena fork new' or 'source arena --fork' makes one, 'arena evaluation benchmark --lanes N' a pool\n")
@@ -720,14 +792,15 @@ def ls(argv: list[str]) -> None:
 
 
 def domains(argv: list[str]) -> None:
-    """List the ROS domains in use or held on this machine and what holds each.
+    """List the ROS domains in use or held on the host's network and what holds each.
 
-    `arena fork domains`, in the dev container or a fork. A domain is held
-    when a fork owns it, a running container sets it, a ROS process has bound
-    one of its RTPS ports, a process on the host runs with it as
+    `arena fork domains`, in the dev container or a fork. Isolated forks and
+    containers have a network of their own and hold none. A domain is held
+    when a fork on the host's network owns it, a running container there sets
+    it, a ROS process there has bound one of its RTPS ports or runs with it as
     ROS_DOMAIN_ID, or a claim file `<owner>__<lane>__d<domain>.claim` in
     ARENA_DOMAIN_CLAIMS_DIR (default ~/tmp/box-lanes on the host) books it.
-    `arena fork new` takes none of them. Book a domain for a run that has not
+    `arena fork new --net host` takes none of them. Book a domain for a run that has not
     started yet with a claim file.
     """
     if argv:
@@ -940,6 +1013,11 @@ def _stop_dashboard(proc: subprocess.Popen[str]) -> None:
         proc.wait()
 
 
+def _lanes_net(args: list[str]) -> str:
+    """The network of the lanes of a benchmark, the host's when they show in a renderer that runs outside of them."""
+    return "host" if any(a.startswith("sim.render.shared:=") and a.partition(":=")[2] for a in args) else _default_net()
+
+
 def run_shared(n: int, args: list[str]) -> None:
     """Run one `arena evaluation benchmark` across N lanes, one pool fork each, on the dev tree as it is now, as one run dir."""
     _require_dev()
@@ -959,7 +1037,7 @@ def run_shared(n: int, args: list[str]) -> None:
             fcntl.flock(lock, fcntl.LOCK_EX)
             holds = _lane_holds(_root())
             cpusets, args = split_lane_cpus(n, args, (c for cpus in holds.values() for c in cpus))
-            pool = _pool(n, holds)
+            pool = _pool(n, holds, _lanes_net(args))
             locks = {fork: _hold_lane(_root(), fork, cpus) for fork, cpus in zip(pool, cpusets or [None] * n, strict=True)}
             for fd in locks.values():
                 held.callback(os.close, fd)

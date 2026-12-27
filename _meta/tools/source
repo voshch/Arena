@@ -94,13 +94,17 @@ fi
 unset _arena_ros_domain
 export GZ_DISCOVERY_MSG_PORT=$((5500 + 2 * ROS_DOMAIN_ID)) GZ_DISCOVERY_SRV_PORT=$((5501 + 2 * ROS_DOMAIN_ID))
 
-# ARENA_NET scopes ROS 2 discovery: local = loopback only, lan = every interface
+# ARENA_NET scopes ROS 2 discovery: isolated and local = loopback only, lan = every interface
+export ARENA_NET="${ARENA_NET:-${ARENA_ISOLATED:+isolated}}"
 case "${ARENA_NET:-local}" in
-    lan|local) export ARENA_NET="${ARENA_NET:-local}" ;;
-    *) echo "arena: ARENA_NET=${ARENA_NET} is neither local nor lan, using local" >&2; export ARENA_NET=local ;;
+    lan|local|isolated) export ARENA_NET="${ARENA_NET:-local}" ;;
+    *) echo "arena: ARENA_NET=${ARENA_NET} is none of isolated, local and lan, using local" >&2; export ARENA_NET=local ;;
 esac
-export FASTDDS_DEFAULT_PROFILES_FILE="$ARENA_DIR/_meta/docker/fastdds.${ARENA_NET}.xml"
-export CYCLONEDDS_URI="file://$ARENA_DIR/_meta/docker/cyclonedds.${ARENA_NET}.xml"
+_arena_scope=local
+[ "$ARENA_NET" = lan ] && [ -z "${ARENA_ISOLATED:-}" ] && _arena_scope=lan
+export FASTDDS_DEFAULT_PROFILES_FILE="$ARENA_DIR/_meta/docker/fastdds.${_arena_scope}.xml"
+export CYCLONEDDS_URI="file://$ARENA_DIR/_meta/docker/cyclonedds.${_arena_scope}.xml"
+unset _arena_scope
 export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
 
 # ARENA_RMW picks the ROS 2 middleware: fastrtps (default) or cyclonedds

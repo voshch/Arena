@@ -349,7 +349,7 @@ Backend-specific knobs pass straight through:
 | `rerun` | `web_port:=<int>`, `grpc_port:=<int>`, `memory_limit:=<size>`, `max_rate_hz:=<float>` | Ports default to 9090/9876, auto-bumped per env under `--all` to avoid collisions. `memory_limit` is what the gRPC server buffers for viewers that connect later (default 512MiB), `max_rate_hz` caps updates per topic and tf frame (default 30, 0 = uncapped). Requires `pip install 'rerun-sdk>=0.38'` once. |
 
 Rerun opens a browser-based viewer (no X server, container-friendly); for
-the default `web_port:=9090` go to `http://localhost:9090/`.
+the default `web_port:=9090` go to `http://localhost:9090/`. In a container with a network of its own the ports move to the next free ones on the host, the bridge logs the link.
 and exit non-zero with a hint to use `--all` or `<env_id>`.
 
 ---
@@ -433,7 +433,7 @@ the server's UNIX socket when it answers, else ROS, `socket` the socket only,
 
 | Key | Default | Meaning |
 |---|---|---|
-| `sim.render.shared` | empty | `sim:=gazebo` or `sim:=isaac` with `sim.physics:=mujoco` only. ROS domain of a physics-off renderer that shows several runtimes. Gazebo: started by `arena feature gazebo launch render_only:=true` with `ARENA_RENDER_DOMAINS` set in its environment before it starts, the comma separated ROS domains of every runtime it shows (`ARENA_RENDER_DOMAINS=7,8,9 ROS_DOMAIN_ID=99`), read once when its plugins load, and it takes the gz discovery ports and `GZ_PARTITION=arena-<domain>` of its own `ROS_DOMAIN_ID`. The runtime starts no Gazebo, only its gz services bridge, and the runtime launch and the supervisor (and so every env launch) take the gz discovery ports of that domain (`GZ_DISCOVERY_MSG_PORT` 5500 + 2 x domain, `GZ_DISCOVERY_SRV_PORT` one above) and `GZ_PARTITION=arena-<domain>` instead of their own. Isaac: started by `arena feature isaac launch render_only:=true render_domains:=7,8,9`, the runtime starts no Isaac. Empty: the runtime starts its own. |
+| `sim.render.shared` | empty | `sim:=gazebo` or `sim:=isaac` with `sim.physics:=mujoco` only. ROS domain of a physics-off renderer that shows several runtimes. Gazebo: started by `arena feature gazebo launch render_only:=true` with `ARENA_RENDER_DOMAINS` set in its environment before it starts, the comma separated ROS domains of every runtime it shows (`ARENA_RENDER_DOMAINS=7,8,9 ROS_DOMAIN_ID=99`), read once when its plugins load, and it takes the gz discovery ports and `GZ_PARTITION=arena-<domain>` of its own `ROS_DOMAIN_ID`. The runtime starts no Gazebo, only its gz services bridge, and the runtime launch and the supervisor (and so every env launch) take the gz discovery ports of that domain (`GZ_DISCOVERY_MSG_PORT` 5500 + 2 x domain, `GZ_DISCOVERY_SRV_PORT` one above) and `GZ_PARTITION=arena-<domain>` instead of their own. Isaac: started by `arena feature isaac launch render_only:=true render_domains:=7,8,9`, the runtime starts no Isaac. Runtimes and a renderer in different containers all need the host's network: `arena settings net local` for the dev container, `arena fork new --net host` for a fork, `--lanes N` makes its forks so by itself. Empty: the runtime starts its own. |
 | `sim.render.slot` | `0` | Index of this runtime on the shared renderer, distinct per runtime (0, 1, 2, ...): its env ids start at 100 x slot (`env_100`, `env_101`, ... for slot 1) and its world slots are packed from (0, 1000 x slot) m, so names and places do not collide in the shared world. |
 
 ### sim.flatsim.*

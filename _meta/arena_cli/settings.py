@@ -13,8 +13,9 @@ from arena_cli.features import docker as _docker
 DESCRIPTION = "Workspace settings, persisted in .env.\n\nEvery `source arena` reads them, on the host and in the container. A bare command shows the current value."
 
 NET_MODES = {
-    "local": "ROS 2 stays on loopback (default)",
-    "lan": "ROS 2 uses every interface",
+    "isolated": "the container has a network of its own, ROS 2 stays on its loopback (default)",
+    "local": "the container shares the host's network, ROS 2 stays on loopback",
+    "lan": "the container shares the host's network, ROS 2 uses every interface",
 }
 
 RMW_MODES = {
@@ -84,22 +85,42 @@ def _net_of(profile: str) -> str:
     return profile.rsplit(".", 2)[-2] if profile.endswith(".xml") else ""
 
 
+def _net_container() -> str | None:
+    """The net mode of the running arena container, 'down' without one or inside it, None when unreadable."""
+    ids = [] if features.in_container() else features.containers("arena")
+    if not ids:
+        return "down"
+    network = features.engine_output(["inspect", "--format", "{{.HostConfig.NetworkMode}}", ids[0]])
+    if network is None:
+        return None
+    return _net_of(_container_env("FASTDDS_DEFAULT_PROFILES_FILE") or "") if network.strip() == "host" else "isolated"
+
+
+def _rmw_container() -> str | None:
+    """The middleware of the running arena container, 'down' without one or inside it, None when unreadable."""
+    value = "down" if features.in_container() else _container_env("RMW_IMPLEMENTATION")
+    return value if value in ("down", None) else _rmw_of(value)
+
+
 def _rmw_of(implementation: str) -> str:
     return implementation.removeprefix("rmw_").removesuffix("_cpp")
 
 
-def _mode_status(name: str, key: str, modes: dict[str, str], container_key: str, of_container: Callable[[str], str], hint: bool) -> None:
+def _mode_status(name: str, key: str, modes: dict[str, str], running: Callable[[], str | None], hint: bool, *, keeps: bool = False) -> None:
+    """Print a setting, where it came from and whether the running container follows it. `keeps`: an unset one is what that container has."""
     value, source = _setting(key)
     default = next(iter(modes))
+    container = running()
     mode = value if value in modes else default
+    if keeps and source == "default" and container in modes:
+        mode, source = container, "default" if container == default else "the existing container"
     _row(name, mode)
-    _row("source", source if source == "default" else _host_path(source))
+    _row("source", _host_path(source) if os.path.isabs(source) else source)
     if value and value not in modes:
         _row("warning", f"{value!r} is not a recognized value, so it counts as {default}")
-    container = "down" if features.in_container() else _container_env(container_key)
-    if container is None or (container != "down" and of_container(container) not in modes):
+    if container is None or (container != "down" and container not in modes):
         _row("warning", "could not inspect the running container")
-    elif container != "down" and of_container(container) != mode:
+    elif container not in ("down", mode):
         _row("warning", "the running container is stale, run 'source arena' to recreate it")
     if hint:
         print(f"set it with 'arena settings {name} {'|'.join(modes)}'")
@@ -115,17 +136,24 @@ def _set_mode(key: str, modes: dict[str, str], argv: list[str]) -> None:
 
 
 def net(argv: list[str]) -> None:
-    """Show or set the network scope of ROS 2.
+    """Show or set the network of the container and the scope of ROS 2.
 
-    `arena settings net [local|lan]`. `local` keeps DDS discovery and data
-    on loopback (default), `lan` uses every interface. Gazebo's own
-    transport always stays on loopback. New shells pick the value up on
-    `source arena`, running nodes keep theirs until restarted. `source
-    arena` sets ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET so the DDS profile
-    alone sets the scope.
+    `arena settings net [isolated|local|lan]`. `isolated` (default) gives the
+    dev container a network of its own, so no other user or container of this
+    machine shares its ROS domains, and web pages reach the host through
+    `arena proxy`. `local` shares the host's network with DDS on loopback, for
+    ROS tools on the host. `lan` shares it with DDS on every interface, for
+    real robots and other machines. Gazebo's own transport always stays on
+    loopback. A container that existed before `isolated` did keeps the host's
+    network until this is set or the container is removed. A change between
+    `isolated` and the others recreates the container on the next `source
+    arena`: everything running in it stops, and system packages since the last
+    `arena feature docker commit` are lost. `source arena` sets
+    ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET so the DDS profile alone sets the
+    scope.
     """
     _set_mode("ARENA_NET", NET_MODES, argv)
-    _mode_status("net", "ARENA_NET", NET_MODES, "FASTDDS_DEFAULT_PROFILES_FILE", _net_of, hint=not argv)
+    _mode_status("net", "ARENA_NET", NET_MODES, _net_container, hint=not argv, keeps=True)
 
 
 def rmw(argv: list[str]) -> None:
@@ -139,7 +167,7 @@ def rmw(argv: list[str]) -> None:
     Sim's bridge follows it under sim:=isaac.
     """
     _set_mode("ARENA_RMW", RMW_MODES, argv)
-    _mode_status("rmw", "ARENA_RMW", RMW_MODES, "RMW_IMPLEMENTATION", _rmw_of, hint=not argv)
+    _mode_status("rmw", "ARENA_RMW", RMW_MODES, _rmw_container, hint=not argv)
 
 
 def _sim_status(hint: bool) -> None:
