@@ -995,7 +995,6 @@ def _start_dashboard(run_id: str, port: str | None, data_root: str | None) -> su
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, start_new_session=True)
     assert proc.stdout is not None
     line = proc.stdout.readline()
-    proc.stdout.close()
     if not line.startswith("viz: "):
         raise CLIError(f"--viz: the dashboard exited rc={proc.wait()} before it listened, no lane started")
     print(f"lanes: {line.strip()}", flush=True)
