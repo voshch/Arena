@@ -273,7 +273,7 @@ def launch_container(argv: list[str]) -> None:
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        features.compose(["stop", "isaac"])
+        features.compose(["stop", "--timeout", "1", "isaac"])
     sys.exit(rc)
 
 

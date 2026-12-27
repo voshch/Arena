@@ -148,6 +148,7 @@ class Rendered(_Physics):
     def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
         super().__init__(**kwargs)
         self._render = self.RENDERER(**kwargs)
+        self._render._missing_materials = self._missing_materials
         self._rendered_robots = {}
         self._render_poses = {}
         self._render_moving = {}

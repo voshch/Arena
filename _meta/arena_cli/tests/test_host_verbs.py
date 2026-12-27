@@ -30,7 +30,7 @@ def _commit(repo: Path, name: str, text: str = "x") -> None:
 
 @pytest.fixture
 def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A workspace whose Arena clone tracks an origin with the branches old and new and holds one submodule."""
+    """A workspace whose Arena clone holds one submodule and tracks an origin with old, new that an upgrade can arrive on, and plain that it cannot."""
     for key, value in GIT_ENV.items():
         monkeypatch.setenv(key, value)
     sub_origin = tmp_path / "origin" / "sub"
@@ -45,6 +45,9 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _git(seed, "switch", "-q", "-c", "new")
     _commit(seed, "_meta/docker/source", HANDOVER)
     _commit(seed, ".ros-distro", "new\n")
+    _commit(seed, "_meta/arena_cli/upgrade.py", "def arrive(path: str) -> int: ...\n")
+    _git(seed, "switch", "-q", "-c", "plain", "old")
+    _commit(seed, ".ros-distro", "plain\n")
     _git(seed, "switch", "-q", "old")
     origin = tmp_path / "origin" / "arena.git"
     _git(tmp_path, "clone", "-q", "--bare", str(seed), str(origin))
@@ -180,9 +183,32 @@ def test_a_dry_run_names_the_steps_and_how_to_run_them(workspace: Path, capsys: 
     assert _git(workspace / "src" / "Arena", "rev-parse", "--abbrev-ref", "HEAD") == "old"
 
 
-def test_an_unknown_branch_lists_the_branches_origin_has(workspace: Path) -> None:
-    with pytest.raises(CLIError, match=r"origin has no branch 'rolling' to upgrade to, its branches: .*new.*old"):
+def test_an_unknown_branch_names_the_branches_to_upgrade_to(workspace: Path) -> None:
+    with pytest.raises(CLIError, match=r"cannot upgrade to 'rolling': origin gave no such branch\. From old this workspace can go to: new$"):
         upgrade.run(["rolling"])
+
+
+@pytest.mark.parametrize("argv", [["plain"], ["plain", "--dry-run"], ["old"]])
+def test_a_branch_without_the_arriving_half_is_refused_before_anything_changes(workspace: Path, argv: list[str]) -> None:
+    with pytest.raises(CLIError, match=rf"cannot upgrade to '{argv[0]}': that branch has no \.ros-distro or no upgrade code of its own to hand over to\. From old this workspace can go to: new$"):
+        upgrade.run(argv)
+    assert _git(workspace / "src" / "Arena", "rev-parse", "--abbrev-ref", "HEAD") == "old"
+    assert not (workspace / host.STATE_DIR).exists()
+
+
+@pytest.mark.parametrize("argv", [["new"], ["new", "--dry-run"], []])
+def test_a_branch_of_the_distro_the_workspace_is_on_is_refused_before_anything_changes(workspace: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> None:
+    arena = workspace / "src" / "Arena"
+    _git(arena, "switch", "-q", "-c", "new", "--track", "origin/new")
+    monkeypatch.setenv("ARENA_ROS_DISTRO", "new")
+    monkeypatch.setattr(upgrade, "TARGET", "new")
+    path = _seed_state(workspace, stage="done", to="other")
+    before = path.read_text()
+    with pytest.raises(CLIError, match=r"cannot upgrade to 'new': this workspace is on new already\. From new this workspace can go to: no branch of origin$"):
+        upgrade.run(argv)
+    assert _git(arena, "rev-parse", "--abbrev-ref", "HEAD") == "new"
+    assert [entry.name for entry in path.parent.iterdir()] == [path.name]
+    assert path.read_text() == before
 
 
 def test_a_bad_argument_says_what_is_expected(workspace: Path) -> None:
@@ -260,8 +286,10 @@ def test_a_finished_upgrade_is_not_started_again_over_what_it_kept(workspace: Pa
 def test_a_finished_state_of_another_upgrade_is_kept_under_its_own_name(workspace: Path) -> None:
     path = _seed_state(workspace, stage="done", to="other")
     before = path.read_text()
-    assert upgrade.prior_state(str(path), "old", "new") is None
-    assert not path.exists()
+    env = {**os.environ, "PYTHONPATH": str(META)}
+    result = subprocess.run([sys.executable, "-m", "arena_cli", "upgrade", "new"], env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(path.read_text())["to"] == "new"
     assert (path.parent / "upgrade.20260101-000000.json").read_text() == before
 
 

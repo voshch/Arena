@@ -16,6 +16,7 @@ STATE_FILE = "upgrade.json"
 ARRIVE = "--arrive"
 CLEAN = "--clean"
 UNFINISHED = ("departed", "kept", "aside", "failed")
+REMOTE = "refs/remotes/origin/"
 
 HELP = f"""Move this workspace to another distro branch of Arena, or drop what an upgrade kept.
 
@@ -157,7 +158,7 @@ def read_state(path: str) -> dict:
 
 
 def prior_state(path: str, old: str, branch: str) -> dict | None:
-    """The unfinished upgrade to branch that this run resumes, None for a new one, which keeps a finished state under another name."""
+    """The unfinished upgrade to branch that this run resumes, None for a new one."""
     if not os.path.exists(path):
         return None
     prior = read_state(path)
@@ -166,8 +167,37 @@ def prior_state(path: str, old: str, branch: str) -> dict | None:
         return prior
     if prior.get("to") == branch == old and stage == "done":
         raise CLIError(f"this workspace was upgraded from {prior['from']} to {branch} on {prior['started']} and still keeps the old trees and image. Run 'arena upgrade {CLEAN}' to drop them, then upgrade again")
-    os.replace(path, os.path.join(os.path.dirname(path), f"upgrade.{prior.get('started', 'earlier')}.json"))
     return None
+
+
+def shelve(path: str) -> None:
+    """Keep the finished state of an earlier upgrade under its own name."""
+    if os.path.exists(path):
+        os.replace(path, os.path.join(os.path.dirname(path), f"upgrade.{read_state(path).get('started', 'earlier')}.json"))
+
+
+def targets() -> dict[str, str]:
+    """The distro of every branch of origin that carries the arriving half of an upgrade."""
+    refs = [ref for ref in _lines("Arena", "for-each-ref", "--format=%(refname)", REMOTE) if ref != f"{REMOTE}HEAD"]
+    if not refs:
+        return {}
+    arriving = {line.split(":")[0] for line in _lines("Arena", "grep", "-l", "-e", "^def arrive(", *refs, "--", "_meta/arena_cli/upgrade.py")}
+    distros = (line.split(":", 2) for line in _lines("Arena", "grep", "-e", ".", *refs, "--", ".ros-distro"))
+    return {ref.removeprefix(REMOTE): distro.strip() for ref, _, distro in distros if ref in arriving}
+
+
+def unreachable(branch: str, old: str, reachable: dict[str, str], resumed: bool, fetched: bool) -> str | None:
+    """Why this workspace cannot be upgraded to branch, None when it can."""
+    if fetched and branch in reachable and (resumed or reachable[branch] != old):
+        return None
+    if not fetched:
+        reason = "origin gave no such branch"
+    elif branch in reachable:
+        reason = f"this workspace is on {old} already"
+    else:
+        reason = "that branch has no .ros-distro or no upgrade code of its own to hand over to"
+    others = sorted(name for name, distro in reachable.items() if distro != old)
+    return f"cannot upgrade to '{branch}': {reason}. From {old} this workspace can go to: {', '.join(others) or 'no branch of origin'}"
 
 
 def depart(argv: list[str]) -> int:
@@ -178,12 +208,13 @@ def depart(argv: list[str]) -> int:
     dry = "--dry-run" in argv or not rest
     branch = rest[0] if rest else TARGET
     old, image = _env("ARENA_ROS_DISTRO"), _env("ARENA_IMAGE")
-    if _git("Arena", "fetch", "--recurse-submodules=no", "origin", branch).returncode or not _lines("Arena", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}"):
-        heads = [line.split("refs/heads/")[-1] for line in _lines("Arena", "ls-remote", "--heads", "origin")]
-        raise CLIError(f"origin has no branch '{branch}' to upgrade to, its branches: {', '.join(heads) or 'none readable'}")
+    fetched = _git("Arena", "fetch", "--recurse-submodules=no", "origin", branch).returncode == 0 and bool(_lines("Arena", "rev-parse", "--verify", "--quiet", f"{REMOTE}{branch}"))
+    reachable = targets()
     path = os.path.join(_env("ARENA_WS_DIR"), host.STATE_DIR, STATE_FILE)
-    prior = read_state(path) if dry and os.path.exists(path) else None if dry else prior_state(path, old, branch)
-    resumed = prior if prior is not None and prior.get("to") == branch and prior.get("stage", "done") in UNFINISHED else None
+    resumed = prior_state(path, old, branch) if fetched and branch in reachable else None
+    refusal = unreachable(branch, old, reachable, resumed is not None, fetched)
+    if refusal:
+        raise CLIError(refusal)
     subs, found = refusals()
     if resumed is not None:
         print(f"arena upgrade: resuming the upgrade from {resumed['from']} to {branch} started {resumed['started']} (stage {resumed['stage']})")
@@ -198,6 +229,7 @@ def depart(argv: list[str]) -> int:
         return 0
     current = _lines("Arena", "rev-parse", "--abbrev-ref", "HEAD")
     if resumed is None:
+        shelve(path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         write_state(path, {"format": STATE_FORMAT, "stage": "departed", "from": old, "from_branch": current[0] if current else "", "to": branch, "image": image, "features": _reg_list(), "submodules": subs, "started": time.strftime("%Y%m%d-%H%M%S")})
     if current != [branch]:

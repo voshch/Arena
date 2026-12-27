@@ -1284,7 +1284,8 @@ class GazeboSimulator(BaseSim):
         key = f"{material!r}|{material.modifiers!r}"
         if key not in self._looks:
             try:
-                look = Look.of(Path((await material.resolve()).path))
+                resolved = await self._material(material)
+                look = None if resolved is None else Look.of(Path(resolved.path))
                 self._looks[key] = None if look is None else look.existing()
             except Exception as e:
                 self._logger.warning(f"Failed to resolve the look of material {material!r}: {e}")

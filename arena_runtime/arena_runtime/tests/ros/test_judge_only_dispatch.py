@@ -87,3 +87,25 @@ def test_a_judge_only_goto_is_met_by_the_judge_whatever_the_planner_reports() ->
             assert manager.runner.phases[0].outcome == "met"
 
     asyncio.run(episode())
+
+
+def test_a_judge_only_hold_is_met_after_its_time_where_the_robot_stands() -> None:
+    async def episode() -> None:
+        async with judged_robot(adapters={"mobile": TICK_RECORDING}) as rig:
+            TickRecordingAdapter.ticked.clear()
+            manager = rig.manager
+            set_pose(manager, 3.0, 0.0)
+            manager.runner.submit([GoToPhase(hold_time=2.0, tolerance_radius=1.0, tolerance_angle=6.3, dispatch=False)])
+            await manager.reset(reset_context())
+            outcomes = []
+            for t in range(4):
+                set_pose(manager, 3.0, 0.0)
+                await manager.tick(Sample(t=float(t), robots={FRAME: (3.0, 0.0, 0.0)}), {})
+                outcomes.append(manager.runner.phases[0].outcome)
+            assert outcomes[0] == "pending"
+            assert outcomes[-1] == "met"
+            assert manager.goal is None
+            assert rig.planners.goals["goto"] == []
+            assert TickRecordingAdapter.ticked == []
+
+    asyncio.run(episode())

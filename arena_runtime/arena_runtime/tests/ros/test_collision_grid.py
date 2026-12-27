@@ -13,7 +13,9 @@ import shapely.affinity
 try:
     from arena_rclpy_mixins.Time import Time
 
-    from arena_runtime.env.collision_grid import MAP_ID, WALL_ID, Cell, CollisionGrid, wall_bodies
+    from arena_simulation_setup.shared.walls import wall_bodies
+
+    from arena_runtime.env.collision_grid import MAP_ID, WALL_ID, Cell, CollisionGrid
     from arena_runtime.env.world_manager.utils import WorldLayers, WorldMap, WorldOccupancy
     from arena_runtime.shared import Position, Wall
 except ImportError:

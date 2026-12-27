@@ -158,7 +158,10 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
    alone. Then `robots_manager.set_up()` applies the queue (spawn and remove
    robots) and `launch_pending()` follows. A robot whose submodules, or those of
    a component it places, are not checked out is skipped with the `arena feature
-   robots add` command in the log, and no installed robot at all is an error. A
+   robots add` command in the log, and no installed robot at all is an error. In
+   an env that runs its own episodes, a robot process that crashes during
+   `launch_pending()` ends the reset there and fails the episode, and the robot
+   is set up again at the next reset, counting as one of its crashes in a row. A
    world that `apply_world` rejects fails the reset before this step.
 3. `environment_manager.before_reset_episode()` pauses the simulator. The sim
    is paused for the entire body below; only node-discovery and lifecycle
@@ -178,7 +181,11 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
    everything still `UNUSED` and puts the world static entities whose authored
    name no obstacle holds any more back at their world pose.
 7. Every `RobotManager.reset(...)` runs, placed at the `start_pose` of its entry. Failures are classified: the episode
-   fails with the reasons, and a run of consecutive reset failures raises.
+   fails with the reasons, and a run of consecutive reset failures raises
+   `EnvUnusable`, as do robots that crashed in three episodes in a row. An env
+   that runs its own episodes gives itself up on `EnvUnusable` (a
+   `ShutdownRequest` with reason `gave_up: <why>`, then it shuts down), any other
+   failed reset leaves it up for the next queued episode.
 8. `Task.after_reset()` calls `module.after_reset()` for every active module.
 9. The sim time is committed as the episode's `record.start_time`, then
    `environment_manager.after_reset_episode()` unpauses the simulator (Gazebo first
@@ -474,7 +481,8 @@ the bracket.
 | Method / property | Purpose |
 | --- | --- |
 | `managers` | `dict[str, RobotManager]`: live instances keyed by robot name |
-| `set_up()` | apply `_diff`: destroy removed managers, create new ones, one that returns under its name after its removal; awaits `RobotManager.set_up_robot()` for each addition |
+| `crashes` | what crashed of each robot (process, exit code, last error line). A crash ends the episode, FATAL under a benchmark, and three episodes in a row with one end the env |
+| `set_up()` | replace the robots with a crashed process, then apply `_diff`: destroy removed managers, create new ones, one that returns under its name after its removal; awaits `RobotManager.set_up_robot()` for each addition |
 | `provide_node_paths(paths)` | context manager that polls `get_node_names_and_namespaces()` into a set while fleet setup runs |
 
 Parsing rules:
@@ -522,7 +530,7 @@ Key public surface:
 | `move(pose, stand=False)` | teleport the robot via `EnvironmentManager.move_robot`, blocking until TF shows it at the target, `stand` (set by the reset) also puts its joints at their initial positions |
 | `is_done` | whether the current task request is satisfied |
 | `accepts` | `frozenset[TaskKind]`: the set of task kinds this robot's adapter handles |
-| `set_up_robot(node_paths)` | async; spawn robot, bind adapter, start navigation stack |
+| `set_up_robot(node_paths)` | async; spawn robot, bind adapter, start navigation stack, raising `ProcessCrashed` as soon as one of its processes crashes |
 | `bring_up_controllers()` | async; drive the robot's ros2_control controllers to active, raises on an explicit controller_manager refusal |
 | `destroy()` | tear down adapter and remove robot from sim |
 
@@ -589,6 +597,8 @@ the task generator namespace, logging by the env's `log_level` rule set. When th
 `ensure_map_server()` asks a server that answers `get_state` to configure or
 activate, and shuts that bringup down and launches a fresh one in the same
 namespace only when the server does not answer or is finalized.
+`revive_map_server()`, called at every reset, relaunches a server whose process
+crashed and loads the map it held.
 
 It also publishes the latched `world_markers` MarkerArray
 ([`world_manager/markers.py`](world_manager/markers.py)): zone outlines and

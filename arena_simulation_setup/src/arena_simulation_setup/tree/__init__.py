@@ -503,9 +503,11 @@ class NetResolver(SimplePathResolver[IdentifierT], ResolverBase[IdentifierT], ty
         return identifier in self._stale
 
     def failure(self, identifier: IdentifierT) -> str | None:
-        """Why the last fetch of *identifier* failed, None when it did not."""
+        """Why the bucket gave no answer for *identifier*, None when it did."""
         if ARENA_ASSETS_DIR == NO_ASSETS_DIR:
             return 'no asset cache directory: set ARENA_DATA_DIR or ARENA_ASSETS_DIR'
+        if self._off():
+            return 'switched off by ARENA_ASSETS_NET=off'
         return self._failures.get(str(identifier.relpath()))
 
     @staticmethod
@@ -883,6 +885,16 @@ class Identifier(IdentifierProtocol[T], Parseable, Serializable, Idempotent, typ
         for resolver in self._resolvers:
             msg += f'\n\t{repr(resolver)}'
         raise FileNotFoundError(msg)
+
+    def explain_miss(self) -> str:
+        """Why the last resolve found nothing: every source without it, or the buckets that gave no answer."""
+        if not self.name:
+            return 'names no asset, its name is empty'
+        silent = {resolver: reason for resolver in self._resolvers if isinstance(resolver, NetResolver) and (reason := resolver.failure(self)) is not None}
+        looked = ', '.join(repr(resolver) for resolver in self._resolvers if resolver not in silent)
+        if silent:
+            return f'is not on this machine and could not be fetched ({", ".join(f"{resolver!r}: {reason}" for resolver, reason in silent.items())}), looked in {looked}'
+        return f'does not exist, looked in {looked}'
 
     async def resolve_write_path(self) -> Path:
         """Where this identifier is written. Never a cache, never the network."""

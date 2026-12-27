@@ -281,6 +281,8 @@ class MobileAdapter(Adapter):
         if self._plan_watch is not None:
             if not ended:
                 self._plan_watch.aim(None if goal is None else (goal.position.x, goal.position.y), now)
+                if self.rm.waiting:
+                    self._plan_watch.arrived()
             if (silent := self._plan_watch.fault(now, limit, ended=ended)) is not None:
                 return silent
         if goal is None or self.rm.waiting:

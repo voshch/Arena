@@ -26,7 +26,7 @@ import sensor_msgs.msg
 import shapely
 import std_msgs.msg
 import tf2_ros
-from arena_rclpy_mixins.Async import LaunchHandle
+from arena_rclpy_mixins.Async import LaunchHandle, ProcessCrash, ProcessCrashed
 from arena_rclpy_mixins.params import declare
 from arena_rclpy_mixins.shared import FrameNamespace, Namespace
 from arena_rclpy_mixins.Time import Time
@@ -751,12 +751,9 @@ class RobotManager(NodeInterface):
         phase = state.phase
         self._follow_observer = None
         self._publish_task_phase(state)
-        if isinstance(phase, GoToPhase) and not phase.dispatch:
-            state.dispatched = True
-            return None
         if isinstance(phase, GoToPhase) and phase.hold and kind_of(phase) not in self._adapters:
             self._adapterless_holds.add(state_index)
-        if isinstance(phase, GoToPhase) and phase.pose is None:
+        if isinstance(phase, GoToPhase) and phase.pose is None and (phase.dispatch or phase.hold):
             pose = self._dispatch_pose(phase)
             if pose is None:
                 return None
@@ -766,6 +763,8 @@ class RobotManager(NodeInterface):
             self.node.on_task_submitted(self)
             self._publish_task_phase(state)
         state.dispatched = True
+        if isinstance(phase, GoToPhase) and not phase.dispatch:
+            return None
         if isinstance(phase, ElevatorRidePhase):
             self._set_elevator_target(phase)
         kind = kind_of(phase)
@@ -1436,15 +1435,29 @@ class RobotManager(NodeInterface):
             await self.node.await_sim_step()
             pinger = NodePinger(self.node, str(self.namespace), 1)
             listed, servers = pinger.present(), pinger.action_servers()
-            self._launch_handle = await self.node.do_launch_tracked(launch_description)
-            ready_timeout = self.node.conf.Robot.READY_TIMEOUT.value
-            await asyncio.gather(*(a.await_ready(self, node_paths, ready_timeout) for a in self._adapter_instances))
-            await self.bring_up_controllers()
-            if self._runs_policy:
-                await self._await_policy(min(ready_timeout, _POLICY_TIMEOUT))
-            await self._await_replaced(pinger, listed, servers, min(ready_timeout, _REPLACED_TIMEOUT))
-            for adapter in self._adapter_instances:
-                await adapter.on_controllers_active(self)
+            handle = await self.node.do_launch_tracked(launch_description)
+            self._launch_handle = handle
+            try:
+                await handle.unless_crashed(self._await_launched(node_paths, pinger, listed, servers))
+            except ProcessCrashed as crash:
+                adapters = ", ".join(f"{cap} {kind}" for cap, kind in self._cap_adapters.items())
+                raise ProcessCrashed(f"robot {self.name!r} ({adapters}) failed to start, the env itself is up: {crash}") from None
+
+    async def _await_launched(self, node_paths: set[str], pinger: NodePinger, listed: set[str], servers: dict[str, set[bytes]]) -> None:
+        """Wait until the launched adapters, controllers and policy are ready."""
+        ready_timeout = self.node.conf.Robot.READY_TIMEOUT.value
+        await asyncio.gather(*(a.await_ready(self, node_paths, ready_timeout) for a in self._adapter_instances))
+        await self.bring_up_controllers()
+        if self._runs_policy:
+            await self._await_policy(min(ready_timeout, _POLICY_TIMEOUT))
+        await self._await_replaced(pinger, listed, servers, min(ready_timeout, _REPLACED_TIMEOUT))
+        for adapter in self._adapter_instances:
+            await adapter.on_controllers_active(self)
+
+    @property
+    def crashes(self) -> tuple[ProcessCrash, ...]:
+        """The processes of the robot's launch that crashed since it was set up."""
+        return () if self._launch_handle is None else self._launch_handle.crashes
 
     async def _await_replaced(self, pinger: NodePinger, listed: set[str], servers: dict[str, set[bytes]], timeout: float) -> None:
         """Wait until the nodes and action servers listed before the launch, left by an earlier robot of this name, are the launched ones or gone."""

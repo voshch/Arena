@@ -103,6 +103,7 @@ from arena_runtime.sim._control import (
     twist_stamper,
 )
 from arena_runtime.sim._interface import offset_pose, resolve_obstacle_box
+from arena_runtime.sim._isaac_progress import IsaacProgress
 from arena_runtime.sim._renderer import Renderer
 from arena_runtime.sim._robot import render_robot, without_rendered_sensors
 from arena_runtime.sim._urdf import transform_urdf_for_bridge
@@ -135,25 +136,26 @@ class IsaacHost(SimLifecycle):
     def __init__(self, node: ArenaMixinNode, newton: bool) -> None:
         self._node = node
         self._newton = newton
+        self._progress = IsaacProgress(node)
         self.rates = self.DEFAULTS
         self._logger = node.get_logger().get_child(type(self).__name__)
-        self._pause_client: ClientWrapper = node.create_client_wrapper(
+        self._pause_client: ClientWrapper = self._progress.client(
             std_srvs.srv.Trigger,
             "/isaac/PauseSimulation",
         )
-        self._unpause_client: ClientWrapper = node.create_client_wrapper(
+        self._unpause_client: ClientWrapper = self._progress.client(
             std_srvs.srv.Trigger,
             "/isaac/UnpauseSimulation",
         )
-        self._delete_prims_client: ClientWrapper = node.create_client_wrapper(
+        self._delete_prims_client: ClientWrapper = self._progress.client(
             DeletePrims,
             "/isaac/DeletePrims",
         )
-        self._step_client: ClientWrapper = node.create_client_wrapper(
+        self._step_client: ClientWrapper = self._progress.client(
             StepSimulation,
             "/isaac/StepSimulationN",
         )
-        self._loop_rates_client: ClientWrapper = node.create_client_wrapper(
+        self._loop_rates_client: ClientWrapper = self._progress.client(
             SetLoopRates,
             "/isaac/SetLoopRates",
         )
@@ -212,7 +214,9 @@ class IsaacHost(SimLifecycle):
         return (self._node.sim_time - start).to_seconds()
 
 
-def material_to_msg(material: arena_simulation_setup.tree.assets.Material.Material) -> isaacsim_msgs.msg.Material:
+def material_to_msg(material: arena_simulation_setup.tree.assets.Material.Material | None) -> isaacsim_msgs.msg.Material:
+    if material is None:
+        return Material()
     return Material(
         name=material.name,
         path=material.path,
@@ -259,26 +263,27 @@ class IsaacSimulator(BaseSim, NodeInterface):
 
         self.wall_counter = itertools.count()
         self.floor_counter = itertools.count()
+        self._progress = IsaacProgress(self.node)
         self._clients = types.SimpleNamespace(
-            DeleteLights=self.node.create_client_wrapper(DeleteLights, "/isaac/DeleteLights"),
-            DeletePedestrians=self.node.create_client_wrapper(DeletePedestrians, "/isaac/DeletePedestrians"),
-            DeletePrims=self.node.create_client_wrapper(DeletePrims, "/isaac/DeletePrims"),
-            DriveArticulated=self.node.create_client_wrapper(DriveArticulated, "/isaac/DriveArticulated"),
-            EditPrims=self.node.create_client_wrapper(EditPrims, "/isaac/EditPrims"),
-            MovePedestrians=self.node.create_client_wrapper(MovePedestrians, "/isaac/MovePedestrians"),
-            ResetWorld=self.node.create_client_wrapper(ResetWorld, "/isaac/ResetWorld"),
-            SetLights=self.node.create_client_wrapper(SetLights, "/isaac/SetLights"),
-            SetMapOffset=self.node.create_client_wrapper(SetMapOffset, "/isaac/SetMapOffset"),
-            SpawnArticulated=self.node.create_client_wrapper(SpawnArticulated, "/isaac/SpawnArticulated"),
-            UpdatePedestrians=self.node.create_client_wrapper(UpdatePedestrians, "/isaac/UpdatePedestrians"),
-            SpawnCeilings=self.node.create_client_wrapper(SpawnCeilings, "/isaac/SpawnCeilings"),
-            SpawnFloors=self.node.create_client_wrapper(SpawnFloors, "/isaac/SpawnFloors"),
-            SpawnLights=self.node.create_client_wrapper(SpawnLights, "/isaac/SpawnLights"),
-            SpawnPedestrians=self.node.create_client_wrapper(SpawnPedestrians, "/isaac/SpawnPedestrians"),
-            SpawnPrims=self.node.create_client_wrapper(SpawnPrims, "/isaac/SpawnPrims"),
-            SpawnUrdf=self.node.create_client_wrapper(SpawnUrdf, "/isaac/SpawnUrdf"),
-            SpawnWalls=self.node.create_client_wrapper(SpawnWalls, "/isaac/SpawnWalls"),
-            WeldPrim=self.node.create_client_wrapper(WeldPrim, "/isaac/WeldPrim"),
+            DeleteLights=self._progress.client(DeleteLights, "/isaac/DeleteLights"),
+            DeletePedestrians=self._progress.client(DeletePedestrians, "/isaac/DeletePedestrians"),
+            DeletePrims=self._progress.client(DeletePrims, "/isaac/DeletePrims"),
+            DriveArticulated=self._progress.client(DriveArticulated, "/isaac/DriveArticulated"),
+            EditPrims=self._progress.client(EditPrims, "/isaac/EditPrims"),
+            MovePedestrians=self._progress.client(MovePedestrians, "/isaac/MovePedestrians"),
+            ResetWorld=self._progress.client(ResetWorld, "/isaac/ResetWorld"),
+            SetLights=self._progress.client(SetLights, "/isaac/SetLights"),
+            SetMapOffset=self._progress.client(SetMapOffset, "/isaac/SetMapOffset"),
+            SpawnArticulated=self._progress.client(SpawnArticulated, "/isaac/SpawnArticulated"),
+            UpdatePedestrians=self._progress.client(UpdatePedestrians, "/isaac/UpdatePedestrians"),
+            SpawnCeilings=self._progress.client(SpawnCeilings, "/isaac/SpawnCeilings"),
+            SpawnFloors=self._progress.client(SpawnFloors, "/isaac/SpawnFloors"),
+            SpawnLights=self._progress.client(SpawnLights, "/isaac/SpawnLights"),
+            SpawnPedestrians=self._progress.client(SpawnPedestrians, "/isaac/SpawnPedestrians"),
+            SpawnPrims=self._progress.client(SpawnPrims, "/isaac/SpawnPrims"),
+            SpawnUrdf=self._progress.client(SpawnUrdf, "/isaac/SpawnUrdf"),
+            SpawnWalls=self._progress.client(SpawnWalls, "/isaac/SpawnWalls"),
+            WeldPrim=self._progress.client(WeldPrim, "/isaac/WeldPrim"),
         )
         self._peds_publisher = self.node.create_publisher(arena_people_msgs.msg.PedestrianFrame, "/isaac/arena_peds", 10)
 
@@ -630,7 +635,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                     tilted.append(Prim(name=wall_name, pose=placed.to_msg()))
                 else:
                     wall = Wall(name=wall_name, start=start.to_msg(), end=end.to_msg(), thickness=segment.width, is_static=True)
-                wall.material = material_to_msg(await segment.material.resolve())
+                wall.material = material_to_msg(await self._material(segment.material))
                 wall.visible = segment.visible
                 wall.solid = segment.solid
                 wall.shadows = segment.shadows
@@ -688,7 +693,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                     x_length=floor.x_length,
                     y_length=floor.y_length,
                     pos=self._realizer.placement().place(floor.pos).to_msg(),
-                    material=material_to_msg(await floor.material.resolve()),
+                    material=material_to_msg(await self._material(floor.material)),
                 )
 
             except Exception:
@@ -715,7 +720,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
                     y_length=ceiling.y_length,
                     pos=pos.to_msg(),
                     cast_shadows=ceiling.cast_shadows,
-                    material=material_to_msg(await ceiling.material.resolve()),
+                    material=material_to_msg(await self._material(ceiling.material)),
                 )
 
             except Exception:
@@ -823,7 +828,7 @@ class IsaacSimulator(BaseSim, NodeInterface):
         wall.dynamic = mass is not None
         wall.mass = mass or 0.0
         if material is not None:
-            wall.material = material_to_msg(await material.resolve())
+            wall.material = material_to_msg(await self._material(material))
         req = SpawnWalls.Request()
         req.walls = [wall]
         res = await self._clients.SpawnWalls.call_timeout(req)

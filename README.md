@@ -1,9 +1,11 @@
 [![Discord](https://img.shields.io/badge/Discord-Join%20chat-5865F2?logo=discord&logoColor=white)](https://discord.gg/GNTTf9DKyp)
-[![Docs](https://img.shields.io/badge/Docs-Read%20online-8CA1AF?logo=readthedocs&logoColor=white)](https://arena-dev.readthedocs.io/)
+[![Docs](https://img.shields.io/badge/Docs-Read%20online-8CA1AF?logo=readthedocs&logoColor=white)](https://docs.arena-rosnav.org/en/latest/)
 
 # Arena-Rosnav
 
-A modular ROS 2 platform (Lyrical) for researching and benchmarking autonomous robot navigation in 2D and 3D simulated environments. It supports classical planners (Nav2), deep-RL planners ([rosnav_rl](https://github.com/Arena-Rosnav/rosnav-rl)), and a variety of simulators (Gazebo, Isaac Sim, MuJoCo, flatsim).
+Arena-Rosnav (Arena 5.0) is an open-source ROS 2 platform for social robot navigation. It generates worlds, simulates pedestrians, trains navigation planners, and benchmarks them in Isaac Sim, Gazebo, MuJoCo, and flatsim.
+
+On ROS 2 Lyrical, it runs [Nav2](https://nav2.org) controllers and learned planners from [arena-planners](https://github.com/arena-planners) on robots from [arena-robots](https://github.com/arena-robots), with live views in RViz 2 and Rerun.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
 
@@ -12,15 +14,34 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
 ## Installation
 
 Prerequisites: [Docker](https://docs.docker.com/engine/install/) or [Podman](https://podman.io/docs/installation) installation with [nvidia-container-toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) for GPU support. With Docker, the current user must be in group `docker`. With Podman, install the `podman-docker` alias package and enable the API socket (`systemctl --user enable --now podman.socket`, or `sudo systemctl enable --now podman.socket` when rootful), and for GPU support generate the CDI spec once with `sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml`.
-Afterwards, run the following commands to install Arena:
 
 ### Basic Installation
 
+Install Arena with the MuJoCo simulator into `~/arena_ws`:
+
 ```sh
-curl https://raw.githubusercontent.com/voshch/Arena/lyrical/install.sh > install.sh
+curl -fsSL https://raw.githubusercontent.com/voshch/Arena/lyrical/install.sh | bash -s 'arena feature mujoco install'
+```
+
+Every argument is one command that runs in the container after the install:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/voshch/Arena/lyrical/install.sh | bash -s 'arena feature isaac install' 'arena feature planners add drlvo'
+```
+
+Then enter the container and launch:
+
+```sh
+cd ~/arena_ws && source arena
+arena launch sim:=mujoco
+```
+
+To pick another folder or branch, set it for the installer (`| ARENA_WS_DIR=~/my_ws ARENA_BRANCH=lyrical bash -s ...`) and use that folder in the other commands. To read the script first, download it and run it in a terminal, where it asks for the folder:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/voshch/Arena/lyrical/install.sh > install.sh
 bash install.sh
 ```
-and follow the prompts. This will create a ROS 2 workspace at your target location and instruct you how to proceed (yellow text).
 
 
 ### Optional Features
@@ -93,6 +114,16 @@ The state is `.arena-host/upgrade.json` (format `arena-upgrade/1`: `stage`, the 
 ### Host verbs
 
 Some commands change the container itself, so they run outside it: `arena --help` lists them under their own heading, the table is `HOST_VERBS` in [host.py](_meta/arena_cli/host.py). Typed in the dev container, such a command starts a helper container `<project>-host` on the host's engine through the mounted socket and runs entirely there, with the workspace mounted at its host path and the environment `source arena` computes on the host. The helper reaches the dev container only by `exec`. `source arena <host verb>` on the host starts the same helper. A fork refuses host verbs. The output is followed live and kept in `.arena-host/last.log`, the result in `.arena-host/last`. When the helper recreates the container the shell in it ends, and the `source arena` that opened it follows the helper to its end, reads the workspace's distro and scripts again and enters the new container by itself. A shell opened another way (`docker exec`, the MCP server) gets the log path and finds the result in `.arena-host/last`.
+
+### Upgrading to another distro
+
+```sh
+source arena
+arena upgrade           # prints the checks and the plan, changes nothing
+arena upgrade lyrical   # moves the workspace to the lyrical branch
+```
+
+`arena upgrade <branch>` moves an existing workspace to another distro branch of Arena. It runs outside the dev container, in a helper container `<project>-host` on the host's engine, and refuses while Arena or one of its submodules holds uncommitted changes or commits no remote has, while git fails in one of them, or while forks exist. It also refuses a branch that has no `.ros-distro` and upgrade code of its own, or that is of the distro the workspace is on, and names the branches it can go to. It records the distro and branch it leaves, the installed features and the checked-out submodules in `.arena-host/upgrade.json` (format `arena-upgrade/1`), switches Arena to the branch and hands over to that branch's own `arena upgrade --arrive <state file>`, which keeps the old image and trees, builds the image, recreates the container and brings the workspace back up. An upgrade that stopped halfway is resumed by the same command. The shell ends when the container is recreated, and `source arena` follows the helper and enters the new container by itself. Removing what was kept (`arena upgrade --clean`) is a verb of the branch upgraded to. The log is `.arena-host/last.log` in the workspace.
 
 #### vllm
 

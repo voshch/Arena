@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import os
+import pathlib
 import select
 import signal
 import subprocess
@@ -23,14 +25,16 @@ from collections.abc import Callable, Iterable, Mapping
 
 import rclpy
 import rclpy.client
+import rclpy.logging
 import rclpy.node
 import rclpy.qos
 import rclpy.task
-from arena_runtime_msgs.msg import EnvRegistry
+from arena_runtime_msgs.msg import EnvRecord, EnvRegistry, Heartbeat, ShutdownRequest
 from arena_runtime_msgs.srv import DespawnEnv
 from rcl_interfaces.srv import GetParameters
 from std_srvs.srv import Trigger
 
+from arena_bringup.constants import GAVE_UP_REASON
 from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper, adopt_orphans, descendants, group_alive, process_alive, stop
 
 REGISTER_ENV_SERVICE = '/arena/register_env'
@@ -38,6 +42,8 @@ LOCKSTEP_STOP_SERVICE = '/arena/sim_lifecycle/lockstep/stop'
 LOCKSTEP_STOP_TIMEOUT_S = 2.0
 ENVS_TOPIC = '/arena/state/envs'
 DESPAWN_ENV_SERVICE = '/arena/despawn_env'
+SHUTDOWN_REQUEST_TOPIC = '/arena/shutdown_request'
+HEARTBEAT_TIMEOUT_REASON = 'heartbeat_timeout'
 ENVS_READ_S = 1.0
 ENV_STOP_S = 20.0
 ENV_ANSWER_S = 1.0
@@ -45,6 +51,7 @@ ORPHAN_SIGNALS = ((0.0, signal.SIGINT), (5.0, signal.SIGTERM), (8.0, signal.SIGK
 LAUNCH = ('ros2', 'launch', '--noninteractive')
 VIZ_MANIFEST_SUFFIX = '/state/viz_manifest'
 
+SPIN_CALLBACKS = 4
 RUNTIME_DISCOVERY_QUIET_S = 5.0
 RUNTIME_DISCOVERY_MAX_S = 15.0
 _DEPRECATED_KNOBS = {'env_n': 'env.n'}
@@ -105,6 +112,12 @@ def node_processes() -> dict[str, int]:
     return found
 
 
+def launch_log(pid: int) -> str:
+    """The log file of the `ros2 launch` with this pid, its log directory when there is none."""
+    logs = pathlib.Path(rclpy.logging.get_logging_directory())
+    return str(next(logs.glob(f'*-{pid}/launch.log'), logs))
+
+
 def _named(processes: Mapping[int, str]) -> str:
     return ', '.join(f'{command[:60]} [{pid}]' for pid, command in processes.items())
 
@@ -120,6 +133,13 @@ class Supervisor:
         self._interrupted: set[int] = set()
         self._orphaned: dict[int, tuple[float, int]] = {}
         self._woken, self._wake = os.pipe()
+        self._envs: dict[int, EnvRecord] = {}
+        self._beats: dict[str, float] = {}
+        self._listed: set[str] = set()
+        self._env_roles: dict[str, str] = {}
+        self._evicted: set[str] = set()
+        node.create_subscription(EnvRegistry, ENVS_TOPIC, self._note_envs, rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL))
+        node.create_subscription(ShutdownRequest, SHUTDOWN_REQUEST_TOPIC, self._note_shutdown_request, 10)
         self.stopping = False
         self.survivors: dict[int, str] = {}
 
@@ -138,11 +158,56 @@ class Supervisor:
         return [(r, p) for r, p in self._children.items() if p.poll() is None or group_alive(p.pid)]
 
     def env_failure(self) -> tuple[str, int] | None:
-        """The first env child whose launch exited non-zero, with its exit code."""
+        """The first env child whose launch exited non-zero without an eviction, with its exit code."""
         for role, proc in self._children.items():
-            if role.startswith('env_') and proc.poll() not in (None, 0):
+            if role.startswith('env_') and role not in self._evicted and proc.poll() not in (None, 0):
                 return role, proc.returncode
         return None
+
+    def _note_envs(self, registry: EnvRegistry) -> None:
+        self._envs.update({record.env_id: record for record in registry.envs})
+        self._listed = {record.fqn for record in registry.envs}
+        new = self._listed - self._env_roles.keys()
+        if not new:
+            return
+        processes = {name: pid for name, pid in node_processes().items() if name in new}
+        for role, proc in self._children.items():
+            if role.startswith('env_') and processes:
+                below = descendants(proc.pid)
+                for name in (name for name, pid in processes.items() if pid in below):
+                    self._env_roles[name] = role
+                    self._node.create_subscription(Heartbeat, f'{name}/state/heartbeat', functools.partial(self._note_heartbeat, name), 10)
+
+    def _note_heartbeat(self, env: str, heartbeat: Heartbeat) -> None:
+        self._beats[env] = heartbeat.stamp.sec + heartbeat.stamp.nanosec / 1e9
+
+    def _note_shutdown_request(self, request: ShutdownRequest) -> None:
+        """Name and stop an env child the runtime gave up for its silence, or that gave itself up."""
+        record = self._envs.get(request.env_id)
+        role = None if record is None else self._env_roles.get(record.fqn)
+        gave_up = request.reason.removeprefix(f'{GAVE_UP_REASON}: ') if request.reason.startswith(f'{GAVE_UP_REASON}: ') else None
+        if record is None or role is None or role in self._evicted or (gave_up is None and request.reason != HEARTBEAT_TIMEOUT_REASON):
+            return
+        self._evicted.add(role)
+        proc = self._children[role]
+        if gave_up is None:
+            silent = time.time() - self._beats.get(record.fqn, record.last_heartbeat.sec)
+            why = f'was evicted after {silent:.0f} s without a heartbeat'
+        else:
+            why = f'gave up: {gave_up}'
+        sys.stderr.write(f'arena launch: env_{record.env_id} {why}, log: {launch_log(proc.pid)}\n')
+        self._swept.add(role)
+        threading.Thread(target=stop, args=([proc.pid],), daemon=True).start()
+
+    def left_empty(self) -> bool:
+        """Whether an eviction took the last env, those other launches added to this runtime counted."""
+        for _ in range(SPIN_CALLBACKS):
+            rclpy.spin_once(self._node, timeout_sec=0)
+        if not self._evicted:
+            return False
+        if any(role.startswith('env_') and role not in self._evicted and proc.poll() is None for role, proc in self._children.items()):
+            return False
+        return self.runtime() is None or all(self._env_roles.get(name) in self._evicted for name in self._listed)
 
     def sweep_exited(self) -> None:
         """Stop the process group of every child whose leader exited, in the background."""
@@ -445,7 +510,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def env_failed(sup: Supervisor) -> int | None:
-    """Exit code to end the launch with when an env child failed, after saying which."""
+    """Exit code to end the launch with when an env child failed or an eviction left it without envs, after saying which."""
+    if sup.left_empty():
+        sys.stderr.write('arena launch: no env is left, shutting down\n')
+        return 1
     failure = sup.env_failure()
     if failure is None:
         return None

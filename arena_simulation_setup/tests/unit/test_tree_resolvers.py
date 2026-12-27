@@ -375,6 +375,47 @@ def test_net_fetch_that_fails_is_retried_at_the_next_resolve(tmp_path):
     assert _resolve_thrice(tmp_path, 'unreachable') == 'None None None 3'
 
 
+_EXPLAINED_MISS = """
+import asyncio
+import subprocess
+import sys
+from arena_simulation_setup.tree import NetResolver
+from arena_simulation_setup.tree.World import WorldIdentifier
+
+class Answering(NetResolver):
+    @classmethod
+    async def check_output_async(cls, args, **kwargs):
+        if sys.argv[1] == 'unreachable':
+            raise subprocess.CalledProcessError(1, list(args), stderr=b'error: connection refused')
+        return b''
+
+WorldIdentifier._resolvers = [Answering(WorldIdentifier, provider='b', annotated=False)]
+world = WorldIdentifier('w')
+try:
+    asyncio.run(world.resolve_path())
+except FileNotFoundError:
+    print(world.explain_miss())
+"""
+
+
+@pytest.mark.parametrize(
+    ('mode', 'net', 'says'),
+    [
+        ('absent', None, 'does not exist, looked in'),
+        ('unreachable', None, 'connection refused'),
+        ('absent', 'off', 'ARENA_ASSETS_NET=off'),
+    ],
+)
+def test_a_miss_says_whether_the_bucket_lacks_the_asset_or_gave_no_answer(tmp_path: Path, mode: str, net: str | None, says: str) -> None:
+    env = {**os.environ, 'ARENA_ASSETS_DIR': str(tmp_path)}
+    env.pop('ARENA_ASSETS_NET')
+    if net is not None:
+        env['ARENA_ASSETS_NET'] = net
+    done = subprocess.run([sys.executable, '-c', _EXPLAINED_MISS, mode], env=env, capture_output=True, text=True, check=True)
+    assert says in done.stdout
+    assert ('could not be fetched' in done.stdout) == (says != 'does not exist, looked in')
+
+
 def test_arena_dynamic_path_reads_the_local_root_at_every_use_until_assigned(tmp_path: Path) -> None:
     previous_env = os.environ.get("ARENA_ASSETS_DIR_LOCAL")
     previous = DynamicPaths.ARENA._assigned

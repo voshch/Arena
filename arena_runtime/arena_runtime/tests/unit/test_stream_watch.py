@@ -132,6 +132,23 @@ def test_one_plan_is_enough_without_replanning() -> None:
     assert watch.fault(Now(72.0, 72.0), LIMIT) is not None
 
 
+def test_a_robot_that_stands_at_its_goal_needs_no_plan_until_the_next_goal() -> None:
+    watch = PlanWatch(replans=False)
+    watch.aim((0.0, 0.0), Now(0.0, 0.0))
+    watch.arrived()
+    assert watch.fault(Now(60.0, 60.0), LIMIT) is None
+    assert watch.fault(Now(60.0, 60.0), LIMIT, ended=True) is None
+    watch.aim((5.0, 0.0), Now(61.0, 61.0))
+    assert watch.fault(Now(72.0, 72.0), LIMIT) is not None
+
+
+def test_a_replanning_robot_that_stands_at_its_goal_still_needs_its_plans() -> None:
+    watch = PlanWatch()
+    watch.aim((0.0, 0.0), Now(0.0, 0.0))
+    watch.arrived()
+    assert watch.fault(Now(11.0, 11.0), LIMIT) is not None
+
+
 def test_a_stream_of_plans_that_stops_is_stale() -> None:
     watch = PlanWatch()
     assert watch.stale(Now(100.0, 1.0), PLAN_STALE) is None

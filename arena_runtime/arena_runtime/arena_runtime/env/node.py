@@ -19,7 +19,7 @@ import rclpy.lifecycle
 import rclpy.qos
 import rclpy.time
 import tf2_ros
-from arena_bringup.constants import SimSimulator
+from arena_bringup.constants import GAVE_UP_REASON, SimSimulator
 from arena_rclpy_mixins import ArenaMixinNode
 from arena_rclpy_mixins.Async import ClientWrapper
 from arena_rclpy_mixins.params import Param, declare
@@ -222,6 +222,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
             self._cb_shutdown_request,
             10,
         )
+        self._pub_shutdown_request = self.create_publisher(arena_runtime_msgs.msg.ShutdownRequest, "/arena/shutdown_request", 10)
 
         self._pub_state_robots_pending.publish(arena_runtime_msgs.msg.RobotQueue())
 
@@ -397,6 +398,13 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self.get_logger().info(f"shutdown request received (reason={msg.reason!r}); shutting down")
         self._heartbeat_stop.set()
         self.request_shutdown(msg.reason)
+
+    def give_up(self, reason: str) -> None:
+        """Shut the env down for good, announcing why on the shutdown request topic."""
+        self.get_logger().error(f"giving up the env: {reason}")
+        self._pub_shutdown_request.publish(arena_runtime_msgs.msg.ShutdownRequest(env_id=self._env_id, reason=f"{GAVE_UP_REASON}: {reason}"))
+        self._heartbeat_stop.set()
+        self.request_shutdown(f"{GAVE_UP_REASON}: {reason}")
 
     def destroy_node(self) -> None:
         self._heartbeat_stop.set()

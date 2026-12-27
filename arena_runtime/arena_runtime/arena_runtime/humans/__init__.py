@@ -1103,47 +1103,46 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             self._embodied.difference_update(obstacle.name for obstacle in leaving)
             await self._simulator.pedestrian_delete(leaving)
 
-    _PEDESTRIAN_FALLBACK: typing.ClassVar[str] = "arenian"
+    _PEDESTRIAN_FALLBACKS: typing.ClassVar[tuple[str, ...]] = ("arenian", "mannequin")
 
     async def _ensure_spawnable(self, obstacles: Sequence[DynamicObstacle]) -> Sequence[DynamicObstacle]:
-        """Swap unresolvable ped models for _PEDESTRIAN_FALLBACK and record each
-        ped's resolved SDF path, which publish_arena_peds stamps as model_uri so
+        """Swap unresolvable ped models for the first of _PEDESTRIAN_FALLBACKS that resolves and record
+        each ped's resolved SDF path, which publish_arena_peds stamps as model_uri so
         PedSkeletonPlugin can create the actor."""
 
-        async def _sdf_path(obs: DynamicObstacle) -> str | None:
+        async def _sdf_path(obs: DynamicObstacle) -> str:
             view = await obs.model.resolve()
             model = await view.model.get(ModelType.SDF)
             if model.type is ModelType.UNKNOWN or model.path is None:
-                return None
+                raise FileNotFoundError("it has no SDF")
             return str(model.path)
 
         async def _resolve(obs: DynamicObstacle) -> DynamicObstacle:
-            try:
-                path = await _sdf_path(obs)
-                if path is not None:
-                    self._record_ped_model(obs, path)
-                    return obs
-            except Exception as e:
-                if obs.model.name not in self._warned_unresolved_models:
-                    self._warned_unresolved_models.add(obs.model.name)
-                    self._logger.warning(
-                        f"pedestrian model {obs.model.name!r} unresolved ({e}); using fallback",
-                    )
-            else:
-                if obs.model.name not in self._warned_unresolved_models:
-                    self._warned_unresolved_models.add(obs.model.name)
-                    self._logger.warning(
-                        f"pedestrian model {obs.model.name!r} has no SDF; using fallback",
-                    )
-            fallback = attrs.evolve(obs, model=HumanIdentifier.parse(self._PEDESTRIAN_FALLBACK))
-            try:
-                fallback_path = await _sdf_path(fallback)
-            except Exception:
-                fallback_path = None
-            self._record_ped_model(fallback, fallback_path or "")
+            reason = ""
+            for candidate in (obs, *(attrs.evolve(obs, model=HumanIdentifier.parse(name)) for name in self._PEDESTRIAN_FALLBACKS)):
+                try:
+                    path = await _sdf_path(candidate)
+                except Exception as e:
+                    reason = reason or str(e).partition("\n")[0].removesuffix(" among")
+                    continue
+                if candidate is not obs:
+                    self._warn_fallback(obs.model.name, candidate.model.name, reason)
+                self._record_ped_model(candidate, path)
+                return candidate
+            self._warn_fallback(obs.model.name, None, reason)
+            fallback = attrs.evolve(obs, model=HumanIdentifier.parse(self._PEDESTRIAN_FALLBACKS[0]))
+            self._record_ped_model(fallback, "")
             return fallback
 
         return await asyncio.gather(*(_resolve(o) for o in obstacles))
+
+    def _warn_fallback(self, model: str, used: str | None, reason: str) -> None:
+        """Log once per model which pedestrian stands in for it and why."""
+        if model in self._warned_unresolved_models:
+            return
+        self._warned_unresolved_models.add(model)
+        shown = f"its pedestrians are shown as {used!r}" if used else "no fallback resolves either, its pedestrians have no body"
+        self._logger.warning(f"pedestrian model {model!r} cannot be loaded, {shown}: {reason}")
 
     def _record_ped_model(self, obs: DynamicObstacle, model_uri: str) -> None:
         """Map both a ped's name and sim_path to its SDF path, since the published

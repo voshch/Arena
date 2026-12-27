@@ -288,6 +288,26 @@ def test_scenario_validate_reads_a_goal_inside_a_loop():
     assert "robots[0].phases[0].loop[1].goto: (40, 2) is off the map" in verdict["reason"]
 
 
+@pytest.mark.parametrize(
+    ("model", "start", "found", "valid"),
+    [
+        ("jackal", [24.0, 20.0, 0.0], None, True),
+        ("jackal", [22.05, -1.72, 0.0], "is outside every zone", False),
+        ("jackal", [0.0, 5.0, 0.0], "is on a wall", False),
+        ("jackal", [0.2, 5.0, 0.0], "is too close to a wall for its footprint", True),
+        ("", [0.2, 5.0, 0.0], None, True),
+        ("no_such_robot", [0.2, 5.0, 0.0], None, True),
+        ("jackal", "empty_zone", None, True),
+    ],
+)
+def test_scenario_validate_warns_about_robot_starts(model: str, start: object, found: str | None, valid: bool):
+    text = yaml.safe_dump({"format": "arena-scenario/2", "robots": [{"name": "scout", "model": model, "start": start, "phases": []}]})
+    verdict = worlds.worlds_scenario_validate(text, world="map_empty")
+    assert verdict["valid"] is valid
+    assert len(verdict["warnings"]) == (found is not None)
+    assert found is None or (found in verdict["warnings"][0] and verdict["warnings"][0].startswith("robots[0] scout"))
+
+
 def test_map_empty_scenarios_end_on_free_floor():
     for name in ("animation_test", "blocked_corridors", "highly_social"):
         verdict = worlds.worlds_scenario("map_empty", name)

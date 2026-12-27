@@ -128,6 +128,10 @@ bundle (MakeHuman skin, CMU clips, `cmu_mb` rig) fetched from the asset bucket, 
 shipped in the repo. The SDF `<actor>` form is required so Gazebo registers the skinned
 mesh and the clips that `PedSkeletonPlugin` poses.
 
+A model that cannot be loaded is shown as `arenian`, and without that one, for example
+offline with an empty cache, as [`mannequin`](assets/Common/Human/mannequin/), the one human
+in the repo. The env node logs once per model which one stands in and why.
+
 **gpu_lidar implication.** Arena's lidar sensor is `gpu_lidar`, a rendering
 sensor that forces a server-side render scene even in headless mode.  Because
 `PedSkeletonPlugin` positions and animates the actor in that scene, the robot's

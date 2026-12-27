@@ -322,7 +322,7 @@ do_run(){
         healthy|none) ;;
         *)
             (
-                arena_docker logs --follow "$ID" &
+                arena_container_follow "$ID" &
                 local LOGS_PID=$!
                 trap '{ pkill -P "$LOGS_PID"; kill "$LOGS_PID"; } 2>/dev/null || true' EXIT
                 trap '{ pkill -P "$LOGS_PID"; kill "$LOGS_PID"; } 2>/dev/null || true; exit 130' INT TERM

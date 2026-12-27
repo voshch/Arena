@@ -13,6 +13,7 @@ from arena_rclpy_mixins.Async import LaunchHandle
 from arena_rclpy_mixins.registry import AsyncFactoryRegistry as Registry
 from arena_rclpy_mixins.shared import Namespace
 from arena_simulation_setup.tree import IdentifierProtocol
+from arena_simulation_setup.tree.assets.Material import Material, MaterialIdentifier
 
 from arena_runtime._node import NodeInterface
 from arena_runtime.env.realizer import Realizer
@@ -40,6 +41,7 @@ class BaseSim(NodeInterface[ArenaMixinNode], ObstacleITF, PedestrianITF, RobotIT
     _env_id: int
     _robot_levels: dict[str, str]
     _robot_stacks: dict[str, LaunchHandle]
+    _missing_materials: set[str]
 
     def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
         super().__init__(node=kwargs['node'])
@@ -48,6 +50,7 @@ class BaseSim(NodeInterface[ArenaMixinNode], ObstacleITF, PedestrianITF, RobotIT
         self._env_id = kwargs.get('env_id', 0)
         self._robot_levels = {}
         self._robot_stacks = {}
+        self._missing_materials = set()
 
     @property
     def ideal(self) -> Ideal:
@@ -139,6 +142,16 @@ class BaseSim(NodeInterface[ArenaMixinNode], ObstacleITF, PedestrianITF, RobotIT
         except Exception as e:
             self._logger.warning(f"Failed to resolve {identifier}")
             self._logger.debug(traceback.format_exc())
+            return None
+
+    async def _material(self, identifier: MaterialIdentifier) -> Material | None:
+        """The material a surface names, None when no source has it so that the surface spawns in the simulator's plain look."""
+        try:
+            return await identifier.resolve()
+        except FileNotFoundError:
+            if (name := str(identifier.relpath())) not in self._missing_materials:
+                self._missing_materials.add(name)
+                self._logger.warning(f"material {identifier.shortname!r} {identifier.explain_miss()}. Its surfaces are plain gray")
             return None
 
 

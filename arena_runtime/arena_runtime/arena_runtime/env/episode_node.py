@@ -24,6 +24,7 @@ import rclpy
 import rclpy.lifecycle
 import rclpy.qos
 import yaml
+from arena_rclpy_mixins.Async import ProcessCrashed
 from arena_rclpy_mixins.params import Param, declare
 from arena_rclpy_mixins.Time import Time
 from arena_robots.request import InstanceRequest
@@ -102,6 +103,10 @@ _EPISODE_QOS = rclpy.qos.QoSProfile(
     depth=20,
     durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL,
 )
+
+
+class EnvUnusable(RuntimeError):
+    """A fault that resetting the env again does not clear."""
 
 
 class _TimelineState(typing.TypedDict):
@@ -191,6 +196,7 @@ class EpisodeNode(EnvNode):
         self._reset_count = 0
         self._reset_running = False
         self._consecutive_reset_failures = 0
+        self._consecutive_crashes = 0
         self._reset_sim_time = 0
 
         self._staged_params: dict[str, ParameterValue] = {}
@@ -773,6 +779,7 @@ class EpisodeNode(EnvNode):
                 manager.begin_episode()
             self._known_subjects.clear()
             try:
+                await self._world_manager.revive_map_server()
                 if record.world:
                     if not await self._world_manager.apply_world(record.world):
                         raise RuntimeError(f"world {record.world!r} could not be applied")
@@ -862,7 +869,7 @@ class EpisodeNode(EnvNode):
                 if fut is None or fut.done():
                     continue
                 self._sample_goal_progress()
-                if self._fault_cut_off_robot():
+                if self._end_after_crash() or self._fault_cut_off_robot():
                     continue
                 stall_limit = self.conf.Robot.NO_PROGRESS_TIMEOUT.value
                 if self._goal_progress.longest_stall(self.sim_time.to_seconds()) > stall_limit:
@@ -884,6 +891,17 @@ class EpisodeNode(EnvNode):
         except Exception as e:
             self.get_logger().error(f"Error in termination watcher: {e}\n{traceback.format_exc()}")
             raise
+
+    def _end_after_crash(self) -> bool:
+        """End the episode of a robot with a crashed process, FATAL under a benchmark, which ranks FAILED episodes."""
+        assert self._robots_manager is not None
+        crashes = self._robots_manager.crashes
+        if not crashes or self._abort_reason is not None:
+            return False
+        reason = "; ".join(f"robot {name!r}: {crashed}" for name, crashed in crashes.items())
+        self.get_logger().error(f"{reason}, set up again at the next reset")
+        self.fail_episode(reason, fatal=not self.runs_own_episodes)
+        return True
 
     def _fault_cut_off_robot(self, *, ended: bool = False) -> bool:
         """End the episode FATAL when a robot is cut off from its env, only log it while the env runs its own episodes."""
@@ -962,6 +980,12 @@ class EpisodeNode(EnvNode):
         else:
             self.fail_episode(reason, fatal=True)
 
+    def _count_crashes(self, crashes: Mapping[str, str]) -> None:
+        """Give the env up once a robot had a crash in too many episodes in a row."""
+        self._consecutive_crashes = self._consecutive_crashes + 1 if crashes else 0
+        if self._consecutive_crashes >= _MAX_CONSECUTIVE_RESET_FAILURES:
+            raise EnvUnusable(f"robots crashed in {self._consecutive_crashes} consecutive episodes; treating the environment as unusable: {dict(crashes)}")
+
     def _send_end_message_on_end(self) -> bool:
         desired = self.conf.General.DESIRED_EPISODES.value
         if desired < 0 or self._episodes.current.episode_id < desired:
@@ -1012,6 +1036,7 @@ class EpisodeNode(EnvNode):
 
             await self._reconcile_fleet(record)
             fleet = dict(self._robots_manager.managers)
+            self._count_crashes(self._robots_manager.crashes)
             await self._robots_manager.set_up()
             if self._node_pinger is not None:
                 for name, manager in fleet.items():
@@ -1021,7 +1046,14 @@ class EpisodeNode(EnvNode):
                     if fleet.get(name) is not manager:
                         self._node_pinger.track_under(str(manager.namespace))
             clock.lap("set_up")
-            await self._robots_manager.launch_pending()
+            try:
+                await self._robots_manager.launch_pending()
+            except ProcessCrashed as crash:
+                if not self.runs_own_episodes:
+                    raise
+                self.get_logger().error(f"{crash}, set up again at the next reset")
+                self.abort_episode(str(crash))
+                return
             clock.lap("launch")
 
             await environment.before_reset_episode()
@@ -1087,7 +1119,7 @@ class EpisodeNode(EnvNode):
                     for reason in reasons:
                         self.get_logger().error(reason)
                     if self._consecutive_reset_failures >= _MAX_CONSECUTIVE_RESET_FAILURES:
-                        raise RuntimeError(f"robot reset failed on {self._consecutive_reset_failures} consecutive episodes; treating the environment as unusable: {'; '.join(reasons)}")
+                        raise EnvUnusable(f"robot reset failed on {self._consecutive_reset_failures} consecutive episodes; treating the environment as unusable: {'; '.join(reasons)}")
                     self.fail_episode(reasons[0] if len(reasons) == 1 else "; ".join(reasons))
                 else:
                     self._consecutive_reset_failures = 0
@@ -1598,6 +1630,7 @@ class EpisodeNode(EnvNode):
         record: EpisodeRecord | None = None
         episode_id = 0
         respawn = True
+        unusable = False
         outcome_state = arena_runtime_msgs.action.RunEpisode.Result.FAILED
         outcome_info = ""
         try:
@@ -1616,6 +1649,7 @@ class EpisodeNode(EnvNode):
                 outcome_state = arena_runtime_msgs.action.RunEpisode.Result.FATAL
                 outcome_info = repr(e)
                 respawn = False
+                unusable = isinstance(e, EnvUnusable)
             else:
                 episode_id = record.episode_id
                 fut = self.event_loop.create_future()
@@ -1692,6 +1726,8 @@ class EpisodeNode(EnvNode):
                 goal_handle.succeed()
 
         fatal = outcome_state == arena_runtime_msgs.action.RunEpisode.Result.FATAL
+        if unusable and self.runs_own_episodes and rclpy.ok() and not self.stopping:
+            self.give_up(outcome_info)
         if respawn and rclpy.ok() and not fatal and (respawn_requested or self.rosparam[bool].get_unsafe("task.episode.auto_reset")):
             self._spawn_episode()
 
