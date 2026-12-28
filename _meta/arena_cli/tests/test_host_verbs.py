@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from arena_cli import host, upgrade
+from arena_cli import host, settings, upgrade
 from arena_cli.common import CLIError
 
 META = Path(__file__).resolve().parents[2]
@@ -373,6 +373,7 @@ case "$1 $2" in
     "image rm") grep -vx "$3" "$images" > "$images.new"; mv "$images.new" "$images" ;;
     "tag "*) echo "$3" >> "$images" ;;
     "commit "*) for last; do :; done; echo "$last" >> "$images"; echo "$last from a container" >> "$ENGINE_DIR/commits" ;;
+    "inspect --format") echo "$NETWORK" ;;
 esac
 """
 
@@ -405,6 +406,27 @@ def test_the_old_container_is_kept_with_what_was_installed_into_it(store: Path, 
     monkeypatch.setenv("CONTAINERS", "c0ffee")
     upgrade.keep_image("arena:arena-ws", "arena:arena-ws-old")
     assert (store / "commits").read_text().splitlines() == ["arena:arena-ws-old from a container"]
+
+
+@pytest.mark.parametrize(
+    ("container", "network", "named", "after"),
+    [
+        ("c0ffee", "host", "", "ARENA_NET=local\n"),
+        ("c0ffee", "arena-ws", "", ""),
+        ("", "host", "", ""),
+        ("c0ffee", "host", "ARENA_NET=lan\n", "ARENA_NET=lan\n"),
+        ("c0ffee", "host", "ARENA_NET=isolated\n", "ARENA_NET=isolated\n"),
+        ("c0ffee", "host", "ARENA_GPU=1\n", "ARENA_GPU=1\nARENA_NET=local\n"),
+    ],
+)
+def test_an_upgraded_workspace_keeps_the_host_network_its_container_was_on(store: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch, container: str, network: str, named: str, after: str) -> None:
+    monkeypatch.setenv("CONTAINERS", container)
+    monkeypatch.setenv("NETWORK", network)
+    monkeypatch.delenv("ARENA_ENV_FILE", raising=False)
+    (workspace / ".env").write_text(named)
+    assert upgrade.keep_network() == (after != named)
+    assert (workspace / ".env").read_text() == after
+    assert "local" in settings.NET_MODES
 
 
 def test_a_resumed_upgrade_moves_aside_what_the_failed_attempt_built(store: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

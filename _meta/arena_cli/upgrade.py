@@ -8,7 +8,8 @@ import sys
 import time
 
 from arena_cli import features, host
-from arena_cli.common import CLIError, _env, _reg_list
+from arena_cli.common import CLIError, _env, _env_set, _reg_list
+from arena_cli.settings import _env_value
 
 TARGET = "lyrical"
 STATE_FORMAT = "arena-upgrade/1"
@@ -34,10 +35,12 @@ moves build, install, log and the venv to .arena-host/<old distro>-<time>
 in the workspace, builds the image of BRANCH, recreates the container,
 lets its first boot update and build, checks out the submodules the old
 tree had, commits the image and runs `arena healthcheck`. Data, assets,
-.env and the installed features stay. An upgrade that stopped halfway is
-resumed by the same command, from the state in .arena-host/upgrade.json:
-it moves what the stopped attempt built to .arena-host/failed-<time> and
-builds again.
+.env and the installed features stay. A dev container on the host's
+network stays on it: a workspace that names no network gets
+ARENA_NET=local in .env. An upgrade that stopped halfway is resumed by
+the same command, from the state in .arena-host/upgrade.json: it moves
+what the stopped attempt built to .arena-host/failed-<time> and builds
+again.
 
 `arena upgrade {CLEAN} [--yes]` lists the trees and images the recorded
 upgrades of this workspace kept and removes them with `--yes`. Anything
@@ -272,6 +275,18 @@ def keep_image(image: str, kept: str) -> None:
         raise CLIError(f"could not keep the image {image} as {kept}")
 
 
+def keep_network() -> bool:
+    """Name the host's network in .env for a workspace that names none and whose dev container is on it, True when it did."""
+    ids = features.containers("arena", all_states=True)
+    if not ids or _env_value("ARENA_NET"):
+        return False
+    network = features.engine_output(["inspect", "--format", "{{.HostConfig.NetworkMode}}", ids[0]])
+    if network is None or network.strip() != "host":
+        return False
+    _env_set("ARENA_NET", "local")
+    return True
+
+
 def set_aside(distro: str, stamp: str) -> tuple[str, list[str]]:
     """Move the trees no other distro can use to .arena-host/<distro>-<stamp>, empty ones in their place, returning the directory and the trees it holds."""
     ws = _env("ARENA_WS_DIR")
@@ -334,6 +349,8 @@ def arrive(path: str) -> int:
     host.mark_reenter()
     if not state.get("kept_image"):
         sync_submodules()
+        if keep_network():
+            print("arena upgrade: the dev container stays on the host's network (ARENA_NET=local in .env), 'arena settings net isolated' gives it a network of its own")
         kept = free_image_name(image, state["from"], state["started"])
         keep_image(image, kept)
         state.update(kept_image=kept, stage="kept")
