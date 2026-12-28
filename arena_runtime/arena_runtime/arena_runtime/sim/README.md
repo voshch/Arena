@@ -326,6 +326,7 @@ command whose placement got no reading is placed again on the next tick.
 | `pause` / `unpause` | toggle the underlying sim clock |
 | `cleanup_namespace(prefix)` | delete all entities under `prefix`, return count removed |
 | `ensure_ready` | block until the sim's services are reachable |
+| `ensure_reachable` | the same for a sim the launch started as renderer, starting nothing (default: `ensure_ready`) |
 
 Registered in `LifecycleRegistry` alongside `SimulatorRegistry` ([`__init__.py`](__init__.py)).
 
@@ -334,6 +335,10 @@ proxy: two consecutive `pause`/`unpause` failures (`False` or raised) or step
 failures mark the sim dead, published latched on `state/sim`
 ([`SimState.msg`](../../../arena_runtime_msgs/msg/SimState.msg)), see the
 [arena_runtime README](../README.md) topic table.
+With a renderer beside the physics simulator the runtime offers its env
+services only once both are reachable. While it waits for the renderer it says
+so once a minute, with the renderer's `slow_start` hint, and it fails when the
+renderer is not reachable within `COMPILE_LIMIT_S`.
 Adapters signal a dead transport (a timed-out service call, not a genuine
 rejection) by raising [`SimUnavailable`](_interface.py) instead of returning
 `False`. `cleanup_namespace` should let it propagate. `arena_runtime_node` never
@@ -528,7 +533,17 @@ without ending it. Status is the latched `/arena/state/lockstep` topic
 `measured_rtf`, `tick`, `registrations`, `waiting_on`, `arrived`, and the
 run's cumulative counters: `gated_ticks` (ticks that waited on a hard
 channel) and `counts` (per channel topic, the ticks it was `due` on and
-the messages `received`), both reset when a run starts.
+the messages `received`), both reset when a run starts. A stall that lasts
+10 s logs two warnings. The first names each channel it waits on with its env,
+its last stamp and how long ago it arrived, the stamp it needs, and the nodes
+that publish its topic. The second gives the length once the channel is back,
+was dropped, or the run was stopped, and the publishers at that time. A producer
+that never sent reads "nothing received since it registered", one that hung
+after sending keeps its publisher and an old last stamp. A node that shut down
+leaves the ROS graph at once, a killed one only when its DDS lease ends (120 s),
+so until then it reads like a hung one. For a Gazebo sensor the publisher is the
+bridge, so a silent one in the graph can mean that Gazebo itself hangs, that the
+sensor stopped rendering, or that the bridge no longer passes messages on.
 
 `lockstep.autostart`/`lockstep.channels`/`lockstep.target_rtf`/
 `lockstep.paused` params are read once at bringup (launch args

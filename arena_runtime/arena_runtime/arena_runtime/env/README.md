@@ -99,18 +99,21 @@ the other end. The `Robot.TIMEOUT` limit is checked on these ticks too. The epis
 at the sim time of the tick that found the task done or timed out, and the
 termination watcher wakes on that tick.
 
-While the env has a placed robot, it registers a hard lockstep channel `judge`
-(`state/judge`, period 1/30 s) and stamps a `LockstepHeartbeat` with the sim
-time each pass of the tick loop covered, so under lockstep the sim never runs
-ahead of the judge. The channel is cleared once no robot is placed, and an env
-that shuts down drops all its lockstep channels before it cancels the goals of
-its robots, which need sim time to end. The pedestrian simulator's loops end
-before the robots and the simulator shut down. Once the goals ended,
+While the env has a placed robot, it registers a hard lockstep channel
+`judge/env_<id>` (`state/judge`, period 1/30 s) and stamps a `LockstepHeartbeat`
+with the sim time each pass of the tick loop covered, so under lockstep the sim
+never runs ahead of the judge. The channel is cleared once no robot is placed,
+and an env that shuts down drops all its lockstep channels before it cancels the
+goals of its robots, which need sim time to end. The pedestrian simulator's
+loops end before the robots and the simulator shut down. Once the goals ended,
 navigation, map server and robot nodes stop together, under Gazebo one after the
-other. When the tick loop stays silent for
-2 s while the sim is ahead of it, the node stamps keepalive heartbeats that pace
-the sim at wall rate, with one warning, so a stalled env slows the lockstep but
-never deadlocks it.
+other. When the tick loop stays silent for 2 s while the sim is ahead of it, the
+node stamps keepalive heartbeats that pace the sim at wall rate, with one
+warning, so a stalled env slows the lockstep but never deadlocks it. When the
+lockstep reports that it waits on a judge that has covered the sim's newest
+time, its stamp got lost, and the node sends it again every 0.2 s until the
+lockstep has it, with one warning, never while the lockstep is paused or the env
+resets.
 
 The next episode is one function of `EpisodeRuntime.pending` (a
 `TaskModeOverrides`, merged into by `queue_episode` and `reset_episode`) and an
@@ -559,7 +562,9 @@ readiness, `bring_up_controllers()`, for a robot whose simulator runs its
 `policy_controller` (listed in the simulator's `robot_controllers`) a wait of
 up to `task.episode.timeout.robot_ready` and at most 120 s for the policy's first action on
 `legged/action` (raising when none comes), `adapter.on_controllers_active` (arm
-adapters park every arm at its `stow` pose and wait until it settled), window
+adapters park every arm at its `stow` pose and wait until it settled, the learned
+planners' adapter waits up to `task.episode.timeout.robot_ready` and at most 120 s
+until the `planner_server` of a planner that needs a global plan is active), window
 close. The first reset then places the robot with its arms already parked.
 Controllers are driven here, not by `controller_manager/spawner`: each round
 reads `list_controllers` and issues the one call the snapshot needs (load an

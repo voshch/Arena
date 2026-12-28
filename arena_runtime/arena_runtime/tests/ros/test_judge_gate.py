@@ -41,7 +41,7 @@ def test_the_judge_holds_the_lockstep_from_a_placed_robot_until_the_env_leaves_a
         (registration,) = [r for r in status[-1].registrations if r.caller == caller]
         assert registration.env == str(env._namespace)
         (channel,) = registration.channels
-        assert (channel.name, channel.topic, channel.hard) == ("judge", str(env.service_namespace("state", "judge")), True)
+        assert (channel.name, channel.topic, channel.hard) == (f"judge/env_{rig.env_id}", str(env.service_namespace("state", "judge")), True)
         assert channel.period_s == pytest.approx(1.0 / 30.0)
         first = len(stamps)
         await until(lambda: len(stamps) > first + 30, "judge stamps", TIMEOUT)
@@ -102,5 +102,93 @@ def test_a_pulse_in_the_middle_of_a_keepalive_neither_breaks_it_nor_is_followed_
         placer.stop()
         episode.cancel()
         await asyncio.gather(episode, return_exceptions=True)
+
+    asyncio.run(on_running_env(body))
+
+
+def test_a_covered_stamp_is_sent_again_only_while_the_lockstep_waits_for_it(rclpy_context: object, fake_task_layer: object) -> None:
+    import arena_runtime_msgs.msg
+
+    async def body(env: object, rig: object) -> None:
+        stamps: list[int] = []
+        rig.probe.create_subscription(arena_runtime_msgs.msg.LockstepHeartbeat, str(env.service_namespace("state", "judge")), lambda msg: stamps.append(msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec), 1000)
+        episode = await start_episode(env)
+        placer = Placer(env, rig)
+        await placer.place("jackal", FRAME, 1.0, 1.0)
+        await until(lambda: len(stamps) > 30, "judge stamps", TIMEOUT)
+        env._tick_loop_task.cancel()
+        await asyncio.gather(env._tick_loop_task, return_exceptions=True)
+        covered = env.sim_time.to_nanoseconds() + 3600 * 10**9
+        env._pulse_judge(covered)
+        await until(lambda: covered in stamps, "the stamp", TIMEOUT)
+
+        async def repeats(waiting_on: list[str], *, paused: bool = False) -> int:
+            env._cb_lockstep_status(arena_runtime_msgs.msg.LockstepStatus(active=True, waiting_on=waiting_on, paused=paused))
+            await asyncio.sleep(0.5)
+            stamps.clear()
+            await asyncio.sleep(1.0)
+            return len(stamps)
+
+        await asyncio.sleep(2.5)
+        assert await repeats([]) == 0
+        assert await repeats(["nav/jackal"]) == 0
+        assert await repeats([env._judge_channel]) >= 3
+        assert set(stamps) == {covered}
+        assert await repeats([env._judge_channel], paused=True) == 0
+        async with env._reset_lock:
+            assert await repeats([env._judge_channel]) == 0
+        assert await repeats([env._judge_channel]) >= 3
+        assert await repeats([]) == 0
+        placer.stop()
+        episode.cancel()
+        await asyncio.gather(episode, return_exceptions=True)
+
+    asyncio.run(on_running_env(body))
+
+
+def test_only_the_env_whose_judge_the_lockstep_waits_for_repeats_its_stamp(rclpy_context: object, fake_task_layer: object) -> None:
+    import arena_runtime_msgs.msg
+    import rclpy.parameter
+    from arena_runtime.env.episode_node import EpisodeNode
+    from arena_runtime.testing.env_host import register_as_ros_future, release_node
+    from arena_runtime_msgs.srv import RegisterEnv
+
+    async def body(first: object, rig: object) -> None:
+        register = rig.probe.create_client(RegisterEnv, "/arena/register_env")
+        assert await asyncio.to_thread(register.wait_for_service, 10.0)
+        slot = await asyncio.wrap_future(register_as_ros_future(register.call_async(RegisterEnv.Request(caller_id="/second_env", env_id=0xFFFF, ns=""))))
+        assert slot.success, slot.error_msg
+        values = {"env_id": int(slot.env_id), "world": "map_empty", "sim": "dummy", "human": "dummy", "acoustics": "none", "task.episode.auto_reset": False}
+        second = EpisodeNode(namespace=f"/{slot.ns.strip('/')}", parameter_overrides=[rclpy.parameter.Parameter(name, value=value) for name, value in values.items()])
+        rig.executor.add_node(second)
+        try:
+            await asyncio.wait_for(second.setup(), TIMEOUT)
+            second.trigger_activate()
+            envs = [first, second]
+            stamps: dict[int, list[int]] = {0: [], 1: []}
+            for index, env in enumerate(envs):
+                rig.probe.create_subscription(arena_runtime_msgs.msg.LockstepHeartbeat, str(env.service_namespace("state", "judge")), lambda msg, index=index: stamps[index].append(msg.header.stamp.sec), 1000)
+                env._tick_loop_task.cancel()
+                await asyncio.gather(env._tick_loop_task, return_exceptions=True)
+                env._judge_gated = True
+                env._pulse_judge(env.sim_time.to_nanoseconds() + 3600 * 10**9)
+            assert first._judge_channel != second._judge_channel
+            await until(lambda: all(stamps.values()), "both stamps", TIMEOUT)
+            await asyncio.sleep(2.5)
+            for waited in (1, 0):
+                for env in envs:
+                    env._judge_repeated_ns = 0
+                    env._cb_lockstep_status(arena_runtime_msgs.msg.LockstepStatus(active=True, waiting_on=[envs[waited]._judge_channel]))
+                await asyncio.sleep(0.5)
+                for seen in stamps.values():
+                    seen.clear()
+                await asyncio.sleep(1.0)
+                assert len(stamps[waited]) >= 3
+                assert not stamps[1 - waited]
+                assert [bool(env._judge_repeated_ns) for env in envs] == [index == waited for index in range(2)]
+        finally:
+            await asyncio.wait_for(second.teardown(), TIMEOUT)
+            rig.executor.remove_node(second)
+            release_node(second)
 
     asyncio.run(on_running_env(body))

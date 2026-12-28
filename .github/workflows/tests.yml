@@ -235,7 +235,7 @@ jobs:
         run: |
           source install/setup.bash
           export PATH=/opt/venv/bin:$PATH
-          python -m pytest --timeout=630 -o faulthandler_timeout=600 _meta/arena_cli/tests
+          python -m pytest --timeout=630 -o faulthandler_timeout=660 -o faulthandler_exit_on_timeout=true _meta/arena_cli/tests
       - name: check the types
         if: always() && steps.build.outcome == 'success'
         run: |

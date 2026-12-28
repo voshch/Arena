@@ -328,6 +328,34 @@ async def _driven_run_waits_out_holds_and_serves_windows(rig: Rig) -> None:
     assert (await probe.register_channels([])).success
 
 
+async def _stall_logs_its_start_and_its_end(rig: Rig) -> None:
+    from arena_runtime_msgs.msg import LockstepChannel
+    from rcl_interfaces.msg import Log
+
+    probe = rig.probe
+    lines: list[str] = []
+    probe.create_subscription(Log, "/rosout", lambda msg: lines.append(msg.msg) if msg.msg.startswith("lockstep: stall") else None, 100)
+    response = await probe.register_channels([LockstepChannel(name="beat", topic=probe.beat_topic, type=HEARTBEAT, period_s=PERIOD, hard=True)])
+    assert response.success, response.error_msg
+    await probe.start_run()
+    await rig.until(lambda: len(lines) == 1, 40.0, "the line of the first stall")
+    assert "beat (" in lines[0] and probe.beat_topic in lines[0]
+    assert "nothing received since it registered" in lines[0]
+    assert "no publisher in the ROS graph" not in lines[0]
+    await asyncio.sleep(11.0)
+    assert len(lines) == 1
+
+    tick = probe.status_tick()
+    await _pulse(rig, tick, lambda: probe.stalled_on("beat") and probe.status_tick() > tick + PERIOD / 2, "second gate stall")
+    await rig.until(lambda: len(lines) == 3, 40.0, "the end of the first stall and the start of the second")
+    assert f"stall at {tick:.3f}s over after" in lines[1] and "beat (" in lines[1]
+    assert f"last stamp {tick:.3f}s received" in lines[2]
+
+    await probe.stop_run()
+    await rig.until(lambda: len(lines) == 4, 30.0, "the end of the stopped stall")
+    assert "cancelled after" in lines[3]
+
+
 def test_held_step(arena_rig) -> None:
     arena_rig(_held_step)
 
@@ -362,3 +390,7 @@ def test_driven_run(arena_rig) -> None:
 
 def test_driven_run_waits_out_holds_and_serves_windows(arena_rig) -> None:
     arena_rig(_driven_run_waits_out_holds_and_serves_windows)
+
+
+def test_stall_logs_its_start_and_its_end(arena_rig) -> None:
+    arena_rig(_stall_logs_its_start_and_its_end)

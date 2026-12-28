@@ -42,6 +42,7 @@ from arena_runtime.lockstep_gates import env_match
 from arena_runtime.registry import _SLOT_IDS, EnvRegistry, SweepClock, _extent_eq, sweep_verdict
 from arena_runtime.runtime_params import RuntimeParams
 from arena_runtime.sim import LifecycleRegistry, SimLifecycle, SimUnavailable, loop_rates
+from arena_runtime.sim._isaac_progress import COMPILE_LIMIT_S
 from arena_runtime.sim.dummy_simulator import DummyHost
 from arena_runtime.sim.loop_rates import LoopConstraints, LoopRates
 
@@ -122,16 +123,19 @@ async def _group_gone(popen: subprocess.Popen, timeout: float) -> bool:
 
 _WINDOW_REASON = "unpause_window"
 _LIFECYCLE_FAILURE_LIMIT = 2
+_RENDERER_NOTICE_S = 60.0
 _HOLD_SETTLE_S = 10.0
 
 
 class _LifecycleLiveness(SimLifecycle):
     """Lifecycle proxy: two consecutive failures mark the sim dead, step callers report explicitly."""
 
-    def __init__(self, node: ArenaRuntimeNode, inner: SimLifecycle, render: SimLifecycle | None) -> None:
+    def __init__(self, node: ArenaRuntimeNode, inner: SimLifecycle, render: SimLifecycle | None, render_limit: float = COMPILE_LIMIT_S, render_notice: float = _RENDERER_NOTICE_S) -> None:
         self._node = node
         self._inner = inner
         self._render = render
+        self._render_limit = render_limit
+        self._render_notice = render_notice
         self._failures = 0
 
     @property
@@ -146,6 +150,21 @@ class _LifecycleLiveness(SimLifecycle):
 
     async def ensure_ready(self) -> None:
         await self._inner.ensure_ready()
+        if self._render is None:
+            return
+        reachable = asyncio.ensure_future(self._render.ensure_reachable())
+        started = time.monotonic()
+        try:
+            while (left := started + self._render_limit - time.monotonic()) > 0:
+                done, _ = await asyncio.wait({reachable}, timeout=min(left, self._render_notice))
+                if done:
+                    reachable.result()
+                    return
+                self._node.get_logger().warning(f"waiting for the renderer, {time.monotonic() - started:.0f} s so far. {self._render.slow_start}".rstrip())
+        finally:
+            if not reachable.done():
+                reachable.cancel()
+        raise RuntimeError(f"the renderer did not offer its services within {self._render_limit:.0f} s")
 
     async def pause(self) -> bool:
         return await self._guard("pause", self._inner.pause())
@@ -284,10 +303,11 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
             10,
         )
 
-        self.get_logger().info(f"waiting for {sim_name} services to come up")
+        awaited = sim_name if render_lifecycle is None else f"{sim_name} and {self._params.SIM.value.value}"
+        self.get_logger().info(f"waiting for {awaited} services to come up")
         await self._lifecycle.ensure_ready()
         await self._apply_loop_rates(sim_name)
-        self.get_logger().info(f"{sim_name} services are up")
+        self.get_logger().info(f"{awaited} services are up")
 
         register_env_name = str(self.service_namespace("register_env"))
         if any(name == register_env_name for name, _ in self.get_service_names_and_types()):

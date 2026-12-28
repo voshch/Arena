@@ -132,6 +132,7 @@ def world_roots(env_id: int | str) -> list[str]:
 
 class IsaacHost(SimLifecycle):
     DEFAULTS = LoopRates(physics=0.004, render=0.02, ros=0.02)
+    slow_start = 'Isaac Sim fills its caches when it starts for the first time, this can take more than ten minutes on a slow machine. Later starts take about one.'
 
     def __init__(self, node: ArenaMixinNode, newton: bool) -> None:
         self._node = node
