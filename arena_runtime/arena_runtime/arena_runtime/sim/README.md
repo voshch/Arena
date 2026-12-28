@@ -528,7 +528,17 @@ without ending it. Status is the latched `/arena/state/lockstep` topic
 `measured_rtf`, `tick`, `registrations`, `waiting_on`, `arrived`, and the
 run's cumulative counters: `gated_ticks` (ticks that waited on a hard
 channel) and `counts` (per channel topic, the ticks it was `due` on and
-the messages `received`), both reset when a run starts.
+the messages `received`), both reset when a run starts. A stall that lasts
+10 s logs two warnings. The first names each channel it waits on with its env,
+its last stamp and how long ago it arrived, the stamp it needs, and the nodes
+that publish its topic. The second gives the length once the channel is back,
+was dropped, or the run was stopped, and the publishers at that time. A producer
+that never sent reads "nothing received since it registered", one that hung
+after sending keeps its publisher and an old last stamp. A node that shut down
+leaves the ROS graph at once, a killed one only when its DDS lease ends (120 s),
+so until then it reads like a hung one. For a Gazebo sensor the publisher is the
+bridge, so a silent one in the graph can mean that Gazebo itself hangs, that the
+sensor stopped rendering, or that the bridge no longer passes messages on.
 
 `lockstep.autostart`/`lockstep.channels`/`lockstep.target_rtf`/
 `lockstep.paused` params are read once at bringup (launch args
