@@ -44,8 +44,11 @@ again. One that failed only after its build, in the image commit or the
 healthcheck, runs just those again while Arena and its submodules stand
 on the commits it built.
 
-`arena upgrade {CLEAN} [--yes]` lists the trees and images the recorded
-upgrades of this workspace kept and removes them with `--yes`. Anything
+`arena upgrade {CLEAN} [--yes [IMAGE...]]` lists the trees and images
+the recorded upgrades of this workspace kept and removes them with
+`--yes`. It also lists, with their size, the images the workspace was
+built on before the upgrade and is not built on now. Another workspace
+may use those, so `--yes` removes only the ones named after it. Anything
 else under .arena-host or named like the image is listed and left alone.
 It refuses to remove what an unfinished upgrade still needs.
 
@@ -277,6 +280,40 @@ def keep_image(image: str, kept: str) -> None:
         raise CLIError(f"could not keep the image {image} as {kept}")
 
 
+def engine_images() -> dict[str, dict]:
+    """Every image of the engine by id, with its names, size and layers."""
+    out: dict[str, dict] = {}
+    for untagged in ([], ["--filter", "dangling=true"]):
+        for line in (features.engine_output(["image", "ls", "--no-trunc", "--format", "{{.ID}} {{.Repository}}:{{.Tag}} {{.Size}}", *untagged]) or "").splitlines():
+            ident, name, size = line.split(maxsplit=2)
+            entry = out.setdefault(ident.removeprefix("sha256:"), {"names": [], "size": size, "layers": []})
+            if "<none>" not in name and name not in entry["names"]:
+                entry["names"].append(name)
+    for line in (features.engine_output(["image", "inspect", "--format", "{{.Id}} {{range .RootFS.Layers}}{{.}},{{end}}", *out]) or "").splitlines() if out else []:
+        ident, _, layers = line.partition(" ")
+        out[ident.removeprefix("sha256:")]["layers"] = [layer for layer in layers.split(",") if layer]
+    return out
+
+
+def built_on(listed: dict[str, dict]) -> list[str]:
+    """Ids of this workspace's images and of every image they are built on."""
+    tag = _env("ARENA_IMAGE").rpartition(":")[2]
+    own = [entry["layers"] for entry in listed.values() if any(name.rpartition(":")[2] == tag for name in entry["names"])]
+    return sorted(ident for ident, entry in listed.items() if entry["layers"] and any(layers[: len(entry["layers"])] == entry["layers"] for layers in own))
+
+
+def left_behind(kept: list[str]) -> dict[str, str]:
+    """Images the workspace was built on before its finished upgrades and is not now, by name or short id, with their size."""
+    listed = engine_images()
+    before = {ident for state in recorded_states() if finishing_verb(state) is None for ident in state.get("built_on", [])}
+    out = {}
+    for ident in sorted((before & set(listed)) - set(built_on(listed))):
+        names = listed[ident]["names"]
+        if not set(names) & set(kept):
+            out[names[0] if names else ident[:12]] = listed[ident]["size"]
+    return out
+
+
 def keep_network() -> bool:
     """Name the host's network in .env for a workspace that names none and whose dev container is on it, True when it did."""
     ids = features.containers("arena", all_states=True)
@@ -393,6 +430,7 @@ def arrive(path: str) -> int:
     image = _env("ARENA_IMAGE")
     host.mark_reenter()
     if not state.get("kept_image"):
+        state["built_on"] = built_on(engine_images())
         sync_submodules()
         if keep_network():
             print("arena upgrade: the dev container stays on the host's network (ARENA_NET=local in .env), 'arena settings net isolated' gives it a network of its own")
@@ -485,21 +523,26 @@ def kept_things() -> tuple[list[str], list[str], list[str], dict[str, str]]:
 
 
 def clean(argv: list[str]) -> int:
-    """List what the finished upgrades kept, and remove it with --yes."""
-    if [arg for arg in argv if arg != "--yes"]:
-        raise CLIError(f"expected 'arena upgrade {CLEAN} [--yes]', without --yes it lists what it would remove")
+    """List what the finished upgrades kept and left behind, and remove the kept and the named with --yes."""
     dirs, images, alike, needed = kept_things()
+    behind = left_behind(images)
+    named = [arg for arg in argv if arg != "--yes"]
+    unknown = [arg for arg in named if arg.startswith("-") or arg not in behind]
+    if unknown or (named and "--yes" not in argv):
+        raise CLIError(f"expected 'arena upgrade {CLEAN} [--yes [IMAGE...]]', without --yes it lists what it would remove, IMAGE is one of: {', '.join(behind) or 'none'}, got: {' '.join(argv)}")
     for path in dirs:
         print(f"  trees  {os.path.join(host.workspace(), os.path.relpath(path, _env('ARENA_WS_DIR')))} ({_size(path)})")
     for name in images:
         print(f"  image  {name}")
+    for name, size in behind.items():
+        print(f"  image  {name} ({size}), used before the upgrade and not now, another workspace may use it: 'arena upgrade {CLEAN} --yes {name}' removes it")
     for name in alike:
         print(f"  not recorded by an upgrade of this workspace, left alone: {name}")
     for name in sorted(needed):
         print(f"  still needed, not removed: {name}")
     verbs = sorted(set(needed.values()))
     refusal = f"refusing to remove what an unfinished upgrade still needs, finish it first with '{verbs[0]}'" if verbs else ""
-    if not dirs and not images:
+    if not dirs and not images and not named:
         if refusal:
             raise CLIError(refusal)
         print("arena upgrade: nothing is kept")
@@ -510,7 +553,7 @@ def clean(argv: list[str]) -> int:
     rc = 0
     for path in dirs:
         shutil.rmtree(path)
-    for name in images:
+    for name in [*images, *named]:
         rc = features.engine(["image", "rm", name]) or rc
     path = state_path()
     if os.path.exists(path) and finishing_verb(read_state(path)) is None:

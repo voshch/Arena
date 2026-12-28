@@ -104,7 +104,7 @@ The scope of ROS 2 lives in the profiles `_meta/docker/fastdds.<scope>.xml` and 
 source arena
 arena upgrade                # prints the checks and the plan, changes nothing
 arena upgrade lyrical        # moves the workspace to the lyrical branch
-arena upgrade --clean        # lists what upgrades kept, --yes removes it
+arena upgrade --clean        # lists what upgrades kept and left behind, --yes removes what was kept
 ```
 
 `arena upgrade <branch>` moves an existing workspace to another distro branch of Arena. It refuses while Arena or one of its submodules holds uncommitted changes or commits no remote has, while git fails in one of them, or while forks exist. Then it switches Arena to the branch, moves the checked-out submodules to its pins, commits the old container to the image `<image>-<old distro>` (with a time suffix when that name is taken, never over an image), moves `build`, `install`, `log` and the venv to `.arena-host/<old distro>-<time>` in the workspace, builds the image of the branch, recreates the container, lets its first boot update and build, checks out the submodules the old tree had, commits the image and runs `arena healthcheck`. Data, assets, `.env` and the installed features stay. A dev container on the host's network stays on it: a workspace that names no network gets `ARENA_NET=local` in `.env`. A first boot whose update fails ends the upgrade at once with the last lines of the container. An upgrade that stopped halfway is resumed by the same command, which moves what the stopped attempt built to `.arena-host/failed-<time>` and builds again. One that failed only after its build, in the image commit or the healthcheck, runs just those again while Arena and its submodules stand on the commits it built.

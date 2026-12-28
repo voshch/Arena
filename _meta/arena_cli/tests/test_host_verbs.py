@@ -368,9 +368,9 @@ def test_the_closing_notes_name_what_was_kept_and_the_verb_that_removes_it(works
 STORE = """#!/bin/sh
 images="$ENGINE_DIR/images"
 case "$1 $2" in
-    "image inspect") grep -qx "$5" "$images" ;;
-    "image ls") cat "$images" ;;
-    "image rm") grep -vx "$3" "$images" > "$images.new"; mv "$images.new" "$images" ;;
+    "image inspect") case "$4" in "{{.Id}} "*) cat "$ENGINE_DIR/layers" 2>/dev/null ;; *) grep -qx "$5" "$images" ;; esac ;;
+    "image ls") case "$3" in --no-trunc) cat "$ENGINE_DIR/listing" 2>/dev/null ;; *) cat "$images" ;; esac ;;
+    "image rm") echo "$3" >> "$ENGINE_DIR/removed"; grep -vx "$3" "$images" > "$images.new"; mv "$images.new" "$images" ;;
     "tag "*) echo "$3" >> "$images" ;;
     "commit "*) for last; do :; done; echo "$last" >> "$images"; echo "$last from a container" >> "$ENGINE_DIR/commits" ;;
     "inspect --format") echo "$NETWORK" ;;
@@ -510,6 +510,41 @@ def test_clean_lists_what_is_kept_and_removes_it_only_with_yes(store: Path, work
     assert upgrade.run(["--clean", "--yes"]) == 0
     assert not aside.exists() and not path.exists() and (path.parent / "upgrade.20260101-000000.json").exists()
     assert (store / "images").read_text().splitlines() == ["arena:arena-ws"]
+
+
+def _engine_holds(store: Path, *rows: tuple[str, str, str, str]) -> None:
+    (store / "listing").write_text("".join(f"sha256:{ident} {name} {size}\n" for ident, name, size, _ in rows))
+    (store / "layers").write_text("".join(f"{ident} {layers}\n" for ident, _, _, layers in rows))
+
+
+def test_the_images_a_workspace_is_built_on_are_its_own_and_their_bases(store: Path) -> None:
+    _engine_holds(store, ("a" * 64, "arena:arena-ws", "7 GB", "l1,l2,l3"), ("b" * 64, "ros:old", "4 GB", "l1,l2"), ("c" * 64, "<none>:<none>", "1 GB", "l1"), ("d" * 64, "other:arena-next", "9 GB", "l1,x"), ("e" * 64, "sim:arena-ws", "20 GB", "s1"))
+    assert upgrade.built_on(upgrade.engine_images()) == ["a" * 64, "b" * 64, "c" * 64, "e" * 64]
+
+
+def test_an_upgrade_records_what_the_workspace_was_built_on_before_it_builds(store: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BASH_FUNC_arena_container_rm%%", "() { return 0; }")
+    monkeypatch.setenv("BASH_FUNC_arena_compose_build%%", "() { return 1; }")
+    _engine_holds(store, ("a" * 64, "arena:arena-ws", "7 GB", "l1,l2"), ("b" * 64, "ros:old", "4 GB", "l1"), ("c" * 64, "other:latest", "1 GB", "x"))
+    path = _seed_state(workspace, stage="departed")
+    assert upgrade.arrive(str(path)) == 1
+    assert json.loads(path.read_text())["built_on"] == ["a" * 64, "b" * 64]
+
+
+def test_clean_lists_the_images_left_behind_and_removes_only_the_named(store: Path, workspace: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    old, base, shared = "0" * 64, "1" * 64, "2" * 64
+    _engine_holds(store, ("9" * 64, "arena:arena-ws", "7 GB", "s1,n1"), (shared, "ubuntu:any", "1 GB", "s1"), (base, "ros:old", "4.2 GB", "o1"), (old, "<none>:<none>", "21.3 GB", "o1,o2"))
+    _seed_state(workspace, built_on=[old, base, shared])
+    assert upgrade.run(["--clean"]) == 0
+    out = capsys.readouterr().out
+    assert "image  ros:old (4.2 GB), used before the upgrade and not now, another workspace may use it: 'arena upgrade --clean --yes ros:old' removes it" in out
+    assert f"image  {old[:12]} (21.3 GB), used before the upgrade and not now" in out and "ubuntu:any" not in out
+    assert upgrade.run(["--clean", "--yes"]) == 0 and not (store / "removed").exists()
+    for argv in (["--clean", "ros:old"], ["--clean", "--yes", "ubuntu:any"]):
+        with pytest.raises(upgrade.CLIError, match=f"IMAGE is one of: {old[:12]}, ros:old"):
+            upgrade.run(argv)
+    assert upgrade.run(["--clean", "--yes", "ros:old", old[:12]]) == 0
+    assert (store / "removed").read_text().split() == ["ros:old", old[:12]]
 
 
 def test_clean_leaves_a_neighbor_workspaces_image_and_unrecorded_folders_alone(store: Path, workspace: Path, capsys: pytest.CaptureFixture[str]) -> None:
