@@ -416,8 +416,8 @@ def lock_versions(path: pathlib.Path) -> dict[str, set[str]]:
     return versions
 
 
-def collect_pins(root: pathlib.Path, repos: dict[str, list[str]], *, allow_missing: bool) -> dict[str, str]:
-    """Single-version registry pins from the locks of the given repos, refusing cross-repo conflicts."""
+def pin_owners(root: pathlib.Path, repos: dict[str, list[str]], *, allow_missing: bool) -> dict[str, dict[str, list[str]]]:
+    """The locks behind each single-version registry pin, by package and version."""
     owners: dict[str, dict[str, list[str]]] = {}
     for repo, members in sorted(repos.items()):
         home = lock_home(repo, members, root)
@@ -429,10 +429,37 @@ def collect_pins(root: pathlib.Path, repos: dict[str, list[str]], *, allow_missi
                 print(f"warning: {lock_label(home)} locks several versions of {name}, left unpinned", file=sys.stderr)
                 continue
             owners.setdefault(name, {}).setdefault(next(iter(versions)), []).append(lock_label(home))
-    conflicts = [f"  {name}: " + ", ".join(f"{version} in {' '.join(labels)}" for version, labels in sorted(by_version.items())) for name, by_version in sorted(owners.items()) if len(by_version) > 1]
+    return owners
+
+
+def collect_pins(root: pathlib.Path, repos: dict[str, list[str]], *, allow_missing: bool) -> dict[str, str]:
+    """Single-version registry pins from the locks of the given repos, refusing cross-repo conflicts the superproject's lock does not decide."""
+    return settled_pins(pin_owners(root, repos, allow_missing=allow_missing))
+
+
+def decided_version(by_version: dict[str, list[str]]) -> str | None:
+    """The version the superproject's lock holds, or the only one there is."""
+    return next((version for version, labels in by_version.items() if len(by_version) == 1 or lock_label(SUPERPROJECT) in labels), None)
+
+
+def settled_pins(owners: dict[str, dict[str, list[str]]]) -> dict[str, str]:
+    pins = {name: decided_version(by_version) for name, by_version in owners.items()}
+    conflicts = [f"  {name}: " + ", ".join(f"{version} in {' '.join(labels)}" for version, labels in sorted(by_version.items())) for name, by_version in sorted(owners.items()) if pins[name] is None]
     if conflicts:
         raise WorkspaceError("repo locks pin different versions, " + LOCK_HINT + " on a full tree:\n" + "\n".join(conflicts))
-    return {name: next(iter(by_version)) for name, by_version in owners.items()}
+    return {name: version for name, version in pins.items() if version is not None}
+
+
+def report_overruled(owners: dict[str, dict[str, list[str]]], *, listed: bool) -> None:
+    """Say in one line, or with `listed` one per package, where a submodule's lock differs from the superproject's."""
+    overruled = [(name, decided_version(by_version), other, labels) for name, by_version in sorted(owners.items()) for other, labels in sorted(by_version.items()) if other != decided_version(by_version)]
+    if not overruled:
+        return
+    if listed:
+        for name, version, other, labels in overruled:
+            print(f"  {name}: {version}, not the {other} of {' '.join(labels)}")
+    packages, locks = {entry[0] for entry in overruled}, {label for entry in overruled for label in entry[3]}
+    print(f"{lock_label(SUPERPROJECT)} decides {len(packages)} package version(s) that {len(locks)} submodule lock(s) hold differently" + ("" if listed else ", compose --differences lists them"))
 
 
 def compose_text(root: pathlib.Path, out: pathlib.Path, pins: dict[str, str]) -> tuple[str, int]:
@@ -469,7 +496,9 @@ def write_composed(root: pathlib.Path, out: pathlib.Path, pins: dict[str, str]) 
 def run_compose(args: argparse.Namespace) -> int:
     root = args.root
     repos = repo_members(root)
-    write_composed(root, (root / args.out).resolve(), collect_pins(root, repos, allow_missing=False))
+    owners = pin_owners(root, repos, allow_missing=False)
+    write_composed(root, (root / args.out).resolve(), settled_pins(owners))
+    report_overruled(owners, listed=args.differences)
     install_repo_hooks(root, repos)
     return 0
 
@@ -774,6 +803,7 @@ def build_parser() -> argparse.ArgumentParser:
     members.set_defaults(run=run_members)
     compose = sub.add_parser("compose", parents=[common], help="write the composed uv workspace pyproject.toml, pinned by the present repos' uv.lock files")
     add_out(compose)
+    compose.add_argument("--differences", action="store_true", help="name each package version a submodule's uv.lock holds differently from the root's, which wins")
     compose.set_defaults(run=run_compose)
     lock = sub.add_parser("lock", parents=[common], help="on a full tree, write repo manifests, lock the composed workspace and derive every repo's uv.lock from it")
     add_out(lock)
