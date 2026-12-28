@@ -1,11 +1,13 @@
 """arena upgrade: move a workspace to another distro branch, run outside the dev container."""
 
+import configparser
 import json
 import os
 import shutil
 import subprocess
 import sys
 import time
+from xml.etree import ElementTree
 
 from arena_cli import features, host
 from arena_cli.common import CLIError, _env, _env_set, _reg_list
@@ -37,12 +39,17 @@ lets its first boot update and build, checks out the submodules the old
 tree had, commits the image and runs `arena healthcheck`. Data, assets,
 .env and the installed features stay. A dev container on the host's
 network stays on it: a workspace that names no network gets
-ARENA_NET=local in .env. An upgrade that stopped halfway is resumed by
-the same command, from the state in .arena-host/upgrade.json: it moves
-what the stopped attempt built to .arena-host/failed-<time> and builds
-again. One that failed only after its build, in the image commit or the
-healthcheck, runs just those again while Arena and its submodules stand
-on the commits it built.
+ARENA_NET=local in .env. A planner below arena_planners/planners that
+does not build does not fail the upgrade when nothing outside it needs
+its packages: the last lines name it, its error and the commands that
+build it again or remove it. An upgrade that stopped halfway is resumed
+by the same command, from the state in .arena-host/upgrade.json. After
+an attempt that ran to its end and failed, it keeps what that attempt
+built and builds what is missing. After one that was stopped, it moves
+what was built to .arena-host/failed-<time> and builds again. One that
+failed only after its build, in the image commit or the healthcheck,
+runs just those again while Arena and its submodules stand on the
+commits it built.
 
 `arena upgrade {CLEAN} [--yes [IMAGE...]]` lists the trees and images
 the recorded upgrades of this workspace kept and removes them with
@@ -375,13 +382,81 @@ def _size(path: str) -> str:
 def leftovers(state: dict) -> list[str]:
     """What is kept of the distro the upgrade left, and the verb that drops it."""
     aside = os.path.join(_env("ARENA_WS_DIR"), host.STATE_DIR, state["aside"])
+    stopped = [name for name in sorted(os.listdir(host.state_dir())) if name.startswith("failed-") and os.path.isdir(os.path.join(host.state_dir(), name))]
     return [
         f"kept of {state['from']}: the trees {', '.join(state['trees']) or 'none'} in {os.path.join(host.workspace(), host.STATE_DIR, state['aside'])} ({_size(aside)}) and the image {state['kept_image']}",
+        *([f"kept of attempts that stopped: {', '.join(f'{name} ({_size(os.path.join(host.state_dir(), name))})' for name in stopped)} in {os.path.join(host.workspace(), host.STATE_DIR)}"] if stopped else []),
         f"to remove what is kept once this works: arena upgrade {CLEAN}",
     ]
 
 
 AFTER_BUILD = ("image commit", "arena healthcheck")
+PLANNERS = os.path.join("src", "Arena", "arena_planners")
+
+
+def packages() -> dict[str, tuple[str, set[str]]]:
+    """Every package below src by name: its folder and the packages its manifest depends on."""
+    found: dict[str, tuple[str, set[str]]] = {}
+    for folder, dirs, files in os.walk(os.path.join(_env("ARENA_WS_DIR"), "src")):
+        dirs[:] = [] if "COLCON_IGNORE" in files or "package.xml" in files else [name for name in dirs if not name.startswith(".")]
+        if "COLCON_IGNORE" in files or "package.xml" not in files:
+            continue
+        try:
+            manifest = ElementTree.parse(os.path.join(folder, "package.xml")).getroot()
+        except ElementTree.ParseError:
+            continue
+        found[(manifest.findtext("name") or "").strip()] = (folder, {(node.text or "").strip() for node in manifest if node.tag.endswith("depend")})
+    return found
+
+
+def planner_folders() -> dict[str, list[str]]:
+    """Each planner checkout below src/Arena/arena_planners/planners, with the planner names registered for it."""
+    root = os.path.join(_env("ARENA_WS_DIR"), PLANNERS)
+    listed = configparser.ConfigParser()
+    listed.read(os.path.join(root, ".gitmodules"))
+    out = {}
+    for section in listed.sections():
+        path = listed[section].get("path", "").strip()
+        if section.startswith("submodule ") and path.startswith("planners/"):
+            out[os.path.join(root, path)] = listed[section].get("planner", "").split() or [os.path.basename(path)]
+    return out
+
+
+def _first_error(package: str) -> str:
+    """The first line of a package's build that names an error, with the line after it when it ends in a colon."""
+    try:
+        with open(os.path.join(_env("ARENA_WS_DIR"), "log", "latest_build", package, "stderr.log"), errors="replace") as f:
+            lines = [line.strip() for line in f if line.strip() and "***" not in line]
+    except OSError:
+        return "no build log"
+    at = next((i for i, line in enumerate(lines) if "error" in line.lower()), None)
+    if at is None:
+        return lines[-1][:200] if lines else "no error line"
+    return " ".join(lines[at : at + 2] if lines[at].endswith(":") else lines[at : at + 1])[:200]
+
+
+def unbuilt_planners(since: float) -> dict[str, list[str]] | None:
+    """The planners a build begun at `since` left unbuilt, each with its packages and their errors, None when it left unbuilt a package that is no planner's own, that one outside its planner needs, or whose planner it never tried."""
+    known, folders = packages(), planner_folders()
+    tried: dict[str, list[str]] = {}
+    left: dict[str, list[str]] = {}
+    for package, (folder, _) in known.items():
+        result = os.path.join(_env("ARENA_WS_DIR"), "build", package, "colcon_build.rc")
+        try:
+            fresh = os.path.getmtime(result) >= since
+            with open(result) as f:
+                built = f.read().strip() == "0"
+        except OSError:
+            fresh, built = False, False
+        if built:
+            continue
+        home = next((path for path in folders if folder == path or folder.startswith(f"{path}{os.sep}")), None)
+        if home is None or any(package in needs and not other.startswith(f"{home}{os.sep}") and other != home for other, needs in known.values()):
+            return None
+        (tried if fresh else left).setdefault(home, []).append(f"{package}: {_first_error(package)}" if fresh else f"{package}: not built after that")
+    if not tried or any(home not in tried for home in left):
+        return None
+    return {" ".join(folders[home]): [*failed, *left.get(home, [])] for home, failed in tried.items()}
 
 
 def commits() -> dict[str, str]:
@@ -418,7 +493,14 @@ def close(path: str, state: dict, failed: list[str]) -> int:
     """Record how the upgrade ended and print its closing lines."""
     state.update(stage="failed" if failed else "done", failed=failed)
     write_state(path, state)
-    print(f"arena upgrade: {state['from']} to {state['to']}: " + (f"failed in {', '.join(failed)}, 'arena upgrade {state['to']}' resumes it" if failed else "done, every healthcheck passed"))
+    unbuilt = state.get("unbuilt", {})
+    without = f" without the planner(s) {', '.join(unbuilt)}, which did not build" if unbuilt else ""
+    print(f"arena upgrade: {state['from']} to {state['to']}: " + (f"failed in {', '.join(failed)}, 'arena upgrade {state['to']}' resumes it" if failed else f"done{without}, every healthcheck passed"))
+    for planner, errors in unbuilt.items():
+        for error in errors:
+            print(f"  planner {planner} is not built, {error}")
+    if unbuilt:
+        print(f"  everything else is built. To build them again: arena build, to remove them: arena planners rm {' '.join(unbuilt)}")
     for note in leftovers(state):
         print(f"  {note}")
     return 1 if failed else 0
@@ -449,7 +531,9 @@ def arrive(path: str) -> int:
         write_state(path, state)
     else:
         built = [name for name, tree in TREES if os.path.isdir(os.path.join(_env("ARENA_WS_DIR"), tree)) and os.listdir(os.path.join(_env("ARENA_WS_DIR"), tree))]
-        if built:
+        if built and state.get("stage") == "failed":
+            print(f"arena upgrade: the attempt before failed in {', '.join(state.get('failed', []))}, keeping what it built ({', '.join(built)}) and building what is missing")
+        elif built:
             attempt = os.path.basename(set_aside("failed", time.strftime("%Y%m%d-%H%M%S"))[0])
             state["attempts"] = [*[name for name in state.get("attempts", []) if name != attempt], attempt]
             write_state(path, state)
@@ -470,11 +554,15 @@ def arrive(path: str) -> int:
         for name in [name for name in state["features"] if name not in _reg_list()]:
             if host.inside("arena", "feature", name, "install"):
                 failed.append(f"feature {name}")
+        state["unbuilt"] = {}
+        began = time.time()
         if host.inside("bash", "-c", "BUILD_ALL=1 arena build"):
-            failed.append("arena build")
-        elif not failed:
+            state["unbuilt"] = unbuilt_planners(began) or {}
+            if not state["unbuilt"]:
+                failed.append("arena build")
+        if not failed:
             state["built"] = commits()
-            write_state(path, state)
+        write_state(path, state)
         if host.inside("arena", "feature", "docker", "commit") or host.recreate():
             failed.append("image commit")
         if host.inside("arena", "healthcheck"):
