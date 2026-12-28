@@ -716,6 +716,10 @@ def check(root: pathlib.Path) -> list[str]:
         problems += lock_problems(root, home, [] if home in members else members, manifest)
     for member in compute_members(root):
         problems += check_member(member, root)
+    try:
+        collect_pins(root, repos, allow_missing=True)
+    except WorkspaceError as conflict:
+        problems.append(str(conflict))
     return problems
 
 

@@ -707,7 +707,7 @@ def test_compose_lets_the_superproject_decide_a_version_a_submodule_locks_differ
     assert "  numpy: 2.1.0, not the 2.2.0 of sub/uv.lock" in out.splitlines()
 
 
-def test_compose_errors_on_submodules_that_conflict_about_a_package_the_superproject_does_not_lock(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_compose_and_check_refuse_submodules_that_conflict_about_a_package_the_superproject_does_not_lock(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = super_repo(tmp_path)
     make_submodule(root, "other")
     make_package(root, "other/pkg_o")
@@ -719,6 +719,9 @@ def test_compose_errors_on_submodules_that_conflict_about_a_package_the_superpro
     assert code == 2
     assert "attrs: 25.4.0 in other/uv.lock, 26.1.0 in sub/uv.lock" in err
     assert not (root / ".uv-workspace").exists()
+    code, out, _ = run(capsys, root, "check")
+    assert code == 1
+    assert "attrs: 25.4.0 in other/uv.lock, 26.1.0 in sub/uv.lock" in out
 
 
 def test_compose_leaves_forked_package_unpinned(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
