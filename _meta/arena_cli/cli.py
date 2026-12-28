@@ -2,6 +2,7 @@
 
 import contextlib
 import glob
+import importlib.util
 import os
 import subprocess
 import sys
@@ -663,13 +664,19 @@ def rebuild(args: list[str]) -> None:
 
 
 TEST_DEFAULT_SELECT = ("--packages-select-regex", "^arena_", "^task_generator$")
-NO_LAUNCH_TESTING = ("-pno:launch_testing", "-pno:launch_ros")
+TEST_TIMEOUT_S = 630
 
 
-def _without_launch_testing(argv: list[str]) -> list[str]:
-    """`argv` with the plugin off that skips a whole test folder when one file in it skips at import."""
+def _pytest_flags() -> list[str]:
+    """The flags CI passes: no launch_testing, a test fails after `TEST_TIMEOUT_S` and one stuck in C ends its process 30 s later."""
+    flags = ["-pno:launch_testing", "-pno:launch_ros", f"-ofaulthandler_timeout={TEST_TIMEOUT_S + 30}", "-ofaulthandler_exit_on_timeout=true"]
+    return [*flags, f"--timeout={TEST_TIMEOUT_S}"] if importlib.util.find_spec("pytest_timeout") else flags
+
+
+def _with_pytest_flags(argv: list[str]) -> list[str]:
+    """`argv` with `_pytest_flags` ahead of the pytest arguments given."""
     at = argv.index("--pytest-args") + 1 if "--pytest-args" in argv else len(argv)
-    return [*argv[:at], *([] if "--pytest-args" in argv else ["--pytest-args"]), *(f" {flag}" for flag in NO_LAUNCH_TESTING), *argv[at:]]
+    return [*argv[:at], *([] if "--pytest-args" in argv else ["--pytest-args"]), *(f" {flag}" for flag in _pytest_flags()), *argv[at:]]
 
 
 @verb(
@@ -692,8 +699,8 @@ def test(args: list[str]) -> None:
     except CLIError:
         pkgs = []
     os.environ.setdefault("ARENA_ASSETS_URL", "http://127.0.0.1:9")
-    os.environ["PYTEST_ADDOPTS"] = " ".join([os.environ.get("PYTEST_ADDOPTS", ""), *NO_LAUNCH_TESTING]).strip()
-    test_rc = _run("colcon", "test", "--base-paths", *ws.base_paths, "--build-base", ws.build_base, "--install-base", ws.install_base, "--event-handlers", "console_direct+", *_without_launch_testing(argv))
+    os.environ["PYTEST_ADDOPTS"] = " ".join([os.environ.get("PYTEST_ADDOPTS", ""), *_pytest_flags()]).strip()
+    test_rc = _run("colcon", "test", "--base-paths", *ws.base_paths, "--build-base", ws.build_base, "--install-base", ws.install_base, "--event-handlers", "console_direct+", *_with_pytest_flags(argv))
     from pathlib import Path
 
     from arena_cli.testsum import check_collection, summarize

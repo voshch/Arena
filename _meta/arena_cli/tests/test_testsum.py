@@ -129,6 +129,6 @@ def test_a_package_whose_tests_ran_passes_quietly(tmp_path: Path, capsys: pytest
 
 
 @pytest.mark.parametrize("given", [[], ["--pytest-args", "-k", "reset"]])
-def test_launch_testing_is_off_beside_the_pytest_arguments_given(given: list[str]) -> None:
-    flags = [f" {flag}" for flag in cli.NO_LAUNCH_TESTING]
-    assert cli._without_launch_testing(["--packages-select", "pkg", *given]) == ["--packages-select", "pkg", "--pytest-args", *flags, *given[1:]]
+def test_the_pytest_flags_go_ahead_of_the_arguments_given(given: list[str]) -> None:
+    flags = [f" {flag}" for flag in cli._pytest_flags()]
+    assert cli._with_pytest_flags(["--packages-select", "pkg", *given]) == ["--packages-select", "pkg", "--pytest-args", *flags, *given[1:]]

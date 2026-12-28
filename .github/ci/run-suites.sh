@@ -6,7 +6,7 @@ if [ $# -ne 1 ] || [ ! -f "$1" ]; then
   echo "  a lone package on one pytest-xdist worker per core, worker n on ROS domain ARENA_TEST_DOMAIN_BASE + n," >&2
   echo "  and the packages owning a GATED path under branch coverage of those paths into coverage/<package>.coverage," >&2
   echo "  streaming each line as <package>: <line> while it runs, a test past TEST_TIMEOUT_S (default 630) failing with every thread's stack," >&2
-  echo "  and every thread's stack printed 30 s before that limit, which names a test stuck in C code that the limit cannot end" >&2
+  echo "  and a test stuck in C code, which that limit cannot end, ending its process 30 s later with every thread's stack" >&2
   exit 2
 fi
 export WORKERS=1 ARENA_TEST_DOMAIN_BASE=40 COVERAGE_PACKAGES="" COVERAGE_ARGS="" TEST_TIMEOUT_S=${TEST_TIMEOUT_S:-630}
@@ -19,7 +19,7 @@ if [ -n "$GATED" ]; then
 fi
 mkdir -p log/suites coverage
 suite() {
-  local opts="--durations=25 --timeout=$TEST_TIMEOUT_S -o faulthandler_timeout=$((TEST_TIMEOUT_S - 30)) -pno:launch_testing -pno:launch_ros"
+  local opts="--durations=25 --timeout=$TEST_TIMEOUT_S -o faulthandler_timeout=$((TEST_TIMEOUT_S + 30)) -o faulthandler_exit_on_timeout=true -pno:launch_testing -pno:launch_ros"
   if [ "$WORKERS" -gt 1 ]; then
     opts="$opts -n $WORKERS"
   fi
