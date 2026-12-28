@@ -192,6 +192,8 @@ Each Arena package declares the pip packages it imports in the `[project]` table
 
 Locks follow manifest edits on their own: a commit that stages a `pyproject.toml` or `setup.py` relocks and stages the regenerated `uv.lock`. In this repo that runs through pre-commit, in submodules through `core.hooksPath`, which `arena update` sets. Relocking needs a full tree (all submodules initialized) and `uv` on `PATH`. Without them the hook skips and the `uv-workspace` check flags the stale lock. The relock runs the uv version pinned as `UV_VERSION` in [`_meta/tools/uv_workspace.py`](_meta/tools/uv_workspace.py) through `uv tool run`, whatever uv is on `PATH`, and resolves the composed workspace afresh each time, so every machine writes the same locks. Locks the hook touched in other repos are listed for you to commit there.
 
+This repo's manifests hold every package they list with `~=`: `~=2.4` allows 2.4 up to 3, `~=0.38.1` allows 0.38.1 up to 0.39. A `~=6.0` is written `>=6.0,<7`, since `colcon test` crashes on it. A bigger jump is an edit of that line in every manifest that lists the package, plus a relock. The `uv-workspace` check refuses a package without a bound or with different ones, `[tool.arena] unbounded` in the root `pyproject.toml` lists the exceptions, among them packages whose major version is the year. A version that turns out bad goes into `constraint-dependencies` under `[tool.uv]` there, as `"NAME!=VERSION"`.
+
 To move versions on purpose, on a full tree:
 ```bash
 python3 _meta/tools/uv_workspace.py lock --upgrade-package NAME   # one package

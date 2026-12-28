@@ -45,7 +45,7 @@ SETUP_KWARG_FIELDS = {
 COMPOSE_PROJECT_KEYS = ("name", "version", "requires-python", "dependencies")
 ENTRY_POINT_FIELDS = ("scripts", "gui-scripts", "entry-points")
 SUPERPROJECT = "."
-REPO_UV_DROPPED = ("package", "default-groups", "workspace", "sources")
+REPO_UV_DROPPED = ("package", "default-groups", "workspace", "sources", "constraint-dependencies")
 LOCK_HINT = "run python3 _meta/tools/uv_workspace.py lock"
 UV_VERSION = "0.9.26"
 HOOKS_DIR = "_meta/tools/githooks"
@@ -693,6 +693,29 @@ def lock_problems(root: pathlib.Path, home: str, members: list[str], manifest: d
     return [f"{label} is stale ({', '.join(stale)}), {LOCK_HINT}"] if stale else []
 
 
+def bound_problems(root: pathlib.Path, data: dict, members: list[str]) -> list[str]:
+    """Packages the superproject's manifests list without an upper bound, with different ones, or with a `~=N.0`, which `colcon test` crashes on, `[tool.arena] unbounded` lists the exceptions."""
+    free = own_packages(root) | {canonical(name) for name in data.get("tool", {}).get("arena", {}).get("unbounded", [])}
+    bounds: dict[str, dict[tuple[str, ...], list[str]]] = {}
+    for place in (SUPERPROJECT, *members):
+        manifest = load_toml(root / place / "pyproject.toml") or {}
+        entries = declared_requirements(manifest).union(*declared_groups(manifest).values())
+        for name, _, specifier in entries:
+            bounds.setdefault(name, {}).setdefault(specifier, []).append(manifest_label(place))
+    problems = []
+    for name, by_bound in sorted(bounds.items()):
+        if name in free:
+            continue
+        places = "; ".join(f"{','.join(bound) or 'no version'} in {', '.join(sorted(set(labels)))}" for bound, labels in sorted(by_bound.items()))
+        if not all(any(part.startswith(("~=", "==", "<")) for part in bound) for bound in by_bound):
+            problems.append(f"{name} needs a bound such as ~=1.2 ({places}), or a place in [tool.arena] unbounded")
+        elif len(by_bound) > 1:
+            problems.append(f"{name} has different bounds ({places})")
+        elif any(re.fullmatch(r"~=\d+(\.0)+", part) for bound in by_bound for part in bound):
+            problems.append(f"{name} needs its bound as >=N.0,<N+1, `colcon test` crashes on ~=N.0 ({places})")
+    return problems
+
+
 def check(root: pathlib.Path) -> list[str]:
     data = load_root(root)
     problems = []
@@ -720,7 +743,7 @@ def check(root: pathlib.Path) -> list[str]:
         collect_pins(root, repos, allow_missing=True)
     except WorkspaceError as conflict:
         problems.append(str(conflict))
-    return problems
+    return problems + bound_problems(root, data, repos.get(SUPERPROJECT, []))
 
 
 def run_check(args: argparse.Namespace) -> int:

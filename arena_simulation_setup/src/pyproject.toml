@@ -12,21 +12,22 @@ authors = [
 requires-python = ">=3.8"
 license = { text = "MIT" }
 dependencies = [
-    "shapely>=2.1",
-    "numpy>=1.24",
-    "attrs>=24.2.0",
-    "PyYAML>=6.0",
-    "cattrs>=25.1.1",
-    "pydantic>=2.11.5",
-    "pillow>=11.2.1",
-    "colourings>=0.4.1",
-    "aiofiles>=25.1.0",
-    "pycollada",
-    "requests",
-    "scipy",
+    "shapely~=2.2",
+    "numpy~=2.5",
+    "attrs>=26.1",
+    "PyYAML>=6.0,<7",
+    "cattrs>=26.1",
+    "pydantic~=2.14",
+    "pillow>=13.0,<14",
+    "colourings~=2.1",
+    "aiofiles>=25.1",
+    "httpx~=0.29.0",
+    "pycollada~=0.9.3",
+    "requests~=2.34",
+    "scipy~=1.18",
     "torch~=2.15.0",
-    "typing-extensions",
-    "usd-core",
+    "typing-extensions~=4.16",
+    "usd-core>=26.5",
 ]
 
 [project.urls]

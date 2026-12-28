@@ -2,13 +2,13 @@
 name = "rviz_utils"
 version = "0.0.0"
 dependencies = [
-    "numpy",
-    "pyyaml",
+    "numpy~=2.5",
+    "pyyaml>=6.0,<7",
 ]
 dynamic = ["authors", "classifiers", "description", "keywords", "license", "maintainers", "scripts"]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest~=9.2"]
 
 [tool.uv]
 package = false

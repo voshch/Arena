@@ -2,24 +2,24 @@
 name = "task_generator"
 version = "0.0.0"
 dependencies = [
-    "attrs",
-    "chromadb",
-    "filelock",
-    "google-genai",
-    "numpy",
-    "openai",
-    "pyyaml",
+    "attrs>=26.1",
+    "chromadb~=1.5",
+    "filelock~=4.7",
+    "google-genai~=2.34",
+    "numpy~=2.5",
+    "openai~=3.74",
+    "pyyaml>=6.0,<7",
     "rospkg",
-    "shapely",
-    "tqdm",
-    "transformers>=5.5.4",
-    "typing-extensions",
-    "watchdog",
+    "shapely~=2.2",
+    "tqdm~=4.70",
+    "transformers~=5.27",
+    "typing-extensions~=4.16",
+    "watchdog~=7.1",
 ]
 dynamic = ["description", "license", "maintainers", "scripts", "entry-points"]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest~=9.2"]
 
 [tool.uv]
 package = false

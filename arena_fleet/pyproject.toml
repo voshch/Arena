@@ -2,14 +2,14 @@
 name = "arena_fleet"
 version = "0.0.1"
 dependencies = [
-    "attrs",
-    "numpy",
-    "PyYAML",
+    "attrs>=26.1",
+    "numpy~=2.5",
+    "PyYAML>=6.0,<7",
 ]
 dynamic = ["authors", "description", "license", "maintainers", "scripts", "entry-points"]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest~=9.2"]
 
 [tool.pytest.ini_options]
 testpaths = ["test"]
