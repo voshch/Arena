@@ -486,13 +486,14 @@ class RobotManager(NodeInterface):
         _gen_goal_topic = self.namespace("goal_pose")
 
         self._stop_pub = self.node.create_publisher(geometry_msgs.msg.Twist, str(self.namespace("cmd_vel")), 1)
+        self._teleport_pub = self.node.create_publisher(std_msgs.msg.Header, str(self.namespace("teleport")), 10)
         self._task_pose_pub = self.node.create_publisher(geometry_msgs.msg.PoseStamped, str(self.namespace("task_pose")), 10)
         self._goal_pub = self.node.create_publisher(
             geometry_msgs.msg.PoseStamped,
             _gen_goal_topic,
             10,
         )
-        self._publishers += (self._stop_pub, self._task_pose_pub, self._goal_pub)
+        self._publishers += (self._stop_pub, self._teleport_pub, self._task_pose_pub, self._goal_pub)
 
     async def launch(self, node_names: set[str]):
         """Bring up the robot's navstack. Split from set_up_robot so callers can sequence the
@@ -1336,6 +1337,7 @@ class RobotManager(NodeInterface):
         target = self._environment_manager.realize(pose)
         if not stand:
             await self.come_to_rest(pose)
+        self._teleport_pub.publish(std_msgs.msg.Header(stamp=self.node.sim_time.to_msg()))
         if not await self._teleport_stepped(target, stand=stand):
             await self._teleport_windowed(target, stand=stand)
 

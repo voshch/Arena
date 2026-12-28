@@ -560,6 +560,9 @@ braking time from top speed (`MobileSpec.braking_time`) plus 1.35 s of sim time,
 warning that names the robot and its speed. A reset brings the whole fleet to rest before
 it teleports the first robot, so no legged robot stands at its start with a paused policy
 while the sim steps for another.
+Right before each jump the robot gets the sim time of it on `<robot>/teleport`
+(`std_msgs/Header`, stamp only), from which a walking policy holds its standing pose
+until `reset_end`.
 A teleport under a hold (every reset) advances the held sim one physics step at
 a time through arena_runtime_node's `sim_lifecycle/step` until a TF sample newer than
 the step puts the robot within 0.3 m of the target, at most 5 steps per
