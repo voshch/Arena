@@ -68,4 +68,4 @@ def test_flatsim_starts_the_server_through_the_feature() -> None:
         pytest.skip("flatsim feature not installed")
     proc = _launch("flatsim", with_flatsim=True)
     assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout.strip().splitlines()[-1]) == ["OpaqueFunction", "ExecuteProcess"]
+    assert json.loads(proc.stdout.strip().splitlines()[-1]) == ["OpaqueFunction", "NeededProcess"]

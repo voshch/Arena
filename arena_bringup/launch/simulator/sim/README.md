@@ -15,10 +15,10 @@ a `GroupAction` or `ExecuteProcess`.
 simulator key  ->  action
 ──────────────────────────────────────────────────────────────────
 dummy          ->  static_transform_publisher (map -> dummy TF only)
-flatsim        ->  ExecuteProcess: `arena feature flatsim launch`
-gazebo         ->  ExecuteProcess: `arena feature gazebo launch`
-isaac          ->  ExecuteProcess: `arena feature isaac  launch`
-mujoco         ->  ExecuteProcess: `arena feature mujoco launch`
+flatsim        ->  NeededProcess:  `arena feature flatsim launch`
+gazebo         ->  NeededProcess:  `arena feature gazebo launch`
+isaac          ->  NeededProcess:  `arena feature isaac  launch`
+mujoco         ->  NeededProcess:  `arena feature mujoco launch`
 ```
 
 The `simulator` `LaunchArgument` is declared *after* the `SelectAction` is
@@ -57,7 +57,7 @@ services bridge (create, remove, set_pose, control).
 ## Feature-gated delegation
 
 The real simulators run via their feature `launch` verb: `sim.launch.py`
-delegates with an `ExecuteProcess` (`bash -c 'arena feature <sim> launch ...'`,
+delegates with a `NeededProcess` (`bash -c 'arena feature <sim> launch ...'`,
 `on_exit=Shutdown`). The verb refuses unless the feature is installed
 (`arena feature <sim> install`), so the dispatcher is the single live entry and
 the verb is never a dead path. Forwarded args: gazebo gets
@@ -121,7 +121,7 @@ arena_mujoco:  run_mujoco.launch.py                           (MuJoCo server)
 
 1. Add a feature with a `launch` verb that exec's the real bringup
    (in `arena_bringup` or the feature's own package).
-2. In `sim.launch.py`, call `launch_simulator.add("<name>", ExecuteProcess(...))`
+2. In `sim.launch.py`, call `launch_simulator.add("<name>", NeededProcess(...))`
    delegating to `arena feature <name> launch`.
 3. The new key appears in `launch_simulator.keys` automatically, so the
    `simulator` argument's `choices` list updates without extra changes.

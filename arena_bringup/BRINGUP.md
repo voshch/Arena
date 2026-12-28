@@ -40,7 +40,9 @@ with 0 once none of its children is left. When the runtime evicts an env for
 missing heartbeats (`env.heartbeat_timeout`), or an env that runs its own
 episodes gives up (its robots crashed, or failed to reset, in three episodes in
 a row), the launch names it with the reason and its log file, and exits with 1
-if no env is left.
+if no env is left. When a simulator or renderer process ends by itself, the
+runtime names it with its exit code and last error lines, and the launch ends with a
+nonzero exit code.
 
 ---
 

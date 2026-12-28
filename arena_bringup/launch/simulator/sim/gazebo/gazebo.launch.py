@@ -14,11 +14,11 @@ import xml.etree.ElementTree as ET
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription, SomeSubstitutionsType
-from launch.actions import ExecuteProcess, GroupAction, LogInfo, OpaqueFunction, SetEnvironmentVariable
+from launch.actions import GroupAction, LogInfo, OpaqueFunction, SetEnvironmentVariable
 from launch.conditions import IfCondition
 from launch.substitutions import PathJoinSubstitution
 
-from arena_bringup.actions import gz_services_bridge
+from arena_bringup.actions import NeededProcess, gz_services_bridge
 from arena_bringup.defaults import gz_discovery_env
 from arena_bringup.future import IfElseSubstitution, PythonExpression  # noqa
 from arena_bringup.gazebo_gui import fixed_viewport_config, parse_resolution
@@ -429,7 +429,7 @@ def generate_launch_description():
         gz_bin = shutil.which('gz')
         if gz_bin is None:
             raise RuntimeError("gz not found on PATH")
-        gz_server = ExecuteProcess(
+        gz_server = NeededProcess(
             cmd=[*(_VGL if gpu else []), 'ruby', gz_bin, 'sim', *shlex.split(gz_args), '--force-version', '8'],
             name='gazebo',
             output='screen',
