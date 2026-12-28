@@ -559,7 +559,9 @@ readiness, `bring_up_controllers()`, for a robot whose simulator runs its
 `policy_controller` (listed in the simulator's `robot_controllers`) a wait of
 up to `task.episode.timeout.robot_ready` and at most 120 s for the policy's first action on
 `legged/action` (raising when none comes), `adapter.on_controllers_active` (arm
-adapters park every arm at its `stow` pose and wait until it settled), window
+adapters park every arm at its `stow` pose and wait until it settled, the learned
+planners' adapter waits up to `task.episode.timeout.robot_ready` and at most 120 s
+until the `planner_server` of a planner that needs a global plan is active), window
 close. The first reset then places the robot with its arms already parked.
 Controllers are driven here, not by `controller_manager/spawner`: each round
 reads `list_controllers` and issues the one call the snapshot needs (load an

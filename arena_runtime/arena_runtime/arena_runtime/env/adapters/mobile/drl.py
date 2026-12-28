@@ -40,6 +40,8 @@ _BEAT_STEP_TIMEOUT_S = 0.5
 PEDS_CHOICES = ("truth", "perceived")
 PEDESTRIANS_TYPE = "arena_people_msgs/PedestrianFrame"
 _PERCEPTION_START_S = 120.0
+_PLAN_SERVER = "planner_server"
+_PLAN_SERVER_TIMEOUT = 120.0
 _FIRST_PEOPLE_S = 2.0
 
 
@@ -422,6 +424,20 @@ class DrlAdapter(MobileAdapter):
         await super().wait_until_ready(robot, node_paths)
         if self._peds == "perceived":
             await self._await_perception(robot, ns)
+
+    async def on_controllers_active(self, robot: RobotManager) -> None:
+        await super().on_controllers_active(robot)
+        if self._needs_global_plan():
+            await self._await_plan_server(robot)
+
+    async def _await_plan_server(self, robot: RobotManager) -> None:
+        """Wait until the server the plan bridge asks is active, it takes no request before that."""
+        import lifecycle_msgs.msg  # noqa: PLC0415
+
+        server = str(robot.namespace(_PLAN_SERVER))
+        timeout = min(robot.node.conf.Robot.READY_TIMEOUT.value, _PLAN_SERVER_TIMEOUT)
+        if not await robot.node.wait_for_lifecycle_state_async(server, lifecycle_msgs.msg.State.PRIMARY_STATE_ACTIVE, check_interval=0.1, timeout=timeout):
+            raise RuntimeError(f"robot {robot.name!r}: the global planner {server} of its planner {self._planner_name!r} is not active after {timeout:.0f}s")
 
     async def _await_perception(self, robot: RobotManager, namespace: str) -> None:
         """Wait for the first message of the robot's own people perception."""
