@@ -1,0 +1,25 @@
+<?xml version="1.0" ?>
+<sdf version="1.9">
+  <model name="render_engine">
+    <static>true</static>
+    <link name="link">
+      <sensor name="ready" type="gpu_lidar">
+        <topic>/gazebo/render/ready</topic>
+        <update_rate>0.001</update_rate>
+        <lidar>
+          <scan>
+            <horizontal>
+              <samples>1</samples>
+              <min_angle>0</min_angle>
+              <max_angle>0</max_angle>
+            </horizontal>
+          </scan>
+          <range>
+            <min>0.1</min>
+            <max>1</max>
+          </range>
+        </lidar>
+      </sensor>
+    </link>
+  </model>
+</sdf>

@@ -338,7 +338,13 @@ failures mark the sim dead, published latched on `state/sim`
 With a renderer beside the physics simulator the runtime offers its env
 services only once both are reachable. While it waits for the renderer it says
 so once a minute, with the renderer's `slow_start` hint, and it fails when the
-renderer is not reachable within `COMPILE_LIMIT_S`.
+renderer is not reachable within `COMPILE_LIMIT_S`. Gazebo loads its
+render engine only once a sensor exists, which takes from under a second to more
+than a minute on a busy machine. A headless
+launch whose EGL opens the GPU adds the `render_engine` model of
+`configs/gazebo/render_engine.sdf`, one lidar nobody reads, so it does so at its
+own start, and `GazeboHost` counts as reachable once that lidar's gz topic
+`/gazebo/render/ready` has a publisher. After 180 s it warns and goes on. A world without that model is not waited for.
 Adapters signal a dead transport (a timed-out service call, not a genuine
 rejection) by raising [`SimUnavailable`](_interface.py) instead of returning
 `False`. `cleanup_namespace` should let it propagate. `arena_runtime_node` never
