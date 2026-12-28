@@ -6,6 +6,7 @@ import math
 import typing
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 pytest.importorskip("rclpy")
@@ -67,7 +68,7 @@ def test_teleport_moves_the_engine_agents_and_pulses_teleported(rig: BridgeRig) 
     assert rig.run(rig.bridge.pedestrian_teleport({"env_0/rider": (130.0, 55.0), "env_0/walker": (131.0, 55.0)}))
     (request,) = rig.engine["teleport_agents"]
     assert list(request.agent_id) == [1, 2]
-    assert [(p.x, p.y) for p in request.pose] == pytest.approx([(30.0, 5.0), (31.0, 5.0)])
+    assert np.array([(p.x, p.y) for p in request.pose]) == pytest.approx(np.array([(30.0, 5.0), (31.0, 5.0)]))
     assert rig.engine.stimuli == [(1, "teleported", 1.0), (2, "teleported", 1.0)]
 
     rig.bridge._agent_states_callback(_states((1, 0.0, 0.0), (2, 0.0, 0.0), sec=1))

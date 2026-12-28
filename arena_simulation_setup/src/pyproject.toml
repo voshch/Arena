@@ -24,7 +24,7 @@ dependencies = [
     "pycollada",
     "requests",
     "scipy",
-    "torch",
+    "torch~=2.15.0",
     "typing-extensions",
     "usd-core",
 ]
