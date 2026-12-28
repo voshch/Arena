@@ -219,6 +219,8 @@ def test_a_removed_robots_frozen_node_is_neither_pinged_nor_named(rclpy_context:
 
 def test_a_killed_node_counts_as_replaced_once_its_successor_answers(rclpy_context: object) -> None:
     async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        from arena_runtime.env.robot_manager.robot_manager import _REPLACED_PING, _REPLACED_TIMEOUT
+
         await _until_all_answer(pinger, 4)
         listed = {f"{NS}/victim"}
         assert listed <= pinger.present()
@@ -229,8 +231,8 @@ def test_a_killed_node_counts_as_replaced_once_its_successor_answers(rclpy_conte
             async with asyncio.timeout(1.5):
                 await pinger.replaced(listed, {}, 0.5)
         children.update(_spawn("victim"))
-        async with asyncio.timeout(15.0):
-            await pinger.replaced(listed, {}, 0.5)
+        async with asyncio.timeout(_REPLACED_TIMEOUT):
+            await pinger.replaced(listed, {}, _REPLACED_PING)
         pinger.close()
 
     _with_pinger(scenario)
@@ -238,16 +240,18 @@ def test_a_killed_node_counts_as_replaced_once_its_successor_answers(rclpy_conte
 
 def test_a_node_without_a_successor_counts_as_replaced_once_it_left(rclpy_context: object) -> None:
     async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        from arena_runtime.env.robot_manager.robot_manager import _REPLACED_PING, _REPLACED_TIMEOUT
+
         children["silent"] = subprocess.Popen([sys.executable, "-c", _SILENT_CHILD, NS, "silent"])
         await _until_all_answer(pinger, 4)
         listed = {f"{NS}/silent"}
         while not listed <= pinger.present():
             await asyncio.sleep(0.2)
-        waiting = asyncio.create_task(pinger.replaced(listed, {}, 0.5))
+        waiting = asyncio.create_task(pinger.replaced(listed, {}, _REPLACED_PING))
         await asyncio.sleep(1.5)
         assert not waiting.done()
         children["silent"].send_signal(signal.SIGINT)
-        async with asyncio.timeout(15.0):
+        async with asyncio.timeout(_REPLACED_TIMEOUT):
             await waiting
         pinger.close()
 
@@ -259,6 +263,8 @@ def test_a_killed_action_server_counts_as_replaced_once_its_successor_offers_the
         return subprocess.Popen([sys.executable, "-c", _LATE_ACTION_CHILD, "tasks", NS, str(offer)])
 
     async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        from arena_runtime.env.robot_manager.robot_manager import _REPLACED_PING, _REPLACED_TIMEOUT
+
         now, later = tmp_path / "now", tmp_path / "later"
         now.touch()
         children["tasks"] = server(now)
@@ -270,13 +276,13 @@ def test_a_killed_action_server_counts_as_replaced_once_its_successor_offers_the
         children["tasks"].wait()
         children["tasks"] = server(later)
         listed = {f"{NS}/tasks"}
-        async with asyncio.timeout(15.0):
-            await pinger.replaced(listed, {}, 0.5)
-        waiting = asyncio.create_task(pinger.replaced(listed, servers, 0.5))
+        async with asyncio.timeout(_REPLACED_TIMEOUT):
+            await pinger.replaced(listed, {}, _REPLACED_PING)
+        waiting = asyncio.create_task(pinger.replaced(listed, servers, _REPLACED_PING))
         await asyncio.sleep(1.5)
         assert not waiting.done()
         later.touch()
-        async with asyncio.timeout(10.0):
+        async with asyncio.timeout(_REPLACED_TIMEOUT):
             await waiting
         pinger.close()
 
