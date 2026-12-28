@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from arena_cli.build import Workspace, _changed_build_type, _selects_packages, _stale, prune_dangling_links, require_built_interfaces, stale_interfaces, stale_launch_interfaces, tree_workspace
+from arena_cli.build import SOURCE_STATE, Workspace, _changed_build_type, _remember_sources, _selects_packages, _source_state, _stale, prune_dangling_links, require_built_interfaces, stale_interfaces, stale_launch_interfaces, tree_workspace
 from arena_cli.cli import _select_args
 from arena_cli.common import CLIError
 
@@ -31,44 +31,127 @@ def _package(tmp_path: Path, name: str, rc: str = "0") -> tuple[Workspace, Path]
     return Workspace([], [], str(tmp_path / "build"), str(tmp_path / "install")), src
 
 
-def test_stale_skips_a_package_installed_after_its_source(tmp_path: Path) -> None:
+def _build(ws: Workspace, name: str, src: Path, at: float) -> None:
+    """A successful arena build of the package at that time, on its source as it stands."""
+    since = int(at * 1e9)
+    state = _source_state(str(src))
+    rc = Path(ws.build_base, name, "colcon_build.rc")
+    rc.write_text("0")
+    os.utime(rc, (at, at))
+    _remember_sources(ws, {name: state}, since)
+
+
+def test_stale_skips_a_package_built_after_its_source(tmp_path: Path) -> None:
     ws, src = _package(tmp_path, "fresh")
     _touch_tree(src, 1_000)
-    _touch_tree(tmp_path / "install" / "fresh", 2_000)
+    _build(ws, "fresh", src, 2_000)
     assert _stale(f"fresh\t{src}\t(ros.ament_python)\n", ws) == []
 
 
-def test_stale_flags_a_source_edited_after_install(tmp_path: Path) -> None:
+def test_stale_flags_a_source_edited_after_its_build(tmp_path: Path) -> None:
     ws, src = _package(tmp_path, "edited")
-    _touch_tree(tmp_path / "install" / "edited", 1_000)
-    _touch_tree(src, 2_000)
+    _touch_tree(src, 1_000)
+    _build(ws, "edited", src, 2_000)
+    os.utime(src / "package.xml", (3_000, 3_000))
     assert _stale(f"edited\t{src}\t(ros.ament_cmake)\n", ws) == [("edited", "ros.ament_cmake")]
+
+
+def test_stale_flags_a_source_file_added_before_a_launch_wrote_into_the_install_tree(tmp_path: Path) -> None:
+    ws, src = _package(tmp_path, "launched")
+    _touch_tree(src, 1_000)
+    _build(ws, "launched", src, 2_000)
+    (src / "render_engine.sdf").write_text("<sdf/>")
+    os.utime(src / "render_engine.sdf", (3_000, 3_000))
+    staging = tmp_path / "install" / "launched" / "share" / "staging"
+    staging.mkdir()
+    (staging / "deps").write_text("launched\n")
+    assert _stale(f"launched\t{src}\t(ros.ament_cmake)\n", ws) == [("launched", "ros.ament_cmake")]
+
+
+def test_stale_flags_a_source_edited_while_its_build_ran(tmp_path: Path) -> None:
+    ws, src = _package(tmp_path, "raced")
+    _touch_tree(src, 1_000)
+    before = _source_state(str(src))
+    os.utime(src / "package.xml", (2_500, 2_500))
+    rc = tmp_path / "build" / "raced" / "colcon_build.rc"
+    os.utime(rc, (3_000, 3_000))
+    _remember_sources(ws, {"raced": before}, int(2_000 * 1e9))
+    assert _stale(f"raced\t{src}\t(ros.ament_cmake)\n", ws) == [("raced", "ros.ament_cmake")]
 
 
 def test_stale_flags_a_failed_last_build(tmp_path: Path) -> None:
     ws, src = _package(tmp_path, "failed", rc="1")
     _touch_tree(src, 1_000)
-    _touch_tree(tmp_path / "install" / "failed", 2_000)
+    os.utime(tmp_path / "build" / "failed" / "colcon_build.rc", (2_000, 2_000))
     assert _stale(f"failed\t{src}\t(ros.ament_python)\n", ws) == [("failed", "ros.ament_python")]
 
 
-def test_stale_ignores_a_pycache_written_into_the_source_after_install(tmp_path: Path) -> None:
+def test_a_failed_build_records_no_source_state(tmp_path: Path) -> None:
+    ws, src = _package(tmp_path, "broken", rc="1")
+    _remember_sources(ws, {"broken": _source_state(str(src))}, 0)
+    assert not (tmp_path / "build" / "broken" / SOURCE_STATE).exists()
+
+
+def test_a_package_the_build_left_alone_keeps_its_source_state(tmp_path: Path) -> None:
+    ws, src = _package(tmp_path, "untouched")
+    _touch_tree(src, 1_000)
+    _build(ws, "untouched", src, 2_000)
+    recorded = (tmp_path / "build" / "untouched" / SOURCE_STATE).read_text()
+    os.utime(src / "package.xml", (3_000, 3_000))
+    _remember_sources(ws, {"untouched": _source_state(str(src))}, int(4_000 * 1e9))
+    assert (tmp_path / "build" / "untouched" / SOURCE_STATE).read_text() == recorded
+
+
+def test_stale_ignores_a_pycache_written_into_the_source_after_its_build(tmp_path: Path) -> None:
     ws, src = _package(tmp_path, "imported")
     _touch_tree(src, 1_000)
-    _touch_tree(tmp_path / "install" / "imported", 2_000)
+    _build(ws, "imported", src, 2_000)
     (src / "__pycache__").mkdir()
     (src / "__pycache__" / "mod.cpython-312.pyc").write_text("")
     assert _stale(f"imported\t{src}\t(ros.ament_python)\n", ws) == []
 
 
-def test_stale_flags_a_source_file_deleted_after_its_pycache(tmp_path: Path) -> None:
+def test_stale_flags_a_source_file_deleted_after_its_build(tmp_path: Path) -> None:
     ws, src = _package(tmp_path, "pruned")
     (src / "gone.py").write_text("")
-    (src / "__pycache__").mkdir()
     _touch_tree(src, 1_000)
-    _touch_tree(tmp_path / "install" / "pruned", 2_000)
+    _build(ws, "pruned", src, 2_000)
     (src / "gone.py").unlink()
     assert _stale(f"pruned\t{src}\t(ros.ament_python)\n", ws) == [("pruned", "ros.ament_python")]
+
+
+def test_stale_skips_a_snapshot_whose_folders_and_links_carry_new_times_and_a_file_an_older_one(tmp_path: Path) -> None:
+    ws, src = _package(tmp_path, "frozen")
+    (src / "launch").mkdir()
+    (src / "launch" / "run.launch.py").write_text("")
+    (src / "link").symlink_to("launch/run.launch.py")
+    _touch_tree(src, 1_000)
+    _build(ws, "frozen", src, 2_000)
+    copy = tmp_path / "fork" / "src" / "frozen"
+    shutil.copytree(src, copy, symlinks=True)
+    for folder in [copy, *(path for path in copy.rglob("*") if path.is_dir())]:
+        os.utime(folder, (5_000, 5_000))
+    os.utime(copy / "launch" / "run.launch.py", (500, 500))
+    assert _stale(f"frozen\t{copy}\t(ros.ament_python)\n", ws) == []
+
+
+def test_stale_flags_a_source_state_it_cannot_read(tmp_path: Path) -> None:
+    ws, src = _package(tmp_path, "garbled")
+    _touch_tree(src, 1_000)
+    _build(ws, "garbled", src, 2_000)
+    (tmp_path / "build" / "garbled" / SOURCE_STATE).write_text("0123abcd\n")
+    assert _stale(f"garbled\t{src}\t(ros.ament_python)\n", ws) == [("garbled", "ros.ament_python")]
+
+
+def test_stale_goes_by_the_time_of_a_build_that_recorded_no_source_state(tmp_path: Path) -> None:
+    ws, src = _package(tmp_path, "older")
+    _touch_tree(src, 1_000)
+    os.utime(tmp_path / "build" / "older" / "colcon_build.rc", (2_000, 2_000))
+    os.utime(src, (5_000, 5_000))
+    row = f"older\t{src}\t(ros.ament_python)\n"
+    assert _stale(row, ws) == []
+    os.utime(src / "package.xml", (3_000, 3_000))
+    assert _stale(row, ws) == [("older", "ros.ament_python")]
 
 
 def test_stale_flags_a_never_built_package(tmp_path: Path) -> None:
