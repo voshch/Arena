@@ -1,5 +1,6 @@
 """Unit tests for the arena_robots feature backend's submodule map."""
 
+import argparse
 from pathlib import Path
 
 import pytest
@@ -148,6 +149,19 @@ def test_uri_owner():
 def _check_out(arena: Path, path: str) -> None:
     (arena / path).mkdir(parents=True, exist_ok=True)
     (arena / path / ".git").write_text("gitdir: elsewhere\n")
+
+
+def test_check_counts_a_missing_mesh_but_none_in_an_xml_comment(tmp_path, capsys):
+    arena = _arena(tmp_path)
+    _check_out(arena, "arena_robots/arena_robots/robots/mpo700/meshes")
+    mesh = '<mesh filename="package://arena_robots/robots/mpo700/meshes/{}.dae"/>'
+    urdf = arena / robots.ROBOTS_PREFIX / "mpo700" / "mpo700.urdf.xacro"
+    urdf.write_text(f"<robot>\n<!--{mesh.format('one_line')}-->\n<!--\n{mesh.format('many_lines')}\n-->\n</robot>\n")
+    args = argparse.Namespace(all=False, quiet=True)
+    assert robots.cmd_check(arena, args) == 0
+    urdf.write_text(f"<robot>\n<!-- body -->{mesh.format('body')}<!-- end -->\n</robot>\n")
+    assert robots.cmd_check(arena, args) == 1
+    assert "robots/mpo700/meshes/body.dae" in capsys.readouterr().out
 
 
 def test_submodule_status_follows_the_checkout_without_a_git_repository(tmp_path):
