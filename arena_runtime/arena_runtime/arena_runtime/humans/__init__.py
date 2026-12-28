@@ -958,7 +958,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         """Hook fired after a human/move teleport."""
 
     async def spawn_obstacles(self, obstacles: Sequence[Obstacle], layer: ObstacleLayer = ObstacleLayer.INUSE):
-        """Spawns static obstacles.
+        """Spawns static obstacles, moving a known one of the same model and scale and replacing one whose model or scale changed.
 
         Args:
             obstacles (Sequence[Obstacle]): Static obstacles to spawn.
@@ -969,6 +969,8 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         futures: list[typing.Awaitable] = []
         to_register: list[KnownObstacle[Obstacle]] = []
         to_move: list[Obstacle] = []
+
+        await self.withdraw_obstacles([obstacle.name for obstacle in obstacles if (known := self._known_obstacles.get(obstacle.name)) is not None and (known.obstacle.model.name, known.obstacle.scale) != (obstacle.model.name, obstacle.scale)])
 
         for obstacle in obstacles:
             if (known := self._known_obstacles.get(obstacle.name)) is not None:

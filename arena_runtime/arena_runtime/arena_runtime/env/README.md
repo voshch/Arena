@@ -180,8 +180,9 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
    the zones. Then `Task.reset_obstacles(plan, record)` adds
    the obstacles, dynamic obstacles and lights to spawn.
 6. `environment_manager.respawn(callback)` marks all current `INUSE` obstacles
-   as `UNUSED`, runs the callback (which spawns the plan), then removes
-   everything still `UNUSED` and puts the world static entities whose authored
+   as `UNUSED`, runs the callback (which spawns the plan: an object of the last
+   episode with the same name, model and scale is moved, one whose model or
+   scale changed is removed and spawned), then removes everything still `UNUSED` and puts the world static entities whose authored
    name no obstacle holds any more back at their world pose.
 7. Every `RobotManager.reset(...)` runs, placed at the `start_pose` of its entry. Failures are classified: the episode
    fails with the reasons, and a run of consecutive reset failures raises

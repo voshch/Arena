@@ -230,12 +230,12 @@ jobs:
           ccache -z
           colcon build --symlink-install --packages-up-to $(cat tested.txt) ${CACHED:+--packages-skip $CACHED} --cmake-args -DPython3_EXECUTABLE=/opt/venv/bin/python -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           ccache --show-stats
-      - name: run the arena CLI tests
+      - name: run the tests of the arena CLI and the tools
         if: always() && steps.build.outcome == 'success' && github.event_name != 'schedule'
         run: |
           source install/setup.bash
           export PATH=/opt/venv/bin:$PATH
-          python -m pytest --timeout=630 -o faulthandler_timeout=660 -o faulthandler_exit_on_timeout=true _meta/arena_cli/tests
+          python -m pytest --timeout=630 -o faulthandler_timeout=660 -o faulthandler_exit_on_timeout=true _meta/arena_cli/tests _meta/tools/tests
       - name: check the types
         if: always() && steps.build.outcome == 'success'
         run: |

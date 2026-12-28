@@ -458,7 +458,7 @@ warning for every period it moves (see
 |---|---|---|
 | `sim.dt` | simulator default | Period of every loop the keys below leave empty. `0` is an error. |
 | `sim.dt.physics` | `sim.dt`, else the simulator's: MuJoCo 2 ms, Isaac 4 ms, Gazebo and dummy 33.3 ms, flatsim the server's | Step of the physics simulator. `0` is an error. |
-| `sim.dt.render` | `sim.dt` | Frame of the simulator you see, the camera frame period. `0`: every physics step, or as close as the simulator can run. With another `sim.physics` it defaults to the period of the env's fastest camera or lidar, at most 33.3 ms under `sim:=mujoco` and in a Gazebo window, and 33.3 ms when the env has neither, and `0` means that default. |
+| `sim.dt.render` | `sim.dt` | Frame of the simulator you see, the camera frame period. `0`: every physics step, or as close as the simulator can run. With another `sim.physics` it defaults to the period of the env's fastest camera or lidar, at most 33.3 ms under `sim:=mujoco` and in a Gazebo window, and 33.3 ms when the env has neither, shorter where a lidar's scans would otherwise come late, and `0` means that default. A value that makes scans come late is kept with a warning. |
 | `sim.dt.ros` | `sim.dt`, else `0.02` raised to the physics step (33.3 ms under Gazebo physics and dummy) | `/clock` and the ROS exchange: joint states, sensors and commands. `0`: every physics step, or as close as the simulator can run. `/clock` also goes out at every step end and pause. |
 
 `sim.dt.physics:=0.005 sim.dt.ros:=0.02` runs MuJoCo or Isaac at the 200 Hz

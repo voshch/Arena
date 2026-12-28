@@ -1,4 +1,4 @@
-"""An episode object with a world object's authored name takes it over: the same model moves the world object, another model replaces it."""
+"""An episode object with a world object's authored name takes it over: the same model moves the world object, another model replaces it, as it does an episode object of the same name."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import attrs
 import pytest
 import yaml
 
@@ -15,7 +16,7 @@ pytest.importorskip("rclpy")
 from arena_simulation_setup.shared import Obstacle
 from arena_simulation_setup.tree.assets.Object import ObjectIdentifier, ObjectView
 from arena_simulation_setup.tree.World import Level
-from arena_simulation_setup.utils.geometry import Pose, Position
+from arena_simulation_setup.utils.geometry import Pose, Position, Scale
 
 from arena_runtime.shared import WORLD_ENTITY_PREFIX
 
@@ -25,8 +26,8 @@ if TYPE_CHECKING:
 WORLD_NAME = f"{WORLD_ENTITY_PREFIX}crate"
 
 
-def _run(level: Level, check: Callable[[EnvironmentManager, dict[str, float]], Awaitable[None]]) -> None:
-    """Spawn a level on the dummy simulator and run `check` with the x of every obstacle the simulator holds, by name."""
+def _run(level: Level, check: Callable[[EnvironmentManager, dict[str, float]], Awaitable[None]], spawned: list[Obstacle] | None = None) -> None:
+    """Spawn a level on the dummy simulator and run `check` with the x of every obstacle the simulator holds, by name, adding every spawned one to `spawned`."""
     from arena_rclpy_mixins.spin import create_executor
     from arena_runtime.acoustics import AcousticsSimulatorRegistry
     from arena_runtime.env.constants import Constants
@@ -42,6 +43,8 @@ def _run(level: Level, check: Callable[[EnvironmentManager, dict[str, float]], A
         async def obstacle_spawn(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
             assert not alive.keys() & {obstacle.name for obstacle in obstacles}
             alive.update({obstacle.name: obstacle.pose.position.x for obstacle in obstacles})
+            if spawned is not None:
+                spawned.extend(obstacles)
             return await super().obstacle_spawn(obstacles)
 
         async def obstacle_move(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
@@ -112,6 +115,20 @@ def test_other_model_replaces_the_world_object_while_it_holds_the_name(tmp_path:
         assert env.node._resolve_semantic_entity("crate") == str(env._realizer.prefix(WORLD_NAME))
 
     _run(Level(objects=[_box(tmp_path, "crate", WORLD_NAME, 1.0)]), check)
+
+
+def test_an_episode_object_is_replaced_when_its_model_or_scale_changed(tmp_path: Path) -> None:
+    crate, moved, barrel = _box(tmp_path, "crate", "box", 3.0), _box(tmp_path, "crate", "box", 4.0), _box(tmp_path, "barrel", "box", 4.0)
+    tall = attrs.evolve(barrel, scale=Scale(1.0, 1.0, 2.0))
+    spawned: list[Obstacle] = []
+
+    async def check(env: EnvironmentManager, alive: dict[str, float]) -> None:
+        for obstacle in (crate, moved, barrel, barrel, tall):
+            await env.respawn(lambda obstacle=obstacle: env.spawn_obstacles([obstacle]))
+            assert alive == {"box": obstacle.pose.position.x}
+        assert [(obstacle.model.name, obstacle.scale) for obstacle in spawned] == [("crate", None), ("barrel", None), ("barrel", tall.scale)]
+
+    _run(Level(), check, spawned)
 
 
 def test_world_purge_forgets_the_taken_names(tmp_path: Path) -> None:

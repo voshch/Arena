@@ -97,6 +97,7 @@ def gz_services_bridge() -> launch_ros.actions.Node:
         arguments=[
             '/world/default/create@ros_gz_interfaces/srv/SpawnEntity',
             '/world/default/remove@ros_gz_interfaces/srv/DeleteEntity',
+            '/world/default/remove/blocking@ros_gz_interfaces/srv/DeleteEntity',
             '/world/default/set_pose@ros_gz_interfaces/srv/SetEntityPose',
             '/world/default/control@ros_gz_interfaces/srv/ControlWorld',
         ],

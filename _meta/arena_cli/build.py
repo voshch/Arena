@@ -2,16 +2,21 @@
 
 import contextlib
 import glob
+import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
+
+SOURCE_STATE = "arena_source_state"
 
 
 class Workspace(NamedTuple):
@@ -97,34 +102,33 @@ def package_paths(names: list[str]) -> dict[str, tuple[str, str]]:
     return {row[0]: (row[1], row[2].strip("()")) for row in rows if len(row) == 3}
 
 
-def _recursive_mtime(path: str) -> int:
-    if not os.path.exists(path):
-        return -1
-    entries = [path]
+def _source_files(path: str) -> Iterator[tuple[str, os.stat_result]]:
+    """The files and links under a package's source with their lstat, in a fixed order, bytecode caches and git data left out."""
     for root, dirs, files in os.walk(path):
-        dirs[:] = [d for d in dirs if d not in ("__pycache__", ".git")]
-        for name in dirs + files:
-            entries.append(os.path.join(root, name))
-    best = -1.0
-    for entry in entries:
-        if os.path.islink(entry):
-            continue
-        try:
-            mtime = os.stat(entry).st_mtime
-        except OSError:
-            continue
-        if os.path.isdir(entry) and _pycache_mtime(entry) >= mtime:
-            continue
-        if mtime > best:
-            best = mtime
-    return int(best)
+        names = sorted(name for name in dirs + files if name not in ("__pycache__", ".git"))
+        dirs[:] = [name for name in dirs if name not in ("__pycache__", ".git")]
+        for name in names:
+            entry = os.path.join(root, name)
+            try:
+                found = os.lstat(entry)
+            except OSError:
+                continue
+            if not stat.S_ISDIR(found.st_mode):
+                yield os.path.relpath(entry, path), found
 
 
-def _pycache_mtime(directory: str) -> float:
-    try:
-        return os.stat(os.path.join(directory, "__pycache__")).st_mtime
-    except OSError:
-        return -1.0
+def _source_state(path: str) -> tuple[int, str]:
+    """The newest time among a package's source files and a digest of their paths and sizes, a link by its target."""
+    newest = 0
+    digest = hashlib.sha256()
+    for name, found in _source_files(path):
+        if stat.S_ISLNK(found.st_mode):
+            mark = os.readlink(os.path.join(path, name))
+        else:
+            mark = str(found.st_size)
+            newest = max(newest, found.st_mtime_ns)
+        digest.update(f"{name}\0{mark}\n".encode())
+    return newest, digest.hexdigest()
 
 
 def _changed_build_type(build_dir: str, build_type: str) -> bool:
@@ -135,15 +139,15 @@ def _changed_build_type(build_dir: str, build_type: str) -> bool:
 
 
 def prune_dangling_links(ws: Workspace) -> dict[str, int]:
-    """Remove the install-tree symlinks whose target in a source base path is gone, and the directories that leaves empty, returning the count per package."""
-    sources = tuple(os.path.join(os.path.abspath(path), "") for path in ws.base_paths)
+    """Remove the install-tree symlinks that point into a source base path or the build base and resolve to nothing, and the directories that leaves empty, returning the count per package."""
+    roots = tuple(os.path.join(os.path.abspath(path), "") for path in (*ws.base_paths, ws.build_base))
     pruned: dict[str, int] = {}
     emptied: set[str] = set()
     for root, dirs, files in os.walk(ws.install_base, topdown=False):
         removed = False
         for name in files + dirs:
             path = os.path.join(root, name)
-            if os.path.islink(path) and os.readlink(path).startswith(sources) and not os.path.exists(path):
+            if os.path.islink(path) and os.readlink(path).startswith(roots) and not os.path.exists(path):
                 os.unlink(path)
                 package = os.path.relpath(path, ws.install_base).split(os.sep)[0]
                 pruned[package] = pruned.get(package, 0) + 1
@@ -167,21 +171,44 @@ def _built(ws: Workspace, package: str) -> bool:
         return False
 
 
-def _stale(listing: str, ws: Workspace) -> list[tuple[str, str]]:
-    """The (package, build type) rows of a `colcon list` output whose last build failed or whose install tree is older than their source."""
-    stale: list[tuple[str, str]] = []
+def _rows(listing: str) -> Iterator[tuple[str, str, str]]:
+    """The (package, source path, build type) rows of a `colcon list` output."""
     for line in listing.splitlines():
-        if not line.strip():
-            continue
-        fields = line.split("\t")
-        package = fields[0] if fields else ""
-        src_path = fields[1] if len(fields) > 1 else ""
+        if line.strip():
+            fields = line.split("\t")
+            yield fields[0], fields[1] if len(fields) > 1 else "", fields[2].strip("()") if len(fields) > 2 else ""
 
-        up_to_date = bool(package) and _built(ws, package) and _recursive_mtime(os.path.join(ws.install_base, package)) >= _recursive_mtime(src_path)
 
-        if not up_to_date:
-            stale.append((package, fields[2].strip("()") if len(fields) > 2 else ""))
-    return stale
+def _current(ws: Workspace, package: str, src_path: str) -> bool:
+    """Whether the package's last build succeeded and its source has the same files and none newer than arena build recorded, else none newer than the build."""
+    if not package or not _built(ws, package):
+        return False
+    build = os.path.join(ws.build_base, package)
+    try:
+        with open(os.path.join(build, SOURCE_STATE)) as f:
+            newest, files = f.read().split()
+        now, found = _source_state(src_path)
+        return found == files and now <= int(newest)
+    except ValueError:
+        return False
+    except OSError:
+        built = os.stat(os.path.join(build, "colcon_build.rc")).st_mtime_ns
+        return all(stat.S_ISLNK(found.st_mode) or found.st_mtime_ns <= built for _, found in _source_files(src_path))
+
+
+def _stale(listing: str, ws: Workspace) -> list[tuple[str, str]]:
+    """The (package, build type) rows of a `colcon list` output whose last build failed or whose source changed since."""
+    return [(package, build_type) for package, src_path, build_type in _rows(listing) if not _current(ws, package, src_path)]
+
+
+def _remember_sources(ws: Workspace, states: Mapping[str, tuple[int, str]], since_ns: int) -> None:
+    """Record for every package built since since_ns the source state it had before that build."""
+    for package, state in states.items():
+        build = os.path.join(ws.build_base, package)
+        with contextlib.suppress(OSError):
+            if os.stat(os.path.join(build, "colcon_build.rc")).st_mtime_ns >= since_ns and _built(ws, package):
+                with open(os.path.join(build, SOURCE_STATE), "w") as f:
+                    f.write(f"{state[0]} {state[1]}\n")
 
 
 def _list_packages(ws: Workspace) -> str:
@@ -303,10 +330,10 @@ def stale_launch_interfaces(ws: Workspace) -> list[str]:
 def _file_state(path: str) -> list[object]:
     """A path with its size and dates, zeros for a missing one."""
     try:
-        stat = os.stat(path)
+        found = os.stat(path)
     except OSError:
         return [path, 0, 0, 0]
-    return [path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+    return [path, found.st_size, found.st_mtime_ns, found.st_ctime_ns]
 
 
 def _package_dirs(paths: Iterable[str]) -> list[str]:
@@ -455,9 +482,11 @@ def build_main(argv: list[str]) -> int:
 
     build_packages: list[str] = []
 
+    print(f"INDEXING: colcon list --base-paths {' '.join(ws.paths)}")
+    listing = _list_packages(ws)
+
     if skip_old == "1":
-        print(f"INDEXING: colcon list --base-paths {' '.join(ws.paths)}")
-        for package, build_type in stale_packages(ws):
+        for package, build_type in _stale(listing, ws):
             build_packages.append(package)
             if package and _changed_build_type(os.path.join(ws.build_base, package), build_type):
                 for tree in (os.path.join(ws.build_base, package), os.path.join(ws.install_base, package)):
@@ -475,7 +504,10 @@ def build_main(argv: list[str]) -> int:
 
     print(f"BUILDING: colcon build {' '.join(display_args)} {' '.join(args)}")
 
+    states = {package: _source_state(src_path) for package, src_path, _ in _rows(listing) if package}
+    started = time.time_ns()
     result = subprocess.run(["colcon", "build", *exec_args, *args], check=False)
+    _remember_sources(ws, states, started)
     for name in venv_store.gc(Path(_env("ARENA_WS_DIR"))):
         print(f"venv store: {name[:12]} deleted, no build uses it", flush=True)
     return result.returncode

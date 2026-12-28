@@ -117,6 +117,28 @@ def _private_display() -> str:
     return f":{number}"
 
 
+_EGL_PROBE = """
+import ctypes as c
+egl = c.CDLL('libEGL.so.1')
+egl.eglGetProcAddress.restype = c.c_void_p
+query = c.CFUNCTYPE(c.c_uint, c.c_int, c.POINTER(c.c_void_p), c.POINTER(c.c_int))(egl.eglGetProcAddress(b'eglQueryDevicesEXT'))
+display = c.CFUNCTYPE(c.c_void_p, c.c_uint, c.c_void_p, c.c_void_p)(egl.eglGetProcAddress(b'eglGetPlatformDisplayEXT'))
+egl.eglQueryString.restype, egl.eglQueryString.argtypes = c.c_char_p, [c.c_void_p, c.c_int]
+devices, count = (c.c_void_p * 16)(), c.c_int()
+query(16, devices, c.byref(count))
+displays = [d for device in devices[: count.value] if (d := display(0x313F, device, None))]
+raise SystemExit(not any(egl.eglInitialize(c.c_void_p(d), None, None) and egl.eglQueryString(d, 0x3053) == b'NVIDIA' for d in displays))
+"""
+
+
+def _egl_renders() -> bool:
+    """Whether EGL opens the NVIDIA GPU, which ogre2 needs to render headless."""
+    try:
+        return subprocess.run([sys.executable, '-c', _EGL_PROBE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
 def _select_render_engine() -> str:
     """ogre2 renders PBR materials but needs a real GL device; ogre1 is the software-safe fallback.
     Forced-software GL (LIBGL_ALWAYS_SOFTWARE) segfaults ogre2's GL3Plus backend, so it pins ogre1."""
@@ -251,6 +273,16 @@ def generate_launch_description():
         else_value=desired_world,
     )
 
+    def _load_render_engine_at_start(world_sdf_path: str) -> None:
+        """Add the lidar nobody reads to the world SDF in place, gz loads its render engine once a sensor exists."""
+        tree = ET.parse(world_sdf_path)
+        world_el = tree.getroot().find('world')
+        model_el = ET.parse(os.path.join(package_root, 'configs', 'gazebo', 'render_engine.sdf')).getroot().find('model')
+        if world_el is None or model_el is None:
+            raise RuntimeError(f'{world_sdf_path} holds no world or render_engine.sdf no model')
+        world_el.append(model_el)
+        tree.write(world_sdf_path, xml_declaration=True, encoding='utf-8')
+
     def _render_only_world(world_sdf_path: str) -> None:
         """Strip the physics of the world SDF in place, it then steps once per pose packet."""
         tree = ET.parse(world_sdf_path)
@@ -372,8 +404,6 @@ def generate_launch_description():
             resolved_world = _darken_scene(resolved_world)
         resolved_world = _inject_world_plugins(resolved_world, skeleton_on)
         atexit.register(pathlib.Path(resolved_world).unlink, missing_ok=True)
-        if context.perform_substitution(render_only.substitution) == 'true':
-            _render_only_world(resolved_world)
         engine = _select_render_engine()
         gz_args = resolved_world + f" -r --render-engine {engine}"
         gpu = ''
@@ -382,12 +412,16 @@ def generate_launch_description():
             gz_args += " -s"
             if engine == "ogre2":
                 gz_args += " --headless-rendering"
+                if _egl_renders():
+                    _load_render_engine_at_start(resolved_world)
             elif not os.environ.get('DISPLAY'):
                 display = _private_display()
         else:
             gz_args += f" --gui-config {_render_gui_config(engine, context.perform_substitution(viewport_resolution.substitution))}"
             if engine == "ogre2":
                 gpu = _gpu_renderer()
+        if context.perform_substitution(render_only.substitution) == 'true':
+            _render_only_world(resolved_world)
         gz_launch_path = os.path.join(get_package_share_directory('ros_gz_sim'), 'launch', 'gz_sim.launch.py')
         gz_launch_spec = importlib.util.spec_from_file_location('ros_gz_sim_gz_sim_launch', gz_launch_path)
         if gz_launch_spec is None or gz_launch_spec.loader is None:

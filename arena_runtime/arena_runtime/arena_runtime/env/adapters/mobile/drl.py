@@ -239,7 +239,7 @@ class DrlAdapter(MobileAdapter):
     def _bind_sensor_topics(self, sensors: list, namespace: str, logger: RcutilsLogger, *, urdf: Callable[[], str], base_frame: str, scan_period: float = 0.0) -> dict:
         """Resolve datasources declaring `sensor: <SensorType>` to that sensor's topic on this robot, a laserscan one, or one naming a scanner's topic, with the scanner's mount in `urdf`."""
         from arena_robots.Sensor import SensorType, resolve_topic  # noqa: PLC0415
-        from arena_robots.urdf_facts import planar_mount  # noqa: PLC0415
+        from arena_robots.urdf_facts import own_arcs, planar_mount  # noqa: PLC0415
 
         manifest = copy.deepcopy(self._manifest)
         observations = manifest.get("observations") or {}
@@ -256,6 +256,8 @@ class DrlAdapter(MobileAdapter):
                 logger.warning(f"arena: planner={self._planner_name!r} datasource {name!r}: scanner frame {frame!r} is not below {base_frame!r}, its beams are taken as aligned with the robot")
             elif mount != (0.0, False, 0.0, 0.0):
                 params["mount"] = {"base": base_frame, "yaw": mount[0], "flipped": mount[1], "x": mount[2], "y": mount[3]}
+            if mount is not None and (own := own_arcs(urdf(), frame)):
+                params["own"] = own
 
         dropped: set[str] = set()
         for name in list(datasources):
