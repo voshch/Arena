@@ -39,14 +39,14 @@ class Stage:
         self.armed_ns = 0
         self.listened: dict[int, tuple] = {}
 
-    def robot_manager(self):
+    def robot_manager(self, name: str = "jackal"):
         from arena_rclpy_mixins.shared import Namespace
         from arena_robots.Robot import RobotIdentifier
 
         from arena_runtime.env.robot_manager.robot_manager import RobotManager
         from arena_runtime.shared import Pose, Robot
 
-        robot = Robot(name="jackal", pose=Pose(), model=RobotIdentifier.parse("jackal"), adapters={"mobile": "none"}, extra={})
+        robot = Robot(name=name, pose=Pose(), model=RobotIdentifier.parse("jackal"), adapters={"mobile": "none"}, extra={})
         rm = RobotManager(node=self.node, namespace=Namespace(self.node.get_namespace())(self.node.get_name()), environment_manager=self.env, robot=robot)
         self.trackers.append(rm._adapter._collision)
         return rm, rm._adapter._collision
@@ -305,6 +305,24 @@ def test_reset_end_releases_the_contact_of_the_previous_episode(on_stage):
         await stage.arm(tracker)
         stage.place(rm, ON_WALL[0], face - 0.005, after=2.0)
         assert await stage.tick(tracker, received) == []
+
+    on_stage(body)
+
+
+@pytest.mark.parametrize(
+    ("gap", "yaw", "floor", "crowded"),
+    [(0.01, 0.0, 0.0, True), (0.25, 0.0, 0.0, True), (0.32, 0.0, 0.0, False), (0.32, math.pi / 2, 0.0, True), (0.01, 0.0, 3.0, False)],
+)
+def test_a_robot_is_crowded_by_the_footprint_of_another_robot_on_its_floor(on_stage, gap: float, yaw: float, floor: float, crowded: bool):
+    async def body(stage: Stage):
+        (rm, tracker), (other, _) = stage.robot_manager(), stage.robot_manager("jackal_2")
+        for manager in (rm, other):
+            manager.bind_fleet(lambda: (rm, other))
+        stage.place(rm, *CLEAR)
+        assert not tracker.crowded(0.3)
+        other.floor_z = floor
+        stage.place(other, CLEAR[0], CLEAR[1] + 2 * HALF_WIDTH + gap, yaw)
+        assert tracker.crowded(0.3) is crowded
 
     on_stage(body)
 

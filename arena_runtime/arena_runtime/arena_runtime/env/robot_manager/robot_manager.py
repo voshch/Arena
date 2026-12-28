@@ -24,6 +24,7 @@ import rclpy.qos
 import rclpy.time
 import sensor_msgs.msg
 import shapely
+import shapely.affinity
 import std_msgs.msg
 import tf2_ros
 from arena_rclpy_mixins.Async import LaunchHandle, ProcessCrash, ProcessCrashed
@@ -175,6 +176,7 @@ class RobotManager(NodeInterface):
     _abort_episode: Callable[[str], None] | None
     _on_collision: Callable[[], None] | None
     _on_fall: Callable[[], None] | None
+    _fleet: Callable[[], Iterable[RobotManager]]
     _fall_tracker: FallTrackerNode | None
     floor_z: float
     _phase_failure: tuple[int, str] | None
@@ -398,6 +400,7 @@ class RobotManager(NodeInterface):
         self._abort_episode = None
         self._on_collision = None
         self._on_fall = None
+        self._fleet = tuple
         self._fall_tracker = None
         self.floor_z = 0.0
         self._phase_failure = None
@@ -412,6 +415,26 @@ class RobotManager(NodeInterface):
 
     def bind_fall(self, fn: Callable[[], None]) -> None:
         self._on_fall = fn
+
+    def bind_fleet(self, fn: Callable[[], Iterable[RobotManager]]) -> None:
+        self._fleet = fn
+
+    def neighbors(self) -> list[shapely.Polygon]:
+        """Ground outlines of the other robots on this robot's floor whose pose is known."""
+        return [outline for other in self._fleet() if other is not self and math.isclose(other.floor_z, self.floor_z, abs_tol=1e-3) and (outline := other.outline()) is not None]
+
+    def outline(self) -> shapely.Polygon | None:
+        """The footprint at the current map pose, a disc of the robot's radius without one, None while the pose is unknown."""
+        pose = self.pose
+        if pose is None:
+            return None
+        x, y, yaw = pose.to_2d()
+        if not all(map(math.isfinite, (x, y, yaw))):
+            return None
+        footprint = self._caps.mobile.footprint if 'mobile' in self._caps.available else None
+        if footprint is None or len(footprint) < 3:
+            return shapely.Point(x, y).buffer(self._robot_radius)
+        return shapely.affinity.translate(shapely.affinity.rotate(shapely.Polygon(footprint), yaw, origin=(0, 0), use_radians=True), xoff=x, yoff=y)
 
     def report_fall(self) -> None:
         if self._on_fall is not None:
