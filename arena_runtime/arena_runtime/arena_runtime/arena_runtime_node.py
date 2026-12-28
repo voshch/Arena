@@ -130,12 +130,21 @@ _HOLD_SETTLE_S = 10.0
 class _LifecycleLiveness(SimLifecycle):
     """Lifecycle proxy: two consecutive failures mark the sim dead, step callers report explicitly."""
 
-    def __init__(self, node: ArenaRuntimeNode, inner: SimLifecycle, render: SimLifecycle | None, render_limit: float = COMPILE_LIMIT_S, render_notice: float = _RENDERER_NOTICE_S) -> None:
+    def __init__(
+        self,
+        node: ArenaRuntimeNode,
+        inner: SimLifecycle,
+        render: SimLifecycle | None,
+        render_limit: float = COMPILE_LIMIT_S,
+        render_notice: float = _RENDERER_NOTICE_S,
+        clock: typing.Callable[[], float] = time.monotonic,
+    ) -> None:
         self._node = node
         self._inner = inner
         self._render = render
         self._render_limit = render_limit
         self._render_notice = render_notice
+        self._clock = clock
         self._failures = 0
 
     @property
@@ -153,14 +162,14 @@ class _LifecycleLiveness(SimLifecycle):
         if self._render is None:
             return
         reachable = asyncio.ensure_future(self._render.ensure_reachable())
-        started = time.monotonic()
+        started = self._clock()
         try:
-            while (left := started + self._render_limit - time.monotonic()) > 0:
+            while (left := started + self._render_limit - self._clock()) > 0:
                 done, _ = await asyncio.wait({reachable}, timeout=min(left, self._render_notice))
                 if done:
                     reachable.result()
                     return
-                self._node.get_logger().warning(f"waiting for the renderer, {time.monotonic() - started:.0f} s so far. {self._render.slow_start}".rstrip())
+                self._node.get_logger().warning(f"waiting for the renderer, {self._clock() - started:.0f} s so far. {self._render.slow_start}".rstrip())
         finally:
             if not reachable.done():
                 reachable.cancel()

@@ -13,6 +13,29 @@ PERIOD = 0.1
 ROBOT_NS = "/arena/env_0/jackal"
 RATE_WINDOW_S = 2.0
 MAX_RATE = 1.2
+GRACE_S = 2.0
+
+
+class _Wall:
+    """The beat's wall clock: it stands still until the test lets it run."""
+
+    def __init__(self) -> None:
+        from rclpy.clock import Clock
+
+        self._real = Clock()
+        self._stood = self._real.now().nanoseconds
+        self._ahead: int | None = None
+
+    def __call__(self):
+        from rclpy.clock import ClockType
+        from rclpy.time import Time
+
+        ns = self._stood if self._ahead is None else self._real.now().nanoseconds + self._ahead
+        return Time(nanoseconds=ns, clock_type=ClockType.SYSTEM_TIME)
+
+    def run(self, skip: float) -> None:
+        """Let the clock run on from where it stood plus `skip` seconds."""
+        self._ahead = self._stood + round(skip * 1e9) - self._real.now().nanoseconds
 
 
 def _robot_node(rig: Rig):
@@ -30,7 +53,8 @@ async def _refcount_and_grace(rig: Rig) -> None:
 
     probe = rig.probe
     node = _robot_node(rig)
-    beat = LockstepBeat(node, "nav", sleep=asyncio.sleep)
+    wall = _Wall()
+    beat = LockstepBeat(node, "nav", grace_s=GRACE_S, sleep=asyncio.sleep, now=wall)
     await probe.start_run()
 
     # first acquire registers under the beat topic, owned by the env namespace
@@ -51,6 +75,7 @@ async def _refcount_and_grace(rig: Rig) -> None:
 
     # after grace_s of silence the watchdog covers the sim forward and the run keeps moving
     tick = probe.status_tick()
+    wall.run(GRACE_S)
     await rig.until(lambda: probe.clock() > tick + 1.0, 30.0, "keepalive-driven progress")
 
     # nested acquisition is refcounted: one registration, released only by the last release
@@ -93,18 +118,19 @@ async def _keepalive_never_outpaces_wall_rate(rig: Rig, period: float) -> None:
 
     probe = rig.probe
     node = _robot_node(rig)
-    beat = LockstepBeat(node, "nav", sleep=asyncio.sleep)
+    wall = _Wall()
+    beat = LockstepBeat(node, "nav", grace_s=GRACE_S, sleep=asyncio.sleep, now=wall)
     await probe.start_run()
     await beat.acquire(period)
     await rig.until(lambda: probe.stalled_on("nav/jackal"), 30.0, "stall on nav beat")
     tick = probe.status_tick()
-    await rig.until(lambda: probe.clock() > tick, 30.0, "keepalive engaged")
 
     loop = asyncio.get_running_loop()
-    sim0, wall0 = probe.clock(), loop.time()
-    await rig.until(lambda: probe.clock() > sim0, 30.0, "keepalive advancing the clock")
+    began = loop.time()
+    wall.run(GRACE_S)
+    await rig.until(lambda: probe.clock() > tick, 30.0, "keepalive advancing the clock")
     await asyncio.sleep(RATE_WINDOW_S)
-    rate = (probe.clock() - sim0) / (loop.time() - wall0)
+    rate = (probe.clock() - tick) / (loop.time() - began)
     slack = 2.0 * period / RATE_WINDOW_S
     assert rate < MAX_RATE + slack, f"keepalive paced the sim at {rate:.2f}x wall rate"
     await beat.release()

@@ -1,11 +1,10 @@
-"""Calls to Isaac Sim outlast its compiling and give up on one that stands still."""
+"""Calls to Isaac Sim outlast its compiling and give up on one that stands still, on a clock the tests move."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import threading
-import time
 import typing
 
 import pytest
@@ -13,10 +12,56 @@ import pytest
 pytest.importorskip("rclpy")
 
 TIMEOUT_S = 0.6
+PATIENCE_S = 60.0
+
+
+class _Clock:
+    """Stands in for the `time` of the code under test, so a machine that stands still costs no time."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    async def run(self) -> None:
+        while True:
+            await asyncio.sleep(0.01)
+            self.now += 0.02
+
+
+class _Isaac(typing.NamedTuple):
+    client: typing.Any
+    clock: _Clock
+    asked: threading.Event
+    release: threading.Event
+    progress: typing.Any
+
+    async def compile(self, seconds: float) -> None:
+        """Move the clock on in steps shorter than the timeout, each followed by word of progress."""
+        for _ in range(round(seconds / (TIMEOUT_S / 2))):
+            before = self.clock.now
+            self.clock.now += TIMEOUT_S / 2
+            await _until(lambda before=before: self.progress.deadline(before, 0.0) > before)
+
+
+async def _until(condition: typing.Callable[[], bool]) -> None:
+    async with asyncio.timeout(PATIENCE_S):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    from arena_runtime.sim import _isaac_progress
+
+    clock = _Clock()
+    monkeypatch.setattr(_isaac_progress, "time", clock)
+    return clock
 
 
 @contextlib.asynccontextmanager
-async def _isaac(name: str, *, reports: bool, limit_s: float = 60.0) -> typing.AsyncIterator[tuple[typing.Any, threading.Event]]:
+async def _isaac(name: str, clock: _Clock, *, reports: bool, limit_s: float = 60.0) -> typing.AsyncIterator[_Isaac]:
     """A client of a service that answers once released, on a server that reports progress or stays silent."""
     import rclpy
     import rclpy.executors
@@ -27,10 +72,11 @@ async def _isaac(name: str, *, reports: bool, limit_s: float = 60.0) -> typing.A
 
     from arena_runtime.sim._isaac_progress import PROGRESS_TOPIC, IsaacProgress
 
-    release = threading.Event()
+    asked, release = threading.Event(), threading.Event()
 
     def answer(_: Trigger.Request, response: Trigger.Response) -> Trigger.Response:
-        release.wait(20.0)
+        asked.set()
+        release.wait(PATIENCE_S)
         response.success = True
         return response
 
@@ -38,9 +84,10 @@ async def _isaac(name: str, *, reports: bool, limit_s: float = 60.0) -> typing.A
     server.create_service(Trigger, f"/{name}", answer)
     if reports:
         publisher = server.create_publisher(std_msgs.msg.Empty, PROGRESS_TOPIC, 1)
-        server.create_timer(0.1, lambda: publisher.publish(std_msgs.msg.Empty()), callback_group=ReentrantCallbackGroup())
+        server.create_timer(0.02, lambda: publisher.publish(std_msgs.msg.Empty()), callback_group=ReentrantCallbackGroup())
     node = ArenaMixinNode(f"{name}_client")
-    client = IsaacProgress(node, quiet_s=TIMEOUT_S, limit_s=limit_s).client(Trigger, f"/{name}")
+    progress = IsaacProgress(node, quiet_s=TIMEOUT_S, limit_s=limit_s)
+    client = progress.client(Trigger, f"/{name}")
     executor = rclpy.executors.MultiThreadedExecutor(num_threads=4)
     executor.add_node(server)
     executor.add_node(node)
@@ -48,7 +95,7 @@ async def _isaac(name: str, *, reports: bool, limit_s: float = 60.0) -> typing.A
     spinner.start()
     try:
         await client.ensure()
-        yield client, release
+        yield _Isaac(client, clock, asked, release, progress)
     finally:
         release.set()
         executor.shutdown()
@@ -57,57 +104,71 @@ async def _isaac(name: str, *, reports: bool, limit_s: float = 60.0) -> typing.A
         server.destroy_node()
 
 
-def test_a_call_outlasts_its_timeout_while_isaac_reports_progress():
+def test_a_call_outlasts_its_timeout_while_isaac_reports_progress(clock: _Clock) -> None:
     from std_srvs.srv import Trigger
 
     async def main() -> None:
-        async with _isaac("isaac_compiles", reports=True) as (client, release):
-            call = asyncio.ensure_future(client.call_timeout(Trigger.Request(), timeout_sec=TIMEOUT_S))
-            await asyncio.sleep(4 * TIMEOUT_S)
+        async with _isaac("isaac_compiles", clock, reports=True) as isaac:
+            call = asyncio.ensure_future(isaac.client.call_timeout(Trigger.Request(), timeout_sec=TIMEOUT_S))
+            await _until(isaac.asked.is_set)
+            await isaac.compile(4 * TIMEOUT_S)
+            await asyncio.sleep(0.5)
             assert not call.done()
-            release.set()
-            response = await asyncio.wait_for(call, 5.0)
+            isaac.release.set()
+            response = await asyncio.wait_for(call, PATIENCE_S)
             assert response is not None
             assert response.success
 
     asyncio.run(main())
 
 
-def test_a_silent_isaac_times_out():
+def test_a_silent_isaac_times_out(clock: _Clock) -> None:
     from std_srvs.srv import Trigger
 
     async def main() -> None:
-        async with _isaac("isaac_frozen", reports=False) as (client, _):
-            started = time.monotonic()
-            assert await client.call_timeout(Trigger.Request(), timeout_sec=TIMEOUT_S) is None
-            assert time.monotonic() - started < 10 * TIMEOUT_S
+        async with _isaac("isaac_frozen", clock, reports=False) as isaac:
+            running = asyncio.ensure_future(clock.run())
+            started = clock.now
+            assert await isaac.client.call_timeout(Trigger.Request(), timeout_sec=TIMEOUT_S) is None
+            assert TIMEOUT_S <= clock.now - started < 10 * TIMEOUT_S
             with pytest.raises(TimeoutError, match="/isaac_frozen"):
-                await client.call_forever(Trigger.Request(), timeout_sec=TIMEOUT_S)
+                await isaac.client.call_forever(Trigger.Request(), timeout_sec=TIMEOUT_S)
+            running.cancel()
 
     asyncio.run(main())
 
 
-def test_endless_progress_ends_at_the_limit():
+def test_endless_progress_ends_at_the_limit(clock: _Clock) -> None:
     from std_srvs.srv import Trigger
 
     async def main() -> None:
-        async with _isaac("isaac_endless", reports=True, limit_s=2 * TIMEOUT_S) as (client, _):
-            assert await asyncio.wait_for(client.call_timeout(Trigger.Request(), timeout_sec=TIMEOUT_S), 10.0) is None
+        async with _isaac("isaac_endless", clock, reports=True, limit_s=4 * TIMEOUT_S) as isaac:
+            call = asyncio.ensure_future(isaac.client.call_timeout(Trigger.Request(), timeout_sec=TIMEOUT_S))
+            await _until(isaac.asked.is_set)
+            await isaac.compile(3 * TIMEOUT_S)
+            await asyncio.sleep(0.5)
+            assert not call.done()
+            await isaac.compile(2 * TIMEOUT_S)
+            assert await asyncio.wait_for(call, PATIENCE_S) is None
 
     asyncio.run(main())
 
 
-def test_a_stopping_node_does_not_wait_for_a_compiling_isaac():
+def test_a_stopping_node_does_not_wait_for_a_compiling_isaac(clock: _Clock) -> None:
     from std_srvs.srv import Trigger
 
     from arena_runtime.sim._isaac_progress import STOP_GRACE_S
 
     async def main() -> None:
-        async with _isaac("isaac_left", reports=True) as (client, _):
-            call = asyncio.ensure_future(client.call_timeout(Trigger.Request(), timeout_sec=30.0))
+        async with _isaac("isaac_left", clock, reports=True) as isaac:
+            call = asyncio.ensure_future(isaac.client.call_timeout(Trigger.Request(), timeout_sec=30.0))
+            await _until(isaac.asked.is_set)
             await asyncio.sleep(0.5)
             assert not call.done()
-            client._node.stopping = True
-            assert await asyncio.wait_for(call, 2 * STOP_GRACE_S) is None
+            running, stopped = asyncio.ensure_future(clock.run()), clock.now
+            isaac.client._node.stopping = True
+            assert await asyncio.wait_for(call, PATIENCE_S) is None
+            assert clock.now - stopped < 2 * STOP_GRACE_S
+            running.cancel()
 
     asyncio.run(main())

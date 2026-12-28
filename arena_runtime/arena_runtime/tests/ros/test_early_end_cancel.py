@@ -180,7 +180,7 @@ class _Launch:
 @pytest.mark.parametrize("busy", [True, False])
 def test_a_robot_that_leaves_ends_its_goals_before_its_processes_stop(fake_task_layer: FakeTaskLayer, busy: bool) -> None:
     events: list[str] = []
-    took: list[float] = []
+    waited: list[str] = []
 
     async def episode() -> None:
         async with _held_robot(fake_task_layer, events) as (env, manager, _):
@@ -190,13 +190,18 @@ def test_a_robot_that_leaves_ends_its_goals_before_its_processes_stop(fake_task_
                 await asyncio.wait_for(manager.tick(Sample(t=0.0, robots={ROBOT: OUTSIDE}), HALL), TIMEOUT)
                 await asyncio.wait_for(_sent(manager), TIMEOUT)
             else:
-                began = asyncio.get_running_loop().time()
-                await asyncio.gather(*(adapter.end_goals() for adapter in manager._adapter_instances))
-                took.append(asyncio.get_running_loop().time() - began)
+                for adapter in manager._adapter_instances:
+                    ending = adapter.end_goals()
+                    try:
+                        ending.send(None)
+                    except StopIteration:
+                        continue
+                    ending.close()
+                    waited.append(adapter.kind)
             manager._launch_handle = _Launch(manager, events)
             env.robots_manager.managers.pop(ROBOT)
             await asyncio.wait_for(manager.destroy(), TIMEOUT)
 
     asyncio.run(episode())
     assert events == (["dispatch", "cancel", "stopped"] if busy else ["stopped"])
-    assert busy or took[0] < 0.1
+    assert not waited
