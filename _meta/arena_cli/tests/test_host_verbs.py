@@ -374,6 +374,7 @@ case "$1 $2" in
     "tag "*) echo "$3" >> "$images" ;;
     "commit "*) for last; do :; done; echo "$last" >> "$images"; echo "$last from a container" >> "$ENGINE_DIR/commits" ;;
     "inspect --format") echo "$NETWORK" ;;
+    "exec -e") tree="$ARENA_WS_DIR/src/${5#/opt/arena_ws/src/}"; shift 6; cd "$tree" && exec "$@" ;;
 esac
 """
 
@@ -455,6 +456,36 @@ def test_a_resumed_upgrade_moves_aside_what_the_failed_attempt_built(store: Path
     state["stage"] = "done"
     path.write_text(json.dumps(state))
     assert str(root / attempt) in upgrade.kept_things()[0]
+
+
+@pytest.mark.parametrize(("healthy", "stage", "failed"), [(0, "done", []), (1, "failed", ["arena healthcheck"])])
+def test_a_resume_after_a_complete_build_runs_only_the_healthcheck_that_failed(store: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], healthy: int, stage: str, failed: list[str]) -> None:
+    monkeypatch.setenv("CONTAINERS", "c0ffee")
+    monkeypatch.setenv("HEALTHY", str(healthy))
+    monkeypatch.setenv("BASH_FUNC_arena_docker_compose%%", '() { shift 9; echo "$*" >> "$ENGINE_DIR/inside"; return "$HEALTHY"; }')
+    for name in ("build", "install"):
+        (workspace / name).mkdir()
+        (workspace / name / "marker").write_text("this attempt")
+    path = _seed_state(workspace, stage="failed", failed=["arena healthcheck"], kept_image="arena:arena-ws-old", aside="old-20260101-000000", trees=["build"], built=upgrade.commits())
+    assert set(upgrade.commits()) == {"", "sub"}
+    assert upgrade.arrive(str(path)) == healthy
+    assert (store / "inside").read_text().splitlines() == ["arena healthcheck"]
+    state = json.loads(path.read_text())
+    assert (state["stage"], state["failed"], "attempts" in state) == (stage, failed, False)
+    assert (workspace / "build" / "marker").read_text() == "this attempt" and (workspace / "install" / "marker").read_text() == "this attempt"
+    assert "the attempt before built everything and failed in arena healthcheck, going on from there" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("moved", ["", "sub", None])
+def test_a_resume_builds_again_when_the_commits_it_built_are_not_checked_out(store: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch, moved: str | None) -> None:
+    monkeypatch.setenv("CONTAINERS", "c0ffee")
+    for name in ("build", "install"):
+        (workspace / name).mkdir()
+        (workspace / name / "marker").write_text("this attempt")
+    built = {} if moved is None else {**upgrade.commits(), moved: "0" * 40}
+    state = {"stage": "failed", "failed": ["arena healthcheck"], **({"built": built} if built else {})}
+    assert not upgrade.past_build(state)
+    assert upgrade.past_build({**state, "built": upgrade.commits()})
 
 
 @pytest.mark.parametrize("argv", [["--back"], ["--back", "--dry-run"], ["--frobnicate"]])

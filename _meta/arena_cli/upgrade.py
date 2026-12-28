@@ -40,7 +40,9 @@ network stays on it: a workspace that names no network gets
 ARENA_NET=local in .env. An upgrade that stopped halfway is resumed by
 the same command, from the state in .arena-host/upgrade.json: it moves
 what the stopped attempt built to .arena-host/failed-<time> and builds
-again.
+again. One that failed only after its build, in the image commit or the
+healthcheck, runs just those again while Arena and its submodules stand
+on the commits it built.
 
 `arena upgrade {CLEAN} [--yes]` lists the trees and images the recorded
 upgrades of this workspace kept and removes them with `--yes`. Anything
@@ -342,6 +344,49 @@ def leftovers(state: dict) -> list[str]:
     ]
 
 
+AFTER_BUILD = ("image commit", "arena healthcheck")
+
+
+def commits() -> dict[str, str]:
+    """The commit Arena and every submodule below it stand on, by path relative to Arena."""
+    out = {"": _checked("Arena", "rev-parse", "HEAD")[0]}
+    for line in _checked("Arena", "submodule", "status", "--recursive"):
+        commit, path = line.split()[:2]
+        out[path] = commit.lstrip("+-U")
+    return out
+
+
+def past_build(state: dict) -> bool:
+    """Whether the attempt before failed only in steps after its build and what it built is in place, at the commits it was built from."""
+    failed = state.get("failed", [])
+    trees = [os.path.join(_env("ARENA_WS_DIR"), tree) for name, tree in TREES if name in ("build", "install")]
+    if state.get("stage") != "failed" or not failed or any(step not in AFTER_BUILD for step in failed):
+        return False
+    return all(os.path.isdir(tree) and os.listdir(tree) for tree in trees) and state.get("built") == commits()
+
+
+def finish(state: dict) -> list[str]:
+    """Run again the steps after the build that failed in the attempt before, and return those that fail now."""
+    if not features.containers("arena") and host.recreate():
+        return ["the start of the container"]
+    failed = []
+    if "image commit" in state["failed"] and (host.inside("arena", "feature", "docker", "commit") or host.recreate()):
+        failed.append("image commit")
+    if host.inside("arena", "healthcheck"):
+        failed.append("arena healthcheck")
+    return failed
+
+
+def close(path: str, state: dict, failed: list[str]) -> int:
+    """Record how the upgrade ended and print its closing lines."""
+    state.update(stage="failed" if failed else "done", failed=failed)
+    write_state(path, state)
+    print(f"arena upgrade: {state['from']} to {state['to']}: " + (f"failed in {', '.join(failed)}, 'arena upgrade {state['to']}' resumes it" if failed else "done, every healthcheck passed"))
+    for note in leftovers(state):
+        print(f"  {note}")
+    return 1 if failed else 0
+
+
 def arrive(path: str) -> int:
     """Everything after the checkout switched: image, container, first boot, submodules, image commit, healthcheck."""
     state = read_state(path)
@@ -355,6 +400,9 @@ def arrive(path: str) -> int:
         keep_image(image, kept)
         state.update(kept_image=kept, stage="kept")
         write_state(path, state)
+    if past_build(state):
+        print(f"arena upgrade: the attempt before built everything and failed in {', '.join(state['failed'])}, going on from there")
+        return close(path, state, finish(state))
     if features.containers("arena", all_states=True) and features.remove("arena"):
         raise CLIError("could not remove the arena container")
     if "aside" not in state:
@@ -386,16 +434,14 @@ def arrive(path: str) -> int:
                 failed.append(f"feature {name}")
         if host.inside("bash", "-c", "BUILD_ALL=1 arena build"):
             failed.append("arena build")
+        elif not failed:
+            state["built"] = commits()
+            write_state(path, state)
         if host.inside("arena", "feature", "docker", "commit") or host.recreate():
             failed.append("image commit")
         if host.inside("arena", "healthcheck"):
             failed.append("arena healthcheck")
-    state.update(stage="failed" if failed else "done", failed=failed)
-    write_state(path, state)
-    print(f"arena upgrade: {state['from']} to {state['to']}: " + (f"failed in {', '.join(failed)}, 'arena upgrade {state['to']}' resumes it" if failed else "done, every healthcheck passed"))
-    for note in leftovers(state):
-        print(f"  {note}")
-    return 1 if failed else 0
+    return close(path, state, failed)
 
 
 def recorded_states() -> list[dict]:
