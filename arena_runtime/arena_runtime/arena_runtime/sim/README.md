@@ -326,6 +326,7 @@ command whose placement got no reading is placed again on the next tick.
 | `pause` / `unpause` | toggle the underlying sim clock |
 | `cleanup_namespace(prefix)` | delete all entities under `prefix`, return count removed |
 | `ensure_ready` | block until the sim's services are reachable |
+| `ensure_reachable` | the same for a sim the launch started as renderer, starting nothing (default: `ensure_ready`) |
 
 Registered in `LifecycleRegistry` alongside `SimulatorRegistry` ([`__init__.py`](__init__.py)).
 
@@ -334,6 +335,10 @@ proxy: two consecutive `pause`/`unpause` failures (`False` or raised) or step
 failures mark the sim dead, published latched on `state/sim`
 ([`SimState.msg`](../../../arena_runtime_msgs/msg/SimState.msg)), see the
 [arena_runtime README](../README.md) topic table.
+With a renderer beside the physics simulator the runtime offers its env
+services only once both are reachable. While it waits for the renderer it says
+so once a minute, with the renderer's `slow_start` hint, and it fails when the
+renderer is not reachable within `COMPILE_LIMIT_S`.
 Adapters signal a dead transport (a timed-out service call, not a genuine
 rejection) by raising [`SimUnavailable`](_interface.py) instead of returning
 `False`. `cleanup_namespace` should let it propagate. `arena_runtime_node` never

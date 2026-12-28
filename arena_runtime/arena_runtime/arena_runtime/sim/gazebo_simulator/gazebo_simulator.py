@@ -202,6 +202,9 @@ class GazeboHost(SimLifecycle):
                 ]
             )
         )
+        await self.ensure_reachable()
+
+    async def ensure_reachable(self) -> None:
         await asyncio.gather(
             self._service_control_world.ensure(),
             self._service_delete_entity.ensure(),
