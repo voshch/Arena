@@ -225,6 +225,7 @@ class GazeboHost(SimLifecycle):
                         arguments=[
                             "/world/default/create@ros_gz_interfaces/srv/SpawnEntity",
                             "/world/default/remove@ros_gz_interfaces/srv/DeleteEntity",
+                            "/world/default/remove/blocking@ros_gz_interfaces/srv/DeleteEntity",
                             "/world/default/set_pose@ros_gz_interfaces/srv/SetEntityPose",
                             "/world/default/control@ros_gz_interfaces/srv/ControlWorld",
                         ],
@@ -1495,7 +1496,7 @@ class GazeboSimulator(BaseSim):
         )
         self._service_delete_entity = self.node.create_client_wrapper(
             DeleteEntity,
-            "/world/default/remove",
+            "/world/default/remove/blocking",
         )
         self._service_set_entity_pose = self.node.create_client_wrapper(
             SetEntityPose,
