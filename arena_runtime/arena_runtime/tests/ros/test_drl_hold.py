@@ -102,3 +102,36 @@ def test_an_input_the_planner_gave_up_on_faults_the_episode(tmp_path: object, rc
             assert rig.adapter.fault(Now.of(rig.env), 10.0) == "its planner gets no odom, scan samples any more"
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("manifest", "stands"),
+    [
+        ({"depends": {"global_plan": True}}, True),
+        ({"observations": {"datasources": {"goal_pose": {"type": "geometry_msgs/PoseStamped", "params": {"topic": "goal_pose"}}}}}, True),
+        ({"observations": {"datasources": {"laser_scan": {"type": "sensor_msgs/LaserScan", "params": {"topic": "scan"}}}}}, False),
+    ],
+)
+def test_a_planner_that_needs_a_goal_stands_until_a_phase_sends_one(tmp_path: object, rclpy_context: object, fake_task_layer: object, manifest: dict, stands: bool) -> None:
+    from arena_simulation_setup.shared.task import GoToPhase
+    from arena_simulation_setup.utils.geometry import Orientation, Pose, Position
+
+    from arena_runtime.env.adapters import ResetContext
+
+    async def scenario() -> None:
+        async with planner_robot(tmp_path / "planner", {"rate_hz": 10.0, **manifest}) as rig:
+            await rig.env.hold("drl hold")
+            await asyncio.sleep(0.3)
+            try:
+                start, goal = (Pose(Position(*at), Orientation.identity()) for at in (AWAY, GOAL))
+                rig.manager.runner.submit([GoToPhase(pose=start, tolerance_radius=0.5, tolerance_angle=0.0, dispatch=False), GoToPhase(pose=goal, tolerance_radius=0.5, tolerance_angle=0.0)])
+                await asyncio.wait_for(rig.manager.reset(ResetContext(rng=rig.env.conf.General.RNG.stream("robot-adapter", "jackal"), start_pose=None, episode_index=0)), TIMEOUT)
+                assert rig.events[-1][0] == ("cancel" if stands else "reset")
+                for _ in range(2):
+                    await _tick(rig, AWAY)
+                await _until(lambda: _count(rig, "goal") == 1, "the goal of the second phase")
+                assert [event for event, _ in rig.events if event in ("reset", "goal")][-2:] == ["reset", "goal"]
+            finally:
+                await rig.env.release("drl hold")
+
+    asyncio.run(scenario())

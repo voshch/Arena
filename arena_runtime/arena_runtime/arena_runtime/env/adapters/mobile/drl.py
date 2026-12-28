@@ -223,6 +223,12 @@ class DrlAdapter(MobileAdapter):
     def _needs_global_plan(self) -> bool:
         return self._depends_global_plan and self._global_planner != "none"
 
+    def _needs_goal(self) -> bool:
+        """Whether the planner drives to a goal, False for one whose manifest reads none."""
+        observations = self._manifest.get("observations") or {}
+        named = {*(observations.get("datasources") or {}), *(observations.get("aliases") or {})}
+        return self._depends_global_plan or "goal_pose" in named or bool(self._manifest.get("goal_inputs"))
+
     def _command_topic(self, robot: RobotManager) -> str:
         """The stamped topic the robot's controller reads commands from, empty when it reads cmd_vel itself."""
         topic = str(robot.namespace(robot.body.cmd_vel_topic))
@@ -592,6 +598,12 @@ class DrlAdapter(MobileAdapter):
             self._standoff.force()
             return
         await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=None, seed=self.rm.node.episode_seed)
+        if not self._needs_goal():
+            return
+        await self._edge_node.request_cancel()
+        state = robot.runner.active_state
+        if state is not None and isinstance(state.phase, GoToPhase) and not state.phase.dispatch:
+            robot.node.get_logger().warning(f"robot {robot.name!r}: its planner {self._planner_name!r} stands still, the active phase sends it no goal")
 
     async def before_move(
         self,
