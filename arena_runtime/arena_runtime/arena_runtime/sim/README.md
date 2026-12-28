@@ -326,6 +326,7 @@ command whose placement got no reading is placed again on the next tick.
 | `pause` / `unpause` | toggle the underlying sim clock |
 | `cleanup_namespace(prefix)` | delete all entities under `prefix`, return count removed |
 | `ensure_ready` | block until the sim's services are reachable |
+| `ensure_reachable` | the same for a sim the launch started as renderer, starting nothing (default: `ensure_ready`) |
 
 Registered in `LifecycleRegistry` alongside `SimulatorRegistry` ([`__init__.py`](__init__.py)).
 
@@ -334,6 +335,16 @@ proxy: two consecutive `pause`/`unpause` failures (`False` or raised) or step
 failures mark the sim dead, published latched on `state/sim`
 ([`SimState.msg`](../../../arena_runtime_msgs/msg/SimState.msg)), see the
 [arena_runtime README](../README.md) topic table.
+With a renderer beside the physics simulator the runtime offers its env
+services only once both are reachable. While it waits for the renderer it says
+so once a minute, with the renderer's `slow_start` hint, and it fails when the
+renderer is not reachable within `COMPILE_LIMIT_S`. Gazebo loads its
+render engine only once a sensor exists, which takes from under a second to more
+than a minute on a busy machine. A headless
+launch whose EGL opens the GPU adds the `render_engine` model of
+`configs/gazebo/render_engine.sdf`, one lidar nobody reads, so it does so at its
+own start, and `GazeboHost` counts as reachable once that lidar's gz topic
+`/gazebo/render/ready` has a publisher. After 180 s it warns and goes on. A world without that model is not waited for.
 Adapters signal a dead transport (a timed-out service call, not a genuine
 rejection) by raising [`SimUnavailable`](_interface.py) instead of returning
 `False`. `cleanup_namespace` should let it propagate. `arena_runtime_node` never
@@ -528,7 +539,17 @@ without ending it. Status is the latched `/arena/state/lockstep` topic
 `measured_rtf`, `tick`, `registrations`, `waiting_on`, `arrived`, and the
 run's cumulative counters: `gated_ticks` (ticks that waited on a hard
 channel) and `counts` (per channel topic, the ticks it was `due` on and
-the messages `received`), both reset when a run starts.
+the messages `received`), both reset when a run starts. A stall that lasts
+10 s logs two warnings. The first names each channel it waits on with its env,
+its last stamp and how long ago it arrived, the stamp it needs, and the nodes
+that publish its topic. The second gives the length once the channel is back,
+was dropped, or the run was stopped, and the publishers at that time. A producer
+that never sent reads "nothing received since it registered", one that hung
+after sending keeps its publisher and an old last stamp. A node that shut down
+leaves the ROS graph at once, a killed one only when its DDS lease ends (120 s),
+so until then it reads like a hung one. For a Gazebo sensor the publisher is the
+bridge, so a silent one in the graph can mean that Gazebo itself hangs, that the
+sensor stopped rendering, or that the bridge no longer passes messages on.
 
 `lockstep.autostart`/`lockstep.channels`/`lockstep.target_rtf`/
 `lockstep.paused` params are read once at bringup (launch args
@@ -691,7 +712,10 @@ of the visible simulator, shared by every env, shows its world:
   what `Renderer.render_cap` allows, and 33.3 ms when the env has neither. The
   cap is 33.3 ms, none under Isaac. Under Gazebo, while its window is closed and
   the rate of its fastest drawn sensor is a multiple of the others', it is that
-  sensor's period.
+  sensor's period. A period that would draw a lidar's scan later than its
+  due time (25 Hz at 33.3 ms) is shortened until every scan fits, at the least to
+  the `/clock` period, since a learned planner waits for each scan. A
+  `sim.dt.render` that does not fit is kept and logged as a warning.
 - The visible simulator's cameras and lidar scans arrive as a latched JSON
   list of `topic`, `type` (`sensor_msgs/msg/Image` when absent), `period` and
   `depth` on `Renderer.cameras_topic`. The env claims the ones under its

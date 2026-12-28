@@ -2,14 +2,18 @@
 name = "arena_mcp"
 version = "0.0.1"
 dependencies = [
-    "mcp>=2.0.0",
-    "numpy",
-    "pillow",
+    "mcp~=2.4",
+    "numpy~=2.5",
+    "pillow>=13.0,<14",
 ]
 dynamic = ["authors", "description", "license", "maintainers", "scripts", "entry-points"]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest~=9.2"]
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
+addopts = "-ra --strict-markers"
 
 [tool.uv]
 package = false

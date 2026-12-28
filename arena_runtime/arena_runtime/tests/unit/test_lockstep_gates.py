@@ -12,6 +12,7 @@ from arena_runtime.lockstep_gates import (
     ChannelSpec,
     GateLedger,
     Pacer,
+    describe_silence,
     env_match,
     parse_channel_entry,
     step_slice,
@@ -663,3 +664,59 @@ def test_an_exact_channel_is_due_one_period_after_the_stamp_it_restarts_from() -
     ledger.complete([channel])
     ledger.observe(channel, 12 * dt)
     assert channel.next_due == pytest.approx(15 * dt)
+
+
+@pytest.mark.parametrize("exact", [False, True])
+@pytest.mark.parametrize("steps_later", [0, 1, 2, 3])
+def test_a_repeated_stamp_moves_no_gate(exact: bool, steps_later: int) -> None:
+    dt = 1.0 / 30.0
+    ledger = GateLedger(dt=dt, base=100.0)
+    judge = ChannelSpec(name="judge", topic_template="/judge", type_name=HEARTBEAT, period_s=2 * dt, hard=True, exact=exact)
+    ledger.refresh(_desired(judge))
+    channel = ledger.channels["/judge"]
+    ledger.advance(2 * dt)
+    ledger.observe(channel, ledger.tick)
+    ledger.complete([channel])
+    stamp = ledger.tick
+    ledger.advance(steps_later * dt)
+    before = (channel.next_due, channel.latest_stamp, ledger.due(), ledger.waiting([channel]), ledger.next_delta())
+    for _ in range(5):
+        ledger.observe(channel, stamp)
+    assert (channel.next_due, channel.latest_stamp, ledger.due(), ledger.waiting([channel]), ledger.next_delta()) == before
+
+
+@pytest.mark.parametrize(
+    ("heard", "publishers", "last", "source"),
+    [
+        (None, [], "nothing received since it registered", "no publisher in the ROS graph"),
+        (None, ["/env_0/relay"], "nothing received since it registered", "publisher /env_0/relay in the ROS graph"),
+        ((3.7, 100.0), ["/env_0/relay"], "last stamp 3.700s received 64s ago", "publisher /env_0/relay in the ROS graph"),
+        ((3.7, 100.0), [], "last stamp 3.700s received 64s ago", "no publisher in the ROS graph"),
+    ],
+)
+def test_a_silent_channel_is_described_by_its_last_stamp_and_its_publishers(heard: tuple[float, float] | None, publishers: list[str], last: str, source: str) -> None:
+    ledger = GateLedger(DT, base=5.0)
+    ledger.refresh(_desired(_spec("scan", 0.1)))
+    channel = ledger.channels["/scan"]
+    channel.heard = heard
+    line = describe_silence(channel, "/arena/env_0", ledger.needed(channel), 164.0, publishers)
+    assert line == f"scan (env /arena/env_0, /scan): {last}, needs a stamp after 4.900s, {source}"
+
+
+def test_the_needed_stamp_is_the_last_one_that_does_not_cover_the_tick() -> None:
+    ledger = GateLedger(DT, base=5.0)
+    ledger.refresh(_desired(_spec("scan", 0.1)))
+    (channel,) = _tick(ledger)
+    ledger.observe(channel, ledger.needed(channel))
+    assert ledger.waiting([channel])
+    ledger.observe(channel, ledger.needed(channel) + 1e-3)
+    assert not ledger.waiting([channel])
+
+
+def test_the_env_of_a_topic_is_that_of_its_registration() -> None:
+    registry = ChannelRegistry()
+    registry.register("scan_0", "/arena/env_0", [_spec("scan", 0.1, topic="/arena/env_0/scan")])
+    registry.register("cli", "", [_spec("clock", 0.1)])
+    assert registry.env_of("/arena/env_0/scan") == "/arena/env_0"
+    assert registry.env_of("/clock") == ""
+    assert registry.env_of("/unknown") == ""

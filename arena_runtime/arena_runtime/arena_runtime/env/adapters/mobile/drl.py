@@ -40,6 +40,8 @@ _BEAT_STEP_TIMEOUT_S = 0.5
 PEDS_CHOICES = ("truth", "perceived")
 PEDESTRIANS_TYPE = "arena_people_msgs/PedestrianFrame"
 _PERCEPTION_START_S = 120.0
+_PLAN_SERVER = "planner_server"
+_PLAN_SERVER_TIMEOUT = 120.0
 _FIRST_PEOPLE_S = 2.0
 
 
@@ -223,6 +225,12 @@ class DrlAdapter(MobileAdapter):
     def _needs_global_plan(self) -> bool:
         return self._depends_global_plan and self._global_planner != "none"
 
+    def _needs_goal(self) -> bool:
+        """Whether the planner drives to a goal, False for one whose manifest reads none."""
+        observations = self._manifest.get("observations") or {}
+        named = {*(observations.get("datasources") or {}), *(observations.get("aliases") or {})}
+        return self._depends_global_plan or "goal_pose" in named or bool(self._manifest.get("goal_inputs"))
+
     def _command_topic(self, robot: RobotManager) -> str:
         """The stamped topic the robot's controller reads commands from, empty when it reads cmd_vel itself."""
         topic = str(robot.namespace(robot.body.cmd_vel_topic))
@@ -231,7 +239,7 @@ class DrlAdapter(MobileAdapter):
     def _bind_sensor_topics(self, sensors: list, namespace: str, logger: RcutilsLogger, *, urdf: Callable[[], str], base_frame: str, scan_period: float = 0.0) -> dict:
         """Resolve datasources declaring `sensor: <SensorType>` to that sensor's topic on this robot, a laserscan one, or one naming a scanner's topic, with the scanner's mount in `urdf`."""
         from arena_robots.Sensor import SensorType, resolve_topic  # noqa: PLC0415
-        from arena_robots.urdf_facts import planar_mount  # noqa: PLC0415
+        from arena_robots.urdf_facts import own_arcs, planar_mount  # noqa: PLC0415
 
         manifest = copy.deepcopy(self._manifest)
         observations = manifest.get("observations") or {}
@@ -248,6 +256,8 @@ class DrlAdapter(MobileAdapter):
                 logger.warn(f"arena: planner={self._planner_name!r} datasource {name!r}: scanner frame {frame!r} is not below {base_frame!r}, its beams are taken as aligned with the robot")
             elif mount != (0.0, False, 0.0, 0.0):
                 params["mount"] = {"base": base_frame, "yaw": mount[0], "flipped": mount[1], "x": mount[2], "y": mount[3]}
+            if mount is not None and (own := own_arcs(urdf(), frame)):
+                params["own"] = own
 
         dropped: set[str] = set()
         for name in list(datasources):
@@ -416,6 +426,20 @@ class DrlAdapter(MobileAdapter):
         await super().wait_until_ready(robot, node_paths)
         if self._peds == "perceived":
             await self._await_perception(robot, ns)
+
+    async def on_controllers_active(self, robot: RobotManager) -> None:
+        await super().on_controllers_active(robot)
+        if self._needs_global_plan():
+            await self._await_plan_server(robot)
+
+    async def _await_plan_server(self, robot: RobotManager) -> None:
+        """Wait until the server the plan bridge asks is active, it takes no request before that."""
+        import lifecycle_msgs.msg  # noqa: PLC0415
+
+        server = str(robot.namespace(_PLAN_SERVER))
+        timeout = min(robot.node.conf.Robot.READY_TIMEOUT.value, _PLAN_SERVER_TIMEOUT)
+        if not await robot.node.wait_for_lifecycle_state_async(server, lifecycle_msgs.msg.State.PRIMARY_STATE_ACTIVE, check_interval=0.1, timeout=timeout):
+            raise RuntimeError(f"robot {robot.name!r}: the global planner {server} of its planner {self._planner_name!r} is not active after {timeout:.0f}s")
 
     async def _await_perception(self, robot: RobotManager, namespace: str) -> None:
         """Wait for the first message of the robot's own people perception."""
@@ -593,6 +617,12 @@ class DrlAdapter(MobileAdapter):
             self._standoff.force()
             return
         await self._edge_node.request_reset(episode_id=uuid.uuid4().hex, initial_state=None, seed=self.rm.node.episode_seed)
+        if not self._needs_goal():
+            return
+        await self._edge_node.request_cancel()
+        state = robot.runner.active_state
+        if state is not None and isinstance(state.phase, GoToPhase) and not state.phase.dispatch:
+            robot.node.get_logger().warning(f"robot {robot.name!r}: its planner {self._planner_name!r} stands still, the active phase sends it no goal")
 
     async def before_move(
         self,

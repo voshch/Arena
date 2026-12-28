@@ -2,13 +2,13 @@
 name = "rerun_utils"
 version = "0.0.0"
 dependencies = [
-    "numpy",
-    "rerun-sdk>=0.38",
+    "numpy~=2.5",
+    "rerun-sdk~=0.47.0",
 ]
 dynamic = ["description", "license", "maintainers", "scripts", "entry-points"]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest~=9.2"]
 
 [tool.uv]
 package = false

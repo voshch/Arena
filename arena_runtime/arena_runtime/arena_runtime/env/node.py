@@ -207,6 +207,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._arena_watchdog_timer = self.wall_timer(1.0, self._cb_arena_watchdog)
 
         self._pub_judge = self.create_publisher(arena_runtime_msgs.msg.LockstepHeartbeat, self.service_namespace("state", "judge"), 10)
+        self._judge_channel = f"judge/env_{self._env_id}"
         self._judge_lock = threading.Lock()
         self._judge_gated = False
         self._judge_gate_task: asyncio.Task[bool] | None = None
@@ -214,6 +215,9 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self._judge_keepalive_wall = self._judge_pulse_wall
         self._judge_horizon_ns: int | None = None
         self._judge_covered_ns = 0
+        self._judge_repeated_ns = 0
+        self._judge_awaited = False
+        self._sub_lockstep = self.create_subscription(arena_runtime_msgs.msg.LockstepStatus, "/arena/state/lockstep", self._cb_lockstep_status, _LATCHED)
         self.wall_timer(_JUDGE_KEEPALIVE_S, self._judge_keepalive)
 
         self._sub_shutdown_request = self.create_subscription(
@@ -845,7 +849,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
             self._judge_pulse_wall = time.monotonic()
         channels = [
             arena_runtime_msgs.msg.LockstepChannel(
-                name="judge",
+                name=self._judge_channel,
                 topic=str(self.service_namespace("state", "judge")),
                 type="arena_runtime_msgs/msg/LockstepHeartbeat",
                 period_s=1.0 / _SIM_TICK_RATE,
@@ -864,15 +868,32 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
             self._judge_covered_ns = covered_ns
             self._pub_judge.publish(msg)
 
+    def _cb_lockstep_status(self, status: arena_runtime_msgs.msg.LockstepStatus) -> None:
+        self._judge_awaited = self._judge_channel in status.waiting_on and not status.paused
+
+    def _repeat_judge(self) -> None:
+        """Send the last covered stamp again while the lockstep waits for the judge outside a reset."""
+        if not self._judge_awaited or self._reset_lock.locked():
+            return
+        if self._judge_repeated_ns != self._judge_covered_ns:
+            self._judge_repeated_ns = self._judge_covered_ns
+            self.get_logger().warning(f"the lockstep waits for the judge at {self._judge_covered_ns / 1e9:.3f} s, which it covered, sending the stamp again")
+        stamp = arena_runtime_msgs.msg.LockstepHeartbeat()
+        stamp.header.stamp = rclpy.time.Time(nanoseconds=self._judge_covered_ns).to_msg()
+        self._pub_judge.publish(stamp)
+
     def _judge_keepalive(self) -> None:
-        """Pace the sim at wall rate with keepalive stamps once the gated tick loop left the sim's newest time uncovered for `_JUDGE_GRACE_S`."""
+        """Once the gated tick loop is silent for `_JUDGE_GRACE_S`, pace the sim at wall rate with keepalive stamps while its newest time is uncovered, else repeat the last stamp."""
         with self._judge_lock:
             if not self._judge_gated:
                 return
             wall = time.monotonic()
             silent = wall - self._judge_pulse_wall
             sim_ns = self.sim_time.to_nanoseconds()
-            if silent < _JUDGE_GRACE_S or sim_ns <= self._judge_covered_ns:
+            if silent < _JUDGE_GRACE_S:
+                return
+            if sim_ns <= self._judge_covered_ns:
+                self._repeat_judge()
                 return
             period_ns = _TICK_NS
             if self._judge_horizon_ns is None:

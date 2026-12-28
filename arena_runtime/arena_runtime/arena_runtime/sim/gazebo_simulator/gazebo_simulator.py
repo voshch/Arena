@@ -4,6 +4,7 @@ GazeboSimulator is per-env on arena_env_node and adapts env-namespace state (spa
 """
 
 import asyncio
+import contextlib
 import itertools
 import json
 import math
@@ -43,7 +44,7 @@ from arena_simulation_setup.utils.material import Look
 from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Quaternion, TransformStamped
 from geometry_msgs.msg import Pose as RosPose
-from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, odometry_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
+from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, empty_pb2, light_pb2, material_color_pb2, odometry_pb2, pose_pb2, pose_v_pb2, scene_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
 from launch import LaunchDescription
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from ros_gz_interfaces.msg import Entity as EntityMsg
@@ -110,6 +111,12 @@ _SET_PHYSICS_TIMEOUT_MS = 5000
 _SET_PHYSICS_ATTEMPTS = 3
 _CLEANUP_ATTEMPTS = 5
 _WORLD_STATS_TOPIC = '/world/default/stats'
+_RENDER_MODEL = 'render_engine'
+_RENDER_TOPIC = '/gazebo/render/ready'
+_RENDER_LIMIT_S = 180.0
+_RENDER_POLL_S = 0.25
+_SCENE_SERVICE = '/world/default/scene/info'
+_SCENE_TIMEOUT_MS = 1000
 _BATCH_STALL_S = 5.0
 _BATCH_POLL_S = 0.05
 _UNPAUSE_CONFIRM_S = 2.0
@@ -144,6 +151,30 @@ async def _list_models() -> list[str]:
         if stripped.startswith('- '):
             names.append(stripped[2:].strip())
     return names
+
+
+async def scene_models(gz_node: gz.transport13.Node, service: str = _SCENE_SERVICE) -> list[str]:
+    """Names of the models gz's scene holds."""
+    ok, scene = await asyncio.get_running_loop().run_in_executor(None, gz_node.request, service, empty_pb2.Empty(), empty_pb2.Empty, scene_pb2.Scene, _SCENE_TIMEOUT_MS)
+    if not ok:
+        raise SimUnavailable(f"gz did not answer {service} within {_SCENE_TIMEOUT_MS / 1000:.0f} s")
+    return [model.name for model in scene.model]
+
+
+async def render_engine_up(gz_node: gz.transport13.Node, topic: str, list_models: typing.Callable[[], typing.Awaitable[list[str]]], limit: float) -> bool | None:
+    """Wait up to `limit` wall seconds until gz publishes `topic`, None for a world without the `render_engine` model."""
+    end = time.monotonic() + limit
+    listed = False
+    while not gz_node.topic_info(topic)[0]:
+        if time.monotonic() >= end:
+            return False
+        if not listed:
+            with contextlib.suppress(SimUnavailable):
+                if _RENDER_MODEL not in await list_models():
+                    return None
+                listed = True
+        await asyncio.sleep(_RENDER_POLL_S)
+    return True
 
 
 class GazeboHost(SimLifecycle):
@@ -194,6 +225,7 @@ class GazeboHost(SimLifecycle):
                         arguments=[
                             "/world/default/create@ros_gz_interfaces/srv/SpawnEntity",
                             "/world/default/remove@ros_gz_interfaces/srv/DeleteEntity",
+                            "/world/default/remove/blocking@ros_gz_interfaces/srv/DeleteEntity",
                             "/world/default/set_pose@ros_gz_interfaces/srv/SetEntityPose",
                             "/world/default/control@ros_gz_interfaces/srv/ControlWorld",
                         ],
@@ -202,10 +234,23 @@ class GazeboHost(SimLifecycle):
                 ]
             )
         )
+        await self.ensure_reachable()
+
+    async def ensure_reachable(self) -> None:
         await asyncio.gather(
             self._service_control_world.ensure(),
             self._service_delete_entity.ensure(),
         )
+        await self._await_render_engine()
+
+    async def _await_render_engine(self) -> None:
+        """Wait until gz has loaded its render engine, a world without the `render_engine` model is not waited for."""
+        started = time.monotonic()
+        up = await render_engine_up(self._gz_node, _RENDER_TOPIC, lambda: scene_models(self._gz_node), _RENDER_LIMIT_S)
+        if up:
+            self._logger.info(f"gz's render engine is up, waited {time.monotonic() - started:.1f} s for it")
+        elif up is False:
+            self._logger.warning(f"gz's render engine is not up after {_RENDER_LIMIT_S:.0f} s, going on without it. The first episode may stall until it is")
 
     async def pause(self) -> bool:
         self._control_generation += 1
@@ -1458,7 +1503,7 @@ class GazeboSimulator(BaseSim):
         )
         self._service_delete_entity = self.node.create_client_wrapper(
             DeleteEntity,
-            "/world/default/remove",
+            "/world/default/remove/blocking",
         )
         self._service_set_entity_pose = self.node.create_client_wrapper(
             SetEntityPose,
@@ -1776,7 +1821,7 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, Look | None]]) 
 
 
 def _generate_floor_sdf(name: str, floor: Floor, look: Look | None) -> str:
-    """SDF model with one thin box link: visual raised above the level base, collision top flush with it."""
+    """SDF model with one thin box link whose visual top sits 1 mm above the level base and the collision top."""
     thickness = 0.02
     collision_depth = 0.5
     return f"""
@@ -1785,7 +1830,7 @@ def _generate_floor_sdf(name: str, floor: Floor, look: Look | None) -> str:
                 <pose>0 0 0 0 0 0</pose>
                 <link name="floor_link">
                     <visual name="visual">
-                        <pose>0 0 {thickness / 2.0 + 0.001} 0 0 0</pose>
+                        <pose>0 0 {0.001 - thickness / 2.0} 0 0 0</pose>
                         <geometry>
                             {_box_geometry((floor.x_length, floor.y_length, thickness), look)}
                         </geometry>

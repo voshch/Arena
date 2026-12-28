@@ -60,7 +60,7 @@ def test_an_outline_is_placed_at_the_pedestrian_and_moves_with_it() -> None:
     ped = _ped(2.0, 3.0)
     place(ped, "cane", np.array([(0.3, -0.1), (1.0, 0.0), (0.3, 0.0)]), math.pi / 2)
     assert ped.device.kind == "cane"
-    assert [(p.x, p.y) for p in ped.device.footprint] == pytest.approx([(2.1, 3.3), (2.0, 4.0), (2.0, 3.3)])
+    assert np.array([(p.x, p.y) for p in ped.device.footprint]) == pytest.approx(np.array([(2.1, 3.3), (2.0, 4.0), (2.0, 3.3)]))
     shift(ped.device, 1.0, -1.0)
     assert (ped.device.footprint[1].x, ped.device.footprint[1].y) == pytest.approx((3.0, 3.0))
 

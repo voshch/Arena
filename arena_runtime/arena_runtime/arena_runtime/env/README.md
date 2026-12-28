@@ -99,18 +99,21 @@ the other end. The `Robot.TIMEOUT` limit is checked on these ticks too. The epis
 at the sim time of the tick that found the task done or timed out, and the
 termination watcher wakes on that tick.
 
-While the env has a placed robot, it registers a hard lockstep channel `judge`
-(`state/judge`, period 1/30 s) and stamps a `LockstepHeartbeat` with the sim
-time each pass of the tick loop covered, so under lockstep the sim never runs
-ahead of the judge. The channel is cleared once no robot is placed, and an env
-that shuts down drops all its lockstep channels before it cancels the goals of
-its robots, which need sim time to end. The pedestrian simulator's loops end
-before the robots and the simulator shut down. Once the goals ended,
+While the env has a placed robot, it registers a hard lockstep channel
+`judge/env_<id>` (`state/judge`, period 1/30 s) and stamps a `LockstepHeartbeat`
+with the sim time each pass of the tick loop covered, so under lockstep the sim
+never runs ahead of the judge. The channel is cleared once no robot is placed,
+and an env that shuts down drops all its lockstep channels before it cancels the
+goals of its robots, which need sim time to end. The pedestrian simulator's
+loops end before the robots and the simulator shut down. Once the goals ended,
 navigation, map server and robot nodes stop together, under Gazebo one after the
-other. When the tick loop stays silent for
-2 s while the sim is ahead of it, the node stamps keepalive heartbeats that pace
-the sim at wall rate, with one warning, so a stalled env slows the lockstep but
-never deadlocks it.
+other. When the tick loop stays silent for 2 s while the sim is ahead of it, the
+node stamps keepalive heartbeats that pace the sim at wall rate, with one
+warning, so a stalled env slows the lockstep but never deadlocks it. When the
+lockstep reports that it waits on a judge that has covered the sim's newest
+time, its stamp got lost, and the node sends it again every 0.2 s until the
+lockstep has it, with one warning, never while the lockstep is paused or the env
+resets.
 
 The next episode is one function of `EpisodeRuntime.pending` (a
 `TaskModeOverrides`, merged into by `queue_episode` and `reset_episode`) and an
@@ -177,10 +180,14 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
    the zones. Then `Task.reset_obstacles(plan, record)` adds
    the obstacles, dynamic obstacles and lights to spawn.
 6. `environment_manager.respawn(callback)` marks all current `INUSE` obstacles
-   as `UNUSED`, runs the callback (which spawns the plan), then removes
-   everything still `UNUSED` and puts the world static entities whose authored
+   as `UNUSED`, runs the callback (which spawns the plan: an object of the last
+   episode with the same name, model and scale is moved, one whose model or
+   scale changed is removed and spawned), then removes everything still `UNUSED` and puts the world static entities whose authored
    name no obstacle holds any more back at their world pose.
-7. Every `RobotManager.reset(...)` runs, placed at the `start_pose` of its entry. Failures are classified: the episode
+7. The fleet comes to rest (`RobotManager.come_to_rest`), so an episode starts only once
+   its robots stand still and nothing sends them a speed, or with a warning when a
+   robot does not get there within its limit. Every `RobotManager.reset(...)` then runs,
+   placed at the `start_pose` of its entry. Failures are classified: the episode
    fails with the reasons, and a run of consecutive reset failures raises
    `EnvUnusable`, as do robots that crashed in three episodes in a row. An env
    that runs its own episodes gives itself up on `EnvUnusable` (a
@@ -432,8 +439,8 @@ to its env ([`stream_watch.py`](stream_watch.py)). A robot is cut off when for m
 - its planner sends no command while it has a goal (`drl`, and `rosnav_rl` outside training, whose
   planners command every tick, a standstill included), or
 - it stays within 5 cm and 0.1 rad under commands of at least 0.1 m/s on average. A robot with an
-  obstacle or a pedestrian within 0.3 m of its footprint, or without a known footprint, is not
-  judged, and neither is one whose planner commands a standstill.
+  obstacle, a pedestrian or another robot within 0.3 m of its footprint, or without a known
+  footprint, is not judged, and neither is one whose planner commands a standstill.
 
 An episode that ends by itself is also checked for a goal no plan request ever answered, for
 runs too fast for the 5 wall seconds. A cut-off robot ends the episode FATAL with a reason that
@@ -542,10 +549,20 @@ per-instance syntax, `robot:=<model>[<cap>.<path>=<value>]` or the setup-file ke
 warning for a robot whose adapter is another kind.
 
 Before a teleport the robot gets a stop command. Under a hold the sim then steps
-until TF shows the robot standing still for 0.35 s, at most 1 s of sim time, and
-skips that when TF already shows this much rest (`RobotManager.come_to_rest`). A reset
-brings the whole fleet to rest before it teleports the first robot, so no legged robot
-stands at its start with a paused policy while the sim steps for another.
+until for 0.35 s TF shows the robot standing still, its odometry reports no speed and
+no command on `cmd_vel` asks for one (`Adapter.last_drive`, so neither a planner
+ramping down nor a robot held by a wall with turning wheels counts as resting),
+repeating the stop at each step, and skips that when the robot already rests this
+long (`RobotManager.come_to_rest`). A robot on legs (`RobotCaps.walks`) sways as it
+balances, so its odometry is not asked and it rests once TF shows it no farther than
+0.15 m/s and 0.15 rad/s would take it in these 0.35 s. The wait ends after the robot's
+braking time from top speed (`MobileSpec.braking_time`) plus 1.35 s of sim time, with a
+warning that names the robot and its speed. A reset brings the whole fleet to rest before
+it teleports the first robot, so no legged robot stands at its start with a paused policy
+while the sim steps for another.
+Right before each jump the robot gets the sim time of it on `<robot>/teleport`
+(`std_msgs/Header`, stamp only), from which a walking policy holds its standing pose
+until `reset_end`.
 A teleport under a hold (every reset) advances the held sim one physics step at
 a time through arena_runtime_node's `sim_lifecycle/step` until a TF sample newer than
 the step puts the robot within 0.3 m of the target, at most 5 steps per
@@ -559,7 +576,9 @@ readiness, `bring_up_controllers()`, for a robot whose simulator runs its
 `policy_controller` (listed in the simulator's `robot_controllers`) a wait of
 up to `task.episode.timeout.robot_ready` and at most 120 s for the policy's first action on
 `legged/action` (raising when none comes), `adapter.on_controllers_active` (arm
-adapters park every arm at its `stow` pose and wait until it settled), window
+adapters park every arm at its `stow` pose and wait until it settled, the learned
+planners' adapter waits up to `task.episode.timeout.robot_ready` and at most 120 s
+until the `planner_server` of a planner that needs a global plan is active), window
 close. The first reset then places the robot with its arms already parked.
 Controllers are driven here, not by `controller_manager/spawner`: each round
 reads `list_controllers` and issues the one call the snapshot needs (load an

@@ -155,7 +155,7 @@ def _level_nav_at_r(
 
     labelled = ndimage.label(traversable, structure=_CONNECTIVITY)
     assert isinstance(labelled, tuple)
-    labels, count = labelled
+    labels, count = np.asarray(labelled[0], dtype=np.intp), labelled[1]
     cells = np.bincount(labels.ravel(), minlength=count + 1)[1:]
     spawns = np.bincount(labels[spawnable], minlength=count + 1)[1:]
     order = np.argsort(-cells, kind='stable')

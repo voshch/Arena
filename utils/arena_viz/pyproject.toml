@@ -2,12 +2,12 @@
 name = "arena_viz"
 version = "0.0.0"
 dependencies = [
-    "attrs",
+    "attrs>=26.1",
 ]
 dynamic = ["description", "license", "maintainers"]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest~=9.2"]
 
 [tool.uv]
 package = false

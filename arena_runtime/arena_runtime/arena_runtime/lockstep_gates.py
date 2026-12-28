@@ -118,6 +118,10 @@ class ChannelRegistry:
             self.version += 1
         return dropped
 
+    def env_of(self, topic: str) -> str:
+        """Env of the first registration that names this topic, empty when none binds one."""
+        return next((reg.env for reg in self._entries.values() for spec in reg.channels if spec.topic_template == topic), '')
+
     def desired(self, env_ids: Iterable[int], skip: Iterable[str] = ()) -> dict[str, tuple[ChannelSpec, str]]:
         """Union of all registrations keyed by resolved topic, first registrant wins, without the registrations of envs in `skip`."""
         ids = list(env_ids)
@@ -144,11 +148,26 @@ class Channel:
     period: float
     next_due: float
     latest_stamp: float | None = None
+    heard: tuple[float, float] | None = None
     skipped: bool = False
 
     @property
     def hard(self) -> bool:
         return self.spec.hard
+
+
+def channel_label(channel: Channel, env: str) -> str:
+    return f"{channel.name} ({f'env {env}, ' if env else ''}{channel.topic})"
+
+
+def describe_publishers(publishers: Sequence[str]) -> str:
+    return f"publisher {', '.join(publishers)} in the ROS graph" if publishers else 'no publisher in the ROS graph'
+
+
+def describe_silence(channel: Channel, env: str, needed: float, wall: float, publishers: Sequence[str]) -> str:
+    """What the runtime sees of a channel it waits on, `channel.heard` is its last absolute stamp and the wall time of its arrival."""
+    last = 'nothing received since it registered' if channel.heard is None else f'last stamp {channel.heard[0]:.3f}s received {wall - channel.heard[1]:.0f}s ago'
+    return f"{channel_label(channel, env)}: {last}, needs a stamp after {needed:.3f}s, {describe_publishers(publishers)}"
 
 
 @dataclasses.dataclass
@@ -249,6 +268,10 @@ class GateLedger:
                 self._restart(ch)
             ch.skipped = skipped
 
+    def needed(self, channel: Channel) -> float:
+        """Absolute sim time the channel's next stamp has to lie past."""
+        return self.tick - self.clock_lag - channel.period
+
     def covers(self, channel: Channel) -> bool:
         """Latest stamp within one period of the tick as the clock shows it, at clock resolution."""
         if channel.latest_stamp is None:
@@ -256,8 +279,10 @@ class GateLedger:
         return round(channel.latest_stamp * _NS) > round((self.now - self.clock_lag - channel.period) * _NS)
 
     def observe(self, channel: Channel, stamp: float) -> None:
-        channel.latest_stamp = stamp - self.base
-        if channel.spec.exact:
+        latest = stamp - self.base
+        repeated = latest == channel.latest_stamp
+        channel.latest_stamp = latest
+        if channel.spec.exact and not repeated:
             self._restart(channel)
         self.counts[channel.topic].received += 1
 

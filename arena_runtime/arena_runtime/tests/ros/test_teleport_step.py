@@ -67,13 +67,13 @@ def _body_node(manager: typing.Any, *, follows: bool) -> typing.Any:
     return Body()
 
 
-async def _run(scenario: typing.Callable[..., typing.Awaitable[None]], *, follows: bool, args: typing.Mapping[str, str] | None = None) -> None:
+async def _run(scenario: typing.Callable[..., typing.Awaitable[None]], *, follows: bool, args: typing.Mapping[str, str] | None = None, model: str = "jackal") -> None:
     from arena_rclpy_mixins.Time import Time
 
     from arena_runtime.testing.env_host import episode_on_dummy, spawn_robot
 
     async with episode_on_dummy({"robot.mobile_adapter": "none"}, on_taken=pytest.skip) as (env, rig):
-        manager = await spawn_robot(env, rig, "jackal", "probe", args)
+        manager = await spawn_robot(env, rig, model, "probe", args)
         body = _body_node(manager, follows=follows)
         resting = manager.environment_manager.realize(_start())
         body.pose = (resting.position.x, resting.position.y)
@@ -219,7 +219,7 @@ def test_a_resting_robot_is_put_at_its_start_without_another_rest() -> None:
         await env.step_tick()
         await robot.come_to_rest(_target())
         rested = await _frozen(env, 0.2)
-        assert robot_manager._REST_TIME <= rested - before <= robot_manager._REST_TIMEOUT + 2 * DT
+        assert robot_manager._REST_TIME <= rested - before <= robot._rest_limit() + 2 * DT
         assert _landed(robot) != pytest.approx(TARGET)
         body.pose = (body.pose[0] + 0.2, body.pose[1])
         await robot.reset(_reset_context(env))
@@ -229,6 +229,98 @@ def test_a_resting_robot_is_put_at_its_start_without_another_rest() -> None:
         await env.release("reset")
 
     asyncio.run(asyncio.wait_for(_run(scenario, follows=True, args={"mobile.drive": "false"}), timeout=120.0))
+
+
+def test_a_robot_held_in_place_with_turning_wheels_comes_to_rest_only_once_they_stop() -> None:
+    import nav_msgs.msg
+
+    from arena_runtime.env.robot_manager import robot_manager
+
+    async def scenario(arena: typing.Any, body: typing.Any, env: typing.Any, robot: typing.Any) -> None:
+        odom = body.create_publisher(nav_msgs.msg.Odometry, str(robot.namespace("odom")), 1)
+
+        def report(speed: float) -> None:
+            msg = nav_msgs.msg.Odometry()
+            msg.twist.twist.linear.x = speed
+            odom.publish(msg)
+
+        rested = env.sim_time.to_seconds() + 2 * robot_manager._REST_TIME
+        await _until(lambda: env.sim_time.to_seconds() > rested, 30.0, "TF history over the rest time")
+        await env.hold("reset")
+        await _until(lambda: report(0.8) or not robot._undriven(), 30.0, "the odometry of a driving robot")
+        before = await _frozen(env, 0.2)
+        resting = asyncio.ensure_future(robot.come_to_rest(_target()))
+        await _until(lambda: report(0.8) or env.sim_time.to_seconds() > before + robot_manager._REST_TIME + 5 * DT, 30.0, "steps while the wheels turn")
+        assert not resting.done()
+        stopped = env.sim_time.to_seconds()
+        report(0.0)
+        await resting
+        after = await _frozen(env, 0.2)
+        assert after - before <= robot._rest_limit() + 2 * DT
+        assert after - stopped >= min(robot_manager._REST_TIME, robot._rest_limit() - (stopped - before)) - 2 * DT
+        await env.release("reset")
+
+    asyncio.run(asyncio.wait_for(_run(scenario, follows=True), timeout=120.0))
+
+
+@pytest.mark.parametrize("ends", [True, False])
+def test_a_standing_robot_that_is_still_sent_a_speed_waits_for_the_last_command_to_be_zero(ends: bool) -> None:
+    import geometry_msgs.msg
+
+    from arena_runtime.env.robot_manager import robot_manager
+
+    async def scenario(arena: typing.Any, body: typing.Any, env: typing.Any, robot: typing.Any) -> None:
+        planner = body.create_publisher(geometry_msgs.msg.Twist, str(robot.namespace("cmd_vel")), 1)
+
+        def send(speed: float) -> None:
+            msg = geometry_msgs.msg.Twist()
+            msg.linear.x = speed
+            planner.publish(msg)
+
+        rested = env.sim_time.to_seconds() + 2 * robot_manager._REST_TIME
+        await _until(lambda: env.sim_time.to_seconds() > rested, 30.0, "TF history over the rest time")
+        await env.hold("reset")
+        before = await _frozen(env, 0.2)
+        await _until(lambda: send(0.4) or not robot._undriven(), 30.0, "the command of a driving planner")
+        resting = asyncio.ensure_future(robot.come_to_rest(_target()))
+        while not resting.done():
+            send(0.0 if ends and env.sim_time.to_seconds() > before + 1.0 else 0.4)
+            await asyncio.sleep(0.005)
+        waited = await _frozen(env, 0.2) - before
+        assert robot._undriven() is ends
+        if ends:
+            assert 1.0 + robot_manager._REST_TIME - 2 * DT <= waited < robot._rest_limit() - 2 * DT
+        else:
+            assert waited == pytest.approx(robot._rest_limit(), abs=2 * DT)
+        await env.release("reset")
+
+    asyncio.run(asyncio.wait_for(_run(scenario, follows=True), timeout=120.0))
+
+
+@pytest.mark.parametrize(("model", "rests"), [("go1", True), ("jackal", False)])
+def test_only_a_robot_on_legs_may_sway_while_it_rests(model: str, rests: bool) -> None:
+    import nav_msgs.msg
+
+    from arena_runtime.env.robot_manager import robot_manager
+
+    async def scenario(arena: typing.Any, body: typing.Any, env: typing.Any, robot: typing.Any) -> None:
+        odom = body.create_publisher(nav_msgs.msg.Odometry, str(robot.namespace("odom")), 1)
+        msg = nav_msgs.msg.Odometry()
+        msg.twist.twist.linear.x = 0.3
+        await env.hold("reset")
+        body.drift = 0.2
+        await env.step_tick()
+        body.drift = 0.1 * DT
+        before = await _frozen(env, 0.2)
+        resting = asyncio.ensure_future(robot.come_to_rest(_target()))
+        while not resting.done():
+            odom.publish(msg)
+            await asyncio.sleep(0.005)
+        waited = await _frozen(env, 0.2) - before
+        assert waited == pytest.approx(robot_manager._REST_TIME if rests else robot._rest_limit(), abs=3 * DT)
+        await env.release("reset")
+
+    asyncio.run(asyncio.wait_for(_run(scenario, follows=True, model=model), timeout=120.0))
 
 
 def test_a_fleet_reset_lands_a_resting_robot_no_earlier_than_a_moving_one(fake_task_layer: typing.Any) -> None:

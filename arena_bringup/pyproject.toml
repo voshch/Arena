@@ -2,12 +2,12 @@
 name = "arena_bringup"
 version = "0.0.0"
 dependencies = [
-    "pyyaml",
+    "pyyaml>=6.0,<7",
 ]
 dynamic = ["description", "entry-points", "license", "maintainers"]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest~=9.2"]
 
 [tool.uv]
 package = false

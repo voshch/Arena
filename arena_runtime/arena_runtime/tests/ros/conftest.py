@@ -52,20 +52,19 @@ class Rig:
                 raise AssertionError(f"timed out after {timeout}s waiting for {what}")
             await asyncio.sleep(0.02)
 
-    async def drain(self, stable: float = 0.3, timeout: float = 20.0) -> float:
-        """Wait until the sim clock is unchanged for `stable` seconds, returning its value."""
+    async def drain(self, looks: int = 15, timeout: float = 20.0) -> float:
+        """Wait until the sim clock is unchanged over `looks` looks 0.02 s apart, returning its value."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         last = self.probe.clock()
-        since = loop.time()
-        while loop.time() - since < stable:
+        same = 0
+        while same < looks:
             if loop.time() >= deadline:
                 raise AssertionError(f"sim clock did not settle within {timeout}s")
             await asyncio.sleep(0.02)
             now = self.probe.clock()
-            if now != last:
-                last = now
-                since = loop.time()
+            same = same + 1 if now == last else 0
+            last = now
         return last
 
     async def frozen(self, seconds: float) -> float:

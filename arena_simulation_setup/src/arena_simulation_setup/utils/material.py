@@ -55,11 +55,11 @@ class ImgUtil:
         if img.mode in ("P", "PA"):
             img = img.convert("RGBA")
 
-        *channels, opacity = Color(tint).get_rgba()
-        strength = min(opacity, 1.0)
+        color = Color(tint)
+        strength = min(color.get_rgbaf()[3], 1.0)
         orig_alpha = img.getchannel("A") if "A" in img.getbands() else None
         base_rgb = img.convert("RGB")
-        overlay_rgb = Image.new("RGB", img.size, tuple(round(channel) for channel in channels))
+        overlay_rgb = Image.new("RGB", img.size, tuple(round(channel) for channel in color.get_rgb()))
         blended_rgb = Image.blend(base_rgb, overlay_rgb, strength)
 
         if orig_alpha is None or orig_alpha.getextrema() == (255, 255):

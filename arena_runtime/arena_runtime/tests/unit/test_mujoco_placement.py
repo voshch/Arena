@@ -68,7 +68,7 @@ def test_pedestrians_upstairs_move_by_their_level_shift_and_the_stream_stays_abs
     async def body(sim) -> None:
         stream = _peds((*_UPSTAIRS, 0.2), (*_DOWNSTAIRS, 0.0))
         placed = sim._placed_peds(stream)
-        assert _positions(placed) == pytest.approx([(_UPSTAIRS[0] - 7.8, _UPSTAIRS[1], 3.2), (*_DOWNSTAIRS, 0.0)])
+        assert np.array(_positions(placed)) == pytest.approx(np.array([(_UPSTAIRS[0] - 7.8, _UPSTAIRS[1], 3.2), (*_DOWNSTAIRS, 0.0)]))
         assert list(zip(placed.name, placed.id, strict=True)) == [("ped_0", 0), ("ped_1", 1)]
         assert _positions(stream)[0] == (*_UPSTAIRS, 0.2)
 

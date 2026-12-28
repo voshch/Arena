@@ -538,6 +538,7 @@ class RobotsManager(NodeInterface):
                 environment_manager=self._environment_manager,
                 robot=config,
             )
+            manager.bind_fleet(self._managers.values)
             if self._abort_episode is not None:
                 manager.bind_abort(self._abort_episode)
             if self._on_collision is not None:
@@ -665,6 +666,7 @@ class RobotsManager(NodeInterface):
             environment_manager=self._environment_manager,
             robot=config,
         )
+        manager.bind_fleet(self._managers.values)
         if self._abort_episode is not None:
             manager.bind_abort(self._abort_episode)
         if self._on_collision is not None:

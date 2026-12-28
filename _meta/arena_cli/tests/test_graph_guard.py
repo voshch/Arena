@@ -41,7 +41,7 @@ def test_guard_finds_a_name_advertised_after_its_first_listing(kind: str) -> Non
     try:
         out, _ = guard.communicate(timeout=cli._DISCOVERY_WAIT_S + 10)
     finally:
-        standin.terminate()
+        standin.kill()
         standin.wait(timeout=10)
     assert (guard.returncode, out.strip()) == (0, "found")
 

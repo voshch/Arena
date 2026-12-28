@@ -592,6 +592,9 @@ package = false
 default-groups = ["dev"]
 exclude-newer = "2026-10-03T00:00:00Z"
 
+[tool.arena]
+unbounded = ["attrs", "numpy", "pip", "pytest", "pyyaml"]
+
 [tool.uv.workspace]
 members = []
 
@@ -695,13 +698,33 @@ def test_compose_without_submodule_checkout_takes_no_pins_from_it(tmp_path: path
     assert composed["tool"]["uv"]["workspace"]["members"] == ["../pkg_a"]
 
 
-def test_compose_errors_on_conflicting_repo_pins(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_compose_lets_the_superproject_decide_a_version_a_submodule_locks_differently(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = super_repo(tmp_path)
     fresh_lock(root, "sub", registry=[("attrs", "26.1.0"), ("numpy", "2.2.0")])
+    code, out, _ = run(capsys, root, "compose")
+    composed = tomllib.loads((root / ".uv-workspace/pyproject.toml").read_text())
+    assert code == 0
+    assert composed["tool"]["uv"]["constraint-dependencies"] == ["attrs==26.1.0", "numpy==2.1.0", "pytest==9.0.0", "pyyaml==6.0.3"]
+    assert "uv.lock decides 1 package version(s) that 1 submodule lock(s) hold differently, compose --differences lists them" in out.splitlines()
+    _, out, _ = run(capsys, root, "compose", "--differences")
+    assert "  numpy: 2.1.0, not the 2.2.0 of sub/uv.lock" in out.splitlines()
+
+
+def test_compose_and_check_refuse_submodules_that_conflict_about_a_package_the_superproject_does_not_lock(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = super_repo(tmp_path)
+    make_submodule(root, "other")
+    make_package(root, "other/pkg_o")
+    make_package(root, "other/pkg_p")
+    repos = uvw.repo_members(root)
+    write(root / "other/pyproject.toml", uvw.expected_manifests(root, repos, uvw.load_root(root))["other"])
+    fresh_lock(root, "other", registry=[("attrs", "25.4.0")])
     code, _, err = run(capsys, root, "compose")
     assert code == 2
-    assert "numpy: 2.1.0 in uv.lock, 2.2.0 in sub/uv.lock" in err
+    assert "attrs: 25.4.0 in other/uv.lock, 26.1.0 in sub/uv.lock" in err
     assert not (root / ".uv-workspace").exists()
+    code, out, _ = run(capsys, root, "check")
+    assert code == 1
+    assert "attrs: 25.4.0 in other/uv.lock, 26.1.0 in sub/uv.lock" in out
 
 
 def test_compose_leaves_forked_package_unpinned(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -733,6 +756,46 @@ def test_compose_pins_only_registry_packages(tmp_path: pathlib.Path, capsys: pyt
 def test_check_passes_for_fresh_superproject_and_submodule(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
     code, out, err = run(capsys, super_repo(tmp_path), "check")
     assert (code, out, err) == (0, "", "")
+
+
+def bounded_repo(root: pathlib.Path, own: str, member: str, exceptions: str = "") -> pathlib.Path:
+    """Superproject whose root and member manifests list numpy as given, and a submodule that lists it as the member does."""
+    write(root / "pyproject.toml", SUPER_ROOT.replace('dependencies = ["pip"]', f'dependencies = ["{own}"]').replace('dev = ["pytest"]', "dev = []").replace('unbounded = ["attrs", "numpy", "pip", "pytest", "pyyaml"]', f"unbounded = [{exceptions}]"))
+    make_package(root, "pkg_a", pyproject=project_toml("pkg_a", deps=f'"{member}"'))
+    make_submodule(root, "sub")
+    make_package(root, "sub/pkg_s", pyproject=project_toml("pkg_s", deps=f'"{member}"'))
+    return root
+
+
+@pytest.mark.parametrize(
+    ("own", "member", "exceptions", "problem"),
+    [
+        ("numpy~=2.4", "numpy~=2.4", "", None),
+        ("numpy", "numpy>=2", '"numpy"', None),
+        ("numpy~=2.4", "numpy>=2", "", "numpy needs a bound such as ~=1.2 (>=2 in pkg_a/pyproject.toml, sub/pkg_s/pyproject.toml; ~=2.4 in pyproject.toml), or a place in [tool.arena] unbounded"),
+        ("numpy~=2.4", "numpy", "", "numpy needs a bound such as ~=1.2 (no version in pkg_a/pyproject.toml, sub/pkg_s/pyproject.toml; ~=2.4 in pyproject.toml), or a place in [tool.arena] unbounded"),
+        ("numpy~=2.4", "numpy~=2.5", "", "numpy has different bounds (~=2.4 in pyproject.toml; ~=2.5 in pkg_a/pyproject.toml, sub/pkg_s/pyproject.toml)"),
+        ("numpy>=2.0,<3", "numpy>=2.0,<3", "", None),
+        ("numpy~=2.0", "numpy~=2.0", "", "numpy needs its bound as >=N.0,<N+1, `colcon test` crashes on ~=N.0 (~=2.0 in pkg_a/pyproject.toml, pyproject.toml, sub/pkg_s/pyproject.toml)"),
+    ],
+    ids=["same", "exception", "lower_bound_only", "no_version", "different", "upper_bound", "major_only"],
+)
+def test_check_wants_one_bound_per_package_in_all_manifests(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str], own: str, member: str, exceptions: str, problem: str | None) -> None:
+    _, out, _ = run(capsys, bounded_repo(tmp_path, own, member, exceptions), "check")
+    assert [line for line in out.splitlines() if line.startswith("numpy ")] == ([problem] if problem else [])
+
+
+@pytest.mark.parametrize(
+    ("member", "problem"),
+    [("numpy>=1.21,<3", None), ("numpy>=1.21", "numpy needs a bound such as ~=1.2 (>=1.21 in pkg_a/pyproject.toml, sub/pkg_s/pyproject.toml; ~=2.4 in pyproject.toml), or a place in [tool.arena] unbounded")],
+    ids=["upper_bound", "lower_bound_only"],
+)
+def test_check_wants_only_an_upper_bound_from_shared_packages(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str], member: str, problem: str | None) -> None:
+    root = bounded_repo(tmp_path, "numpy~=2.4", member)
+    manifest = root / "pyproject.toml"
+    write(manifest, manifest.read_text().replace("[tool.arena]\n", '[tool.arena]\nshared = ["pkg_a", "pkg_s"]\n'))
+    _, out, _ = run(capsys, root, "check")
+    assert [line for line in out.splitlines() if line.startswith("numpy ")] == ([problem] if problem else [])
 
 
 def test_check_reports_stale_root_members(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
+import math
 import types
+from collections.abc import Callable
 
 import pytest
 from arena_robots.assembly import Mount
@@ -55,3 +57,12 @@ def test_a_datasource_naming_the_scanner_topic_is_bound_with_its_mount(relative:
     params = _laser_params("tiago", manifest)
     assert params["topic"] == named
     assert params["mount"]["x"] == pytest.approx(_stated_mount("tiago").xyz[0], abs=0.005)
+
+
+def test_a_scanner_that_sees_its_own_robot_is_bound_with_those_parts(require_installed: Callable[..., None]) -> None:
+    pytest.importorskip("xacro")
+    require_installed("rbsummit", "lidar/robosense_helios_16p")
+    own = _laser_params("rbsummit")["own"]
+    mast = [arc for arc in own if arc[0] < math.radians(155.0) < arc[1]]
+    assert len(mast) == 1
+    assert max(distance for _, _, distance in own) < 0.5
