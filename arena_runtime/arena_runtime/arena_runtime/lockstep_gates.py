@@ -256,8 +256,10 @@ class GateLedger:
         return round(channel.latest_stamp * _NS) > round((self.now - self.clock_lag - channel.period) * _NS)
 
     def observe(self, channel: Channel, stamp: float) -> None:
-        channel.latest_stamp = stamp - self.base
-        if channel.spec.exact:
+        latest = stamp - self.base
+        repeated = latest == channel.latest_stamp
+        channel.latest_stamp = latest
+        if channel.spec.exact and not repeated:
             self._restart(channel)
         self.counts[channel.topic].received += 1
 

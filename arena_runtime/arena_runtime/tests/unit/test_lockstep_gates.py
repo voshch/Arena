@@ -663,3 +663,22 @@ def test_an_exact_channel_is_due_one_period_after_the_stamp_it_restarts_from() -
     ledger.complete([channel])
     ledger.observe(channel, 12 * dt)
     assert channel.next_due == pytest.approx(15 * dt)
+
+
+@pytest.mark.parametrize("exact", [False, True])
+@pytest.mark.parametrize("steps_later", [0, 1, 2, 3])
+def test_a_repeated_stamp_moves_no_gate(exact: bool, steps_later: int) -> None:
+    dt = 1.0 / 30.0
+    ledger = GateLedger(dt=dt, base=100.0)
+    judge = ChannelSpec(name="judge", topic_template="/judge", type_name=HEARTBEAT, period_s=2 * dt, hard=True, exact=exact)
+    ledger.refresh(_desired(judge))
+    channel = ledger.channels["/judge"]
+    ledger.advance(2 * dt)
+    ledger.observe(channel, ledger.tick)
+    ledger.complete([channel])
+    stamp = ledger.tick
+    ledger.advance(steps_later * dt)
+    before = (channel.next_due, channel.latest_stamp, ledger.due(), ledger.waiting([channel]), ledger.next_delta())
+    for _ in range(5):
+        ledger.observe(channel, stamp)
+    assert (channel.next_due, channel.latest_stamp, ledger.due(), ledger.waiting([channel]), ledger.next_delta()) == before

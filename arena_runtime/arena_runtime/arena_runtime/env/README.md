@@ -99,18 +99,21 @@ the other end. The `Robot.TIMEOUT` limit is checked on these ticks too. The epis
 at the sim time of the tick that found the task done or timed out, and the
 termination watcher wakes on that tick.
 
-While the env has a placed robot, it registers a hard lockstep channel `judge`
-(`state/judge`, period 1/30 s) and stamps a `LockstepHeartbeat` with the sim
-time each pass of the tick loop covered, so under lockstep the sim never runs
-ahead of the judge. The channel is cleared once no robot is placed, and an env
-that shuts down drops all its lockstep channels before it cancels the goals of
-its robots, which need sim time to end. The pedestrian simulator's loops end
-before the robots and the simulator shut down. Once the goals ended,
+While the env has a placed robot, it registers a hard lockstep channel
+`judge/env_<id>` (`state/judge`, period 1/30 s) and stamps a `LockstepHeartbeat`
+with the sim time each pass of the tick loop covered, so under lockstep the sim
+never runs ahead of the judge. The channel is cleared once no robot is placed,
+and an env that shuts down drops all its lockstep channels before it cancels the
+goals of its robots, which need sim time to end. The pedestrian simulator's
+loops end before the robots and the simulator shut down. Once the goals ended,
 navigation, map server and robot nodes stop together, under Gazebo one after the
-other. When the tick loop stays silent for
-2 s while the sim is ahead of it, the node stamps keepalive heartbeats that pace
-the sim at wall rate, with one warning, so a stalled env slows the lockstep but
-never deadlocks it.
+other. When the tick loop stays silent for 2 s while the sim is ahead of it, the
+node stamps keepalive heartbeats that pace the sim at wall rate, with one
+warning, so a stalled env slows the lockstep but never deadlocks it. When the
+lockstep reports that it waits on a judge that has covered the sim's newest
+time, its stamp got lost, and the node sends it again every 0.2 s until the
+lockstep has it, with one warning, never while the lockstep is paused or the env
+resets.
 
 The next episode is one function of `EpisodeRuntime.pending` (a
 `TaskModeOverrides`, merged into by `queue_episode` and `reset_episode`) and an
