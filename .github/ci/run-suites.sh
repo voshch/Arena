@@ -19,7 +19,7 @@ if [ -n "$GATED" ]; then
 fi
 mkdir -p log/suites coverage
 suite() {
-  local opts="--durations=25 --timeout=$TEST_TIMEOUT_S -o faulthandler_timeout=$((TEST_TIMEOUT_S - 30))"
+  local opts="--durations=25 --timeout=$TEST_TIMEOUT_S -o faulthandler_timeout=$((TEST_TIMEOUT_S - 30)) -pno:launch_testing -pno:launch_ros"
   if [ "$WORKERS" -gt 1 ]; then
     opts="$opts -n $WORKERS"
   fi

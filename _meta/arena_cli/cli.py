@@ -663,6 +663,13 @@ def rebuild(args: list[str]) -> None:
 
 
 TEST_DEFAULT_SELECT = ("--packages-select-regex", "^arena_", "^task_generator$")
+NO_LAUNCH_TESTING = ("-pno:launch_testing", "-pno:launch_ros")
+
+
+def _without_launch_testing(argv: list[str]) -> list[str]:
+    """`argv` with the plugin off that skips a whole test folder when one file in it skips at import."""
+    at = argv.index("--pytest-args") + 1 if "--pytest-args" in argv else len(argv)
+    return [*argv[:at], *([] if "--pytest-args" in argv else ["--pytest-args"]), *(f" {flag}" for flag in NO_LAUNCH_TESTING), *argv[at:]]
 
 
 @verb(
@@ -685,7 +692,8 @@ def test(args: list[str]) -> None:
     except CLIError:
         pkgs = []
     os.environ.setdefault("ARENA_ASSETS_URL", "http://127.0.0.1:9")
-    test_rc = _run("colcon", "test", "--base-paths", *ws.base_paths, "--build-base", ws.build_base, "--install-base", ws.install_base, "--event-handlers", "console_direct+", *argv)
+    os.environ["PYTEST_ADDOPTS"] = " ".join([os.environ.get("PYTEST_ADDOPTS", ""), *NO_LAUNCH_TESTING]).strip()
+    test_rc = _run("colcon", "test", "--base-paths", *ws.base_paths, "--build-base", ws.build_base, "--install-base", ws.install_base, "--event-handlers", "console_direct+", *_without_launch_testing(argv))
     from pathlib import Path
 
     from arena_cli.testsum import check_collection, summarize

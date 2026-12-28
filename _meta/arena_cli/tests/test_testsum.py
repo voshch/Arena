@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from arena_cli import cli
 from arena_cli.testsum import check_collection, suite_files, suite_roots, summarize
 
 SUITE = '<testsuite name="s" tests="{tests}" failures="{failures}" errors="0" skipped="0" time="1.0"/>'
@@ -125,3 +126,9 @@ def test_a_package_whose_tests_ran_passes_quietly(tmp_path: Path, capsys: pytest
     captured = capsys.readouterr()
     assert rc == 0
     assert captured.out == captured.err == ""
+
+
+@pytest.mark.parametrize("given", [[], ["--pytest-args", "-k", "reset"]])
+def test_launch_testing_is_off_beside_the_pytest_arguments_given(given: list[str]) -> None:
+    flags = [f" {flag}" for flag in cli.NO_LAUNCH_TESTING]
+    assert cli._without_launch_testing(["--packages-select", "pkg", *given]) == ["--packages-select", "pkg", "--pytest-args", *flags, *given[1:]]
