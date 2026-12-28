@@ -101,7 +101,7 @@ def test_reset_before_dispatch_leaves_the_record_alone(tmp_path: Path, rclpy_con
                 await asyncio.wait_for(rig.manager.reset(_reset_context(rig)), TIMEOUT)
                 assert rig.manager.runner.active_state.instruction is None
                 assert rig.manager.runner.goal_inputs == ()
-                assert rig.events == [("reset", None)]
+                assert rig.events == [("reset", None), ("cancel", None)]
 
     asyncio.run(scenario())
 

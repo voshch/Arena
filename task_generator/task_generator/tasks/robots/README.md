@@ -193,7 +193,8 @@ share one definition. [`request.py`](../../../../arena_runtime/arena_runtime/are
   reset has placed it.
   With `dispatch: false` the phase is judged as usual but never sent to the
   robot's adapter, so no planner sees its pose and another node drives the
-  robot (the `search` mode uses it).
+  robot (the `search` mode uses it). A learned planner that needs a goal stands
+  still until a phase sends it one, and the env warns about it.
 - `FollowPhase(target, distance?, lost_after?, noise?, delay?, until)`:
   follow a named pedestrian until the required condition holds. `distance`
   is the following distance in metres (default 1.2); `lost_after` is how

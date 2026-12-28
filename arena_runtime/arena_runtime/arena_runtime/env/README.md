@@ -432,8 +432,8 @@ to its env ([`stream_watch.py`](stream_watch.py)). A robot is cut off when for m
 - its planner sends no command while it has a goal (`drl`, and `rosnav_rl` outside training, whose
   planners command every tick, a standstill included), or
 - it stays within 5 cm and 0.1 rad under commands of at least 0.1 m/s on average. A robot with an
-  obstacle or a pedestrian within 0.3 m of its footprint, or without a known footprint, is not
-  judged, and neither is one whose planner commands a standstill.
+  obstacle, a pedestrian or another robot within 0.3 m of its footprint, or without a known
+  footprint, is not judged, and neither is one whose planner commands a standstill.
 
 An episode that ends by itself is also checked for a goal no plan request ever answered, for
 runs too fast for the 5 wall seconds. A cut-off robot ends the episode FATAL with a reason that

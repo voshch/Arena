@@ -8,7 +8,7 @@ from pathlib import Path
 
 from arena_cli.common import CLIError, _env
 
-ROSDEP_SKIP_KEYS = "libignition-gazebo6-dev gazebo_dev gazebo_ros gazebo_plugins gazebo_ros2_control flir_ptu_description interactive_marker_twist_server arena_mujoco_msgs cohan_msgs isaacsim_msgs libqt5xml5 libqt5xml5-dev"
+ROSDEP_SKIP_KEYS = "libignition-gazebo6-dev gazebo_dev gazebo_ros gazebo_plugins gazebo_ros2_control flir_ptu_description interactive_marker_twist_server arena_mujoco_msgs arena_swerve_controller cohan_msgs isaacsim_msgs jackal_description libqt5xml5 libqt5xml5-dev"
 SHOWN = 8
 LOG_TAIL = 5
 SATISFIED = "All system dependencies have been satisfied"
