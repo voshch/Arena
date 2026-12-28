@@ -1769,7 +1769,7 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, Look | None]]) 
 
 
 def _generate_floor_sdf(name: str, floor: Floor, look: Look | None) -> str:
-    """SDF model with one thin box link: visual raised above the level base, collision top flush with it."""
+    """SDF model with one thin box link whose visual top sits 1 mm above the level base and the collision top."""
     thickness = 0.02
     collision_depth = 0.5
     return f"""
@@ -1778,7 +1778,7 @@ def _generate_floor_sdf(name: str, floor: Floor, look: Look | None) -> str:
                 <pose>0 0 0 0 0 0</pose>
                 <link name="floor_link">
                     <visual name="visual">
-                        <pose>0 0 {thickness / 2.0 + 0.001} 0 0 0</pose>
+                        <pose>0 0 {0.001 - thickness / 2.0} 0 0 0</pose>
                         <geometry>
                             {_box_geometry((floor.x_length, floor.y_length, thickness), look)}
                         </geometry>
