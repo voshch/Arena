@@ -113,7 +113,9 @@ arena_mujoco:  run_mujoco.launch.py                           (MuJoCo server)
   the ones baked into the image. Before Isaac Sim starts,
   `arena_isaac/bridge_check.py` loads every type of both packages from that tree
   with Isaac's Python and compares the rclpy, rcl and Fast DDS versions of the
-  two containers. Any failure or version mismatch stops the launch with the list.
+  two containers. A type that fails to load, a missing component or another
+  `major.minor` stops the launch with the list, another patch release of the same
+  series only prints a warning.
 
 ## Adding a new simulator
 
