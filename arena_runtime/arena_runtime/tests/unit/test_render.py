@@ -17,7 +17,7 @@ from arena_runtime.shared import Orientation, Pose, Position
 from arena_runtime.sim import SimKwargs, SimUnavailable
 from arena_runtime.sim._renderer import moving_links
 from arena_runtime.sim._robot import rendered_sensors, without_rendered_sensors
-from arena_runtime.sim.render import MovingBox, camera_channel, create, frame_period, next_frame, owned_cameras, resend, rests
+from arena_runtime.sim.render import MovingBox, camera_channel, create, frame_period, late_scans, next_frame, owned_cameras, resend, rests, scan_period
 
 URDF = """<robot name="r">
   <link name="base"/><link name="wheel"/><link name="arm"/><link name="mount"/>
@@ -77,6 +77,40 @@ def test_a_camera_drawn_every_step_leaves_a_frame_period_the_clock_can_divide_by
     assert period == pytest.approx(1 / 30)
     assert next_frame(0.5, 0.0, period) == pytest.approx(16 / 30)
     assert camera_channel(_camera('/a/image', period=0.0, depth=3), period).period_s == pytest.approx(0.1)
+
+
+def _lidar(rate: float) -> dict[str, object]:
+    return {'topic': f'/a/scan{rate:g}', 'type': 'sensor_msgs/msg/LaserScan', 'period': 1 / rate, 'depth': 3}
+
+
+@pytest.mark.parametrize(
+    ('rates', 'shown', 'period'),
+    [
+        ([25], 1 / 30, 1 / 50),
+        ([25, 25], 1 / 25, 1 / 25),
+        ([10], 1 / 30, 1 / 30),
+        ([12.5], 1 / 30, 1 / 37.5),
+        ([12.5, 25], 1 / 30, 1 / 50),
+        ([12, 25], 1 / 30, 1 / 50),
+        ([40], 1 / 40, 1 / 40),
+        ([], 1 / 30, 1 / 30),
+    ],
+)
+def test_the_render_period_is_shortened_until_every_scan_is_on_time(rates: list[float], shown: float, period: float) -> None:
+    cameras = [_camera('/a/image', period=1 / 30), *map(_lidar, rates)]
+    assert scan_period(cameras, shown, 0.02) == pytest.approx(period)
+    assert late_scans(cameras, period, 0.02) == []
+
+
+def test_every_scan_is_stamped_at_the_first_clock_tick_at_or_after_its_due_time() -> None:
+    period, step, due, scan, stamps = scan_period([_lidar(25)], 1 / 30, 0.02), 0.02, 0.0, 1 / 25, []
+    for tick in range(1, 500):
+        frame = next_frame(tick * step, due, period)
+        if frame is not None:
+            due = frame
+            if tick * step >= (len(stamps) + 1) * scan - 1e-6:
+                stamps.append(tick * step)
+    assert stamps == pytest.approx([(count + 1) * scan for count in range(len(stamps))])
 
 
 def test_owned_cameras_match_whole_namespace_segments() -> None:

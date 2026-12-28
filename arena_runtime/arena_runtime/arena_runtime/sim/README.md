@@ -712,7 +712,10 @@ of the visible simulator, shared by every env, shows its world:
   what `Renderer.render_cap` allows, and 33.3 ms when the env has neither. The
   cap is 33.3 ms, none under Isaac. Under Gazebo, while its window is closed and
   the rate of its fastest drawn sensor is a multiple of the others', it is that
-  sensor's period.
+  sensor's period. A period that would draw a lidar's scan later than its
+  due time (25 Hz at 33.3 ms) is shortened until every scan fits, at the least to
+  the `/clock` period, since a learned planner waits for each scan. A
+  `sim.dt.render` that does not fit is kept and logged as a warning.
 - The visible simulator's cameras and lidar scans arrive as a latched JSON
   list of `topic`, `type` (`sensor_msgs/msg/Image` when absent), `period` and
   `depth` on `Renderer.cameras_topic`. The env claims the ones under its

@@ -7,7 +7,7 @@ from arena_runtime.sim.loop_rates import DEFAULT_ROS
 class NodeParams(ParamGroup):
     OPTIM = Param[str]('optim', '', 'Optimization profile name handed to the robot loaders (empty = none).')
     PREFIX = Param[str]('prefix', '', 'Entity name prefix of the env (empty = none).')
-    RENDER_DT = Param[float]('sim.dt.render', 0.0, 'Render frame period in seconds of a simulator that shows another one\'s physics (0 = the fastest camera of the env, at most the render period of the simulator).', constraint=Range(lo=0.0))
+    RENDER_DT = Param[float]('sim.dt.render', 0.0, 'Render frame period in seconds of a simulator that shows another one\'s physics (0 = the fastest camera of the env, at most the render period of the simulator, shorter where scans would come late).', constraint=Range(lo=0.0))
     ROBOT_TRAIN = Param[bool]('robot.train', False, 'true = a training agent drives the robot.')
     HEADLESS = Param[bool]('headless', False, 'true = the robots of the env open no windows.')
     ROBOT = Param[str]('robot', '', 'Fleet robot specs the env spawns at startup.')
