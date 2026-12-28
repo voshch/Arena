@@ -694,13 +694,18 @@ def lock_problems(root: pathlib.Path, home: str, members: list[str], manifest: d
 
 
 def bound_problems(root: pathlib.Path, data: dict, members: list[str]) -> list[str]:
-    """Packages the superproject's manifests list without an upper bound, with different ones, or with a `~=N.0`, which `colcon test` crashes on, `[tool.arena] unbounded` lists the exceptions."""
-    free = own_packages(root) | {canonical(name) for name in data.get("tool", {}).get("arena", {}).get("unbounded", [])}
+    """Packages the manifests list without an upper bound, with different ones, or with a `~=N.0`, which `colcon test` crashes on, `[tool.arena] unbounded` lists the exceptions. The `shared` packages also go into other environments and only need an upper bound."""
+    settings = data.get("tool", {}).get("arena", {})
+    free = own_packages(root) | {canonical(name) for name in settings.get("unbounded", [])}
+    shared = {canonical(name) for name in settings.get("shared", [])}
     bounds: dict[str, dict[tuple[str, ...], list[str]]] = {}
     for place in (SUPERPROJECT, *members):
         manifest = load_toml(root / place / "pyproject.toml") or {}
         entries = declared_requirements(manifest).union(*declared_groups(manifest).values())
         for name, _, specifier in entries:
+            capped = any(part.startswith(("~=", "==", "<")) for part in specifier)
+            if capped and canonical(manifest.get("project", {}).get("name", "")) in shared:
+                continue
             bounds.setdefault(name, {}).setdefault(specifier, []).append(manifest_label(place))
     problems = []
     for name, by_bound in sorted(bounds.items()):
@@ -743,7 +748,7 @@ def check(root: pathlib.Path) -> list[str]:
         collect_pins(root, repos, allow_missing=True)
     except WorkspaceError as conflict:
         problems.append(str(conflict))
-    return problems + bound_problems(root, data, repos.get(SUPERPROJECT, []))
+    return problems + bound_problems(root, data, compute_members(root))
 
 
 def run_check(args: argparse.Namespace) -> int:

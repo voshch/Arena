@@ -3,6 +3,7 @@ package = false
 default-groups = ["dev", "arena_humansim", "arena_text_crowd", "arena_hunav_sim_bridge", "tf_transformations"]
 
 [tool.arena]
+shared = ["arena_planners"]
 unbounded = ["aiofiles", "attrs", "cattrs", "colcon-common-extensions", "empy", "pip", "rosdep", "rospkg", "setuptools", "usd-core"]
 
 [tool.uv.workspace]
