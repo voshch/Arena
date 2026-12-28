@@ -205,6 +205,27 @@ def test_prune_dangling_links_removes_links_to_deleted_sources_and_the_dirs_they
     assert prune_dangling_links(ws) == {}
 
 
+def test_prune_dangling_links_removes_links_whose_chain_through_the_build_folder_ends_at_nothing(tmp_path: Path) -> None:
+    src = tmp_path / "src" / "bringup" / "configs"
+    src.mkdir(parents=True)
+    (src / "kept.sdf").write_text("")
+    build = tmp_path / "build" / "bringup" / "configs"
+    build.mkdir(parents=True)
+    (build / "kept.sdf").symlink_to(src / "kept.sdf")
+    (build / "gone.sdf").symlink_to(src / "gone.sdf")
+    share = tmp_path / "install" / "bringup" / "share" / "bringup" / "configs"
+    share.mkdir(parents=True)
+    (share / "kept.sdf").symlink_to(build / "kept.sdf")
+    (share / "gone.sdf").symlink_to(build / "gone.sdf")
+    (share / "never.sdf").symlink_to(build / "never.sdf")
+    ws = Workspace([str(tmp_path / "src")], [], str(tmp_path / "build"), str(tmp_path / "install"))
+
+    assert prune_dangling_links(ws) == {"bringup": 2}
+    assert [path.name for path in share.iterdir()] == ["kept.sdf"]
+    assert (share / "kept.sdf").exists()
+    assert (build / "gone.sdf").is_symlink()
+
+
 def _manifest(src: Path, name: str, depends: list[str], interfaces: bool) -> None:
     group = "<member_of_group>rosidl_interface_packages</member_of_group>" if interfaces else ""
     (src / "package.xml").write_text(

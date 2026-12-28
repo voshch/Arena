@@ -139,15 +139,15 @@ def _changed_build_type(build_dir: str, build_type: str) -> bool:
 
 
 def prune_dangling_links(ws: Workspace) -> dict[str, int]:
-    """Remove the install-tree symlinks whose target in a source base path is gone, and the directories that leaves empty, returning the count per package."""
-    sources = tuple(os.path.join(os.path.abspath(path), "") for path in ws.base_paths)
+    """Remove the install-tree symlinks that point into a source base path or the build base and resolve to nothing, and the directories that leaves empty, returning the count per package."""
+    roots = tuple(os.path.join(os.path.abspath(path), "") for path in (*ws.base_paths, ws.build_base))
     pruned: dict[str, int] = {}
     emptied: set[str] = set()
     for root, dirs, files in os.walk(ws.install_base, topdown=False):
         removed = False
         for name in files + dirs:
             path = os.path.join(root, name)
-            if os.path.islink(path) and os.readlink(path).startswith(sources) and not os.path.exists(path):
+            if os.path.islink(path) and os.readlink(path).startswith(roots) and not os.path.exists(path):
                 os.unlink(path)
                 package = os.path.relpath(path, ws.install_base).split(os.sep)[0]
                 pruned[package] = pruned.get(package, 0) + 1
