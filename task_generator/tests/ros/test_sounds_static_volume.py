@@ -60,7 +60,7 @@ def _with_module(body, *, static_sounds: str = ""):
                 conf=types.SimpleNamespace(KG_DERIVE=types.SimpleNamespace(value="auto")),
                 episode=types.SimpleNamespace(register_sound_levels=lambda levels: None),
             )
-            module = Mod_Sounds(node=node, ctx=ctx, namespace=ns, task=types.SimpleNamespace(tm_obstacles=None))
+            module = Mod_Sounds(node=node, ctx=ctx, namespace=ns, task=types.SimpleNamespace(scenario=None, module_sounds=[]))
             return await body(ctx, module)
         finally:
             node.destroy_node()

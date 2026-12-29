@@ -78,6 +78,9 @@ class _Module:
     def after_reset(self) -> None:
         self.log.append("module_after")
 
+    async def tick(self) -> None:
+        self.log.append("module_tick")
+
 
 class _OverridingModule(_Module):
     def on_reset_plan(self, plan: object) -> None:
@@ -201,11 +204,11 @@ def test_a_failing_mode_still_closes_the_paused_window(rclpy_context) -> None:
     assert _on_task(RuntimeError("no obstacles today"), body) == [*WINDOW[: WINDOW.index("tm_obstacles") + 1], "after_reset"]
 
 
-def test_a_tick_reaches_the_robot_mode_with_the_phases_that_ended_and_the_robots_assigned(rclpy_context) -> None:
+def test_a_tick_reaches_the_robot_mode_with_the_phases_that_ended_and_the_robots_assigned_then_the_modules(rclpy_context) -> None:
     async def body(node) -> None:
         await node._task.tick({"r1": object(), "r0": object()}, ["r2"])
 
-    assert _on_task(None, body)[-1] == "tick ['r0', 'r1'] ['r2']"
+    assert _on_task(None, body)[-2:] == ["tick ['r0', 'r1'] ['r2']", "module_tick"]
 
 
 def test_a_module_changes_the_plan_after_the_robot_mode_and_before_the_env_applies_it(rclpy_context) -> None:
