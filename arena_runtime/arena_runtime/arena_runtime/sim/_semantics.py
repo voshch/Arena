@@ -932,6 +932,53 @@ class SoundSemantics(SemanticKind):
         return SemanticEntitySnapshot(self._entity, self.KIND, {}, continuous, predicates)
 
 
+@semantic_kind('caller')
+class CallerSemantics(SemanticKind):
+    """A person the robots search for, `find_s` reading the episode budget until the find."""
+
+    SUPPORTED_SIMS = frozenset({'gazebo', 'isaac', 'mujoco', 'dummy', 'flatsim'})
+
+    CONTINUOUS = ('find_s',)
+    PREDICATES = ('found', 'answering')
+    QUANTA = {'find_s': 0.1}
+    WRITABLE = frozenset({'found', 'answering'})
+
+    def __init__(self, entity: str, budget_s: float, discrete: tuple[str, ...], continuous: tuple[str, ...], predicates: tuple[str, ...]) -> None:
+        super().__init__(entity, discrete, continuous, predicates)
+        self._budget_s = budget_s
+        self.reset()
+
+    @classmethod
+    def attach(cls, mech: MechanismITF, entity: str, cfgs: Sequence[SemanticCfg], *, polygon: Sequence[tuple[float, float]] | None = None) -> SemanticKind:
+        return cls(entity, float(_merge_params(cfgs)['budget_s']), *cls._classify(cfgs))
+
+    def step(self, now: float) -> None:
+        super().step(now)
+        if self._t0 is None:
+            self._t0 = now
+
+    def reset(self) -> None:
+        self._t0: float | None = None
+        self._found = False
+        self._answering = False
+        self._find_s = self._budget_s
+
+    def set_value(self, field: str, value: str) -> None:
+        if field not in self.WRITABLE:
+            raise ValueError('field not writable')
+        on = bool(_coerce(self, field, value))
+        if field == 'answering':
+            self._answering = on
+        elif on != self._found:
+            self._found = on
+            elapsed = self._now - self._t0 if self._t0 is not None else 0.0
+            self._find_s = elapsed if on else self._budget_s
+
+    def snapshot(self) -> SemanticEntitySnapshot:
+        predicates = {'found': self._found, 'answering': self._answering}
+        return SemanticEntitySnapshot(self._entity, self.KIND, {}, {'find_s': self._find_s}, predicates)
+
+
 @semantic_kind('light')
 class LightSemantics(SemanticKind):
     SUPPORTED_SIMS = frozenset({'gazebo', 'isaac', 'mujoco', 'dummy'})

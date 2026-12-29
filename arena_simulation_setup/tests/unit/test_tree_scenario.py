@@ -858,3 +858,56 @@ def test_evacuation_reference_scenario_parses():
     (alarm,) = scenario.timeline
     assert alarm.at == pytest.approx(12.0)
     assert alarm.set == [{"entity": "fire_alarm", "field": "active", "value": "true"}]
+
+
+def _calling(*callers: dict, timeline: list | None = None) -> dict:
+    return {
+        "format": "arena-scenario/2",
+        "humans": [{"name": name, "model": "Common/adult_male_casual", "pose": [x, 0.0, 0.0]} for x, name in enumerate(("ann", "ben"))],
+        "sounds": [{"name": f"call_{name}", "asset_id": "greeting", "position": [x, 0.0]} for x, name in enumerate(("ann", "ben"))],
+        "callers": list(callers),
+        "timeline": timeline or [],
+    }
+
+
+ANN = {"person": "ann", "sound": "call_ann", "period_s": 10.0, "on_s": 2.0}
+
+
+def test_a_scenario_reads_its_callers():
+    ben = {"person": "ben", "sound": "call_ben", "period_s": 10.0, "on_s": 2.0, "offset_s": 4.0, "answer_delay_s": "random"}
+    ann, other = parse_scenario(_calling({**ANN, "answer_delay_s": 1}, ben)).callers
+    assert (ann.person, ann.sound, ann.offset_s, ann.answer_delay_s) == ("ann", "call_ann", 0.0, 1.0)
+    assert (other.offset_s, other.answer_delay_s) == (4.0, "random")
+
+
+def test_a_caller_without_an_answer_delay_never_answers():
+    (ann,) = parse_scenario(_calling(ANN)).callers
+    assert ann.answer_delay_s is None
+
+
+@pytest.mark.parametrize(
+    ("callers", "problem"),
+    [
+        ([{**ANN, "person": "carl"}], "carl"),
+        ([{**ANN, "sound": "call_carl"}], "call_carl"),
+        ([ANN, {**ANN, "sound": "call_ben"}], "'ann' twice"),
+        ([ANN, {**ANN, "person": "ben"}], "'call_ann' twice"),
+        ([{**ANN, "on_s": 10.0}], "on_s"),
+        ([{**ANN, "on_s": 0.0}], "on_s"),
+        ([{**ANN, "offset_s": -1.0}], "offset_s"),
+        ([{**ANN, "answer_delay_s": -1.0}], "answer_delay_s"),
+        ([{**ANN, "answer_delay_s": "later"}], "answer_delay_s"),
+        ([{**ANN, "delay": 1.0}], "delay"),
+        ([{key: value for key, value in ANN.items() if key != "period_s"}], "period_s"),
+    ],
+)
+def test_a_caller_that_cannot_call_is_refused(callers, problem):
+    with pytest.raises(ValueError, match=problem):
+        parse_scenario(_calling(*callers))
+
+
+def test_a_timeline_may_not_switch_the_sound_of_a_caller():
+    entry = {"every": 10.0, "set": [{"entity": "call_ann", "field": "sounding", "value": "true"}]}
+    with pytest.raises(ValueError, match="call_ann"):
+        parse_scenario(_calling(ANN, timeline=[entry]))
+    assert parse_scenario(_calling(timeline=[entry])).callers == []

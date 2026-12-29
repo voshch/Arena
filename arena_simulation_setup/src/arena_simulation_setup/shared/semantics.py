@@ -92,6 +92,11 @@ _PRESETS: dict[str, list[dict]] = {
         {'predicate': 'sounding'},
         {'state': 'volume_db'},
     ],
+    'caller': [
+        {'predicate': 'found'},
+        {'predicate': 'answering'},
+        {'state': 'find_s'},
+    ],
     'light': [
         {'predicate': 'lit'},
         {'state': 'dim'},

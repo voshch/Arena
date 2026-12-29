@@ -488,6 +488,9 @@ and take no `level`.
 `timeline` is a list of scripted `set` and `stimulus` actions fired on
 `at`/`every`/`when` triggers. See [AUTHORING.md, Scenario timelines](../AUTHORING.md#scenario-timelines).
 
+`callers` lists the humans who call on and off through one of the scenario's
+sounds and may answer a robot's call-out. See [AUTHORING.md, Callers](../AUTHORING.md#callers).
+
 `regions` is a mapping of name to source/sink spawner consumed by the
 arena_humansim backend:
 
