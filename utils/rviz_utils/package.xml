@@ -72,6 +72,7 @@
   <exec_depend>hri_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>tf2_msgs</exec_depend>
+  <exec_depend>task_generator_gui</exec_depend>
   <exec_depend>topic_tools</exec_depend>
   <exec_depend>urdfdom_py</exec_depend>
   <exec_depend>python3-numpy</exec_depend>

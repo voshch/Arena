@@ -11,4 +11,8 @@
     <class type="task_generator_gui::FleetPanel" base_class_type="rviz_common::Panel">
       <description>Spawn, list, and despawn robots in the running fleet at runtime.</description>
     </class>
+    <class type="task_generator_gui::MapDisplay" base_class_type="rviz_common::Display">
+      <description>The Map display with the color schemes arena_map and arena_costmap, drawn in its color properties.</description>
+      <message_type>nav_msgs/msg/OccupancyGrid</message_type>
+    </class>
   </library>

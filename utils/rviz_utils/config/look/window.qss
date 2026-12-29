@@ -1,0 +1,30 @@
+QToolTip { color: rgb($text); background: rgb($raised); border: 1px solid rgb($accent); }
+
+QMainWindow::separator { background: rgb($bar); width: 5px; height: 5px; }
+QMainWindow::separator:hover { background: rgb($accent); }
+
+QMenuBar { background: rgb($bar); }
+QMenuBar::item { padding: 4px 9px; background: transparent; }
+QMenuBar::item:selected { background: rgb($accent_deep); color: #ffffff; }
+
+QToolBar { background: rgb($bar); border: none; border-bottom: 2px solid rgb($accent); padding: 3px; spacing: 3px; }
+QToolBar QToolButton { padding: 3px 7px; border: 1px solid transparent; border-radius: 4px; }
+QToolBar QToolButton:hover { background: rgb($raised); border-color: rgb($border); }
+QToolBar QToolButton:checked { background: rgb($accent_deep); border-color: rgb($accent); color: #ffffff; }
+
+rviz_common--PanelDockWidget > .QWidget { background: rgb($raised); border-top: 2px solid rgb($accent); }
+rviz_common--PanelDockWidget > .QWidget > QLabel { border: none; font-weight: 600; }
+rviz_common--PanelDockWidget > .QWidget > QToolButton { border: none; background: rgb($text_faint); border-radius: 3px; }
+rviz_common--PanelDockWidget > .QWidget > QToolButton:hover { background: rgb($accent); }
+
+QTabBar::tab { background: rgb($window); color: rgb($text); padding: 5px 11px; border: 1px solid rgb($border); }
+QTabBar::tab:selected { background: rgb($raised); color: rgb($text); border-bottom: 2px solid rgb($accent); }
+QTabBar::tab:hover { background: rgb($raised); }
+
+QTreeView::item { color: rgb($text); }
+QTreeView::item:disabled { color: rgb($text_faint); }
+QTreeView::item:selected { background: rgb($selection); color: #ffffff; }
+
+QCheckBox::indicator { width: 12px; height: 12px; border: 1px solid rgb($text_faint); border-radius: 2px; background: rgb($view); }
+QCheckBox::indicator:checked { background: rgb($accent); border-color: rgb($accent); }
+QCheckBox::indicator:disabled { border-color: rgb($border); }

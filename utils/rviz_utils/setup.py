@@ -21,7 +21,9 @@ setup(
         (os.path.join('share', package_name, 'scripts'),
          glob(os.path.join('scripts', '*'))),
         (os.path.join('share', package_name, 'config'),
-         glob(os.path.join('config', '*'))),
+         glob(os.path.join('config', '*.rviz'))),
+        (os.path.join('share', package_name, 'config', 'look'),
+         glob(os.path.join('config', 'look', '*'))),
     ],
     # This is important as well
     zip_safe=True,
