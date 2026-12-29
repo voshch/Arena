@@ -21,7 +21,7 @@ from .manifest import Hiding
 
 CANDIDATES_PER_ROOM = 12
 SPOT_TRIES = 200
-MIN_DISTANCE_M = 3.0  # person to robot start, so no task is found at spawn
+MIN_DISTANCE_M = 3.0  # person to robot start, so no task is found at spawn, and person to person
 
 
 @attrs.frozen
@@ -91,8 +91,14 @@ def route_to(found: Sequence[Portal], start: Point, goal: Point, goal_zone: str)
     return (start, *(portal.mid for portal, _ in chain), goal)
 
 
-def hide(world: World, corners: int, hiding: Hiding, rng: random.Random) -> Hideout | Rejected:
-    """The person's spot `corners` turns from the robot's start, at random or the one whose call misleads most."""
+def _pick(matches: Sequence[Hideout], hiding: Hiding, rng: random.Random) -> Hideout:
+    if hiding is Hiding.ADVERSARIAL:
+        return max(matches, key=lambda h: (round(h.misdirection, 3), h.doors))
+    return rng.choice(matches)
+
+
+def hide(world: World, corners: int, hiding: Hiding, rng: random.Random, people: int) -> tuple[Hideout, ...] | Rejected:
+    """Spots for `people` in different rooms, each `corners` turns from the robot's start, picked at random or by whose call misleads most. Fewer people on the same draw get the first spots."""
     level = next(iter(world.levels.values()))
     start, heading = start_of(level)
     shapes = {zone.name: zone.shape() for zone in level.zones if len(zone.polygon) >= 3}
@@ -114,6 +120,10 @@ def hide(world: World, corners: int, hiding: Hiding, rng: random.Random) -> Hide
                 matches.append(Hideout(start=start, heading=heading, person=spot, zone=zone, route=route, corners=turns, misdirection=misdirection_of(route)))
     if not matches:
         return Rejected(summary(reasons) or f"no spot lies {corners} corners from the {ENTRANCE}")
-    if hiding is Hiding.ADVERSARIAL:
-        return max(matches, key=lambda h: (round(h.misdirection, 3), h.doors))
-    return rng.choice(matches)
+    picked = [_pick(matches, hiding, rng)]
+    while len(picked) < people:
+        matches = [spot for spot in matches if spot.zone != picked[-1].zone and math.dist(spot.person, picked[-1].person) >= MIN_DISTANCE_M]
+        if not matches:
+            return Rejected(f"only {len(picked)} of {people} people fit in rooms of their own {corners} corners from the {ENTRANCE}")
+        picked.append(_pick(matches, hiding, rng))
+    return tuple(picked)

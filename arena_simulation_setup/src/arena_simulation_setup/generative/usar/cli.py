@@ -27,13 +27,14 @@ from .scenario import build
 
 def _placer(manifest: Manifest, split: Callable[[str], str]) -> Placer[Task]:
     def placer(key: str, world: World, _layout: Layout | None) -> Place[Task]:
-        hideouts: dict[str, Hideout | Rejected] = {}
+        hideouts: dict[tuple[str, int], tuple[Hideout, ...] | Rejected] = {}
 
         def place(task: Task) -> Generated | Rejected:
-            if task.spot_key not in hideouts:
-                hideouts[task.spot_key] = hide(world, task.corners, task.hiding, random.Random(f"{key}:{task.spot_key}"))
-            hideout = hideouts[task.spot_key]
-            return hideout if isinstance(hideout, Rejected) else build(manifest, task, hideout, split(key))
+            spot = task.spot_key, task.people
+            if spot not in hideouts:
+                hideouts[spot] = hide(world, task.corners, task.hiding, random.Random(f"{key}:{task.spot_key}"), task.people)
+            people = hideouts[spot]
+            return people if isinstance(people, Rejected) else build(manifest, task, people, split(key))
 
         return place
 
@@ -44,7 +45,7 @@ def run(manifest: Manifest, *, out: Path | None = None, limit: int = 0, write: b
     """Generate every task, one world per world configuration and seed, writing only with `write`."""
     items = tasks(manifest)
     if limit:
-        items = items[: limit * len(manifest.call_levels)]
+        items = items[: limit * manifest.tasks_per_spot]
     test = held_out(manifest)
 
     def split(key: str) -> str:
@@ -79,7 +80,7 @@ def with_suite(manifest: Manifest, overrides: Mapping[str, str | int]) -> Manife
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = cli.parser("generate_usar", __doc__, "generate only the first N spots, each at every call level")
+    parser = cli.parser("generate_usar", __doc__, "generate only the first N spots, each at every call level, caller count and answer delay")
     parser.add_argument("--suite", help="write one benchmark suite bundle <SUITE>_<split> per split into the imported suites root instead of bare worlds")
     parser.add_argument("--robot", help="robot of every stage, in place of the manifest's suite.robot")
     parser.add_argument("--episodes", type=int, help="episodes per stage, in place of the manifest's suite.episodes")
