@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import gc
+import threading
+
 import pytest
 
 
@@ -51,3 +55,30 @@ def test_planar_marker_frame_defaults_to_map_and_can_follow_a_robot_frame():
     assert robot.header.frame_id == "env_0/r1/base_link"
     assert robot.header.stamp.sec == 0
     assert robot.header.stamp.nanosec == 0
+
+
+def test_a_collected_hub_does_not_wait_for_the_context_lock(rclpy_context):
+    import rclpy
+    from arena_rclpy_mixins import ArenaMixinNode
+
+    from arena_runtime.env.interactive.hub import MarkerHub
+
+    async def main() -> None:
+        node = ArenaMixinNode("dropped_hub")
+        MarkerHub(node, "~/markers", asyncio.Lock())
+        node.destroy_node()
+
+    def collect() -> None:
+        with rclpy.get_default_context()._lock:
+            gc.collect()
+
+    gc.collect()
+    gc.disable()
+    try:
+        asyncio.run(main())
+        collecting = threading.Thread(target=collect, daemon=True)
+        collecting.start()
+        collecting.join(10.0)
+        assert not collecting.is_alive()
+    finally:
+        gc.enable()

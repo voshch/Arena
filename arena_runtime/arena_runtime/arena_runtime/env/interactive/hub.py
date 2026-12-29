@@ -103,6 +103,13 @@ def visual(kind: int, scale: tuple[float, float, float], color: tuple[float, flo
     return marker
 
 
+class _MarkerServer(InteractiveMarkerServer):
+    """Leaves its cleanup to the node, the inherited destructor takes the context lock wherever garbage collection runs."""
+
+    def __del__(self) -> None:
+        pass
+
+
 class MarkerHub:
     """Owns one InteractiveMarkerServer. Owners put markers from the event loop, feedback comes back on it."""
 
@@ -110,7 +117,7 @@ class MarkerHub:
         self._node = node
         self._namespace = namespace
         self._reset_lock = reset_lock
-        self._server = InteractiveMarkerServer(node, namespace)
+        self._server = _MarkerServer(node, namespace)
         self._handles: dict[str, _Handle] = {}
         self._lock = threading.Lock()
         self._generation = 0
