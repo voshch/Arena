@@ -28,6 +28,8 @@ ros2 launch rerun_utils rerun_bridge.launch.py ns:=/env_0 \
 | `web_port` | `9090` | Port of the rerun web viewer. |
 | `grpc_port` | `9876` | Port of the rerun gRPC server. |
 | `memory_limit` | `512MiB` | What the gRPC server buffers for viewers that connect later, in rerun size syntax. |
+| `anon` | `arena settings anon` | `true` = a recording name without Arena's name. |
+| `theme` | `dark` | `dark` or `light` look of the viewer the printed link opens, left to the browser with `anon:=true`. |
 | `max_rate_hz` | `30.0` | Most updates a second logged per topic and per tf frame, `0` = uncapped. |
 
 Then open `http://localhost:9090/` in any browser. No X server, no desktop
@@ -70,7 +72,7 @@ The bridge follows the same lifecycle as `rviz_utils`:
 
 The package registers the `viz` MCP domain (`rerun_utils/mcp.py`, entry point `arena_mcp.domains`), which runs the same launch file for an env without a terminal:
 
-- `viz_rerun_start(env_id=None, web_port=0, grpc_port=0, memory_limit="512MiB", max_rate_hz=30.0)` starts the bridge of the env's task generator detached in its own process group, logging to `$ROS_LOG_DIR/rerun_view_env_<id>_<time>.log`. A port of 0 picks a free one. It returns once the web port accepts connections: `{env_id, ns, pid, web_port, grpc_port, url, started}`. A live view is returned unchanged with `started: false`.
+- `viz_rerun_start(env_id=None, web_port=0, grpc_port=0, memory_limit="512MiB", max_rate_hz=30.0, anon=None)` starts the bridge of the env's task generator detached in its own process group, logging to `$ROS_LOG_DIR/rerun_view_env_<id>_<time>.log`. A port of 0 picks a free one. It returns once the web port accepts connections: `{env_id, ns, pid, web_port, grpc_port, url, started}`. A live view is returned unchanged with `started: false`.
 - `viz_rerun_stop(env_id=None)` sends SIGINT to the group, then SIGTERM and SIGKILL after the reaper grace windows: `{env_id, stopped}`.
 - `viz_rerun_list()` returns `{views: [{env_id, ns, pid, web_port, grpc_port, url, alive}]}`.
 
@@ -131,7 +133,7 @@ frame's transform at the time it is logged).
 - env-level displays: `env_<id>/<display_name>`
 - per-robot displays: `env_<id>/robots/<robot.name>/<display_name>`
 - TF tree: one entity per frame, `env_<id>/tf/<child_frame>`, holding the transform into that frame
-- frame names are global to a recording: the bridge names the recording `arena_env_<id>`, so run one bridge per env (the
+- frame names are global to a recording: the bridge names the recording `Arena env_<id>` (`env_<id>` with `anon:=true`), so run one bridge per env (the
   `env_<id>` entity root is only the tie-in point of the env's tf roots, not a frame namespace)
 - data in a ROS frame logs `rr.CoordinateFrame(<frame_id>)` next to it (`entity_paths.in_frame`), so it rides the TF
   chain wherever its entity sits; marker arrays log under `<display>/<namespace>/<frame>/<kind>`.

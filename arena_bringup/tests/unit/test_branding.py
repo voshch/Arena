@@ -1,4 +1,4 @@
-"""The version in the logo and an unclear anon setting."""
+"""The version in the logo, and pages without the brand."""
 
 from __future__ import annotations
 
@@ -41,6 +41,15 @@ def test_head_reads_a_linked_worktree(checkout: Path, monkeypatch: pytest.Monkey
 def test_head_without_a_checkout_is_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ARENA_DIR", str(tmp_path / "none"))
     assert branding.version() == ""
+
+
+def test_a_page_without_brand_has_a_neutral_title() -> None:
+    page = b"<html><head><!-- brand --><title>Arena Benchmarks</title><!-- /brand --></head><body><!-- brand -->\n<svg/><!-- /brand -->kept</body></html>"
+    plain = branding.without_brand(page)
+    assert b"Arena" not in plain
+    assert b"<svg/>" not in plain
+    assert b"<title>Benchmarks</title>" in plain
+    assert b"kept" in plain
 
 
 def test_an_unclear_anon_setting_hides_and_an_unclear_key_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

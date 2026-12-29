@@ -441,11 +441,17 @@ def cam(args: list[str]) -> None:
       cam drive --record           record the flight from the start, --lockstep frame by frame
       cam pov face=env_0_agent_1 duration=10   look through a pedestrian's eyes
 
+    `anon:=true` opens the drive panel without Arena's name and logo
+    (default: arena settings anon), `theme:=auto|dark|light` picks its
+    look (default: arena settings theme).
+
     FILE lands under $ARENA_DATA_DIR/recordings (.mp4 if no suffix), bare --record names
     it <name>_<YYYYmmdd-HHMMSS>. Each camera records its own file, tagged -sim / -viz<env>
     when there are several. Flags may sit anywhere on the line.
     """
-    _exec("ros2", "run", "arena_cam", "cam", *args)
+    anon, rest = _settings_mod.take_anon(args)
+    theme, rest = _settings_mod.take_theme(rest)
+    _exec("ros2", "run", "arena_cam", "cam", *rest, *(["--anon"] if anon else ["--theme", theme]))
 
 
 def _lockstep_yq(s: str) -> str:

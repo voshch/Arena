@@ -108,6 +108,8 @@ def test_viewer_url_points_the_web_viewer_at_the_grpc_proxy():
     url = urllib.parse.urlsplit(views.viewer_url(9090, 9876))
     assert (url.hostname, url.port, url.path) == ("127.0.0.1", 9090, "/")
     assert urllib.parse.parse_qs(url.query) == {"url": ["rerun+http://127.0.0.1:9876/proxy"]}
+    themed = urllib.parse.urlsplit(views.viewer_url(9090, 9876, "light"))
+    assert urllib.parse.parse_qs(themed.query)["theme"] == ["light"]
 
 
 def test_start_list_idempotent_start_and_stop_follow_one_view(rig: Rig):
@@ -120,7 +122,7 @@ def test_start_list_idempotent_start_and_stop_follow_one_view(rig: Rig):
     assert views.accepts(web) and views.accepts(grpc)
     assert f"ns:={rig.tg}" in Path(f"/proc/{started['pid']}/cmdline").read_bytes().decode().split("\0")
     assert {f"web_port:={web}", f"grpc_port:={grpc}"} <= set(Path(f"/proc/{started['pid']}/cmdline").read_bytes().decode().split("\0"))
-    assert started["url"] == views.viewer_url(web, grpc)
+    assert started["url"] == views.viewer_url(web, grpc, "dark")
 
     assert viz.viz_rerun_list() == {"views": [{**{k: v for k, v in started.items() if k != "started"}, "alive": True}]}
 

@@ -63,9 +63,12 @@ def install() -> int:
 
 
 def launch(argv: list[str]) -> None:
-    """Launch the MuJoCo server (run_mujoco.launch.py args: headless:=, log_level:=)."""
+    """Launch the MuJoCo server (run_mujoco.launch.py args: headless:=, anon:=, log_level:=)."""
     common._reg_require(NAME)
-    common._exec_launch("ros2", "launch", "arena_mujoco", "run_mujoco.launch.py", *argv)
+    from arena_cli.settings import take_anon
+
+    anon, rest = take_anon(argv)
+    common._exec_launch("ros2", "launch", "arena_mujoco", "run_mujoco.launch.py", f"anon:={str(anon).lower()}", *rest)
 
 
 def health() -> Health:

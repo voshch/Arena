@@ -680,7 +680,7 @@ def run(args: argparse.Namespace, sup: Supervisor) -> int:
             if panel:
                 sup.spawn(
                     f'human_{viz_backends.env_idx_from_ns(ns)}',
-                    ['rqt', '--standalone', 'human_steering', '--args', '--ns', ns],
+                    ['rqt', '--standalone', 'human_steering', '--args', '--ns', ns, *(['--anon'] if args.anon else ['--theme', args.theme])],
                 )
 
     while (runtime.poll() is None if runtime is not None else sup.alive()) and not sup.stopping:

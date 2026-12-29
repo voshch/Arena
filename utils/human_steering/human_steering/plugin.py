@@ -8,7 +8,10 @@ from __future__ import annotations
 import argparse
 from typing import TYPE_CHECKING
 
+from ament_index_python.packages import get_package_share_directory
+from arena_bringup.qt_look import dress, own_window
 from python_qt_binding.QtCore import QTimer
+from python_qt_binding.QtGui import QIcon
 from rclpy.parameter import Parameter
 from rqt_gui_py.plugin import Plugin
 
@@ -25,6 +28,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="human_steering")
     parser.add_argument("--ns", dest="ns", default=None, help="env or node namespace to attach to (see arena viz)")
     parser.add_argument("--unlimited", action="store_true", help="pose sliders run 0..2pi and the driver skips joint-limit clamping")
+    parser.add_argument("--anon", action="store_true", help="a window without Arena's name, logo and colors")
+    parser.add_argument("--theme", choices=("dark", "light"), default="dark", help="look of the window")
     return parser.parse_args(argv)
 
 
@@ -42,10 +47,18 @@ class HumanSteering(Plugin):
         self._target_ns = args.ns
         self._attached = False
 
-        self._panel = Panel(unlimited=args.unlimited)
+        window = own_window("human_steering")
+        if window is not None and not args.anon:
+            dress(args.theme)
+        self._panel = Panel(unlimited=args.unlimited, branded=not args.anon)
         self._panel.setObjectName("HumanSteeringUi")
         self._panel.set_instance_number(context.serial_number())
         context.add_widget(self._panel)
+        if window is not None:
+            window.setWindowTitle(self._panel.windowTitle())
+            self._panel.windowTitleChanged.connect(window.setWindowTitle)
+            if not args.anon:
+                window.setWindowIcon(QIcon(f"{get_package_share_directory('human_steering')}/resource/human_steering_icon.png"))
 
         self._timer = QTimer()
         self._timer.timeout.connect(self._tick)

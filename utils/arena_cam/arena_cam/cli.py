@@ -108,7 +108,7 @@ def _print_catalog() -> None:
         print("  (none installed)")
 
 
-def _drive(sim_flag: bool, viz_arg: object, record: str | None, fps: float, lockstep: bool, force: bool) -> None:
+def _drive(sim_flag: bool, viz_arg: object, record: str | None, fps: float, lockstep: bool, force: bool, anon: bool, theme: str) -> None:
     """Hand the camera to the rqt panel, forwarding the target and record flags."""
     flags: list[str] = []
     if record is not None:
@@ -118,6 +118,7 @@ def _drive(sim_flag: bool, viz_arg: object, record: str | None, fps: float, lock
         flags.append("--lockstep")
     if force:
         flags.append("--force")
+    flags += ["--anon"] if anon else ["--theme", theme]
     if sim_flag:
         flags.append("--sim")
     if viz_arg is _VIZ_ALL:
@@ -173,6 +174,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--lockstep", action="store_true", help="gate the take in physics lockstep, one 1/fps step per frame, recording or live")
     parser.add_argument("--env", type=int, default=0, help="the env of the sim camera: what its context tokens read, and what serve drives (default 0)")
     parser.add_argument("--setup", default="", metavar="REQUEST", help="serve: camera asset the env's task generator plays at every episode start, by name or index")
+    parser.add_argument("--anon", action="store_true", help="open the drive panel without Arena's name, logo and colors")
+    parser.add_argument("--theme", choices=("dark", "light"), default="dark", help="look of the drive panel")
     parser.add_argument("-f", "--force", action="store_true", help="overwrite an existing record file")
     parser.add_argument(
         "--mount",
@@ -214,7 +217,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.name == "drive":
         if args.params:
             parser.error("drive takes no params, only the target flags")
-        _drive(args.sim, args.viz, args.record, args.fps, args.lockstep, args.force)
+        _drive(args.sim, args.viz, args.record, args.fps, args.lockstep, args.force, args.anon, args.theme)
         return
     if args.name == "serve":
         if args.params or args.viz is not None:

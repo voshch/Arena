@@ -448,12 +448,17 @@ the server's UNIX socket when it answers, else ROS, `socket` the socket only,
 
 `anon:=true` takes Arena's name, logo and colors out of every window and out of the terminal, for example to film for a double-blind paper. `anon:=false` shows them. One key covers every place, there is none per window. Without it `arena settings anon on|off` decides (default `off`), stored as `ARENA_ANON` in `$ARENA_WS_DIR/.env` and read when something starts, in the dev container and in every fork. The setting also covers what takes no launch key.
 
-`arena launch`, `arena runtime` and `arena viz` take the key.
+`arena launch`, `arena runtime`, `arena viz`, `arena human` and `arena cam` take the key.
 
 | Place | `anon:=false` | `anon:=true` |
 |---|---|---|
 | `source arena` | Logo with branch, commit, dev container or fork, GPU, ROS domain and network, once per terminal window, never in scripts or CI. A picture in terminals that draw the kitty graphics protocol, else three bars | None |
 | Terminal of `arena launch` | One line with version, simulator, world and robot, only on a real terminal and never in CI | None |
+| Gazebo window | Title `Arena - Gazebo`, dark or light style unless your layout under `~/.gz` has colors of its own | Title `Gazebo Sim`, stock style |
+| MuJoCo window | Title `MuJoCo : Arena` | Title `MuJoCo : MuJoCo Model` |
+| Rerun view | Recording `Arena env_<N>`, dark or light | Recording `env_<N>`, look of the browser |
+| `arena human`, `arena cam drive` | Title, icon, dark or light style | Neutral title, icon and style of rqt |
+| `arena web`, benchmark dashboard (setting only) | Title and logo | Neutral title, no logo |
 
 The simulated world, camera topics, recordings and topic names (`/arena/...`) are the same with and without it, so planners see no difference.
 

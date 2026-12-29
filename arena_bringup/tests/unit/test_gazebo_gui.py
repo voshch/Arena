@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
-from arena_bringup.gazebo_gui import SPLIT_HANDLE_WIDTH, TOOLBAR_HEIGHT, fixed_viewport_config, parse_resolution
+from arena_bringup.gazebo_gui import SPLIT_HANDLE_WIDTH, TOOLBAR_HEIGHT, fixed_viewport_config, parse_resolution, window_config
 
 CHECKED_IN_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "gazebo" / "gui.config"
 
@@ -40,3 +42,31 @@ def test_fixed_viewport_config_keeps_the_scene_and_scene_plugins():
     config = fixed_viewport_config(CHECKED_IN_CONFIG.read_text(), (1920, 1080))
     assert 'name="3D View"' in config
     assert 'name="Scene Manager"' in config
+
+
+def _style(config: str) -> str:
+    return re.findall(r"<style\b[^>]*/>", config)[0]
+
+
+def test_window_config_titles_and_colors_a_layout_with_known_colors():
+    stock = CHECKED_IN_CONFIG.read_text()
+    dark = window_config(stock, True, "dark")
+    assert dark.count("<window_title>Arena - Gazebo</window_title>") == 1
+    assert 'material_theme="Dark"' in _style(dark)
+    ElementTree.fromstring(f"<gui>{dark.partition('?>')[2] or dark}</gui>")
+    assert _style(window_config(dark, True, "light")) == _style(window_config(stock, True, "light"))
+    assert window_config(dark, True, "dark") == dark
+
+
+def test_window_config_keeps_the_colors_a_user_chose():
+    own = CHECKED_IN_CONFIG.read_text().replace('material_primary="DeepOrange"', 'material_primary="Teal"')
+    for branded in (True, False):
+        assert _style(window_config(own, branded, "dark")) == _style(own)
+
+
+def test_window_config_without_brand_is_stock_also_from_a_saved_branded_layout():
+    stock = CHECKED_IN_CONFIG.read_text()
+    plain = window_config(window_config(stock, True, "dark"), False, "dark")
+    assert "window_title" not in plain
+    assert _style(plain) == _style(window_config(stock, False, "dark"))
+    assert "DeepOrange" in _style(plain)

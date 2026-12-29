@@ -25,7 +25,7 @@ import time
 import typing
 import urllib.parse
 
-from arena_cli import cli, fork, proxy
+from arena_cli import cli, fork, proxy, settings
 from arena_cli.common import CLIError
 
 DEFAULT_PORT = 8760
@@ -577,9 +577,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             pass
 
     def _page(self) -> None:
+        anon, _ = settings.take_anon([])
+        from arena_bringup.branding import without_brand
+
         if not PAGE.is_file():
             raise HubError(500, f"the dashboard page is missing at {PAGE}", "check out the arena_evaluation submodule")
-        self._send(200, "text/html; charset=utf-8", _mark(PAGE.read_bytes(), self.prefix))
+        self._send(200, "text/html; charset=utf-8", _mark(without_brand(PAGE.read_bytes()) if anon else PAGE.read_bytes(), self.prefix))
 
     def _body(self) -> dict[str, typing.Any]:
         if self.headers.get(CONTROL_HEADER) != "1":
