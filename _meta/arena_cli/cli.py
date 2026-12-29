@@ -464,9 +464,9 @@ _SERVICE_TIMEOUT_S = 30
 _DISCOVERY_WAIT_S = 10
 
 
-def _graph_guard(kind: str, name: str, unreachable: str) -> str:
-    """Shell test that waits up to _DISCOVERY_WAIT_S for `name` in `ros2 <kind> list`, else prints `unreachable` and exits 1."""
-    return f'end=$((SECONDS + {_DISCOVERY_WAIT_S})); until ros2 {kind} list 2>/dev/null | grep -qx {name}; do (( SECONDS < end )) || {{ echo "{unreachable}"; exit 1; }}; sleep 0.5; done'
+def _graph_guard(kind: str, name: str, unreachable: str, wait_s: int = _DISCOVERY_WAIT_S) -> str:
+    """Shell test that waits up to wait_s for `name` in `ros2 <kind> list`, else prints `unreachable` and exits 1."""
+    return f'end=$((SECONDS + {wait_s})); until ros2 {kind} list 2>/dev/null | grep -qx {name}; do (( SECONDS < end )) || {{ echo "{unreachable}"; exit 1; }}; sleep 0.5; done'
 
 
 def _srv_call(service: str, request: str) -> str:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -12,8 +13,32 @@ from rclpy.executors import SingleThreadedExecutor
 from std_msgs.msg import String
 from std_srvs.srv import SetBool, Trigger
 
+import arena_mcp.core.ros as ros_core
 from arena_mcp.core.errors import ToolError
-from arena_mcp.core.ros import LATCHED, ROS, profile
+from arena_mcp.core.ros import LATCHED, ROS, TopicCache, profile
+
+PATIENCE_S = 60.0
+GAP_S = 1.0
+
+
+class _Clock:
+    """A `time` for the code under test that moves only when the test moves it."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+async def _until(condition: Callable[[], object]) -> None:
+    async with asyncio.timeout(PATIENCE_S):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+def _newest(cache: TopicCache) -> str | None:
+    return cache.last.data if cache.last is not None else None
 
 
 def _peer():
@@ -31,13 +56,15 @@ def _peer():
     return node, executor
 
 
-def test_bridge_calls_reads_latched_and_coerces_params():
+def test_bridge_calls_reads_latched_and_coerces_params(monkeypatch):
+    monkeypatch.setattr(ros_core, "SETTLE_S", 0.0)
+
     async def scenario():
         await ROS.node()
         node, executor = _peer()
         try:
-            response = await ROS.call(Trigger, "/arena_mcp_test/trigger", ready=10.0)
-            latched = await ROS.latest(String, "/arena_mcp_test/latched", timeout=10.0)
+            response = await ROS.call(Trigger, "/arena_mcp_test/trigger", ready=PATIENCE_S)
+            latched = await ROS.latest(String, "/arena_mcp_test/latched", timeout=PATIENCE_S)
             start = time.monotonic()
             with pytest.raises(ToolError, match="not available"):
                 await ROS.call(Trigger, "/arena_mcp_test/nobody_serves_this", ready=0.5)
@@ -56,13 +83,11 @@ def test_bridge_calls_reads_latched_and_coerces_params():
             assert deep is shallow and deep.history.maxlen == 50 and deep.last.data == "kept"
             graph = await ROS.graph()
             own = await ROS.node()
-            for _ in range(20):
-                lingering = own.get_client_names_and_types_by_node(own.get_name(), own.get_namespace())
-                if not lingering:
-                    break
+            deadline = time.monotonic() + PATIENCE_S
+            while (lingering := own.get_client_names_and_types_by_node(own.get_name(), own.get_namespace())) and time.monotonic() < deadline:
                 await asyncio.sleep(0.1)
             ready_absent = await ROS.ready(Trigger, "/arena_mcp_test/nobody_serves_this", timeout=0.3)
-            ready_typed = await ROS.ready(Trigger, "/arena_mcp_test/trigger", timeout=5.0)
+            ready_typed = await ROS.ready(Trigger, "/arena_mcp_test/trigger", timeout=PATIENCE_S)
             ready_mistyped = await ROS.ready(SetBool, "/arena_mcp_test/trigger", timeout=0.3)
             lingering_after_probe = own.get_client_names_and_types_by_node(own.get_name(), own.get_namespace())
             return response, latched, fast, set_result, values, graph, lingering, (ready_absent, ready_typed, ready_mistyped), lingering_after_probe
@@ -82,7 +107,11 @@ def test_bridge_calls_reads_latched_and_coerces_params():
     assert ready_absent == (False, True, False)
 
 
-def test_latest_on_a_latched_topic_returns_the_newest_message_of_a_replay_with_a_gap():
+def test_latest_on_a_latched_topic_returns_the_newest_message_of_a_replay_with_a_gap(monkeypatch):
+    monkeypatch.setattr(ros_core, "SETTLE_S", 0.0)
+    clock = _Clock()
+    quiet_s = ros_core.DDS_HEARTBEAT_S + ros_core.REPLAY_QUIET_S
+
     async def scenario():
         await ROS.node()
         node = rclpy.create_node("arena_mcp_replay_peer")
@@ -96,14 +125,24 @@ def test_latest_on_a_latched_topic_returns_the_newest_message_of_a_replay_with_a
         thread = threading.Thread(target=executor.spin, daemon=True)
         thread.start()
         try:
-            reading = asyncio.ensure_future(ROS.latest(String, "/arena_mcp_test/replay_deep", timeout=10.0, depth=50))
-            await asyncio.sleep(1.0)
+            monkeypatch.setattr(ros_core, "time", clock)
+            reading = asyncio.ensure_future(ROS.latest(String, "/arena_mcp_test/replay_deep", timeout=PATIENCE_S, depth=50))
+            cache = await ROS.cache(String, "/arena_mcp_test/replay_deep", depth=50)
+            await _until(lambda: _newest(cache) == "9")
+            clock.now += GAP_S
+            await asyncio.sleep(ros_core.REPLAY_QUIET_S)
             for index in range(10, 20):
                 shallow.publish(String(data=str(index)))
                 deep.publish(String(data=str(index)))
-            settled = await reading
-            newest = await ROS.latest(String, "/arena_mcp_test/replay_shallow", timeout=10.0)
-            cache = await ROS.cache(String, "/arena_mcp_test/replay_deep", depth=50)
+            await _until(lambda: _newest(cache) == "19")
+            assert not reading.done()
+            clock.now += quiet_s
+            settled = await asyncio.wait_for(reading, PATIENCE_S)
+            reading = asyncio.ensure_future(ROS.latest(String, "/arena_mcp_test/replay_shallow", timeout=PATIENCE_S))
+            shallow_cache = await ROS.cache(String, "/arena_mcp_test/replay_shallow")
+            await _until(lambda: _newest(shallow_cache) == "19")
+            clock.now += quiet_s
+            newest = await asyncio.wait_for(reading, PATIENCE_S)
             return newest.data, settled.data, [msg.data for msg in cache.snapshot()]
         finally:
             executor.shutdown()

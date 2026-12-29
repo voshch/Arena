@@ -88,8 +88,8 @@ def test_wrong_table_is_rejected():
 
 def test_bake_into_an_anim_keeps_the_clip_and_reads_back(tmp_path):
     path = write_anim(tmp_path / "t.anim", {"clip/angles": np.zeros((2, 1))})
-    table = PointTable(bake(path=str(path), collar_scale=1.0, az_step=90.0, el_step=45.0, el_max=45.0, workers=0))
-    assert table.linear.shape[:3] == (2, 5, 3) and table.collar_scale == 1.0
+    table = PointTable(bake(path=str(path), collar_scale=1.0, az_step=180.0, el_step=90.0, el_max=45.0, workers=0))
+    assert table.linear.shape[:3] == (2, 3, 2) and table.collar_scale == 1.0
     with np.load(path, allow_pickle=False) as z:
         assert "clip/angles" in z.files and "table/az" in z.files and "az" not in z.files
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -17,6 +18,26 @@ from arena_runtime.env import entities_mcp as entities
 from arena_runtime.env import episode_mcp as episode
 
 from arena_runtime.testing.env_peer import ENV, MISSING_WORLD, PLAIN_ENV, ROBOT, SCENARIOS, WORLDS
+
+PATIENCE_S = 60.0
+
+
+class _Clock:
+    """A frozen `time` for the code under test that counts how often it is read."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.reads = 0
+
+    def monotonic(self) -> float:
+        self.reads += 1
+        return self.now
+
+
+async def _until(condition: Callable[[], object]) -> None:
+    async with asyncio.timeout(PATIENCE_S):
+        while not condition():
+            await asyncio.sleep(0.01)
 
 
 def test_reset_blocks_until_the_next_episode_runs_and_returns_its_record(run, peers):
@@ -124,17 +145,20 @@ def test_history_keeps_terminal_outcomes_through_auto_reset_bursts(run, peers):
     assert resource[0]["episode_id"] == first + 3
 
 
-def test_wait_terminal_returns_the_end_of_the_episode_running_at_call_time(run, peers):
+def test_wait_terminal_returns_the_end_of_the_episode_running_at_call_time(run, peers, monkeypatch):
     current = peers.humansim.episode_id
+    clock = _Clock()
 
     async def scenario():
         waiter = asyncio.ensure_future(episode.episode_wait(env_id=ENV, until="terminal", timeout_s=10))
-        await asyncio.sleep(0.3)
+        await _until(lambda: clock.reads)
         assert not waiter.done()
         peers.humansim.burst([EpisodeRecord.SUCCESS])
-        return await waiter
+        return await asyncio.wait_for(waiter, PATIENCE_S)
 
-    matched = run(scenario())
+    with monkeypatch.context() as patched:
+        patched.setattr(episode, "time", clock)
+        matched = run(scenario())
     assert matched["record"]["episode_id"] == current
     assert matched["record"]["outcome"] == "success"
     with pytest.raises(ToolError, match="no terminal episode within 1s"):
@@ -152,7 +176,8 @@ def test_current_reports_current_queued_and_resetting(run):
     assert resource["env"] == current["env"]
 
 
-def test_queue_without_modules_keeps_them_and_types_params_by_declaration(run, peers):
+def test_queue_without_modules_keeps_them_and_types_params_by_declaration(run, peers, monkeypatch):
+    monkeypatch.setattr(episode, "FRESH_TIMEOUT_S", PATIENCE_S)
     modes = run(episode.episode_task_modes(env_id=ENV, source="live"))
     doubles = [(mode, entry) for mode, entries in modes["robots"].items() for entry in entries if entry["type"] == "double"]
     pairs = [(mode, entry) for mode, entries in modes["obstacles"].items() for entry in entries if entry["type"] == "integer_array"]

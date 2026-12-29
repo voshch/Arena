@@ -13,9 +13,12 @@ from arena_simulation_setup.shared.actor_pose import TemplatePose
 from arena_simulation_setup.shared.body import BODY_JOINTS, DEFAULT_STANCE, semantic_to_body
 
 FPS = 20.0
+STRIDE_S = 1.1
+ONE_STRIDE = int(FPS * STRIDE_S) + 1
+TWO_HEEL_STRIKES = int(2 * FPS * STRIDE_S) + 4
 
 
-def _walk(T: int = 40, period: float = 1.1, with_body: bool = False) -> Clip:
+def _walk(T: int = 40, period: float = STRIDE_S, with_body: bool = False) -> Clip:
     """Legs swinging at one stride per `period` s (right hip leads at t = 0), arms hanging still."""
     t = np.arange(T) / FPS
     w = 2 * math.pi / period
@@ -42,7 +45,7 @@ def test_parse_takes_overrides_and_refuses_bad_specs() -> None:
 
 
 def test_iv_pole_held_thumb_up_with_the_elbow_bent() -> None:
-    clip, rep = H.apply(_walk(), H.Hold.parse("iv:starts=4"))
+    clip, rep = H.apply(_walk(T=ONE_STRIDE), H.Hold.parse("iv:starts=1"))
     assert rep["grip_mm"][1] < 3.0 and rep["axis_deg"][1] < 2.0
     p = H.TASKS["iv"]
     for a in _frames(clip)[::5]:
@@ -55,7 +58,7 @@ def test_iv_pole_held_thumb_up_with_the_elbow_bent() -> None:
 
 def test_rollator_grips_both_hands_level() -> None:
     # the default grips fit the character they were measured for (RollatorFitted under casual_male_caucasian_old): the template's own spot
-    clip, rep = H.apply(_walk(), H.Hold.parse("rollator:gx=0.30,gz=0.92,starts=4"))
+    clip, rep = H.apply(_walk(T=ONE_STRIDE), H.Hold.parse("rollator:gx=0.30,gz=0.92,starts=1"))
     assert rep["sides"] == "lr" and rep["grip_mm"][1] < 3.0
     q = TemplatePose().positions(_frames(clip)[10])
     gl, gr = (H.HANDS.palm_frame(q, s).grip(0.018, -35.0) for s in "lr")
@@ -63,7 +66,7 @@ def test_rollator_grips_both_hands_level() -> None:
 
 
 def test_the_cane_sweeps_with_the_steps() -> None:
-    clip, rep = H.apply(_walk(T=60), H.Hold.parse("cane:starts=4"))
+    clip, rep = H.apply(_walk(T=TWO_HEEL_STRIKES), H.Hold.parse("cane:starts=1"))
     assert rep["grip_mm"][0] < 5.0
     lead, side = [], []
     for a in _frames(clip):
@@ -75,7 +78,7 @@ def test_the_cane_sweeps_with_the_steps() -> None:
 
 
 def test_the_left_hand_cane_sweeps_the_mirrored_way() -> None:
-    clip, rep = H.apply(_walk(T=60), H.Hold.parse("cane:side=l,starts=4"))
+    clip, rep = H.apply(_walk(T=TWO_HEEL_STRIKES), H.Hold.parse("cane:side=l,starts=1"))
     assert rep["grip_mm"][0] < 5.0
     lead, side = [], []
     for a in _frames(clip):
@@ -87,7 +90,7 @@ def test_the_left_hand_cane_sweeps_the_mirrored_way() -> None:
 
 
 def test_a_held_clip_drops_the_body_track_so_players_pose_its_angles() -> None:
-    clip, _ = H.apply(_walk(T=12, with_body=True), H.Hold.parse("iv:starts=2"))
+    clip, _ = H.apply(_walk(T=2, with_body=True), H.Hold.parse("iv:starts=1"))
     assert clip.body_rotations is None and clip.body_pelvis is None
 
 

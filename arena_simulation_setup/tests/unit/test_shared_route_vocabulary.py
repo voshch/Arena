@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import fcntl
+import functools
+import json
 import math
+import os
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -62,27 +66,46 @@ def instructions(level: Level, semantics: Scene) -> Iterator[str]:
             yield instruct(_goto(zone.name, entity.pose.position.x, entity.pose.position.y), level, semantics, (*first, 0.0), "route", found=found)["text"]
 
 
+@pytest.fixture(scope="session")
+def spoken(tmp_path_factory: pytest.TempPathFactory) -> Callable[[str], tuple[str, ...]]:
+    """Instructions of a world, generated once per run and shared by every xdist worker."""
+    root = tmp_path_factory.getbasetemp()
+    if "PYTEST_XDIST_WORKER" in os.environ:
+        root = root.parent
+
+    @functools.cache
+    def of(world: str) -> tuple[str, ...]:
+        path = root / f"route_instructions_{world}.json"
+        with (root / f"{path.name}.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not path.exists():
+                path.write_text(json.dumps(list(instructions(*_level(world)))))
+        return tuple(json.loads(path.read_text()))
+
+    return of
+
+
 def test_some_shipped_world_has_zones():
     assert {"hospital_1", "office_1"} <= set(ZONED)
 
 
 @pytest.mark.parametrize("world", ZONED)
-def test_every_sentence_follows_a_template(world):
-    for text in instructions(*_level(world)):
+def test_every_sentence_follows_a_template(world, spoken):
+    for text in spoken(world):
         for sentence in re.split(r"(?<=\.) (?=[A-Z])", text):
             assert sentence[0].isupper(), text
             assert any(pattern.fullmatch(sentence.lower()) for pattern in SENTENCES), sentence
 
 
 @pytest.mark.parametrize("world", ZONED)
-def test_words_are_template_words_nouns_or_numbers(world):
+def test_words_are_template_words_nouns_or_numbers(world, spoken):
     level, semantics = _level(world)
     nouns = {word for spoken in level_nouns(level, semantics).values() for word in spoken.split()}
-    for text in instructions(level, semantics):
+    for text in spoken(world):
         words = set(re.sub(r"[.,]", "", text.lower()).split())
         assert {word for word in words - TEMPLATE_WORDS - nouns if not word.isdigit()} == set(), text
 
 
-def test_shipped_worlds_exercise_the_whole_template_vocabulary():
-    seen = {word for world in ZONED for text in instructions(*_level(world)) for word in re.sub(r"[.,]", "", text.lower()).split()}
+def test_shipped_worlds_exercise_the_whole_template_vocabulary(spoken):
+    seen = {word for world in ZONED for text in spoken(world) for word in re.sub(r"[.,]", "", text.lower()).split()}
     assert TEMPLATE_WORDS - seen <= {"fourth", "fifth"}

@@ -223,11 +223,14 @@ def arena_rig() -> typing.Callable[[typing.Callable[[Rig], typing.Awaitable[None
 
 
 @pytest.fixture()
-def flatsim_rig() -> typing.Callable[[typing.Callable[[Rig], typing.Awaitable[None]]], None]:
+def flatsim_rig(monkeypatch: pytest.MonkeyPatch) -> typing.Callable[[typing.Callable[[Rig], typing.Awaitable[None]]], None]:
     """Runs `scenario(rig)` on a fresh event loop against a spinning ArenaRuntimeNode(sim=flatsim) and a flatsim server."""
 
     def run(scenario: typing.Callable[[Rig], typing.Awaitable[None]], *, timeout: float = 90.0) -> None:
         pytest.importorskip("flatsim_msgs")
+        from arena_rclpy_mixins.step_socket import STEP_LINK_ENV
+
+        monkeypatch.setenv(STEP_LINK_ENV, "ros")
         asyncio.run(asyncio.wait_for(_run(scenario, "flatsim"), timeout=timeout))
 
     return run

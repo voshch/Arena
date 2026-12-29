@@ -1,10 +1,13 @@
 """Tests for the CLI's wait for a ROS graph name before it calls a service or echoes a topic."""
 
+import os
+import shlex
 import shutil
 import subprocess
 import sys
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -27,19 +30,35 @@ rclpy.spin(node)
 """
 
 
-def _guard(kind: str, name: str) -> subprocess.Popen[str]:
-    return subprocess.Popen(["bash", "-c", f'{cli._graph_guard(kind, name, "graph name unreachable")}; echo found'], stdout=subprocess.PIPE, text=True)
+def _guard(kind: str, name: str, wait_s: int = cli._DISCOVERY_WAIT_S) -> subprocess.Popen[str]:
+    return subprocess.Popen(["bash", "-c", f'{cli._graph_guard(kind, name, "graph name unreachable", wait_s)}; echo found'], stdout=subprocess.PIPE, text=True)
+
+
+@pytest.fixture
+def listed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A file the ros2 on PATH appends to after each call."""
+    real = shutil.which("ros2")
+    assert real is not None
+    marker = tmp_path / "listed"
+    shim = tmp_path / "ros2"
+    shim.write_text(f'#!/bin/bash\n{shlex.quote(real)} "$@"\nrc=$?\necho >> {shlex.quote(str(marker))}\nexit $rc\n')
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    return marker
 
 
 @needs_ros2
 @pytest.mark.parametrize("kind", ["service", "topic"])
-def test_guard_finds_a_name_advertised_after_its_first_listing(kind: str) -> None:
+def test_guard_finds_a_name_advertised_after_its_first_listing(kind: str, listed: Path) -> None:
     name = f"/graph_guard_{kind}_{uuid.uuid4().hex[:8]}"
-    guard = _guard(kind, name)
-    time.sleep(2.0)
+    wait_s = 60
+    guard = _guard(kind, name, wait_s)
+    while not listed.exists() and guard.poll() is None:
+        time.sleep(0.05)
+    assert listed.exists()
     standin = subprocess.Popen([sys.executable, "-c", ADVERTISE, kind, name])
     try:
-        out, _ = guard.communicate(timeout=cli._DISCOVERY_WAIT_S + 10)
+        out, _ = guard.communicate(timeout=wait_s + 10)
     finally:
         standin.kill()
         standin.wait(timeout=10)
@@ -48,8 +67,9 @@ def test_guard_finds_a_name_advertised_after_its_first_listing(kind: str) -> Non
 
 @needs_ros2
 def test_guard_reports_unreachable_once_the_wait_runs_out() -> None:
+    wait_s = 2
     started = time.monotonic()
-    guard = _guard("service", f"/graph_guard_absent_{uuid.uuid4().hex[:8]}")
-    out, _ = guard.communicate(timeout=cli._DISCOVERY_WAIT_S + 20)
+    guard = _guard("service", f"/graph_guard_absent_{uuid.uuid4().hex[:8]}", wait_s)
+    out, _ = guard.communicate(timeout=wait_s + 60)
     assert (guard.returncode, out.strip()) == (1, "graph name unreachable")
-    assert time.monotonic() - started >= cli._DISCOVERY_WAIT_S - 1
+    assert time.monotonic() - started >= wait_s - 1

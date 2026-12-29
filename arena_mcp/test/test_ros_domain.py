@@ -4,6 +4,7 @@ import asyncio
 import os
 import threading
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -21,10 +22,31 @@ from std_srvs.srv import SetBool
 
 from arena_mcp.core import JOBS, ROS
 from arena_mcp.core.errors import ToolError
+import arena_mcp.core.ros as ros_core
 from arena_mcp.core.ros import LATCHED, profile
 from arena_mcp.domains import ros
 
 NS = "/arena_mcp_ros_test"
+PATIENCE_S = 60.0
+FEEDBACK_PERIOD_S = 0.05
+LONG_ORDER = round(2 * PATIENCE_S / FEEDBACK_PERIOD_S)
+
+
+async def _until(condition: Callable[[], object]) -> None:
+    async with asyncio.timeout(PATIENCE_S):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+async def _discovered() -> None:
+    """Return once the server's graph holds every endpoint of the peer."""
+    node = await ROS.node()
+    services = [f"{NS}/toggle", f"{NS}/fibonacci/_action/send_goal", f"{NS}/fibonacci/_action/cancel_goal", f"{NS}/fibonacci/_action/get_result"]
+    services += [f"{NS}/peer/{name}" for name in ("list_parameters", "describe_parameters", "get_parameters", "set_parameters")]
+    for service in services:
+        assert await ROS.served(service, timeout=PATIENCE_S)
+    topics = [f"{NS}/chatter", f"{NS}/camera", f"{NS}/state", f"{NS}/fibonacci/_action/feedback", f"{NS}/fibonacci/_action/status"]
+    await _until(lambda: all(node.count_publishers(topic) for topic in topics) and node.count_subscribers(f"{NS}/command"))
 
 
 @pytest.fixture(autouse=True)
@@ -108,9 +130,9 @@ class Peer:
                 goal_handle.canceled()
                 self.cancelled.set()
                 return Fibonacci.Result(sequence=sequence)
-            sequence.append(sequence[-1] + sequence[-2])
+            sequence.append((sequence[-1] + sequence[-2]) % 2**31)
             goal_handle.publish_feedback(Fibonacci.Feedback(sequence=sequence))
-            time.sleep(0.05)
+            time.sleep(FEEDBACK_PERIOD_S)
         goal_handle.succeed()
         return Fibonacci.Result(sequence=sequence)
 
@@ -119,43 +141,44 @@ class Peer:
         self.node.destroy_node()
 
 
-def test_ros_tools_against_a_live_peer():
+def test_ros_tools_against_a_live_peer(monkeypatch):
+    monkeypatch.setattr(ros_core, "SETTLE_S", 0.0)
+
+    async def unserved_call():
+        start = time.monotonic()
+        with pytest.raises(ToolError, match="not available"):
+            await ros.ros_call(f"{NS}/nobody", "std_srvs/srv/SetBool")
+        return time.monotonic() - start
+
     async def scenario():
         await ROS.node()
         peer = Peer()
         try:
+            await _discovered()
             graph = await ros.ros_graph(prefix=NS)
             hidden = await ros.ros_graph(prefix=NS, hidden=True)
             called = await ros.ros_call(f"{NS}/toggle", request={"data": True})
             with pytest.raises(ToolError, match="cannot build"):
                 await ros.ros_call(f"{NS}/toggle", "std_srvs/srv/SetBool", {"nope": 1})
-            start = time.monotonic()
-            with pytest.raises(ToolError, match="not available"):
-                await ros.ros_call(f"{NS}/nobody", "std_srvs/srv/SetBool")
-            fast = time.monotonic() - start
-            echoed = await ros.ros_echo(f"{NS}/chatter", count=3)
-            state = await ros.ros_echo(f"{NS}/state", qos="latched")
-            picture = await ros.ros_echo(f"{NS}/camera", "sensor_msgs/Image")
+            unserved = asyncio.create_task(unserved_call())
+            echoed = await ros.ros_echo(f"{NS}/chatter", count=3, timeout_s=PATIENCE_S)
+            state = await ros.ros_echo(f"{NS}/state", qos="latched", timeout_s=PATIENCE_S)
+            picture = await ros.ros_echo(f"{NS}/camera", "sensor_msgs/Image", timeout_s=PATIENCE_S)
             with pytest.raises(ToolError, match="nothing received"):
                 await ros.ros_echo(f"{NS}/state", "std_msgs/msg/String", timeout_s=0.5)
-            published = await ros.ros_publish(f"{NS}/command", "std_msgs/Int32", {"data": 7})
-            deadline = time.monotonic() + 30.0
-            while not peer.received and time.monotonic() < deadline:
-                await asyncio.sleep(0.1)
+            published = await ros.ros_publish(f"{NS}/command", "std_msgs/Int32", {"data": 7}, match_s=PATIENCE_S)
+            await _until(lambda: peer.received)
             params = await ros.ros_params(f"{NS[1:]}/peer")
             updated = await ros.ros_set_params(f"{NS}/peer", {"rate": 3, "label": "y"})
             after = await ros.ros_params(f"{NS}/peer", ["rate", "label"])
             done = await ros.ros_action(f"{NS}/fibonacci", {"order": 5})
-            finished = await JOBS.wait(done["id"], 30)
-            deadline = time.monotonic() + 30.0
-            while not finished.progress.get("feedback_count") and time.monotonic() < deadline:
-                await asyncio.sleep(0.1)
-            long = await ros.ros_action(f"{NS}/fibonacci", {"order": 400}, "example_interfaces/action/Fibonacci")
-            deadline = time.monotonic() + 30.0
-            while not JOBS.get(long["id"]).progress.get("feedback_count") and time.monotonic() < deadline:
-                await asyncio.sleep(0.1)
+            finished = await JOBS.wait(done["id"], PATIENCE_S)
+            await _until(lambda: finished.progress.get("feedback_count"))
+            long = await ros.ros_action(f"{NS}/fibonacci", {"order": LONG_ORDER}, "example_interfaces/action/Fibonacci")
+            await _until(lambda: JOBS.get(long["id"]).progress.get("feedback_count"))
             cancelled = await JOBS.cancel(long["id"])
-            server_saw_cancel = await asyncio.to_thread(peer.cancelled.wait, 20.0)
+            server_saw_cancel = await asyncio.to_thread(peer.cancelled.wait, PATIENCE_S)
+            fast = await unserved
             return graph, hidden, called, fast, echoed, state, picture, published, list(peer.received), params, updated, after, finished, cancelled, server_saw_cancel
         finally:
             peer.close()

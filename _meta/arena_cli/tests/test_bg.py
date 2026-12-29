@@ -145,6 +145,11 @@ def test_env_down_names_its_form_on_a_bad_argument(args: list[str]) -> None:
         cli.env_(args)
 
 
+def _standin_domain(slot: int) -> str:
+    """A ROS_DOMAIN_ID value no other test process gives its stand-ins, never used by a ROS node."""
+    return str(os.getpid() * 10 + 2 * slot)
+
+
 def _ros2_standin(tmp_path: pathlib.Path) -> pathlib.Path:
     ros2 = tmp_path / "ros2"
     ros2.write_text(STANDIN.replace("int(sys.argv[1])", "1"))
@@ -174,7 +179,7 @@ def _fg_standin(tmp_path: pathlib.Path, started: list[int], domain: str) -> tupl
 
 
 def test_stop_leaves_foreground_runtime_alone_without_all(tmp_path: pathlib.Path, started: list[int]) -> None:
-    domain = str(190 + (os.getpid() % 50))
+    domain = _standin_domain(0)
     pid, _ = _fg_standin(tmp_path, started, domain)
     with pytest.raises(CLIError, match="no background launch is running"):
         bg.stop(str(tmp_path / "state"), domain=domain)
@@ -182,7 +187,7 @@ def test_stop_leaves_foreground_runtime_alone_without_all(tmp_path: pathlib.Path
 
 
 def test_stop_all_ends_untracked_foreground_runtime(tmp_path: pathlib.Path, started: list[int], capsys: pytest.CaptureFixture[str]) -> None:
-    domain = str(191 + (os.getpid() % 50))
+    domain = _standin_domain(1)
     pid, log = _fg_standin(tmp_path, started, domain)
     assert [r["pid"] for r in bg.foreground_runtimes(domain)] == [pid]
     assert bg.foreground_runtimes(str(int(domain) + 1)) == []
@@ -192,7 +197,7 @@ def test_stop_all_ends_untracked_foreground_runtime(tmp_path: pathlib.Path, star
 
 
 def test_stop_all_skips_the_runtime_child_of_a_tracked_supervisor(tmp_path: pathlib.Path, started: list[int], capsys: pytest.CaptureFixture[str]) -> None:
-    domain = str(192 + (os.getpid() % 50))
+    domain = _standin_domain(2)
     state = tmp_path / "state"
     pid, log = bg.detach([sys.executable, "-c", TRACKED_SUPERVISOR, str(_ros2_standin(tmp_path)), domain], "tracked_supervisor", str(tmp_path / "logs"))
     started.append(pid)
@@ -211,7 +216,7 @@ def test_stop_all_skips_the_runtime_child_of_a_tracked_supervisor(tmp_path: path
 
 def test_stop_all_without_any_runtime_names_no_ctrl_c(tmp_path: pathlib.Path) -> None:
     with pytest.raises(CLIError, match="no background launch or foreground runtime") as err:
-        bg.stop(str(tmp_path / "state"), include_foreground=True, domain=str(193 + (os.getpid() % 50)))
+        bg.stop(str(tmp_path / "state"), include_foreground=True, domain=_standin_domain(3))
     assert "Ctrl-C" not in str(err.value)
 
 

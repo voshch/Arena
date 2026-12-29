@@ -5,6 +5,8 @@ import asyncio
 import pytest
 from arena_runtime.testing.env_peer import ENV, PLAIN_ENV, Peers, TaskModes, fqn
 
+PATIENCE_S = 60.0
+
 
 def _task_modes() -> TaskModes:
     import importlib
@@ -31,14 +33,29 @@ def loop(rclpy_context: object) -> asyncio.AbstractEventLoop:
     event_loop.close()
 
 
+async def _discovered() -> None:
+    """Return once the server has every peer's services and has read each latched topic the tools use."""
+    from arena_mcp.core import ENVS_TOPIC, EPISODE_HISTORY, ROS
+    from arena_runtime_msgs.msg import EnvRegistry, EpisodeRecord, RobotFleet
+    from arena_runtime_msgs.srv import QueryWorlds
+    from std_msgs.msg import Bool, String
+
+    await ROS.latest(EnvRegistry, ENVS_TOPIC, timeout=PATIENCE_S)
+    for env_id in (ENV, PLAIN_ENV):
+        node = fqn(env_id)
+        assert await ROS.ready(QueryWorlds, f"{node}/query/worlds", timeout=PATIENCE_S)
+        assert await ROS.served(f"{node}/lifecycle/run_episode/_action/send_goal", timeout=PATIENCE_S)
+        await ROS.latest(EpisodeRecord, f"{node}/state/episode", timeout=PATIENCE_S, depth=EPISODE_HISTORY)
+        await ROS.latest(EpisodeRecord, f"{node}/state/queue", timeout=PATIENCE_S)
+        await ROS.latest(Bool, f"{node}/state/resetting", timeout=PATIENCE_S)
+        await ROS.latest(String, f"{node}/state/world", timeout=PATIENCE_S)
+        await ROS.latest(RobotFleet, f"{node}/state/robots", timeout=PATIENCE_S)
+
+
 @pytest.fixture(scope="module")
 def peers(loop: asyncio.AbstractEventLoop) -> Peers:
-    from arena_mcp.core import ROS
-    from arena_runtime_msgs.srv import QueryWorlds
-
     started = Peers(_task_modes())
-    for env_id in (ENV, PLAIN_ENV):
-        assert loop.run_until_complete(ROS.ready(QueryWorlds, f"{fqn(env_id)}/query/worlds", timeout=20.0))
+    loop.run_until_complete(_discovered())
     yield started
     started.close()
 
