@@ -12,7 +12,7 @@ import sys
 import time
 from typing import Callable
 
-from arena_bringup.defaults import anon_arg
+from arena_bringup.defaults import anon_arg, resolve_theme
 
 DEFAULT_WEB_PORT = 9090
 DEFAULT_GRPC_PORT = 9876
@@ -122,9 +122,9 @@ def resolve_backends(args: dict[str, str]) -> list[str]:
 
 
 def viz_commands(ns: str, env_idx: int, viz_args: dict[str, str]) -> list[tuple[str, list[str]]]:
-    """Expand viz_args into one or more (label, cmd) tuples per backend, `anon` filled in from the saved setting when missing.
+    """Expand viz_args into one or more (label, cmd) tuples per backend, `anon` and `theme` filled in from the saved settings when missing.
     `viz_args` is not mutated."""
-    args = {**viz_args, 'anon': anon_arg(viz_args.get('anon', ''))}
+    args = {**viz_args, 'anon': anon_arg(viz_args.get('anon', '')), 'theme': resolve_theme(viz_args.get('theme', ''))}
     cam = args.pop('cam', None)
     record = args.pop('cam.record', '')
     backends = resolve_backends(args)

@@ -2,6 +2,7 @@
 
 import base64
 import dataclasses
+import functools
 import math
 import os
 import re
@@ -34,7 +35,7 @@ class Terminal:
     """What the terminal says about itself."""
 
     name: str = ""
-    ground: str = "dark"
+    ground: str = ""
     cell: tuple[int, int] = (0, 0)
     pictures: bool = False
 
@@ -64,11 +65,15 @@ def _ask(fd: int, queries: bytes) -> bytes:
     return answer
 
 
+@functools.cache
 def terminal() -> Terminal:
     """Ask the terminal of this process for its name, ground, cell size and pictures, unless input is waiting that the answer would mix with."""
     try:
         fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
     except OSError:
+        return Terminal()
+    if os.tcgetpgrp(fd) != os.getpgrp():
+        os.close(fd)
         return Terminal()
     before = termios.tcgetattr(fd)
     try:
@@ -85,7 +90,7 @@ def terminal() -> Terminal:
     rgb = re.search(rb"\]11;rgb:(\w\w)\w*/(\w\w)\w*/(\w\w)", answer)
     size = re.search(rb"\033\[6;(\d+);(\d+)t", answer)
     cell = (int(size[2]), int(size[1])) if size else (0, 0)
-    ground = "light" if rgb and sum(int(part, 16) for part in rgb.groups()) > 382 else "dark"
+    ground = "" if rgb is None else "light" if sum(int(part, 16) for part in rgb.groups()) > 382 else "dark"
     return Terminal(name, ground, cell, pictures and all(cell))
 
 
@@ -93,7 +98,7 @@ def picture(term: Terminal, rows: int) -> tuple[str, int]:
     """The command that draws the mark rows high at the cursor without moving it, and its width in columns."""
     width, height = term.cell
     columns = math.ceil(rows * height * mark.WIDTH / mark.HEIGHT / width)
-    data = base64.b64encode(mark.png(columns * width, rows * height, INKS[term.ground])).decode()
+    data = base64.b64encode(mark.png(columns * width, rows * height, INKS[term.ground or "dark"])).decode()
     chunks = [data[i : i + 4096] for i in range(0, len(data), 4096)]
     out = ""
     for i, chunk in enumerate(chunks):
@@ -164,7 +169,17 @@ def at_launch(anon: bool, words: list[str]) -> None:
         _write(line(words))
 
 
-def at_source(news: bool) -> None:
-    """Write `greeting`, with a word on news when the upstream has any."""
+def theme(given: str = "") -> str:
+    """`defaults.resolve_theme`, asking the terminal when neither the value given nor the setting decides."""
+    fixed = defaults.resolve_theme(given, terminal="")
+    if fixed:
+        return fixed
+    asked = Terminal() if os.environ.get("CI") or not _color() else terminal()
+    return asked.ground or os.environ.get("ARENA_TERMINAL_THEME") or "dark"
+
+
+def at_source(news: bool) -> str:
+    """Write `greeting`, with a word on news when the upstream has any, and return the ground of the terminal."""
     term = terminal() if _color() and os.get_terminal_size(2).columns >= MIN_COLUMNS else Terminal()
     _write(greeting(term, news))
+    return term.ground

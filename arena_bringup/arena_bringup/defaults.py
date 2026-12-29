@@ -23,6 +23,8 @@ GZ_DISCOVERY_BASE_PORT = 5500
 
 MAX_DOMAIN_ID = 232
 
+THEMES = ("auto", "dark", "light")
+
 ANON_VALUES = {"on": True, "true": True, "1": True, "off": False, "false": False, "0": False}
 
 
@@ -125,6 +127,17 @@ def resolve_anon(given: str = "") -> bool:
 def anon_arg(given: str = "") -> str:
     """`resolve_anon` as the value of an anon:= launch argument."""
     return str(resolve_anon(given)).lower()
+
+
+def resolve_theme(given: str = "", terminal: str = "dark") -> str:
+    """Whether Arena's windows look dark or light: the theme value given, else the ARENA_THEME setting, else the terminal's, auto passing on to the next."""
+    if given and given not in THEMES:
+        raise ValueError(f"theme {given!r} is not one of {', '.join(THEMES)}")
+    setting = workspace_setting("ARENA_THEME")
+    if setting and setting not in THEMES:
+        sys.stderr.write(f"ARENA_THEME={setting} is not one of {', '.join(THEMES)}, using auto\n")
+        setting = ""
+    return next((value for value in (given, setting) if value not in ("", "auto")), terminal)
 
 
 def default_sim() -> str:

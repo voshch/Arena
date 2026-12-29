@@ -18,7 +18,8 @@ _arena_greet(){
     [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || return 0
     [ -z "${ARENA_SOURCED:-}${ARENA_GREETED:-}${BASH_EXECUTION_STRING:-}${ZSH_EXECUTION_STRING:-}${CI:-}${VSCODE_RESOLVING_ENVIRONMENT:-}${AI_AGENT:-}" ] || return 0
     export ARENA_GREETED=1
-    ARENA_WS_DIR="$1" ARENA_DIR="$1/src/Arena" INSTALLED="$1/src/Arena/.installed" python3 -S "$1/src/Arena/_meta/tools/greet" || true
+    ARENA_TERMINAL_THEME=$(ARENA_WS_DIR="$1" ARENA_DIR="$1/src/Arena" INSTALLED="$1/src/Arena/.installed" python3 -S "$1/src/Arena/_meta/tools/greet") || true
+    export ARENA_TERMINAL_THEME
 }
 
 if [ -z "${ARENA_WS_DIR:-}" ]; then

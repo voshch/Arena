@@ -49,10 +49,12 @@ def _wait_for_env(target: str | None) -> list[str]:
 
 
 def _viz_commands(ns: str, viz_args: dict[str, str]) -> list[list[str]]:
-    from arena_bringup import viz_backends
+    from arena_bringup import defaults, logo, viz_backends
 
     try:
-        pairs = viz_backends.viz_commands(ns, viz_backends.env_idx_from_ns(ns), viz_args)
+        theme = viz_args.get("theme", "")
+        theme = defaults.resolve_theme(theme) if defaults.resolve_anon(viz_args.get("anon", "")) else logo.theme(theme)
+        pairs = viz_backends.viz_commands(ns, viz_backends.env_idx_from_ns(ns), {**viz_args, "theme": theme})
     except ValueError as e:
         raise SystemExit(f"arena viz: {e}") from None
     return [cmd for _label, cmd in pairs]
@@ -173,6 +175,7 @@ def cmd(argv: list[str]) -> None:
     \b
     Branding:
       anon:=true|false                   leave Arena's name, logo and colors out (default: arena settings anon)
+      theme:=auto|dark|light             look of the window (default: arena settings theme, auto = as the terminal)
 
     \b
     Backend-specific args:
@@ -207,6 +210,7 @@ VIZ_KV = Kv(
         "cam": None,
         "view": Static(["map", "robot", "robot3p"]),
         "robot": Static(["all"]),
+        "theme": Static(["auto", "dark", "light"]),
         "viewport.resolution": None,
         "web_port": None,
         "grpc_port": None,

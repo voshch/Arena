@@ -62,8 +62,9 @@ SHELLS = [BASH, pytest.param(["zsh", "-f", "-i"], marks=pytest.mark.skipif(not s
 
 @pytest.mark.parametrize("argv", SHELLS)
 def test_a_window_gets_the_picture_once(workspace: Path, argv: list[str]) -> None:
-    out = _shell(workspace, argv, f"{SOURCE}; {SOURCE}")
+    out = _shell(workspace, argv, f"{SOURCE}; {SOURCE}; echo look=$ARENA_TERMINAL_THEME")
     assert out.count(PICTURE) == 1
+    assert b"look=dark" in out
     assert out.count(FACTS) == 1
     assert out.index(FACTS) < out.index(SOURCED)
 

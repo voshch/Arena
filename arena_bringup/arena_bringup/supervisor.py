@@ -439,12 +439,12 @@ class Supervisor:
 
 from arena_bringup import logo, viz_backends
 from arena_bringup.constants import SimSimulator
-from arena_bringup.defaults import anon_arg, default_human, default_physics, default_sim, gz_discovery_env
+from arena_bringup.defaults import anon_arg, default_human, default_physics, default_sim, gz_discovery_env, resolve_theme
 from arena_bringup.substitutions import DEPRECATED_LAUNCH_ARGS, resolve_deprecated_args
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    """Forward every k:=v to both runtime and env. Supervisor-only knobs: env.n / viz / viz.* / human.steering, `anon` goes to the runtime and every viewer."""
+    """Forward every k:=v to both runtime and env. Supervisor-only knobs: env.n / viz / viz.* / human.steering, `anon` and `viz.theme` go to the runtime and every viewer."""
     env_n = 1
     headless = False
     viz = True
@@ -504,14 +504,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
     try:
         anon = anon_arg(anon)
+        theme = viz_args['theme'] = resolve_theme(viz_args.get('theme', '')) if anon == 'true' else logo.theme(viz_args.get('theme', ''))
     except ValueError as exc:
         sys.stderr.write(f'arena launch: {exc}\n')
         raise SystemExit(2) from None
-    runtime_args.append(f'anon:={anon}')
+    runtime_args += [f'anon:={anon}', f'viz.theme:={theme}']
     viz_args['anon'] = anon
 
     return argparse.Namespace(
         anon=anon == 'true',
+        theme=theme,
         env_n=env_n,
         headless=headless,
         viz=viz,

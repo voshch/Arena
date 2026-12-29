@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 domain = Domain(
     "workspace",
-    """The workspace and its containers through the arena CLI: git state of every repo, arena update, features, net, rmw, anon and gpu settings, forks, robot submodules.
+    """The workspace and its containers through the arena CLI: git state of every repo, arena update, features, net, rmw, anon, theme and gpu settings, forks, robot submodules.
     Every tool that changes the tree, the .env or a container is marked destructive, long ones run as process jobs.
     Settings changes apply to new shells, the running container keeps its values until `source arena` recreates it on the host.""",
     requires=("arena_cli",),
@@ -131,10 +131,10 @@ def _commands(module: ModuleType) -> list[str]:
 
 @domain.tool(read_only=True)
 def workspace_status() -> dict[str, Any]:
-    """Branch, upstream, ahead/behind and dirty state of the metarepo and every initialized submodule, installed features, and the net, rmw, anon and gpu settings with their sources."""
+    """Branch, upstream, ahead/behind and dirty state of the metarepo and every initialized submodule, installed features, and the net, rmw, anon, theme and gpu settings with their sources."""
     out = tree_status(cli.arena_dir())
     out["features"] = _installed()
-    out["settings"] = {"net": _read_setting("settings", "net"), "rmw": _read_setting("settings", "rmw"), "anon": _read_setting("settings", "anon"), "gpu": _read_setting("feature", "docker", "gpu")}
+    out["settings"] = {"net": _read_setting("settings", "net"), "rmw": _read_setting("settings", "rmw"), "anon": _read_setting("settings", "anon"), "theme": _read_setting("settings", "theme"), "gpu": _read_setting("feature", "docker", "gpu")}
     return out
 
 
@@ -224,6 +224,14 @@ def workspace_settings_anon(value: Annotated[str | None, Field(description="on (
     from arena_cli import settings
 
     return _setting(("settings", "anon"), value, list(settings.ANON_MODES), applies=NEXT_START)
+
+
+@domain.tool(destructive=True, idempotent=True)
+def workspace_settings_theme(value: Annotated[str | None, Field(description="auto (as the terminal, dark without one), dark or light, None to read")] = None) -> dict[str, Any]:
+    """Read or set through `arena settings theme` whether Arena's windows look dark or light, persisted as ARENA_THEME in the workspace .env. args {'viz.theme': 'light'} on a launch wins over it."""
+    from arena_cli import settings
+
+    return _setting(("settings", "theme"), value, list(settings.THEME_MODES), applies=NEXT_START)
 
 
 @domain.tool(destructive=True, idempotent=True)

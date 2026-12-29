@@ -4,7 +4,7 @@ import launch
 import launch.event_handlers
 import launch_ros.actions
 from arena_bringup.actions import IsolatedGroupAction, fail_without
-from arena_bringup.defaults import SIM_ORDER, anon_arg, default_physics, default_sim, gz_discovery_env, render_slot, unused_options
+from arena_bringup.defaults import SIM_ORDER, THEMES, anon_arg, default_physics, default_sim, gz_discovery_env, render_slot, unused_options
 from arena_bringup.extensions.NodeLogLevelExtension import SetGlobalLogLevelAction
 from arena_bringup.substitutions import deprecated_launch_args
 from arena_rclpy_mixins.launch_argument import LaunchArgument
@@ -31,6 +31,7 @@ _RUNTIME_OWNED = frozenset(
         'sim.viewport.resolution',
         *(f'sim.isaac.viewport.{k}' for k in ('preset', 'scale', 'dlss', 'lighting', 'overlays', 'ceilings')),
         'use_sim_time',
+        'viz.theme',
         'world',
         'headless',
         'lockstep',
@@ -101,11 +102,17 @@ def generate_launch_description():
         description='true = hide the simulator GUI.',
     )
 
-    LaunchArgument(
+    anon = LaunchArgument(
         name='anon',
         default_value=anon_arg(),
         choices=['true', 'false'],
         description="true = windows without Arena's name, logo and colors, default: arena settings anon.",
+    )
+    theme = LaunchArgument(
+        name='viz.theme',
+        default_value='auto',
+        choices=list(THEMES),
+        description='dark or light windows, auto = arena settings theme, else dark.',
     )
 
     for param in (world_params.WORLD_LIGHTING, world_params.WORLD_LEVELS, world_params.KG_DERIVE):
@@ -206,6 +213,8 @@ def generate_launch_description():
             **sim.dict,
             **world.dict,
             'headless': headless.substitution,
+            'anon': anon.substitution,
+            'theme': theme.substitution,
             'sim.physics': launch.substitutions.LaunchConfiguration('sim.physics'),
             'sim.render.shared': render_shared.substitution,
             'sim.isaac.render.sync': launch.substitutions.LaunchConfiguration('sim.isaac.render.sync', default='false'),

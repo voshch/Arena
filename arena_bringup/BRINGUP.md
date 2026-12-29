@@ -289,6 +289,7 @@ via `/arena/spawn_env`.
 | `viz.view` | `map` | Camera view in rviz: `map` (TopDownOrtho), `robot` (Orbit on robot base), `robot3p` (ThirdPersonFollower on robot base). |
 | `viz.viewport.resolution` | panel size | Size of the rviz viewport capture, `WxH`, independent of the window. Empty renders at the render panel size. |
 | `viz.robot` | `0` | Robot index in the fleet for `viz.view:=robot*`. `all` spawns one rviz window per robot. Ignored when `view=map`. |
+| `viz.theme` | `arena settings theme` | `auto`, `dark` or `light` look of every window, see [viz.theme](#viztheme). |
 | `viz.cam` | off | Camera asset to play at every episode start: a name resolved scenario, then world, then global, else an index into the most specific tier, else its first asset. Starts one `arena cam serve` per env, see [Playing with the episode](../utils/arena_cam/arena_cam/README.md#playing-with-the-episode). |
 | `viz.cam.record` | off | Directory every `viz.cam` take is recorded into, one file per camera at `env_<N>/<world>/<scenario>/ep<NNN>-<camera>.mp4`, relative to `$ARENA_DATA_DIR/recordings`. Needs `lockstep:=true`, cameras filmed through the sim camera record on env 0 only, see [Recording with the episode](../utils/arena_cam/arena_cam/README.md#recording-with-the-episode). |
 
@@ -455,6 +456,10 @@ the server's UNIX socket when it answers, else ROS, `socket` the socket only,
 | Terminal of `arena launch` | One line with version, simulator, world and robot, only on a real terminal and never in CI | None |
 
 The simulated world, camera topics, recordings and topic names (`/arena/...`) are the same with and without it, so planners see no difference.
+
+### viz.theme:=
+
+`viz.theme:=auto|dark|light` picks the look of the Gazebo window, RViz, Rerun and the panels of `arena human` and `arena cam`. At `arena viz`, `arena human` and `arena cam` the key is `theme:=`. Without it, or with `auto`, `arena settings theme auto|dark|light` decides, stored as `ARENA_THEME` in `$ARENA_WS_DIR/.env`. When that is `auto` too (the default), the windows follow the background of the terminal the command runs in, and are dark without a terminal, in CI, or when the terminal does not say. `anon:=true` leaves the plain look of each program.
 
 ### sim.flatsim.*
 

@@ -62,6 +62,7 @@ arena feature docker gpu on # optional: NVIDIA GPU passthrough, needed for train
 arena settings net lan # optional: let ROS 2 traffic leave this host, for real robots
 arena settings rmw cyclonedds # optional: run Cyclone DDS instead of Fast DDS
 arena settings anon on # optional: no Arena name, logo or colors in windows, pages and files, for example for a double-blind paper
+arena settings theme light # optional: dark or light windows, by default as the background of the terminal
 arena settings sim # optional: shows or sets the simulator a launch without sim:= uses
 ```
 

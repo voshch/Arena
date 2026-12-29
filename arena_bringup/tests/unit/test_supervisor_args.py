@@ -70,3 +70,16 @@ def test_the_physics_of_a_launch_decide_whether_it_cuts_pieces(tmp_path, monkeyp
     physics = {given: launch_physics(parse_args(given.split())) for given in ("sim:=gazebo", "sim:=gazebo sim.physics:=gazebo", "sim:=mujoco", "sim:=flatsim")}
     assert physics == {"sim:=gazebo": "mujoco", "sim:=gazebo sim.physics:=gazebo": "gazebo", "sim:=mujoco": "mujoco", "sim:=flatsim": "flatsim"}
     assert [needs_pieces(given) for given in ("mujoco", "gazebo", None)] == [True, False, True]
+
+
+@_skip
+def test_theme_reaches_the_runtime_and_every_viewer_finished(monkeypatch: pytest.MonkeyPatch) -> None:
+    from arena_bringup.supervisor import parse_args
+
+    monkeypatch.setenv("CI", "true")
+    args = parse_args(["viz.theme:=light"])
+    assert "viz.theme:=light" in args.runtime_args
+    assert "viz.theme:=light" not in args.env_args
+    assert args.viz_args["theme"] == args.theme == "light"
+    with pytest.raises(SystemExit):
+        parse_args(["viz.theme:=ligth"])

@@ -228,7 +228,9 @@ def launch(args: list[str]) -> None:
     headless:=true.
     `anon:=true` leaves Arena's name, logo and colors out of every
     window it opens, `anon:=false` shows them, without it `arena
-    settings anon` decides.
+    settings anon` decides. `viz.theme:=dark|light` picks the look of
+    those windows, without it `arena settings theme` decides, by default
+    the background of the terminal.
     `--bg` detaches the whole launch, logging to the ROS log dir, and
     returns. `arena runtime down` stops it.
     """
