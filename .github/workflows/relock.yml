@@ -199,3 +199,14 @@ jobs:
           files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" --paginate --jq '.[].filename')
           if [ "$files" != uv.lock ]; then echo "::error::not merged, #$NUMBER changes more than uv.lock: $files"; exit 1; fi
           gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/merge" -f sha="$SHA" -f merge_method=merge -f commit_title="merge #$NUMBER" -F commit_message="@$RUNNER_TEMP/out/moved.txt"
+      - name: delete the merged branch
+        if: steps.pull.outputs.number
+        env:
+          GH_TOKEN: ${{ steps.merger.outputs.token }}
+          SHA: ${{ steps.pull.outputs.sha }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$HEAD" --jq .object.sha)" != "$SHA" ]; then
+            echo "::warning::$HEAD is gone or has moved on from $SHA, not deleted"
+          elif ! gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$HEAD"; then
+            echo "::warning::$HEAD could not be deleted"
+          fi
