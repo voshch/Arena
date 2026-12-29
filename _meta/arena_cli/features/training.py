@@ -55,7 +55,7 @@ def launch(argv: list[str]) -> None:
     """launch training (ros2 launch arena_training training.launch.py)"""
     common._reg_require(NAME)
     require_built_interfaces("arena_training")
-    common._exec("ros2", "launch", "arena_training", "training.launch.py", *argv)
+    common._exec_launch("ros2", "launch", "arena_training", "training.launch.py", *argv)
 
 
 def health() -> Health:

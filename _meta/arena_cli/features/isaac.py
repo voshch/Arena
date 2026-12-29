@@ -4,7 +4,7 @@ import os
 import sys
 from collections.abc import Mapping
 
-from arena_cli import common, features
+from arena_cli import common, features, launch_tmp
 from arena_cli.common import CLIError, Verb, make_verb
 from arena_cli.complete import LaunchArgs
 from arena_cli.features import lifecycle_verbs, mujoco, source_verb
@@ -141,7 +141,7 @@ def _install_and_build_bridge() -> int:
 def launch_host(argv: list[str]) -> None:
     """Launch Isaac Sim."""
     common._reg_require(NAME)
-    common._exec("ros2", "launch", "arena_isaac", "run_isaacsim.launch.py", *argv)
+    common._exec_launch("ros2", "launch", "arena_isaac", "run_isaacsim.launch.py", *argv)
 
 
 def _build_bridge() -> int:
@@ -209,15 +209,18 @@ def launch_container(argv: list[str]) -> None:
     if rc:
         sys.exit(rc)
     signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(143))
+    launch_tmp.own()
     try:
         rc = features.compose(
             [
                 "exec",
                 "-T",
                 *rmw_env_args(os.environ),
+                f"--env=TMPDIR={os.environ['TMPDIR']}",
                 "isaac",
                 "bash",
                 "-c",
+                'exec 9< "$TMPDIR/.lock" && flock -s 9 && '
                 f'source /opt/arena_ws/install/local_setup.bash && source /opt/arena_ws/install/{BRIDGE_DIR}/local_setup.bash && ARENA_ROS_VERSIONS="$1" python3 /opt/arena_ws/build/arena_isaac/arena_isaac/bridge_check.py check && python3 /opt/arena_ws/build/arena_isaac/arena_isaac/run_isaacsim.py "${{@:2}}"',
                 "--",
                 versions,

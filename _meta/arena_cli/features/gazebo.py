@@ -198,7 +198,7 @@ def _update() -> int:
 def launch(argv: list[str]) -> None:
     """Launch gazebo."""
     common._reg_require(NAME)
-    common._exec("ros2", "launch", "arena_bringup", "gazebo.launch.py", *argv)
+    common._exec_launch("ros2", "launch", "arena_bringup", "gazebo.launch.py", *argv)
 
 
 def health() -> features.Health:
