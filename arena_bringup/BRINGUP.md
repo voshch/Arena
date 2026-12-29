@@ -281,6 +281,7 @@ via `/arena/spawn_env`.
 |---|---|---|
 | `headless` | `false` | `true` = hide the sim GUI (server-only mode for Gazebo) and the steering window of `robot.mobile:=manual`. Implicitly sets `viz:=false` unless `viz:=true` is explicit. |
 | `viz` | `true` | Controls whether `arena viz --all` is called after envs come up. Ignored when `headless:=true` unless overridden. |
+| `anon` | `arena settings anon` | `true` leaves Arena's name, logo and colors out of every window the launch opens, `false` shows them. See [anon](#anon). |
 | `human.steering` | `auto` | Per-env `human_steering` panel. `auto` = attach when the resolved `human` backend is `dummy` (and not headless). `true` = always attach, wins over `headless`. `false` = never. |
 | `human.robots.visible` | `true` | `false` = pedestrians of the `arena` human backend are not told where the robots are and walk as if none were there. Possessed pedestrians stay visible to the crowd. |
 | `humansim.<arg>` | engine default | Any launch arg of the `arena` human backend. The prefix is stripped and the arg is forwarded to [arena_humansim.launch.py](../humansim/arena_humansim/launch/arena_humansim.launch.py), e.g. `humansim.local_planner:=orca`, `humansim.local_planner.relaxation_time:=0.7` or `humansim.global_planner.resolution:=0.1` (finer planning grid, opens 1 m doors to pedestrians), or `humansim.local_planner_params:='{"kind_gains": {"human_robot": {"strength_scale": 0.75, "range_scale": 0.65}}}'` (half the default human-robot SFM gains, written as `humansim.local_planner_params: '{"kind_gains": ...}'` in a contest entry). The same keys work per episode as `QueueEpisode.human_params`, except `local_planner_params`, which is fixed at node start. `mode`, `use_sim_time`, `rviz`, and `namespace` are pinned. |
@@ -441,6 +442,12 @@ the server's UNIX socket when it answers, else ROS, `socket` the socket only,
 |---|---|---|
 | `sim.render.shared` | empty | `sim:=gazebo` or `sim:=isaac` with `sim.physics:=mujoco` only. ROS domain of a physics-off renderer that shows several runtimes. Gazebo: started by `arena feature gazebo launch render_only:=true` with `ARENA_RENDER_DOMAINS` set in its environment before it starts, the comma separated ROS domains of every runtime it shows (`ARENA_RENDER_DOMAINS=7,8,9 ROS_DOMAIN_ID=99`), read once when its plugins load, and it takes the gz discovery ports and `GZ_PARTITION=arena-<domain>` of its own `ROS_DOMAIN_ID`. The runtime starts no Gazebo, only its gz services bridge, and the runtime launch and the supervisor (and so every env launch) take the gz discovery ports of that domain (`GZ_DISCOVERY_MSG_PORT` 5500 + 2 x domain, `GZ_DISCOVERY_SRV_PORT` one above) and `GZ_PARTITION=arena-<domain>` instead of their own. Isaac: started by `arena feature isaac launch render_only:=true render_domains:=7,8,9`, the runtime starts no Isaac. Runtimes and a renderer in different containers all need the host's network: `arena settings net local` for the dev container, `arena fork new --net host` for a fork, `--lanes N` makes its forks so by itself. Empty: the runtime starts its own. |
 | `sim.render.slot` | `0` | Index of this runtime on the shared renderer, distinct per runtime (0, 1, 2, ...): its env ids start at 100 x slot (`env_100`, `env_101`, ... for slot 1) and its world slots are packed from (0, 1000 x slot) m, so names and places do not collide in the shared world. |
+
+### anon:=
+
+`anon:=true` takes Arena's name, logo and colors out of every window and out of the terminal, for example to film for a double-blind paper. `anon:=false` shows them. One key covers every place, there is none per window. Without it `arena settings anon on|off` decides (default `off`), stored as `ARENA_ANON` in `$ARENA_WS_DIR/.env` and read when something starts, in the dev container and in every fork. The setting also covers what takes no launch key.
+
+`arena launch`, `arena runtime` and `arena viz` take the key. The simulated world, camera topics, recordings and topic names (`/arena/...`) are the same with and without it, so planners see no difference.
 
 ### sim.flatsim.*
 

@@ -171,6 +171,10 @@ def cmd(argv: list[str]) -> None:
                                          (default: $ARENA_VIZ_BACKEND or 'rviz')
 
     \b
+    Branding:
+      anon:=true|false                   leave Arena's name, logo and colors out (default: arena settings anon)
+
+    \b
     Backend-specific args:
       rviz:
         view:=map|robot|robot3p          camera view (default: map)
@@ -198,6 +202,7 @@ def cmd(argv: list[str]) -> None:
 
 VIZ_KV = Kv(
     {
+        "anon": Static(["true", "false"]),
         "backend": Static(["rviz", "rerun"]),
         "cam": None,
         "view": Static(["map", "robot", "robot3p"]),

@@ -18,6 +18,11 @@ NET_MODES = {
     "lan": "the container shares the host's network, ROS 2 uses every interface",
 }
 
+ANON_MODES = {
+    "off": "Arena's name, logo and colors show (default)",
+    "on": "windows, pages and files carry none of them",
+}
+
 RMW_MODES = {
     "fastrtps": "Fast DDS (default)",
     "cyclonedds": "Cyclone DDS",
@@ -211,9 +216,28 @@ def sim(argv: list[str]) -> None:
     _sim_status(hint=not argv)
 
 
+def anon(argv: list[str]) -> None:
+    """Show or set whether Arena leaves its own name, logo and colors out.
+
+    `arena settings anon [on|off]`. `off` (default) shows them in every
+    window, page and file of Arena, `on` leaves them out of all of them,
+    for a double-blind paper for example. The simulated world, camera
+    pictures, recordings and topic names are the same either way. Read
+    when something starts, no `source arena` needed. `anon:=true` or
+    `anon:=false` at a launch wins over it for that launch.
+    """
+    _set_mode("ARENA_ANON", ANON_MODES, argv)
+    value = _env_value("ARENA_ANON")
+    _row("anon", "on" if _defaults().resolve_anon() else "off")
+    _row("source", _host_path(_env_file()) if value else "default")
+    if not argv:
+        print(f"set it with 'arena settings anon {'|'.join(ANON_MODES)}'")
+
+
 COMMANDS = {
     v.name: v
     for v in (
+        make_verb("anon", anon, complete=Static(ANON_MODES)),
         make_verb("net", net, complete=Static(NET_MODES)),
         make_verb("rmw", rmw, complete=Static(RMW_MODES)),
         make_verb("sim", sim, complete=Static(_sim_modes)),

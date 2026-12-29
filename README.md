@@ -61,6 +61,7 @@ arena feature vllm install # optional: local LLM backend
 arena feature docker gpu on # optional: NVIDIA GPU passthrough, needed for training
 arena settings net lan # optional: let ROS 2 traffic leave this host, for real robots
 arena settings rmw cyclonedds # optional: run Cyclone DDS instead of Fast DDS
+arena settings anon on # optional: no Arena name, logo or colors in windows, pages and files, for example for a double-blind paper
 arena settings sim # optional: shows or sets the simulator a launch without sim:= uses
 ```
 

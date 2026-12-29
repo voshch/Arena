@@ -23,6 +23,8 @@ GZ_DISCOVERY_BASE_PORT = 5500
 
 MAX_DOMAIN_ID = 232
 
+ANON_VALUES = {"on": True, "true": True, "1": True, "off": False, "false": False, "0": False}
+
 
 def gz_discovery_env(domain_id: int, shared: str = "") -> dict[str, str]:
     """gz-transport discovery ports of one ROS domain, a private pair per domain below the DDS port blocks, or of the shared renderer's domain `shared` with its partition."""
@@ -102,11 +104,32 @@ def env_setting(path: str, key: str) -> str:
     return values[-1] if values else ""
 
 
+def workspace_setting(key: str) -> str:
+    """The value of key in the .env of the sourced workspace at call time, empty when absent."""
+    ws = os.environ.get("ARENA_WS_DIR", "")
+    return env_setting(os.environ.get("ARENA_ENV_FILE") or (os.path.join(ws, ".env") if ws else ""), key)
+
+
+def resolve_anon(given: str = "") -> bool:
+    """Whether to leave Arena's name, logo and colors out: the anon:= value given, else the ARENA_ANON setting, else no."""
+    if given:
+        if given.lower() not in ANON_VALUES:
+            raise ValueError(f"anon:={given} is not a value of anon, expected true or false")
+        return ANON_VALUES[given.lower()]
+    setting = workspace_setting("ARENA_ANON")
+    if setting and setting.lower() not in ANON_VALUES:
+        sys.stderr.write(f"ARENA_ANON={setting} is neither on nor off, using on\n")
+    return ANON_VALUES.get(setting.lower(), bool(setting))
+
+
+def anon_arg(given: str = "") -> str:
+    """`resolve_anon` as the value of an anon:= launch argument."""
+    return str(resolve_anon(given)).lower()
+
+
 def default_sim() -> str:
     """The sim default of the sourced workspace, read from its installed features and .env at call time."""
-    ws = os.environ.get("ARENA_WS_DIR", "")
-    env_file = os.environ.get("ARENA_ENV_FILE") or (os.path.join(ws, ".env") if ws else "")
-    setting = env_setting(env_file, "ARENA_SIM")
+    setting = workspace_setting("ARENA_SIM")
     installed = installed_features(os.environ.get("INSTALLED", ""))
     sim = resolve_sim(setting, installed)
     if setting not in ("", "auto", sim):

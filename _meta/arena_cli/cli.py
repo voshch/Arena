@@ -206,11 +206,12 @@ ENV_ARGS = Union(
 )
 SUPERVISOR_KNOBS = Kv(
     {
+        "anon": Static(["true", "false"]),
         "env.n": None,
         "viz": Static(["true", "false"]),
         "headless": Static(["true", "false"]),
         "human.steering": Static(["auto", "true", "false"]),
-        **{f"viz.{k}": v for k, v in _viz_mod.VIZ_KV.keys.items()},
+        **{f"viz.{k}": v for k, v in _viz_mod.VIZ_KV.keys.items() if k != "anon"},
     }
 )
 BG_FLAG = Flags({_bg.FLAG: "run detached, output to a log file"})
@@ -225,6 +226,9 @@ def launch(args: list[str]) -> None:
     envs against it (errors on sim:= mismatch). Otherwise starts
     arena_runtime.launch.py, spawns N envs, and attaches rviz unless
     headless:=true.
+    `anon:=true` leaves Arena's name, logo and colors out of every
+    window it opens, `anon:=false` shows them, without it `arena
+    settings anon` decides.
     `--bg` detaches the whole launch, logging to the ROS log dir, and
     returns. `arena runtime down` stops it.
     """

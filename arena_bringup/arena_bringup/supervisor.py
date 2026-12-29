@@ -439,12 +439,12 @@ class Supervisor:
 
 from arena_bringup import viz_backends
 from arena_bringup.constants import SimSimulator
-from arena_bringup.defaults import default_human, default_physics, default_sim, gz_discovery_env
+from arena_bringup.defaults import anon_arg, default_human, default_physics, default_sim, gz_discovery_env
 from arena_bringup.substitutions import DEPRECATED_LAUNCH_ARGS, resolve_deprecated_args
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    """Forward every k:=v to both runtime and env. Supervisor-only knobs: env.n / viz / viz.* / human.steering."""
+    """Forward every k:=v to both runtime and env. Supervisor-only knobs: env.n / viz / viz.* / human.steering, `anon` goes to the runtime and every viewer."""
     env_n = 1
     headless = False
     viz = True
@@ -452,6 +452,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     steering = 'auto'
     sim: str | None = None
     human: str | None = None
+    anon = ''
     runtime_args: list[str] = []
     env_args: list[str] = []
     viz_args: dict[str, str] = {}
@@ -480,6 +481,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                 sys.stderr.write(f'arena launch: human.steering must be auto|true|false, got {value!r}\n')
                 raise SystemExit(2)
             continue
+        if key == 'anon':
+            anon = value
+            continue
+        if key == 'viz.anon':
+            sys.stderr.write('arena launch: anon covers every window at once, use anon:=true|false\n')
+            raise SystemExit(2)
         if key.startswith('viz.'):
             viz_args[key[len('viz.') :]] = value
             continue
@@ -495,7 +502,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     if headless and not viz_set:
         viz = False
 
+    try:
+        anon = anon_arg(anon)
+    except ValueError as exc:
+        sys.stderr.write(f'arena launch: {exc}\n')
+        raise SystemExit(2) from None
+    runtime_args.append(f'anon:={anon}')
+    viz_args['anon'] = anon
+
     return argparse.Namespace(
+        anon=anon == 'true',
         env_n=env_n,
         headless=headless,
         viz=viz,
