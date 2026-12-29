@@ -1,0 +1,9 @@
+services:
+  arena:
+    entrypoint: !reset null
+volumes:
+  shared:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs

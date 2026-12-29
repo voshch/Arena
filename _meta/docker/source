@@ -295,6 +295,7 @@ do_run(){
     arena_docker_compose \
         up -d --timeout 0 $nobuild \
         "$arena_service"
+    arena_shared_in_ram && echo "arena: this container keeps temporary files in RAM. To move them to disk: 'arena feature docker down', then 'source arena' (stops everything running in it, and system packages since the last 'arena feature docker commit' are lost)"
 
     local ID
     ID=$(arena_containers -a "$arena_service" | head -n1)

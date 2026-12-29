@@ -110,6 +110,8 @@ Tune via [`_meta/docker/features/vllm/config.yaml`](_meta/docker/features/vllm/c
 After editing, re-run `arena feature vllm update` to recreate the container.
 The container will start automatically on source and continue running in the background. To free up GPU memory, stop it with `arena feature docker stop`.
 
+Temporary files (`TMPDIR=/tmp/shared`, one Docker volume per dev container and fork, shared with its Isaac container) lie on disk. The engine's volume directory must be on a local disk, not on a network mount. A container created before that keeps the volume in RAM, also over a stop, and `source arena` says so. `arena feature docker down` and then `source arena` moves it to disk: this ends everything that runs in the container, and system packages since the last `arena feature docker commit` are lost.
+
 ## Usage
 
 ```sh

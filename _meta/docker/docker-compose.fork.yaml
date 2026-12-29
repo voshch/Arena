@@ -31,8 +31,6 @@ services:
     mem_limit: ${ARENA_FORK_MEM:-0}
     shm_size: ${ARENA_FORK_SHM:-1g}
 volumes:
-  shared:
-    driver_opts: {type: tmpfs, device: tmpfs, o: "uid=0,gid=0,mode=1777"}
   fork_src:
     driver: local
     driver_opts: {type: overlay, device: overlay, o: "lowerdir=$HOST_ARENA_WS_DIR/build/.forks/releases/$ARENA_RELEASE/src,upperdir=$HOST_ARENA_WS_DIR/build/.forks/$ARENA_FORK/upper/src,workdir=$HOST_ARENA_WS_DIR/build/.forks/$ARENA_FORK/work/src"}
