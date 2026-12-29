@@ -199,6 +199,7 @@ class EpisodeNode(EnvNode):
 
         # The scenario timeline evaluated on sim time.
         self._timeline: list[TimelineEntry] = []
+        self._timeline_added: list[TimelineEntry] = []
         self._timeline_state: list[_TimelineState] = []
         self._timeline_seed: int = 0
         self._timeline_t0: float | None = None
@@ -305,6 +306,7 @@ class EpisodeNode(EnvNode):
                     abort_episode=self.abort_episode,
                     force_reset=self.force_reset,
                     register_timeline=self.register_timeline,
+                    add_timeline=self.add_timeline,
                     register_conditions=self.register_conditions,
                     register_occluder_height=self.register_occluder_height,
                     register_sound_levels=self.register_sound_levels,
@@ -545,23 +547,34 @@ class EpisodeNode(EnvNode):
     # SCENARIO TIMELINE
 
     def register_timeline(self, entries: "Sequence[TimelineEntry]", seed: int) -> None:
-        """Arm the scenario timeline for the current episode under one seed."""
-        self._timeline = list(entries)
+        """Arm the scenario timeline for the current episode under one seed, the added entries behind it."""
+        self._timeline = []
         self._timeline_seed = seed
         self._timeline_t0 = None
         self._timeline_state = []
-        for idx, entry in enumerate(self._timeline):
+        self._arm_timeline([*entries, *self._timeline_added])
+
+    def add_timeline(self, entries: "Sequence[TimelineEntry]") -> None:
+        """Run a task mode's own entries beside the scenario timeline until the next reset."""
+        self._timeline_added.extend(entries)
+        self._arm_timeline(entries)
+
+    def _arm_timeline(self, entries: "Sequence[TimelineEntry]") -> None:
+        for idx, entry in enumerate(entries, start=len(self._timeline)):
             if entry.every is not None and entry.every > 0.0:
                 nxt = entry.offset if entry.offset > 0.0 else entry.every
             else:
                 nxt = float("inf")
             self._timeline_state.append(
-                {"fired": False, "next": nxt, "prev": False, "rng": random.Random(f"{seed}:{idx}"), "when": entry.when_node(), "monitors": {}},
+                {"fired": False, "next": nxt, "prev": False, "rng": random.Random(f"{self._timeline_seed}:{idx}"), "when": entry.when_node(), "monitors": {}},
             )
+
+        self._timeline.extend(entries)
 
     def reset_timeline(self) -> None:
         """Clear timeline arm state, episode conditions and inert-zone overrides so the next reset replays identically."""
         self._timeline = []
+        self._timeline_added = []
         self._timeline_state = []
         self._timeline_t0 = None
         for task in self._stimulus_tasks:

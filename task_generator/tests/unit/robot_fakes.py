@@ -77,7 +77,7 @@ class World:
 
 def ctx(world: World, names: list[str], rng: EpisodeRng) -> SimpleNamespace:
     value = SimpleNamespace(value=0.5)
-    conf = TaskConfiguration(RNG=rng, HUMAN=value, SAFE_DIST=value, GOAL_TOLERANCE_RADIUS=SimpleNamespace(value=GOAL_TOLERANCE), TIMEOUT=value, KG_DERIVE=value)
+    conf = TaskConfiguration(RNG=rng, HUMAN=value, SAFE_DIST=value, GOAL_TOLERANCE_RADIUS=SimpleNamespace(value=GOAL_TOLERANCE), TIMEOUT=value, KG_DERIVE=value, PEDESTRIANS_HEAR=value)
     robots = {name: SimpleNamespace(name=name, safe_distance=0.3) for name in names}
     return SimpleNamespace(robots=robots, world_manager=world, conf=conf)
 

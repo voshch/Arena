@@ -1684,6 +1684,10 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         sim_path = known.obstacle.sim_path if known is not None else agent
         return (self._agent_ids() if ids is None else ids).get(sim_path)
 
+    def agent_name(self, agent_id: int) -> str | None:
+        name = self._agent_names.get(agent_id)
+        return None if name is None else self.authored_name(name)
+
     async def notify_stimulus(self, agent: int | str, stimulus: str, intensity: float) -> bool:
         if isinstance(agent, str):
             agent_id = self._agent_id(agent)

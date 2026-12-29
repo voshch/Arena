@@ -184,3 +184,21 @@ def test_non_agent_listeners_are_ignored(rclpy_context):
         _heard_state("agent:3", "alarm", True),
     ]
     assert _stimuli("arena", _published(messages), 1) == [(3, "alarm", 1.0)]
+
+
+def test_a_listener_gets_every_report_per_source_until_it_stops_listening(rclpy_context):
+    heard: list[tuple[int, str, bool]] = []
+
+    async def drive(_node, human) -> None:
+        from arena_runtime.acoustics import PedestrianHearing
+
+        hearing = PedestrianHearing(human)
+        stop = hearing.listen(lambda *report: heard.append(report))
+        await hearing.on_heard(3, "speech", "environment:callout_rob", True)
+        await hearing.on_heard(3, "speech", "environment:call_ann", True)
+        await hearing.on_heard(3, "speech", "environment:callout_rob", False)
+        stop()
+        await hearing.on_heard(3, "speech", "environment:callout_rob", True)
+
+    _stimuli("noop", drive, 1)
+    assert heard == [(3, "environment:callout_rob", True), (3, "environment:call_ann", True), (3, "environment:callout_rob", False)]

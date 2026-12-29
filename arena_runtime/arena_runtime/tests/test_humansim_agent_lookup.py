@@ -46,3 +46,8 @@ def test_agent_id_reads_a_given_id_table_instead_of_the_spawned_agents(adapter: 
     assert adapter._agent_id("env_0/flow_9", ids) == 2
     assert adapter._agent_id("edge_0", {"env_0/edge_0": 7}) == 7
     assert adapter._agent_id("edge_1", ids) is None
+
+
+def test_agent_name_is_the_authored_name_of_the_engine_id(adapter: ArenaHumanSimulator) -> None:
+    assert adapter.agent_name(1) == adapter.authored_name("env_0/edge_0")
+    assert adapter.agent_name(99) is None

@@ -1584,6 +1584,16 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
 
+    @property
+    def hearing(self) -> PedestrianHearing | None:
+        """What the pedestrians hear, None without a backend that tells."""
+        return self._hearing
+
+    def agent_name(self, agent_id: int) -> str | None:
+        """Authored name of the pedestrian with this engine agent id, None when the backend knows none."""
+        del agent_id
+        return None
+
     async def notify_stimulus(self, agent: int | str, stimulus: str, intensity: float) -> bool:
         """True when the engine took the stimulus for `agent`, an engine agent id or a spawned agent's name or ``sim_path``."""
         return False

@@ -662,3 +662,20 @@ def test_timeline_waits_for_the_episode_to_run(rclpy_context: object, fake_task_
         await asyncio.wait_for(episode, 60.0)
 
     asyncio.run(on_running_env(body, recording=True))
+
+
+def test_added_timeline_entries_run_beside_the_scenario_timeline_in_either_order(rclpy_context: object, fake_task_layer: object) -> None:
+    from arena_simulation_setup.tree.World.Scenario import TimelineEntry
+
+    scenario, added = (TimelineEntry(set=[{"entity": name, "field": "found", "value": "true"}], at=1.0) for name in ("scenario", "added"))
+    with _bare_node() as node:
+        node.add_timeline([added])
+        _armed(node, [scenario])
+        assert node._timeline == [scenario, added]
+        node.reset_timeline()
+        assert node._timeline == []
+        _armed(node, [scenario])
+        assert node._timeline == [scenario]
+        node.add_timeline([added])
+        assert node._timeline == [scenario, added]
+        assert len(node._timeline_state) == 2

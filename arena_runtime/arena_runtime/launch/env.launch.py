@@ -498,6 +498,7 @@ def generate_launch_description() -> launch.LaunchDescription:
                     "world.levels": world_levels.param_value(str),
                     "kg.derive": kg_derive.param_value(str),
                     "auditory.static_sounds": auditory_static_sounds.param_value(str),
+                    ArenaParams.PEDESTRIANS_HEAR.name: truthy(context.launch_configurations.get(ArenaParams.PEDESTRIANS_HEAR.name, "false")),
                     "robot.train": train_mode.param_value(bool),
                     "headless": headless.param_value(bool),
                     **ideal_parts,
