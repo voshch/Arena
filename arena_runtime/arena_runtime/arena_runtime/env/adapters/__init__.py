@@ -70,6 +70,14 @@ def scripted_recorded_topics(cap: str, instances: Iterable[str]) -> tuple[Record
 
 
 @attrs.frozen
+class Drive:
+    """A speed the robot drove at or was sent, the larger of the linear (m/s) and the angular (rad/s) one, and when in sim seconds."""
+
+    at: float
+    speed: float
+
+
+@attrs.frozen
 class ResetContext:
     """Immutable per-episode context handed to adapter reset methods."""
 
@@ -350,6 +358,16 @@ class Adapter(ABC):
     def signal(self) -> str | None:
         """The signal the robot has sent for the active phase, None until it does."""
         return None
+
+    @property
+    def last_drive(self) -> Drive | None:
+        """The last time the robot's odometry reported a speed or a command asked for one, None before the first."""
+        return None
+
+    @property
+    def braking_time(self) -> float:
+        """Sim seconds the robot takes from top speed to a stop."""
+        return 0.0
 
     async def before_move(
         self,

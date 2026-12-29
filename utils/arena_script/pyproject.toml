@@ -2,14 +2,14 @@
 name = "arena_script"
 version = "0.0.0"
 dependencies = [
-    "pyyaml",
-    "attrs",
-    "numpy",
+    "pyyaml>=6.0,<7",
+    "attrs>=26.1",
+    "numpy~=2.5",
 ]
 dynamic = ["description", "license", "maintainers", "scripts", "entry-points"]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest~=9.2"]
 
 [tool.uv]
 package = false

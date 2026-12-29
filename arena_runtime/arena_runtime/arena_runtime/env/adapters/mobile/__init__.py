@@ -15,7 +15,7 @@ from arena_robots_msgs.action import GotoPose
 from arena_viz.kinds import DisplayKind
 from arena_viz.style import StyleSpec
 
-from arena_runtime.env.adapters import ADAPTERS, Adapter, AdapterDisplayHint
+from arena_runtime.env.adapters import ADAPTERS, Adapter, AdapterDisplayHint, Drive
 from arena_runtime.env.robot_manager.collision_tracker import CollisionTrackerNode
 from arena_runtime.env.robot_manager.follow_goal import StandoffGoals
 from arena_runtime.env.stream_watch import PLAN_STALE, DriveWatch, Now, PlanWatch, Silence
@@ -37,6 +37,7 @@ _CROWDED_M = 0.3
 _PLAN_ACTIONS = ("compute_path_to_pose", "compute_path_through_poses")
 _TRAIL_STEP = 0.05
 _TRAIL_POINTS = 2000
+_DRIVING_SPEED = 0.05
 _TRAIL_QOS = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
 
 
@@ -52,8 +53,9 @@ class MobileAdapter(Adapter):
         self._trail.header.frame_id = "map"
         self._trail_start = self.rm.start_pos
         self._trail_dirty = False
+        self._last_drive: Drive | None = None
         self._trail_pub = self.rm.node.create_publisher(nav_msgs.msg.Path, str(self.rm.namespace("trail")), _TRAIL_QOS)
-        self._trail_sub = self.rm.node.create_subscription(nav_msgs.msg.Odometry, str(self.rm.namespace("odom")), self._extend_trail, best_effort(1))
+        self._trail_sub = self.rm.node.create_subscription(nav_msgs.msg.Odometry, str(self.rm.namespace("odom")), self._on_odom, best_effort(1))
         self.rm.watch(self._restart_trail)
         self._command_silence = Silence()
         self._drive_watch = DriveWatch()
@@ -185,8 +187,25 @@ class MobileAdapter(Adapter):
         ),
     )
 
-    async def _extend_trail(self, msg: nav_msgs.msg.Odometry) -> None:
-        del msg
+    @property
+    def last_drive(self) -> Drive | None:
+        return self._last_drive
+
+    @property
+    def braking_time(self) -> float:
+        return self.rm.caps.mobile.braking_time
+
+    async def _on_odom(self, msg: nav_msgs.msg.Odometry) -> None:
+        if not self.rm.walks:
+            self._note_drive(msg.twist.twist)
+        self._extend_trail()
+
+    def _note_drive(self, twist: geometry_msgs.msg.Twist) -> None:
+        speed = max(math.hypot(twist.linear.x, twist.linear.y), abs(twist.angular.z))
+        if speed > _DRIVING_SPEED:
+            self._last_drive = Drive(self.rm.node.sim_time.to_seconds(), speed)
+
+    def _extend_trail(self) -> None:
         pose = self.rm.pose
         if pose is None:
             return
@@ -219,6 +238,7 @@ class MobileAdapter(Adapter):
         self._trail_pub.publish(self._trail)
 
     def _on_command(self, msg: geometry_msgs.msg.Twist) -> None:
+        self._note_drive(msg)
         lateral = msg.linear.y if self.rm.caps.mobile.is_holonomic else 0.0
         now = Now.of(self.rm.node)
         self._command_silence.heard(now)
@@ -281,6 +301,8 @@ class MobileAdapter(Adapter):
         if self._plan_watch is not None:
             if not ended:
                 self._plan_watch.aim(None if goal is None else (goal.position.x, goal.position.y), now)
+                if self.rm.waiting:
+                    self._plan_watch.arrived()
             if (silent := self._plan_watch.fault(now, limit, ended=ended)) is not None:
                 return silent
         if goal is None or self.rm.waiting:

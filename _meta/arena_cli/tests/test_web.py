@@ -212,18 +212,20 @@ def test_actions_run_in_the_container_and_land_in_the_activity_log(hub: tuple[st
 def test_actions_stream_their_output_and_time_out(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     state = web.Hub("true", None)
+    release = tmp_path / "release"
     try:
-        slow = state.run_action("slow", "a", ["bash", "-c", "echo building; sleep 2; echo done"], 30)
-        deadline = time.monotonic() + 5
+        slow = state.run_action("slow", "a", ["bash", "-c", 'echo building; until [ -e "$0" ]; do sleep 0.05; done; echo done', str(release)], 30)
+        deadline = time.monotonic() + 30
         while "building" not in slow.output and time.monotonic() < deadline:
             time.sleep(0.05)
         assert slow.state == "running" and slow.output == "building\n" and slow.started <= time.time()
-        stuck = state.run_action("stuck", "b", ["bash", "-c", "echo waiting; sleep 30"], 0.5)
-        deadline = time.monotonic() + 10
+        stuck = state.run_action("stuck", "b", ["bash", "-c", "echo waiting; sleep 30"], 2)
+        release.touch()
+        deadline = time.monotonic() + 30
         while (slow.state == "running" or stuck.state == "running") and time.monotonic() < deadline:
             time.sleep(0.05)
         assert (slow.state, slow.output) == ("done", "building\ndone")
-        assert (stuck.state, stuck.output) == ("failed", "waiting\nno answer within 0.5s")
+        assert (stuck.state, stuck.output) == ("failed", "waiting\nno answer within 2s")
         assert state.busy == set()
     finally:
         state.close()

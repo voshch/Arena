@@ -1019,6 +1019,21 @@ class ArenaHumanSimulator(BaseHumanSimulator):
             velocity=frame.desired_velocity[i],
         )
 
+    async def _expected_pedestrians(self) -> Sequence[DynamicObstacle]:
+        """One pedestrian per place in each source with a limit, sources whose agent type picks its model per person left out."""
+        count = 0
+        for region in self._known_regions.values():
+            if region.type != "source":
+                continue
+            definition = agent_type_def(flow_agent_template(region.config.get("agent", {}), region.included_from).agent_type)
+            if definition is None or not definition.assets:
+                limits = [int(region.config.get(key, -1)) for key in ("max_concurrent", "max_total")]
+                count += min((limit for limit in limits if limit > 0), default=0)
+        if not count:
+            return ()
+        (model,) = await self._ensure_spawnable([self._runtime_obstacle("flow_expected", Pose(Position(0.0, 0.0)))])
+        return [model] * count
+
     async def _flow_model(self, agent_id: int) -> str | HumanIdentifier:
         """A human model on disk carrying every asset tag of the flow agent's type, FLOW_MODEL when the type lists none or nothing matches."""
         agent_type = self._agent_type_of(agent_id)

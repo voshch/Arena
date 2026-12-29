@@ -2,6 +2,7 @@
 
 import contextlib
 import glob
+import importlib.util
 import os
 import subprocess
 import sys
@@ -15,12 +16,14 @@ from arena_cli import evaluation as _evaluation_mod
 from arena_cli import features as _features
 from arena_cli import fork as _fork_mod
 from arena_cli import healthcheck as _healthcheck_mod
+from arena_cli import host as _host
 from arena_cli import human as _human_mod
 from arena_cli import lockstep_gate as _lockstep_gate
 from arena_cli import mcp as _mcp_mod
 from arena_cli import robot as _robot_mod
 from arena_cli import semantics as _semantics_mod
 from arena_cli import settings as _settings_mod
+from arena_cli import upgrade as _upgrade_mod
 from arena_cli import viz as _viz_mod
 from arena_cli.build import require_built_interfaces
 from arena_cli.common import (
@@ -28,6 +31,7 @@ from arena_cli.common import (
     Verb,
     _env,
     _exec,
+    _exec_launch,
     _reg_add,
     _reg_has,
     _reg_list,
@@ -47,7 +51,7 @@ the underlying launch file or tool."""
 SECTIONS = {
     "Simulation": ["runtime", "env", "viz", "cleanup", "launch", "train", "demo", "lockstep"],
     "Attach": ["human", "robot", "cam", "web", "mcp"],
-    "Workspace": ["healthcheck", "build", "rebuild", "test", "deps", "update", "preload", "uninstall", "settings", "fork"],
+    "Workspace": ["healthcheck", "build", "rebuild", "test", "deps", "update", "upgrade", "preload", "uninstall", "settings", "fork"],
     "Data": ["asset", "evaluation"],
     "Features": ["feature", "registry"],
     "Shell": ["deactivate", "resource", "repair"],
@@ -125,6 +129,7 @@ def _root_help() -> str:
             rows.append((name, v.short))
         if rows:
             out += ["", f"{title}:", _listing(rows)]
+    out += ["", "Run outside the container, from any shell (the container is recreated, 'source arena' enters the new one):", _listing(_host.listing())]
     return "\n".join(out)
 
 
@@ -144,6 +149,9 @@ def main(prog_name: str = "arena") -> None:
         if not argv or argv[0] in ("-h", "--help"):
             print(_root_help())
             sys.exit(0)
+        escaped = _host.intercept(argv)
+        if escaped is not None:
+            sys.exit(escaped)
         name, rest = argv[0], argv[1:]
         v = _VERBS.get(name)
         if v is None:
@@ -183,7 +191,7 @@ def _supervisor(*argv: str) -> None:
     if detached:
         _bg.launch_supervisor(rest, _bg.state_dir(), _bg.log_dir())
         return
-    _exec("python3", "-m", _bg.SUPERVISOR, *argv)
+    _exec_launch("python3", "-m", _bg.SUPERVISOR, *argv)
 
 
 _LAUNCH_FILES: dict[str, Source] = {"robot": _robot_mod.ROBOT_ENTRY, "task.config": Files(), "task.scenario.file": Files(), "task.params": Files(), "record.dir": Files()}
@@ -263,7 +271,7 @@ def runtime(args: list[str]) -> int | None:
     clean_fastdds_shm()
     detached, rest = _bg.take_flag(args)
     if not detached:
-        _exec("ros2", "launch", "arena_bringup", "arena_runtime.launch.py", *args)
+        _exec_launch("ros2", "launch", "arena_bringup", "arena_runtime.launch.py", *args)
     state = _bg.state_dir()
     live = _bg.running(state, "launch")
     if live:
@@ -309,7 +317,7 @@ def env_(args: list[str]) -> int | None:
         raise CLIError(f"arena env: {stray[0]!r} is neither a launch argument (KEY:=VALUE) nor an env followed by a subcommand. Subcommands:\n{_listing(list(ENV_SUBCOMMANDS.items()))}\nRun 'arena env --help' for the forms.")
     if detached:
         return _bg.spawn_env(args)
-    _exec("ros2", "launch", "arena_runtime", "env.launch.py", *args)
+    _exec_launch("ros2", "launch", "arena_runtime", "env.launch.py", *args)
 
 
 def _despawn(env_id: int) -> None:
@@ -326,6 +334,7 @@ _register(
         complete=Sub(_asset_mod.COMMANDS),
     )
 )
+_register(make_verb("upgrade", _upgrade_mod.run, passthrough=True, help_text=_upgrade_mod.HELP))
 _register(
     make_verb(
         "settings",
@@ -456,9 +465,9 @@ _SERVICE_TIMEOUT_S = 30
 _DISCOVERY_WAIT_S = 10
 
 
-def _graph_guard(kind: str, name: str, unreachable: str) -> str:
-    """Shell test that waits up to _DISCOVERY_WAIT_S for `name` in `ros2 <kind> list`, else prints `unreachable` and exits 1."""
-    return f'end=$((SECONDS + {_DISCOVERY_WAIT_S})); until ros2 {kind} list 2>/dev/null | grep -qx {name}; do (( SECONDS < end )) || {{ echo "{unreachable}"; exit 1; }}; sleep 0.5; done'
+def _graph_guard(kind: str, name: str, unreachable: str, wait_s: int = _DISCOVERY_WAIT_S) -> str:
+    """Shell test that waits up to wait_s for `name` in `ros2 <kind> list`, else prints `unreachable` and exits 1."""
+    return f'end=$((SECONDS + {wait_s})); until ros2 {kind} list 2>/dev/null | grep -qx {name}; do (( SECONDS < end )) || {{ echo "{unreachable}"; exit 1; }}; sleep 0.5; done'
 
 
 def _srv_call(service: str, request: str) -> str:
@@ -616,9 +625,11 @@ def cleanup(args: list[str]) -> None:
 def build(args: list[str]) -> None:
     """Build the workspace (or selected packages) with colcon.
 
-    Bare package names are shorthand for --packages-above. Installed
-    symlinks whose source was deleted are removed before colcon runs. The shell
-    shim re-sources the environment afterwards.
+    Bare package names are shorthand for --packages-above. Without a selection
+    it builds the packages whose last build failed or whose source changed
+    since, and the packages above them. Installed symlinks whose source was
+    deleted are removed before colcon runs. The shell shim re-sources the
+    environment afterwards.
     """
     from arena_cli.build import build_main
 
@@ -656,6 +667,19 @@ def rebuild(args: list[str]) -> None:
 
 
 TEST_DEFAULT_SELECT = ("--packages-select-regex", "^arena_", "^task_generator$")
+TEST_TIMEOUT_S = 630
+
+
+def _pytest_flags() -> list[str]:
+    """The flags CI passes: no launch_testing, a test fails after `TEST_TIMEOUT_S` and one stuck in C ends its process 30 s later."""
+    flags = ["-pno:launch_testing", "-pno:launch_ros", f"-ofaulthandler_timeout={TEST_TIMEOUT_S + 30}", "-ofaulthandler_exit_on_timeout=true"]
+    return [*flags, f"--timeout={TEST_TIMEOUT_S}"] if importlib.util.find_spec("pytest_timeout") else flags
+
+
+def _with_pytest_flags(argv: list[str]) -> list[str]:
+    """`argv` with `_pytest_flags` ahead of the pytest arguments given."""
+    at = argv.index("--pytest-args") + 1 if "--pytest-args" in argv else len(argv)
+    return [*argv[:at], *([] if "--pytest-args" in argv else ["--pytest-args"]), *(f" {flag}" for flag in _pytest_flags()), *argv[at:]]
 
 
 @verb(
@@ -678,7 +702,8 @@ def test(args: list[str]) -> None:
     except CLIError:
         pkgs = []
     os.environ.setdefault("ARENA_ASSETS_URL", "http://127.0.0.1:9")
-    test_rc = _run("colcon", "test", "--base-paths", *ws.base_paths, "--build-base", ws.build_base, "--install-base", ws.install_base, "--event-handlers", "console_direct+", *argv)
+    os.environ["PYTEST_ADDOPTS"] = " ".join([os.environ.get("PYTEST_ADDOPTS", ""), *_pytest_flags()]).strip()
+    test_rc = _run("colcon", "test", "--base-paths", *ws.base_paths, "--build-base", ws.build_base, "--install-base", ws.install_base, "--event-handlers", "console_direct+", *_with_pytest_flags(argv))
     from pathlib import Path
 
     from arena_cli.testsum import check_collection, summarize

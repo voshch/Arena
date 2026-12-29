@@ -21,7 +21,7 @@ def benchmark(argv: list[str]) -> None:
         if any(a == "--lane-cpus" or a.startswith("--lane-cpus=") for a in rest):
             raise CLIError("--lane-cpus pins the lanes of a --lanes run: add --lanes N, or drop --lane-cpus")
         require_built_interfaces("arena_evaluation")
-        common._exec(*benchmark_argv(rest))
+        common._exec_launch(*benchmark_argv(rest))
     else:
         fork.run_shared(n, rest)
 

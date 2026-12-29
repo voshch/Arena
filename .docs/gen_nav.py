@@ -22,7 +22,10 @@ EXCLUDE_SEGMENTS = {
     "deps",
 }
 
-NAMED_DOCS = {"bringup.md", "driving.md", "authoring.md", "services.md", "contributing.md"}
+NAMED_DOCS = {"bringup.md", "driving.md", "authoring.md", "services.md", "contributing.md", "simulators.md"}
+NAV_LABELS = {
+    "arena_runtime/arena_runtime/arena_runtime/sim/gazebo_simulator/README.md": "Gazebo",
+}
 
 
 def excluded(rel: Path) -> bool:
@@ -146,6 +149,7 @@ for rel in included:
         parts.append(rel.stem.capitalize())
     if not parts:
         parts = ["Home"]
+    parts[-1] = NAV_LABELS.get(rel.as_posix(), parts[-1])
 
     key = tuple(parts)
     if key in seen:

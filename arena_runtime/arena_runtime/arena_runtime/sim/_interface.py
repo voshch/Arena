@@ -105,6 +105,7 @@ class SimLifecycle(abc.ABC):
     """Process-singleton hooks for sim-wide pause/unpause and namespace cleanup."""
 
     rates: LoopRates
+    slow_start = ''
 
     @property
     def step_dt(self) -> float:
@@ -139,6 +140,10 @@ class SimLifecycle(abc.ABC):
     async def ensure_ready(self) -> None:
         """Block until the underlying sim's services are reachable."""
         ...
+
+    async def ensure_reachable(self) -> None:
+        """Block until the services of a sim the launch started are reachable, starting nothing."""
+        await self.ensure_ready()
 
     async def step_seconds(self, seconds: float) -> float:
         """Advance the held sim by an exact sim-time delta. Returns sim time actually advanced."""
@@ -176,6 +181,11 @@ class PedestrianITF(abc.ABC):
     async def pedestrian_spawn(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
         """Spawn pedestrians."""
         raise NotImplementedError()
+
+    def pedestrian_expect(self, pedestrians: Sequence[DynamicObstacle]) -> bool:
+        """Announce pedestrians that may join during the episode, True when the next `pedestrian_spawn`, an empty one too, prepares their bodies."""
+        del pedestrians
+        return False
 
     @abc.abstractmethod
     async def pedestrian_move(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:

@@ -2,12 +2,12 @@
 name = "human_steering"
 version = "0.0.0"
 dependencies = [
-    "numpy",
+    "numpy~=2.5",
 ]
 dynamic = ["description", "license", "maintainers"]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest~=9.2"]
 
 [tool.uv]
 package = false

@@ -151,6 +151,19 @@ def _check_out(arena: Path, path: str) -> None:
     (arena / path / ".git").write_text("gitdir: elsewhere\n")
 
 
+def test_check_counts_a_missing_mesh_but_none_in_an_xml_comment(tmp_path, capsys):
+    arena = _arena(tmp_path)
+    _check_out(arena, "arena_robots/arena_robots/robots/mpo700/meshes")
+    mesh = '<mesh filename="package://arena_robots/robots/mpo700/meshes/{}.dae"/>'
+    urdf = arena / robots.ROBOTS_PREFIX / "mpo700" / "mpo700.urdf.xacro"
+    urdf.write_text(f"<robot>\n<!--{mesh.format('one_line')}-->\n<!--\n{mesh.format('many_lines')}\n-->\n</robot>\n")
+    args = argparse.Namespace(all=False, quiet=True)
+    assert robots.cmd_check(arena, args) == 0
+    urdf.write_text(f"<robot>\n<!-- body -->{mesh.format('body')}<!-- end -->\n</robot>\n")
+    assert robots.cmd_check(arena, args) == 1
+    assert "robots/mpo700/meshes/body.dae" in capsys.readouterr().out
+
+
 def test_submodule_status_follows_the_checkout_without_a_git_repository(tmp_path):
     arena = _arena(tmp_path)
     _check_out(arena, "arena_robots/arena_robots/robots/mpo700/meshes")
@@ -211,16 +224,44 @@ def test_request_needs_its_base_robot_and_each_placed_component(tmp_path):
     assert robots._spec_ready(arena, "mpo700", ready)
 
 
-def test_the_benchmark_accepts_the_preflight_suite_and_its_arguments():
-    runner_cli = pytest.importorskip("arena_evaluation.benchmark.runner_cli")
+def test_the_benchmark_accepts_the_preflight_suite():
     config = pytest.importorskip("arena_evaluation.benchmark.config")
     config.Suite.parse("preflight", planners.preflight_suite(["go1"]))
-    extras = [arg for arg in planners.PREFLIGHT_VERDICT if ":=" in arg]
-    assert runner_cli.parse_extras(argparse.ArgumentParser(), extras) == {"task.episode.stale_plan": "fail"}
 
 
 def test_planner_preflight_suite_keeps_each_contestant_robot():
     assert [(stage["name"], stage["robot"]) for stage in planners.preflight_suite()["stages"]] == [("preflight", "auto")]
+
+
+_CONTESTANTS = [
+    {"name": "navid", "mobile": {"driver": "vla", "planner": "navid"}},
+    {"name": "cadrl", "mobile": {"driver": "drl", "planner": "cadrl"}},
+    {"name": "dwb", "mobile": {"driver": "nav2", "controller": "dwb"}},
+]
+
+
+def _env_deadlines(passthrough: dict[str, str]) -> dict[str, str]:
+    config = pytest.importorskip("arena_evaluation.benchmark.config")
+    runner_plan = pytest.importorskip("arena_evaluation.benchmark.runner_plan")
+    suite = config.Suite.parse("preflight", planners.preflight_suite(contestant_deadlines=True))
+    contest = config.Contest.parse("preflight", planners.preflight_contestants(_CONTESTANTS))
+    merged = runner_plan.runtime_launch_args(suite.launch_args, passthrough)
+    deadlines = {}
+    for step in runner_plan._all_steps(contest, suite, 1.0):
+        args = runner_plan.build_launch_args(step, "mujoco", passthrough=merged)
+        deadlines[step.contestant.name] = [arg.split(":=", 1)[1] for arg in args if arg.startswith("robot.mobile.deadline:=")][-1]
+    return deadlines
+
+
+def test_planner_preflight_gives_vla_planners_the_longer_deadline():
+    vla, other = str(planners._VLA_PREFLIGHT_DEADLINE_S), str(planners._PREFLIGHT_DEADLINE_S)
+    assert _env_deadlines({}) == {"navid": vla, "cadrl": other, "dwb": other}
+    assert "robot.mobile.deadline" not in planners.preflight_suite(contestant_deadlines=True)["launch"]
+    assert planners.preflight_suite(["go1"])["launch"]["robot.mobile.deadline"] == planners._PREFLIGHT_DEADLINE_S
+
+
+def test_planner_preflight_deadline_given_on_the_command_line_wins():
+    assert _env_deadlines({"robot.mobile.deadline": "45"}) == {"navid": "45", "cadrl": "45", "dwb": "45"}
 
 
 _RUNTIME_MANIFEST = {"launch": {"arena_bringup/arena_runtime.launch.py": {"sim": {"desc": "simulator", "default": "gazebo"}}}, "values": {"sim": ["gazebo", "isaac", "mujoco", "flatsim"]}}

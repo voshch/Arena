@@ -26,18 +26,6 @@ class Cell(enum.IntEnum):
     STATIC = 3  # stamped static-obstacle footprint
 
 
-async def wall_bodies(walls: Iterable[Wall]) -> list[shapely.Polygon]:
-    """Plan outline of every solid segment the walls are built from."""
-    bodies = []
-    for wall in walls:
-        segments, _ = await wall.assets()
-        for segment in segments:
-            line = shapely.LineString([(segment.start.x, segment.start.y), (segment.end.x, segment.end.y)])
-            if segment.solid and line.length > 0.0:
-                bodies.append(line.buffer(segment.width / 2.0, cap_style='flat'))
-    return bodies
-
-
 class CollisionGrid:
     """Occupied map cells, wall bodies of the loaded world and static footprints of the current episode."""
 

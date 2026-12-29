@@ -46,6 +46,15 @@ def _resolve_elevator_point(name: str) -> Position:
         return resolve_zone_point(name.split('.', 1)[1])
 
 
+def box_footprint(x_range: Sequence[float], y_range: Sequence[float], pose: Pose) -> shapely.Polygon:
+    """Map-frame outline of a box given in the model's own axes, turned by the pose's yaw about the model origin and moved to the pose."""
+    import shapely
+    import shapely.affinity
+
+    poly = shapely.affinity.rotate(shapely.box(x_range[0], y_range[0], x_range[1], y_range[1]), pose.orientation.to_yaw(), origin=(0, 0), use_radians=True)
+    return shapely.affinity.translate(poly, pose.position.x, pose.position.y)
+
+
 @attrs.define(auto_attribs=True, kw_only=True)
 class Waypoint(Position):
     level: str = ''

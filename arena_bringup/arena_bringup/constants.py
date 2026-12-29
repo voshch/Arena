@@ -1,5 +1,7 @@
 from enum import Enum
 
+GAVE_UP_REASON = "gave_up"
+
 
 class SimSimulator(Enum):
     DUMMY = "dummy"

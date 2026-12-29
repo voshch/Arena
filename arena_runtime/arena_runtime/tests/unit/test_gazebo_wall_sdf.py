@@ -16,7 +16,7 @@ from arena_runtime.sim.gazebo_simulator.gazebo_simulator import _generate_wall_s
 
 
 def _links(*segments: WallSegment) -> list[ET.Element]:
-    sdf = _generate_wall_sdf("wall", [(segment, {}) for segment in segments])
+    sdf = _generate_wall_sdf("wall", [(segment, None) for segment in segments])
     return ET.fromstring(sdf).findall("./model/link")
 
 

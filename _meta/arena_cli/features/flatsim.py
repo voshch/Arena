@@ -54,7 +54,7 @@ def _update() -> int:
 def launch(argv: list[str]) -> None:
     """Launch the flatsim server."""
     common._reg_require(NAME)
-    common._exec("ros2", "launch", "flatsim", "flatsim.launch.py", *argv)
+    common._exec_launch("ros2", "launch", "flatsim", "flatsim.launch.py", *argv)
 
 
 def health() -> Health:

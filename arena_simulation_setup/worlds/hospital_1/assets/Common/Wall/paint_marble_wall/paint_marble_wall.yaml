@@ -1,0 +1,7 @@
+main:
+  - material: Paint_Gloss
+    width: 0.025
+    y: 0.0125
+  - material: Marble
+    width: 0.025
+    y: -0.0125

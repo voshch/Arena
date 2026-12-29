@@ -67,6 +67,14 @@ def test_fastdds_profiles_probe_more_than_32_participant_ids(net: str) -> None:
     assert int(transport.findtext(f"{NS}maxInitialPeersRange", "0")) == 120
 
 
+def test_fastdds_profiles_keep_a_stalled_node_known_for_longer_than_the_heartbeat_timeout() -> None:
+    runtime_params = pytest.importorskip("arena_runtime.runtime_params")
+    path = f"{NS}participant/{NS}rtps/{NS}builtin/{NS}discovery_config/{NS}leaseDuration/{NS}sec"
+    local, lan = (int(ET.parse(ARENA / "_meta" / "docker" / f"fastdds.{net}.xml").getroot().findtext(path, "0")) for net in ("local", "lan"))
+    assert local == lan
+    assert local > runtime_params.RuntimeParams.HEARTBEAT_TIMEOUT.default
+
+
 def test_local_fastdds_profile_sizes_socket_buffers_to_4_mb() -> None:
     transport = ET.parse(ARENA / "_meta" / "docker" / "fastdds.local.xml").getroot().find(f"{NS}transport_descriptors/{NS}transport_descriptor")
     assert transport is not None

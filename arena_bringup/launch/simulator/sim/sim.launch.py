@@ -10,7 +10,7 @@ from ament_index_python.packages import PackageNotFoundError, get_package_share_
 from arena_rclpy_mixins.launch_argument import LaunchArgument
 from arena_bringup.substitutions import SelectAction
 
-from arena_bringup.actions import fail_without, gz_services_bridge
+from arena_bringup.actions import NeededProcess, gz_services_bridge
 from arena_bringup.constants import SimSimulator
 from arena_bringup.defaults import available_sims, installed_features
 
@@ -120,7 +120,8 @@ def generate_launch_description():
     launch_renderer = SelectAction(launch.substitutions.LaunchConfiguration('sim'))
     launch_renderer.add(
         SimSimulator.ISAAC.value,
-        launch.actions.ExecuteProcess(
+        NeededProcess(
+            name='isaac',
             cmd=['bash', '-c', [
                 launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature isaac launch render_only:=true headless:='),
                 headless.substitution,
@@ -140,14 +141,14 @@ def generate_launch_description():
             ]],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=fail_without,
             output='log',
         ),
     )
 
     launch_renderer.add(
         SimSimulator.MUJOCO.value,
-        launch.actions.ExecuteProcess(
+        NeededProcess(
+            name='mujoco',
             cmd=['bash', '-c', [
                 launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature mujoco launch render_only:=true headless:='),
                 headless.substitution,
@@ -157,14 +158,14 @@ def generate_launch_description():
             ], 'mujoco', viewport_resolution.substitution],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='5'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=fail_without,
             output='screen',
         ),
     )
 
     launch_renderer.add(
         SimSimulator.GAZEBO.value,
-        launch.actions.ExecuteProcess(
+        NeededProcess(
+            name='gazebo',
             cmd=['bash', '-c', [
                 launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature gazebo launch render_only:=true use_sim_time:='),
                 use_sim_time.substitution,
@@ -176,7 +177,6 @@ def generate_launch_description():
             ], 'gazebo', viewport_resolution.substitution],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=fail_without,
             output='log',
         ),
     )
@@ -197,7 +197,8 @@ def generate_launch_description():
     launch_simulator.add(SimSimulator.FLATSIM.value, launch.actions.OpaqueFunction(function=_require_flatsim))
     launch_simulator.add(
         SimSimulator.FLATSIM.value,
-        launch.actions.ExecuteProcess(
+        NeededProcess(
+            name='flatsim',
             cmd=['bash', '-c', [
                 launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature flatsim launch dynamics:='),
                 dynamics.substitution,
@@ -206,14 +207,14 @@ def generate_launch_description():
             ]],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=fail_without,
             output='screen',
         )
     )
 
     launch_simulator.add(
         SimSimulator.GAZEBO.value,
-        launch.actions.ExecuteProcess(
+        NeededProcess(
+            name='gazebo',
             cmd=['bash', '-c', [
                 launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature gazebo launch use_sim_time:='),
                 use_sim_time.substitution,
@@ -225,14 +226,14 @@ def generate_launch_description():
             ], 'gazebo', viewport_resolution.substitution],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=fail_without,
             output='log',
         )
     )
 
     launch_simulator.add(
         SimSimulator.ISAAC.value,
-        launch.actions.ExecuteProcess(
+        NeededProcess(
+            name='isaac',
             cmd=['bash', '-c', [
                 launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature isaac launch headless:='),
                 headless.substitution,
@@ -250,14 +251,14 @@ def generate_launch_description():
             ]],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='20'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=fail_without,
             output='log',
         )
     )
 
     launch_simulator.add(
         SimSimulator.MUJOCO.value,
-        launch.actions.ExecuteProcess(
+        NeededProcess(
+            name='mujoco',
             cmd=['bash', '-c', [
                 launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature mujoco launch headless:='),
                 headless.substitution,
@@ -269,7 +270,6 @@ def generate_launch_description():
             ], 'mujoco', viewport_resolution.substitution],
             sigterm_timeout=launch.substitutions.LaunchConfiguration('sigterm_timeout', default='5'),
             sigkill_timeout=launch.substitutions.LaunchConfiguration('sigkill_timeout', default='5'),
-            on_exit=fail_without,
             output='screen',
         )
     )

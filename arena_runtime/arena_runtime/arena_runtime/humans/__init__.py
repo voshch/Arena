@@ -958,7 +958,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         """Hook fired after a human/move teleport."""
 
     async def spawn_obstacles(self, obstacles: Sequence[Obstacle], layer: ObstacleLayer = ObstacleLayer.INUSE):
-        """Spawns static obstacles.
+        """Spawns static obstacles, moving a known one of the same model and scale and replacing one whose model or scale changed.
 
         Args:
             obstacles (Sequence[Obstacle]): Static obstacles to spawn.
@@ -969,6 +969,8 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         futures: list[typing.Awaitable] = []
         to_register: list[KnownObstacle[Obstacle]] = []
         to_move: list[Obstacle] = []
+
+        await self.withdraw_obstacles([obstacle.name for obstacle in obstacles if (known := self._known_obstacles.get(obstacle.name)) is not None and (known.obstacle.model.name, known.obstacle.scale) != (obstacle.model.name, obstacle.scale)])
 
         for obstacle in obstacles:
             if (known := self._known_obstacles.get(obstacle.name)) is not None:
@@ -1064,7 +1066,8 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         # names keep a fresh model_uri, but only the to_spawn subset is
         # actually handed to the simulator
         resolved = await self._ensure_spawnable([known.obstacle for known in all_known])
-        if to_spawn_names:
+        prepares = self._simulator.pedestrian_expect(await self._expected_pedestrians())
+        if to_spawn_names or prepares:
             futures.append(
                 self._simulator.pedestrian_spawn(
                     [obstacle for obstacle in resolved if obstacle.name in to_spawn_names],
@@ -1078,6 +1081,10 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             self._ped_bus_index[known.obstacle.sim_path] = known.obstacle
         self._stream_gate = True
         self._gate_open_stamp = self._now_s()
+
+    async def _expected_pedestrians(self) -> Sequence[DynamicObstacle]:
+        """Pedestrians the flow regions may spawn during the episode, as far as their models are known."""
+        return ()
 
     def _defers_body(self, obstacle: DynamicObstacle) -> bool:
         """Whether the backend hands this pedestrian's simulator body over later than its spawn call, through `_bodies_enter`."""
@@ -1098,47 +1105,46 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             self._embodied.difference_update(obstacle.name for obstacle in leaving)
             await self._simulator.pedestrian_delete(leaving)
 
-    _PEDESTRIAN_FALLBACK: typing.ClassVar[str] = "arenian"
+    _PEDESTRIAN_FALLBACKS: typing.ClassVar[tuple[str, ...]] = ("arenian", "mannequin")
 
     async def _ensure_spawnable(self, obstacles: Sequence[DynamicObstacle]) -> Sequence[DynamicObstacle]:
-        """Swap unresolvable ped models for _PEDESTRIAN_FALLBACK and record each
-        ped's resolved SDF path, which publish_arena_peds stamps as model_uri so
+        """Swap unresolvable ped models for the first of _PEDESTRIAN_FALLBACKS that resolves and record
+        each ped's resolved SDF path, which publish_arena_peds stamps as model_uri so
         PedSkeletonPlugin can create the actor."""
 
-        async def _sdf_path(obs: DynamicObstacle) -> str | None:
+        async def _sdf_path(obs: DynamicObstacle) -> str:
             view = await obs.model.resolve()
             model = await view.model.get(ModelType.SDF)
             if model.type is ModelType.UNKNOWN or model.path is None:
-                return None
+                raise FileNotFoundError("it has no SDF")
             return str(model.path)
 
         async def _resolve(obs: DynamicObstacle) -> DynamicObstacle:
-            try:
-                path = await _sdf_path(obs)
-                if path is not None:
-                    self._record_ped_model(obs, path)
-                    return obs
-            except Exception as e:
-                if obs.model.name not in self._warned_unresolved_models:
-                    self._warned_unresolved_models.add(obs.model.name)
-                    self._logger.warning(
-                        f"pedestrian model {obs.model.name!r} unresolved ({e}); using fallback",
-                    )
-            else:
-                if obs.model.name not in self._warned_unresolved_models:
-                    self._warned_unresolved_models.add(obs.model.name)
-                    self._logger.warning(
-                        f"pedestrian model {obs.model.name!r} has no SDF; using fallback",
-                    )
-            fallback = attrs.evolve(obs, model=HumanIdentifier.parse(self._PEDESTRIAN_FALLBACK))
-            try:
-                fallback_path = await _sdf_path(fallback)
-            except Exception:
-                fallback_path = None
-            self._record_ped_model(fallback, fallback_path or "")
+            reason = ""
+            for candidate in (obs, *(attrs.evolve(obs, model=HumanIdentifier.parse(name)) for name in self._PEDESTRIAN_FALLBACKS)):
+                try:
+                    path = await _sdf_path(candidate)
+                except Exception as e:
+                    reason = reason or str(e).partition("\n")[0].removesuffix(" among")
+                    continue
+                if candidate is not obs:
+                    self._warn_fallback(obs.model.name, candidate.model.name, reason)
+                self._record_ped_model(candidate, path)
+                return candidate
+            self._warn_fallback(obs.model.name, None, reason)
+            fallback = attrs.evolve(obs, model=HumanIdentifier.parse(self._PEDESTRIAN_FALLBACKS[0]))
+            self._record_ped_model(fallback, "")
             return fallback
 
         return await asyncio.gather(*(_resolve(o) for o in obstacles))
+
+    def _warn_fallback(self, model: str, used: str | None, reason: str) -> None:
+        """Log once per model which pedestrian stands in for it and why."""
+        if model in self._warned_unresolved_models:
+            return
+        self._warned_unresolved_models.add(model)
+        shown = f"its pedestrians are shown as {used!r}" if used else "no fallback resolves either, its pedestrians have no body"
+        self._logger.warning(f"pedestrian model {model!r} cannot be loaded, {shown}: {reason}")
 
     def _record_ped_model(self, obs: DynamicObstacle, model_uri: str) -> None:
         """Map both a ped's name and sim_path to its SDF path, since the published

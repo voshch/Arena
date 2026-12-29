@@ -93,3 +93,31 @@ def test_docker_down_removes_only_the_containers_compose_started(tmp_path: Path)
     run = (tmp_path / "engine.run").read_text().splitlines()
     assert run[-1].startswith("docker rm --force a1 c3;")
     assert "b2" not in run[-1]
+
+
+FOLLOWED_ENGINE = """#!/bin/sh
+events=file
+case "$1" in --events-backend) events=$2 ; shift 2 ;; esac
+case "$1" in
+    --version) echo "$ENGINE version 5.7.0" ;;
+    inspect) echo "$LOG_DRIVER" ;;
+    logs)
+        if [ "$ENGINE $LOG_DRIVER $events" = "podman journald file" ]; then
+            echo "Error: using --follow with the journald --log-driver but without the journald --events-backend (file) is not supported" >&2
+            exit 125
+        fi
+        echo "Running initial setup..."
+        ;;
+esac
+"""
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize(("engine", "driver"), [("podman", "journald"), ("podman", "k8s-file"), ("docker", "json-file"), ("docker", "journald")])
+def test_follow_shows_the_container_log(tmp_path: Path, shell: str, engine: str, driver: str) -> None:
+    env = _env(tmp_path) | {"ENGINE": engine, "LOG_DRIVER": driver}
+    for tool in ("docker", "podman") if engine == "podman" else ("docker",):
+        (tmp_path / "bin" / tool).write_text(FOLLOWED_ENGINE)
+        (tmp_path / "bin" / tool).chmod(0o755)
+    result = subprocess.run([shell, "-c", 'source "$0" && arena_container_follow a1', str(LIB)], env=env, capture_output=True, text=True, check=False)
+    assert (result.returncode, result.stdout, result.stderr) == (0, "Running initial setup...\n", "")

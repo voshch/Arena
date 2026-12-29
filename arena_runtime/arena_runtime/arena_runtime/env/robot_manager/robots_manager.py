@@ -500,12 +500,26 @@ class RobotsManager(NodeInterface):
         )
         self._managers.clear()
 
+    @property
+    def crashes(self) -> dict[str, str]:
+        """What crashed of each robot that stays in the fleet, by robot name."""
+        return {name: ", ".join(map(str, manager.crashes)) for name, manager in self._managers.items() if manager.crashes and name not in self._diff.to_remove}
+
+    def _replace_crashed(self) -> None:
+        """Queue every robot with a crashed process for removal and a new setup under its name."""
+        for name, crashed in self.crashes.items():
+            manager = self._managers[name]
+            self._logger.error(f"robot {name!r}: setting it up again, {crashed}")
+            self._diff.to_remove.append(name)
+            self._diff.to_add[name] = manager.robot
+
     async def set_up(self):
-        """Set up the robot managers."""
-        futures: list[typing.Awaitable] = []
-        for robot_name in self._diff.to_remove:
-            futures.append(self.managers.pop(robot_name).destroy())
+        """Set up the robot managers, replacing the robots with a crashed process."""
+        self._replace_crashed()
+        removals = {robot_name: asyncio.ensure_future(self.managers.pop(robot_name).destroy()) for robot_name in self._diff.to_remove}
         self._diff.to_remove.clear()
+        futures: list[typing.Awaitable] = list(removals.values())
+        await asyncio.gather(*(removal for robot_name, removal in removals.items() if robot_name in self._diff.to_add))
 
         # Re-seed staging poses from the latest prespawn anchor; placement may
         # have changed since the previous reset.
@@ -524,6 +538,7 @@ class RobotsManager(NodeInterface):
                 environment_manager=self._environment_manager,
                 robot=config,
             )
+            manager.bind_fleet(self._managers.values)
             if self._abort_episode is not None:
                 manager.bind_abort(self._abort_episode)
             if self._on_collision is not None:
@@ -651,6 +666,7 @@ class RobotsManager(NodeInterface):
             environment_manager=self._environment_manager,
             robot=config,
         )
+        manager.bind_fleet(self._managers.values)
         if self._abort_episode is not None:
             manager.bind_abort(self._abort_episode)
         if self._on_collision is not None:

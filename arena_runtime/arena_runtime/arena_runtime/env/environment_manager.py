@@ -10,6 +10,7 @@ import shapely
 from arena_robots.helpers import Helper
 from arena_simulation_setup.shared import Ceiling, Light, Placement, Stairs
 from arena_simulation_setup.shared.navmesh import NavLevel, nav_floors, nav_walls
+from arena_simulation_setup.shared.walls import wall_bodies
 from arena_simulation_setup.tree.World import Level, World, entity_lights
 from arena_simulation_setup.tree.World.model import render_door_polygons, render_elevator_polygons
 from arena_simulation_setup.tree.World.Scenario import TimelineEntry
@@ -20,7 +21,7 @@ from visualization_msgs.msg import MarkerArray
 
 from arena_runtime._node import NodeInterface
 from arena_runtime.env.affordance_markers import affordance_markers
-from arena_runtime.env.collision_grid import CollisionGrid, wall_bodies
+from arena_runtime.env.collision_grid import CollisionGrid
 from arena_runtime.env.realizer import Realizer
 from arena_runtime.env.world_manager.utils import WorldMap
 from arena_runtime.flags import ObstaclesOptim, obstacles_optim_level

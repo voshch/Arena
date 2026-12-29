@@ -332,11 +332,10 @@ def _violations(walker: Lane, other: Lane) -> int:
         for fraction in SPAWN_FRACTIONS:
             track = build_track(walker, float(q), fraction * walker.settings.spawn_length)
             walked = _walked_path(track, walker.settings.chord_tolerance)
-            in_other = _in_band(other, walked)
-            for corner in corners:
-                offset = walked - corner.vertex
-                inside = (np.linalg.norm(offset, axis=1) <= corner.reach) & (corner.turn * _cross(corner.t_in, offset) > 0.0) & (corner.turn * _cross(corner.t_out, offset) > 0.0)
-                count += int(np.count_nonzero(inside & in_other))
+            offsets = [(corner, walked - corner.vertex) for corner in corners]
+            inside = np.array([(np.linalg.norm(offset, axis=1) <= corner.reach) & (corner.turn * _cross(corner.t_in, offset) > 0.0) & (corner.turn * _cross(corner.t_out, offset) > 0.0) for corner, offset in offsets])
+            near = inside.any(axis=0)
+            count += int(np.count_nonzero(inside[:, near] & _in_band(other, walked[near])))
     return count
 
 

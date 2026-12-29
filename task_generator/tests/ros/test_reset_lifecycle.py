@@ -24,6 +24,7 @@ def _ros_gate():
 
 class _Robots:
     managers: dict = {}
+    crashes: dict = {}
 
     def __init__(self, log: list[str]) -> None:
         self.log = log

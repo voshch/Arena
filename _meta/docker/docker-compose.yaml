@@ -11,8 +11,6 @@ services:
       args:
         - gid=${HOST_GID}
         - uid=${HOST_UID}
-    devices:
-      - "/dev/snd:/dev/snd"
     volumes:
       - "${ARENA_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock"
       - "/tmp/.X11-unix:/tmp/.X11-unix:rw"
@@ -77,6 +75,7 @@ services:
       - sudo
       - audio
     network_mode: host
+    entrypoint: ["bash", "-c", "sudo chmod 1777 /tmp/shared && exec /entrypoint.sh \"$$@\"", "arena"]
     command: ["bash"]
     stdin_open: true 
     tty: true
@@ -92,7 +91,3 @@ services:
 
 volumes:
   shared:
-    driver: local
-    driver_opts:
-      type: tmpfs
-      device: tmpfs

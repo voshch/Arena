@@ -1,5 +1,7 @@
 # arena_runtime sim interface
 
+With pictures: [Simulators](../../../../SIMULATORS.md), [Gazebo](gazebo_simulator/README.md).
+
 `BaseSim` and the four sub-interfaces it combines. Implementations are
 registered in `SimulatorRegistry` and instantiated by key at runtime. See also
 [human simulator](../../../../arena_runtime/arena_runtime/arena_runtime/humans/README.md) for the pedestrian-logic counterpart
@@ -29,6 +31,8 @@ Defined in [`_interface.py`](_interface.py):
 | `pedestrian_move` | `(Sequence[DynamicObstacle]) -> Sequence[bool]` |
 | `pedestrian_delete` | `(Sequence[DynamicObstacle]) -> Sequence[bool]` |
 | `pedestrian_update` | `(PedestrianFrame) -> Sequence[bool]` |
+
+`pedestrian_expect(Sequence[DynamicObstacle]) -> bool` announces the people that sources with a limit may spawn during the episode. By default it does nothing, MuJoCo prepares their bodies with the next `pedestrian_spawn`.
 
 ### `RobotITF`
 
@@ -111,6 +115,8 @@ A weld holds the obstacle at its attach pose in the frame of the robot body that
 | `move_boxes` | `(Mapping[str, Pose]) -> bool` (optional, defaults to one `move_box` per entry) |
 | `delete_box` | `(name) -> bool` |
 | `set_robot_pose` | `(sim_path, pose) -> bool` |
+
+A wall, floor, ceiling or box whose material no source has, or whose bucket cannot be reached, spawns with its collision in plain gray. `BaseSim._material` logs one warning per material with the places it looked in.
 
 In Gazebo a robot placed by `robot_move` or `set_robot_pose` stands still, base and joints, through the `RobotTeleport` world plugin of `arena_gz_plugins` (`/world/default/robot_teleport`). An older build without it logs one warning, and robots keep their velocity through gz's `set_pose`. A placement waits at most 5 s for gz and is tried up to 4 times. A teleport carries its send time and the plugin drops it once it is 4 s old, so it lands while the caller still waits or not at all.
 
@@ -320,6 +326,7 @@ command whose placement got no reading is placed again on the next tick.
 | `pause` / `unpause` | toggle the underlying sim clock |
 | `cleanup_namespace(prefix)` | delete all entities under `prefix`, return count removed |
 | `ensure_ready` | block until the sim's services are reachable |
+| `ensure_reachable` | the same for a sim the launch started as renderer, starting nothing (default: `ensure_ready`) |
 
 Registered in `LifecycleRegistry` alongside `SimulatorRegistry` ([`__init__.py`](__init__.py)).
 
@@ -328,6 +335,16 @@ proxy: two consecutive `pause`/`unpause` failures (`False` or raised) or step
 failures mark the sim dead, published latched on `state/sim`
 ([`SimState.msg`](../../../arena_runtime_msgs/msg/SimState.msg)), see the
 [arena_runtime README](../README.md) topic table.
+With a renderer beside the physics simulator the runtime offers its env
+services only once both are reachable. While it waits for the renderer it says
+so once a minute, with the renderer's `slow_start` hint, and it fails when the
+renderer is not reachable within `COMPILE_LIMIT_S`. Gazebo loads its
+render engine only once a sensor exists, which takes from under a second to more
+than a minute on a busy machine. A headless
+launch whose EGL opens the GPU adds the `render_engine` model of
+`configs/gazebo/render_engine.sdf`, one lidar nobody reads, so it does so at its
+own start, and `GazeboHost` counts as reachable once that lidar's gz topic
+`/gazebo/render/ready` has a publisher. After 180 s it warns and goes on. A world without that model is not waited for.
 Adapters signal a dead transport (a timed-out service call, not a genuine
 rejection) by raising [`SimUnavailable`](_interface.py) instead of returning
 `False`. `cleanup_namespace` should let it propagate. `arena_runtime_node` never
@@ -424,7 +441,7 @@ nav2 (one controller period) and the goal-window passthrough stacks whose
 control loop Arena does not own (rosnav_rl/external, fixed 0.25 s liveness
 period, action held open until arrival), `reach/<robot>` and
 `gesture/<robot>` (hard, pulsed per JTC controller_state) during reach_pose
-/ play_gesture. The arena_planners bridge (`mobile:=drl`) registers
+/ play_gesture. The arena_planners bridge (`robot.mobile:=drl`) registers
 `planner/<robot>` (hard, no keepalive) for the lifetime of its run loop,
 with the period snapped to a whole number of physics steps and every pulse
 stamped with the observation time its action was computed for, so a
@@ -522,7 +539,17 @@ without ending it. Status is the latched `/arena/state/lockstep` topic
 `measured_rtf`, `tick`, `registrations`, `waiting_on`, `arrived`, and the
 run's cumulative counters: `gated_ticks` (ticks that waited on a hard
 channel) and `counts` (per channel topic, the ticks it was `due` on and
-the messages `received`), both reset when a run starts.
+the messages `received`), both reset when a run starts. A stall that lasts
+10 s logs two warnings. The first names each channel it waits on with its env,
+its last stamp and how long ago it arrived, the stamp it needs, and the nodes
+that publish its topic. The second gives the length once the channel is back,
+was dropped, or the run was stopped, and the publishers at that time. A producer
+that never sent reads "nothing received since it registered", one that hung
+after sending keeps its publisher and an old last stamp. A node that shut down
+leaves the ROS graph at once, a killed one only when its DDS lease ends (120 s),
+so until then it reads like a hung one. For a Gazebo sensor the publisher is the
+bridge, so a silent one in the graph can mean that Gazebo itself hangs, that the
+sensor stopped rendering, or that the bridge no longer passes messages on.
 
 `lockstep.autostart`/`lockstep.channels`/`lockstep.target_rtf`/
 `lockstep.paused` params are read once at bringup (launch args
@@ -625,7 +652,7 @@ the physics step (`OnPhysicsStep`), outside the render.
 
 The gains are the `drives` fact block of the instance's caps, derived from the URDF unless a robot's caps.yaml or an instance override sets them, and travel to the simulators as `kp`, `kd` and `effort` params of the served URDF's ros2_control joints.
 
-In Gazebo a joint below its URDF position limit gets no servo force (DART 6.13 `JointConstraint::update` handles it as a limit only), so a loaded position joint that a spawn transient pushes onto its limit stays there. A robot's URDF limits therefore sit outside the range its caps command, as TIAGo's torso stops at -0.05 m below its `[0.0, 0.35]` lift range.
+In Gazebo a joint below its URDF position limit gets no servo force (DART 6.13 `JointConstraint::update` handles it as a limit only), so a loaded position joint that a spawn transient pushes onto its limit stays there. A robot's URDF limits therefore sit outside the range its caps command. The same holds past the URDF velocity limit: under `sim.physics:=gazebo` a loaded lift that gravity drives past its velocity limit drops to its lower stop and ignores every later command, as TIAGo's torso (0.07 m/s) rests at -0.05 m below its `[0.0, 0.35]` lift range.
 
 ## Sim-paused invariant
 
@@ -685,7 +712,10 @@ of the visible simulator, shared by every env, shows its world:
   what `Renderer.render_cap` allows, and 33.3 ms when the env has neither. The
   cap is 33.3 ms, none under Isaac. Under Gazebo, while its window is closed and
   the rate of its fastest drawn sensor is a multiple of the others', it is that
-  sensor's period.
+  sensor's period. A period that would draw a lidar's scan later than its
+  due time (25 Hz at 33.3 ms) is shortened until every scan fits, at the least to
+  the `/clock` period, since a learned planner waits for each scan. A
+  `sim.dt.render` that does not fit is kept and logged as a warning.
 - The visible simulator's cameras and lidar scans arrive as a latched JSON
   list of `topic`, `type` (`sensor_msgs/msg/Image` when absent), `period` and
   `depth` on `Renderer.cameras_topic`. The env claims the ones under its

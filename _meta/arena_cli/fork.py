@@ -534,9 +534,22 @@ def _delete(fork: str, forks: dict[str, dict[str, str]]) -> None:
         raise CLIError(f"could not take down {fork}")
     if features.engine(["run", "--rm", "--user", "0", "--entrypoint", "rm", "-v", f"{_env('HOST_ARENA_WS_DIR')}/build/.forks:/forks", _env("ARENA_IMAGE"), "-rf", f"/forks/{fork}"]):
         raise CLIError(f"could not delete build/.forks/{fork}")
+    if (image := _own_isaac_image(fork)) and features.engine_output(["rmi", image]) is None:
+        print(f"{fork}: image tag {image} stays, a container still uses it", flush=True)
     print(f"{fork}: {forks[fork]['kind']} deleted ({time.monotonic() - t0:.1f}s)", flush=True)
     with _releases_lock():
         _prune()
+
+
+def _own_isaac_image(fork: str) -> str | None:
+    """The fork's own arena_isaac image tag, None when the fork runs on the shared one."""
+    image = f"arena_isaac:{_env('ARENA_IMAGE_TAG')}-{fork}"
+    return image if features.engine_output(["image", "inspect", "--format", "{{.Id}}", image]) else None
+
+
+def _isaac_note(fork: str, source: str | None) -> None:
+    if source is not None and (image := _own_isaac_image(source)):
+        print(f"{fork}: starts on the shared arena_isaac:{_env('ARENA_IMAGE_TAG')}, not on {source}'s own {image}, 'arena feature isaac install' in {fork} builds one of its own", flush=True)
 
 
 def _pool_forks(n: int, forks: dict[str, dict[str, str]], busy: Collection[str]) -> list[str]:
@@ -632,12 +645,14 @@ def new(argv: list[str]) -> None:
         release = _release()
         _create(fork, release, "kept")
         _start(fork, release)
+        _isaac_note(fork, here)
         return
     release = _snapshot_fork(source, forks[source]["release"], fork)
     tree = os.path.join(_releases(), release)
     stale = build.stale_launch_interfaces(build.tree_workspace(tree))
     _create(fork, release, "kept")
     _start(fork, release)
+    _isaac_note(fork, source)
     if stale:
         names = " ".join(stale)
         print(f"{fork}: arena rebuild {names} (interface packages of {source} not built from their definitions)", flush=True)

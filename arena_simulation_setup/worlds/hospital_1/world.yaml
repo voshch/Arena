@@ -77,8 +77,10 @@ levels:
   - {path: [[0.0, 25.15], [0.0, 30.15], [8.0, 30.15], [8.0, 28.4]], kind: patient_room_walls}
   - {path: [[8.0, 26.9], [8.0, 25.15], [0.0, 25.15]], kind: patient_room_walls}
   - {path: [[12.0, 0.0], [12.0, 10.0], [14.25, 10.0]], material: Paint_Gloss}
-  - {path: [[15.75, 10.0], [18.5, 10.0], [18.5, 0.0], [12.0, 0.0]], material: Paint_Gloss}
-  - {path: [[18.5, 0.0], [18.5, 10.0], [21.25, 10.0]], material: Marble}
+  - {path: [[15.75, 10.0], [18.5, 10.0]], material: Paint_Gloss}
+  - {path: [[18.5, 0.0], [12.0, 0.0]], material: Paint_Gloss}
+  - {path: [[18.5, 0.0], [18.5, 10.0]], kind: paint_marble_wall}
+  - {path: [[18.5, 10.0], [21.25, 10.0]], material: Marble}
   - {path: [[22.75, 10.0], [25.0, 10.0], [25.0, 0.0], [18.5, 0.0]], material: Marble}
   - {path: [[12.0, 13.05], [19.25, 13.05]], material: Plaster_Wall}
   - {path: [[20.75, 13.05], [25.0, 13.05], [25.0, 10.05], [22.75, 10.05]], material: Plaster_Wall}

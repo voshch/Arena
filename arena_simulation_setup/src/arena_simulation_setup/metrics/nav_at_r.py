@@ -18,6 +18,7 @@ from PIL import Image
 from scipy import ndimage
 
 from arena_simulation_setup.shared import Obstacle
+from arena_simulation_setup.shared.entities import box_footprint
 from arena_simulation_setup.shared.world import PASSAGE_CLEARANCE
 from arena_simulation_setup.tree import Identifier
 from arena_simulation_setup.tree.World import Level, WorldIdentifier, WorldView, world_assets
@@ -154,7 +155,7 @@ def _level_nav_at_r(
 
     labelled = ndimage.label(traversable, structure=_CONNECTIVITY)
     assert isinstance(labelled, tuple)
-    labels, count = labelled
+    labels, count = np.asarray(labelled[0], dtype=np.intp), labelled[1]
     cells = np.bincount(labels.ravel(), minlength=count + 1)[1:]
     spawns = np.bincount(labels[spawnable], minlength=count + 1)[1:]
     order = np.argsort(-cells, kind='stable')
@@ -220,9 +221,7 @@ def _footprints(entities: Iterable[Obstacle]) -> tuple[list[tuple[str, shapely.P
             continue
         if z_pair and entity.pose.position.z + z_pair[0][0] > PASSAGE_CLEARANCE:
             continue
-        poly = shapely.box(x_min, y_min, x_max, y_max)
-        poly = shapely.affinity.rotate(poly, entity.pose.orientation.to_yaw(), origin=(0, 0), use_radians=True)
-        footprints.append((entity.name, shapely.affinity.translate(poly, xoff=entity.pose.position.x, yoff=entity.pose.position.y)))
+        footprints.append((entity.name, box_footprint((x_min, x_max), (y_min, y_max), entity.pose)))
     return footprints, unresolved
 
 
@@ -305,7 +304,7 @@ def _parser() -> argparse.ArgumentParser:
             'exit 0 on success, 2 on a bad argument or an unresolvable world.'
         ),
     )
-    parser.add_argument('world', help='world directory, or world name resolved like the runtime (ARENA_WORLD_PATH roots, then the installed worlds, then the world buckets), optionally with a level filter as name[0,1]')
+    parser.add_argument('world', help='world directory, or world name resolved like the runtime (ARENA_WORLD_PATH roots, the writable world root, imported worlds, the installed worlds, then the world buckets), optionally with a level filter as name[0,1]')
     parser.add_argument('--radius', type=_parse_meters, metavar='M', help=f'footprint radius r in meters (default {DEFAULT_RADIUS}, the Jackal collision radius)')
     parser.add_argument('--walls-only', action='store_true', help='ignore static entities, to tell layout faults (doors, walls) from furniture blockages')
     parser.add_argument('--start', type=_parse_start, metavar='X,Y', help='start pose in meters in each level\'s frame, adds the single-start share (snapped to the nearest traversable cell)')

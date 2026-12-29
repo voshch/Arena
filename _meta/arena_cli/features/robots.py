@@ -39,6 +39,7 @@ DEFAULT_VARIANT_RE = re.compile(r"\bvariant:\s*([\w.-]+)")
 MESH_URI_RE = re.compile(r'package://arena_robots/([^\s"\'<>\)\}\$]+)')
 FIND_URI_RE = re.compile(r'\$\(find\s+arena_robots\)/([^\s"\'<>\)\}\$]+)')
 DYN_RE = re.compile(r'\$\{|\$\(')
+XML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 SCAN_EXTS = {".urdf", ".xacro", ".yaml", ".xml", ".launch", ".py", ".sdf", ".world"}
 
 
@@ -401,7 +402,7 @@ def cmd_check(arena: Path, args: argparse.Namespace) -> int:
     files = [p for root in roots if root.is_dir() for p in root.rglob("*") if p.is_file() and (p.suffix.lower() in SCAN_EXTS or ".urdf." in p.name)]
     for f in files:
         try:
-            txt = f.read_text(errors="ignore")
+            txt = XML_COMMENT_RE.sub("", f.read_text(errors="ignore"))
         except OSError:
             continue
         for line in txt.splitlines():

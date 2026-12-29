@@ -552,6 +552,17 @@ class WorldManagerROS(MapServerHandler, WorldManager):
         self._static_markers = None
         self.publish_world_markers(snapshots)
 
+    async def revive_map_server(self) -> None:
+        """Relaunch a map server of which a process crashed and serve the map it held."""
+        async with self._map_server_lock:
+            if self._map_server_launch is None or not self._map_server_launch.crashes:
+                return
+            self._logger.error(f"relaunching the map server, {', '.join(map(str, self._map_server_launch.crashes))}")
+            await self.launch_map_server(self._env_log_spec())
+            await self.ensure_map_server()
+            if self._served_map is not None:
+                await self._load_map_to_server(*self._served_map)
+
     async def require_map_server(self) -> None:
         """Idempotent: lazy-launch map_server and push the current world. Safe to call concurrently."""
         async with self._map_server_lock:

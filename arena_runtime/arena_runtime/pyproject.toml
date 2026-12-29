@@ -2,20 +2,20 @@
 name = "arena_runtime"
 version = "0.0.0"
 dependencies = [
-    "attrs",
-    "matplotlib",
-    "numpy",
-    "pillow",
-    "pydantic",
-    "pyyaml",
-    "scipy",
-    "shapely",
-    "typing-extensions",
+    "attrs>=26.1",
+    "matplotlib~=3.11,<3.13",
+    "numpy~=2.5",
+    "pillow>=13.0,<14",
+    "pydantic~=2.14",
+    "pyyaml>=6.0,<7",
+    "scipy~=1.18",
+    "shapely~=2.2",
+    "typing-extensions~=4.16",
 ]
 dynamic = ["description", "license", "maintainers", "scripts", "entry-points"]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest~=9.2"]
 
 [tool.uv]
 package = false

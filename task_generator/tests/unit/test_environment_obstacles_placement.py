@@ -145,8 +145,8 @@ def test_group_tiles_a_zone_on_a_size_plus_margin_grid_with_rotated_offsets(on_b
         assert [entity.name for entity in static] == [name for n in range(6) for name in (f"G_desk_0_{n}_chair_0", f"G_desk_0_{n}_table_1")]
         assert [entity.model.name for entity in static] == ["chair", "table"] * 6
         chairs, tables = static[0::2], static[1::2]
-        assert [_xy(table) for table in tables] == pytest.approx(OFFICE_TILES)
-        assert [_xy(chair) for chair in chairs] == pytest.approx([(x, y + 1.0) for x, y in OFFICE_TILES])
+        assert np.array([_xy(table) for table in tables]) == pytest.approx(np.array(OFFICE_TILES))
+        assert np.array([_xy(chair) for chair in chairs]) == pytest.approx(np.array([(x, y + 1.0) for x, y in OFFICE_TILES]))
         assert all(_heading(chair) == pytest.approx((-1.0, 0.0), abs=1e-9) for chair in chairs)
         assert all(_heading(table) == pytest.approx((0.0, 1.0), abs=1e-9) for table in tables)
 
@@ -158,7 +158,7 @@ def test_group_without_margin_or_rotations_defaults_to_half_meter_and_no_turn(on
         bench.world(zones={"office": OFFICE})
         tm = bench.mode([{"name": "crate", "size": [2.5, 1.5], "entities": {"static": [{"position": [0.0, 0.5, 0.0], "model": "box"}]}}])
         static, _ = await tm.reset(seed=0)
-        assert [_xy(entity) for entity in static] == pytest.approx([(1.5, 1.5), (4.5, 1.5), (1.5, 3.5), (4.5, 3.5)])
+        assert np.array([_xy(entity) for entity in static]) == pytest.approx(np.array([(1.5, 1.5), (4.5, 1.5), (1.5, 3.5), (4.5, 3.5)]))
         assert all(_heading(entity) == pytest.approx((1.0, 0.0), abs=1e-9) for entity in static)
 
     on_bench(body)
@@ -171,7 +171,7 @@ def test_dynamic_entities_resolve_zone_and_coordinate_waypoints(on_bench):
         static, dynamic = await tm.reset(seed=0)
         assert static == []
         assert [entity.name for entity in dynamic] == ["G_walk_0_0_human_0", "G_walk_0_1_human_0"]
-        assert [_xy(entity) for entity in dynamic] == pytest.approx([(2.5, 1.0), (2.5, 3.0)])
+        assert np.array([_xy(entity) for entity in dynamic]) == pytest.approx(np.array([(2.5, 1.0), (2.5, 3.0)]))
         for entity in dynamic:
             sampled, fixed = entity.waypoints
             assert _inside(OFFICE, sampled.x, sampled.y)
@@ -195,7 +195,7 @@ def test_zone_restricted_group_only_lands_in_its_zones(on_bench):
         bench.world(zones={"office": OFFICE, "lab": LAB})
         tm = bench.mode([{"name": "bench", "size": [1, 1], "margin": 1, "zones": ["lab"], "entities": {"static": [{"position": [0.0, 0.0, 0.0], "model": "stool"}]}}])
         static, _ = await tm.reset(seed=0)
-        assert [_xy(entity) for entity in static] == pytest.approx([(x + 10.0, y) for x, y in OFFICE_TILES])
+        assert np.array([_xy(entity) for entity in static]) == pytest.approx(np.array([(x + 10.0, y) for x, y in OFFICE_TILES]))
         assert {entity.name.split("_")[2] for entity in static} == {"0"}
 
     on_bench(body)
@@ -206,7 +206,7 @@ def test_tiles_outside_a_concave_zone_are_skipped(on_bench):
         bench.world(zones={"ell": [(0.0, 0.0), (6.0, 0.0), (6.0, 2.0), (2.0, 2.0), (2.0, 6.0), (0.0, 6.0)]})
         tm = bench.mode([{"name": "box", "size": [1, 1], "margin": 1, "entities": {"static": [{"position": [0.0, 0.0, 0.0], "model": "box"}]}}])
         static, _ = await tm.reset(seed=0)
-        assert [_xy(entity) for entity in static] == pytest.approx([(1.0, 1.0), (3.0, 1.0), (5.0, 1.0), (1.0, 3.0), (1.0, 5.0)])
+        assert np.array([_xy(entity) for entity in static]) == pytest.approx(np.array([(1.0, 1.0), (3.0, 1.0), (5.0, 1.0), (1.0, 3.0), (1.0, 5.0)]))
 
     on_bench(body)
 
@@ -223,8 +223,8 @@ def test_without_zones_a_box_inside_the_walls_is_a_room_and_a_hole_in_the_outer_
         for entity in static:
             by_room.setdefault(entity.name.split("_")[2], []).append(_xy(entity))
         small, large = sorted(by_room.values(), key=len)
-        assert small == pytest.approx([(3.0, 3.0), (5.0, 3.0)])
-        assert sorted(large) == pytest.approx(sorted((x, y) for x in range(1, 20, 2) for y in range(1, 10, 2) if not inner.covers(shapely.Point(x, y))))
+        assert np.array(small) == pytest.approx(np.array([(3.0, 3.0), (5.0, 3.0)]))
+        assert np.array(sorted(large)) == pytest.approx(np.array(sorted((x, y) for x in range(1, 20, 2) for y in range(1, 10, 2) if not inner.covers(shapely.Point(x, y)))))
         assert len(large) == 46
 
     on_bench(body)
@@ -236,7 +236,7 @@ def test_reloading_the_file_parameter_replaces_the_obstacles(on_bench):
         tm = bench.mode([BOX_GROUP])
         assert len((await tm.reset(seed=0))[0]) == 6
         bench.load(tm, [{"name": "big", "size": [4, 2], "margin": 0, "entities": {"static": [{"position": [0.0, 0.0, 0.0], "model": "box"}]}}])
-        assert [_xy(entity) for entity in (await tm.reset(seed=1))[0]] == pytest.approx([(2.0, 1.0), (2.0, 3.0)])
+        assert np.array([_xy(entity) for entity in (await tm.reset(seed=1))[0]]) == pytest.approx(np.array([(2.0, 1.0), (2.0, 3.0)]))
 
     on_bench(body)
 
@@ -279,7 +279,7 @@ def test_a_plain_wall_box_is_one_room(on_bench):
         tm = bench.mode([BOX_GROUP])
         assert [_corners(room) for room in tm._create_rooms_from_walls()] == [[(0.0, 0.0), (0.0, 10.0), (20.0, 0.0), (20.0, 10.0)]]
         static, _ = await tm.reset(seed=0)
-        assert sorted(_xy(entity) for entity in static) == pytest.approx(sorted((x, y) for x in range(1, 20, 2) for y in range(1, 10, 2)))
+        assert np.array(sorted(_xy(entity) for entity in static)) == pytest.approx(np.array(sorted((x, y) for x in range(1, 20, 2) for y in range(1, 10, 2))))
 
     on_bench(body)
 
@@ -306,7 +306,7 @@ def test_tiles_whose_group_footprint_is_occupied_in_the_map_are_skipped(on_bench
     async def body(bench: Bench):
         bench.world(zones={"office": OFFICE}, occupied=[np.s_[57:59, 5:7]])
         static, _ = await bench.mode([BOX_GROUP]).reset(seed=0)
-        assert [_xy(entity) for entity in static] == pytest.approx([tile for tile in OFFICE_TILES if tile != (3.0, 1.0)])
+        assert np.array([_xy(entity) for entity in static]) == pytest.approx(np.array([tile for tile in OFFICE_TILES if tile != (3.0, 1.0)]))
 
     on_bench(body)
 
@@ -315,7 +315,7 @@ def test_an_occupied_cell_in_the_margin_alone_does_not_block_a_tile(on_bench):
     async def body(bench: Bench):
         bench.world(zones={"office": OFFICE}, occupied=[np.s_[57:58, 4:5]])
         static, _ = await bench.mode([BOX_GROUP]).reset(seed=0)
-        assert [_xy(entity) for entity in static] == pytest.approx(OFFICE_TILES)
+        assert np.array([_xy(entity) for entity in static]) == pytest.approx(np.array(OFFICE_TILES))
 
     on_bench(body)
 
@@ -324,7 +324,7 @@ def test_map_cells_follow_the_map_resolution_origin_and_row_flip(on_bench):
     async def body(bench: Bench):
         bench.world(zones={"office": OFFICE}, shape=(40, 48), origin=(-2.0, -1.0), resolution=0.25, occupied=[np.s_[23:24, 20:21]])
         static, _ = await bench.mode([BOX_GROUP]).reset(seed=0)
-        assert [_xy(entity) for entity in static] == pytest.approx([tile for tile in OFFICE_TILES if tile != (3.0, 3.0)])
+        assert np.array([_xy(entity) for entity in static]) == pytest.approx(np.array([tile for tile in OFFICE_TILES if tile != (3.0, 3.0)]))
 
     on_bench(body)
 
@@ -335,7 +335,7 @@ def test_rotated_groups_are_checked_against_their_turned_footprint(on_bench):
         tm = bench.mode([{"name": "bar", "size": [1, 3], "margin": 1, "rotations": [90], "entities": {"static": [{"position": [0.0, 0.0, 0.0], "model": "bar"}]}}])
         static, _ = await tm.reset(seed=0)
         assert [entity.name for entity in static] == ["G_bar_0_0_bar_0", "G_bar_0_1_bar_0"]
-        assert [_xy(entity) for entity in static] == pytest.approx([(11.0, 2.0), (15.0, 2.0)])
+        assert np.array([_xy(entity) for entity in static]) == pytest.approx(np.array([(11.0, 2.0), (15.0, 2.0)]))
 
     on_bench(body)
 
@@ -346,7 +346,7 @@ def test_placed_groups_block_later_rooms_without_touching_the_map(on_bench):
 
         bench.world(zones={"office": OFFICE, "office_copy": OFFICE})
         static, _ = await bench.mode([BOX_GROUP]).reset(seed=0)
-        assert [_xy(entity) for entity in static] == pytest.approx(OFFICE_TILES)
+        assert np.array([_xy(entity) for entity in static]) == pytest.approx(np.array(OFFICE_TILES))
         assert {entity.name.split("_")[2] for entity in static} == {"0"}
         assert bool(WorldOccupancy.empty(bench.ctx.world_manager.map_for_floor().occupancy.grid).all())
 

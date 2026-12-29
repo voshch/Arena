@@ -42,6 +42,12 @@ def test_episode_params_are_the_declared_task_episode_parameters() -> None:
     assert declared == EPISODE_PARAMS
 
 
+def test_missing_plans_fail_the_episode_by_default() -> None:
+    from arena_runtime.env.constants.runtime import RobotParams
+
+    assert RobotParams.STALE_PLAN.default == "fail"
+
+
 def test_no_parameter_name_is_declared_by_two_groups() -> None:
     names = [name for group in _groups() for name in group.by_name()]
     assert len(names) == len(set(names))

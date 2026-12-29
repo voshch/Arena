@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,24 @@ from arena_mcp.core import JOBS, proc
 from arena_mcp.core.errors import ToolError
 from arena_mcp.core.jobs import tail_file
 from arena_mcp.domains import system
+
+PATIENCE_S = 60.0
+
+
+class _Clock:
+    """A `time` for the code under test that moves only when the test moves it."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+async def _until(condition: Callable[[], object]) -> None:
+    async with asyncio.timeout(PATIENCE_S):
+        while not condition():
+            await asyncio.sleep(0.01)
 
 
 @pytest.fixture(autouse=True)
@@ -49,13 +68,13 @@ def test_launch_refuses_fewer_than_one_env():
 GRACEFUL = """
 import signal, subprocess, sys, time
 child = subprocess.Popen([sys.executable, "-c", "import time\\ntry:\\n    time.sleep(600)\\nexcept KeyboardInterrupt:\\n    pass"], start_new_session=True)
-print(child.pid, flush=True)
 def forward(signum, frame):
     import os
     os.killpg(child.pid, signal.SIGINT)
     child.wait()
     sys.exit(0)
 signal.signal(signal.SIGINT, forward)
+print(child.pid, flush=True)
 time.sleep(600)
 """
 
@@ -69,10 +88,7 @@ time.sleep(600)
 
 async def _started(kind, script):
     job = await JOBS.start_process(kind, f"{kind} stand-in", [sys.executable, "-c", script])
-    for _ in range(100):
-        if JOBS.tail(job.id).strip():
-            break
-        await asyncio.sleep(0.1)
+    await _until(lambda: JOBS.tail(job.id).strip())
     return job, int(JOBS.tail(job.id).split()[0])
 
 
@@ -80,7 +96,7 @@ def test_stop_sigints_the_launch_group_and_waits_for_the_whole_tree():
     async def scenario():
         job, child = await _started("launch", GRACEFUL)
         stacks = system.system_stacks()
-        stopped = await system.system_stop(grace_s=10)
+        stopped = await system.system_stop(grace_s=PATIENCE_S)
         return job, child, stacks, stopped
 
     job, child, stacks, stopped = asyncio.run(scenario())
@@ -102,13 +118,21 @@ def test_cancelling_a_launch_job_runs_the_stop_ladder_over_the_whole_tree():
     assert not os.path.exists(f"/proc/{child}") or open(f"/proc/{child}/stat").read().rsplit(")", 1)[1].split()[0] == "Z"
 
 
-def test_stop_reports_orphans_keeps_them_in_stacks_and_escalates_on_the_next_call():
+def test_stop_reports_orphans_keeps_them_in_stacks_and_escalates_on_the_next_call(monkeypatch: pytest.MonkeyPatch):
+    clock = _Clock()
+    grace_s = 2.0
+
     async def scenario():
         job, child = await _started("launch", ORPHANING)
-        first = await system.system_stop(job.id, grace_s=2)
-        await JOBS.wait(job.id, 10)
+        with monkeypatch.context() as patched:
+            patched.setattr(system, "time", clock)
+            stopping = asyncio.ensure_future(system.system_stop(job.id, grace_s=grace_s))
+            await _until(lambda: not proc.alive(job.pid))
+            clock.now += grace_s
+            first = await asyncio.wait_for(stopping, PATIENCE_S)
+        await JOBS.wait(job.id, PATIENCE_S)
         stacks = system.system_stacks()
-        second = await system.system_stop(grace_s=10)
+        second = await system.system_stop(grace_s=PATIENCE_S)
         return job, child, first, stacks, second, system.system_stacks()
 
     job, child, first, stacks, second, after = asyncio.run(scenario())

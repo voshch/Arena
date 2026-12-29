@@ -1,25 +1,30 @@
-arena_evaluation 825
-arena_runtime 729
-arena_simulation_setup 580
-arena_cam 340
-arena_humansim 226
-arena_mcp 142
-arena_auditory 101
-arena_assets 100
-arena_training 87
-arena_rclpy_mixins 79
-arena_robots 65
-arena_fleet 49
-task_generator 41
-arena_hearing 39
-flatsim 35
-rosnav_rl 31
-arena_mujoco 30
-arena_planners 17
-arena_bringup 15
-rviz_utils 14
-rerun_utils 10
-human_steering 3
+arena_evaluation 2308 parallel
+arena_runtime 2252 parallel
+arena_simulation_setup 1056 parallel
+arena_cam 434 parallel
+arena_robots 349 parallel
+arena_humansim 332
+arena_training 300
+arena_assets 265
+arena_mcp 180 parallel
+arena_rclpy_mixins 164
+flatsim 135
+arena_auditory 126
+arena_bringup 121
+arena_fleet 56
+task_generator 51
+rosnav_rl 50
+arena_planners 49
+arena_mujoco 43
+arena_hearing 42
+arena_script 39
+rviz_utils 27
+arena_legged 10
+rerun_utils 8
+arena_casper 6
+arena_isaac 6
+human_steering 2
+casper 1
 arena_social_cost_layer 1
 arena_viz 1
 arena_auditory_msgs 0

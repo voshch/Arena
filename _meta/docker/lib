@@ -13,13 +13,19 @@ export ARENA_IMAGE_TAG
 export ARENA_PROJECT_NAME="$ARENA_IMAGE_TAG${ARENA_FORK:+-$ARENA_FORK}"
 export ARENA_IMAGE="arena:${ARENA_IMAGE_TAG}"
 arena_podman && export ARENA_IMAGE="localhost/$ARENA_IMAGE"
+ARENA_ISAAC_TAG=$ARENA_IMAGE_TAG
+if [ -n "${ARENA_FORK:-}" ] && arena_docker image inspect "arena_isaac:$ARENA_IMAGE_TAG-$ARENA_FORK" >/dev/null 2>&1; then
+    ARENA_ISAAC_TAG="$ARENA_IMAGE_TAG-$ARENA_FORK"
+fi
+export ARENA_ISAAC_TAG
 
 export ARENA_ENV_FILE="${ARENA_WS_DIR:-$HOST_ARENA_WS_DIR}/.env"
 
-HOST_VIDEO_GID=$(stat -c '%g' /dev/dri/card0 2>/dev/null || printf '%s' "$HOST_GID")
-export HOST_VIDEO_GID
-HOST_RENDER_GID=$(stat -c '%g' /dev/dri/renderD128 2>/dev/null || printf '%s' "$HOST_VIDEO_GID")
-export HOST_RENDER_GID
+if [ -z "${ARENA_HOST_HELPER:-}" ]; then
+    HOST_VIDEO_GID=$(stat -c '%g' /dev/dri/card0 2>/dev/null || printf '%s' "$HOST_GID")
+    HOST_RENDER_GID=$(stat -c '%g' /dev/dri/renderD128 2>/dev/null || printf '%s' "$HOST_VIDEO_GID")
+fi
+export HOST_VIDEO_GID HOST_RENDER_GID
 
 [ -n "${ARENA_GPU+x}" ] && export ARENA_GPU
 
@@ -86,6 +92,11 @@ arena_project_containers(){
     done
 }
 
+# exits 0 when the project's containers keep /tmp/shared on a volume in RAM, which only a container created on it still uses
+arena_shared_in_ram(){
+    [ "$(arena_docker volume inspect --format '{{index .Options "type"}}' "${ARENA_PROJECT_NAME}_shared" 2>/dev/null)" = tmpfs ]
+}
+
 arena_docker_compose(){
     local podman files feature arg verb="" skip="" foreign
     for arg in "$@"; do
@@ -111,7 +122,11 @@ arena_docker_compose(){
     esac
     arena_podman && podman=1
     _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.yaml"
+    [ "$verb" = up ] && arena_shared_in_ram && arena_docker volume rm "${ARENA_PROJECT_NAME}_shared" >/dev/null 2>&1
+    arena_shared_in_ram && _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.ram.yaml"
+    [ -d /dev/snd ] && _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.snd.yaml"
     [ -d /dev/dri ] && _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.dri.yaml"
+    [ -d /dev/dri ] && [ "$HOST_RENDER_GID" != "$HOST_VIDEO_GID" ] && _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.dri-render.yaml"
     arena_gpu > /dev/null && _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.gpu.yaml"
     [ -n "${HOST_SSH_AGENT_DIR:-}" ] && _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.ssh-agent.yaml"
     [ -n "${HOST_GCLOUD_CONFIG:-}" ] && _arena_compose_file "$ARENA_DIR/_meta/docker/docker-compose.gcloud.yaml"
@@ -213,10 +228,18 @@ arena_container_wait(){
     done
 }
 
+arena_container_follow(){
+    if arena_podman && [ "$(arena_docker inspect -f '{{.HostConfig.LogConfig.Type}}' "$1")" = journald ]; then
+        ${arena_compose_sudo} podman --events-backend journald logs --follow "$1"
+    else
+        arena_docker logs --follow "$1"
+    fi
+}
+
 arena_container_rm(){
     arena_containers -a "$1" | xargs -r ${arena_compose_sudo} docker rm -f
 }
-export -f _arena_compose_file arena_project_containers arena_docker_compose arena_compose_build arena_gpu arena_ssh_agent arena_podman arena_docker arena_containers arena_container_state arena_container_health arena_container_wait arena_container_rm 2>/dev/null || true
+export -f _arena_compose_file arena_project_containers arena_shared_in_ram arena_docker_compose arena_compose_build arena_gpu arena_ssh_agent arena_podman arena_docker arena_containers arena_container_state arena_container_health arena_container_follow arena_container_wait arena_container_rm 2>/dev/null || true
 
 arena_podman_env(){
     arena_podman || return 0

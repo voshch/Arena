@@ -4,6 +4,7 @@ GazeboSimulator is per-env on arena_env_node and adapts env-namespace state (spa
 """
 
 import asyncio
+import contextlib
 import itertools
 import json
 import math
@@ -39,11 +40,11 @@ from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
 from arena_simulation_setup.tree.Wall import WallSegment
 from arena_simulation_setup.utils.articulation import Joint, JointType, Values
 from arena_simulation_setup.utils.geometry import Scale, Vector3
-from arena_simulation_setup.utils.material import MdlUtil
+from arena_simulation_setup.utils.material import Look
 from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Quaternion, TransformStamped
 from geometry_msgs.msg import Pose as RosPose
-from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, light_pb2, material_color_pb2, odometry_pb2, pose_pb2, pose_v_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
+from gz.msgs10 import boolean_pb2, double_pb2, double_v_pb2, empty_pb2, light_pb2, material_color_pb2, odometry_pb2, pose_pb2, pose_v_pb2, scene_pb2, stringmsg_v_pb2, twist_pb2, world_stats_pb2
 from launch import LaunchDescription
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from ros_gz_interfaces.msg import Entity as EntityMsg
@@ -81,6 +82,7 @@ from arena_runtime.sim._interface import resolve_obstacle_box
 from arena_runtime.sim._renderer import WINDOW_PERIOD_S, Renderer, moving_links
 from arena_runtime.sim._robot import render_robot, rendered_sensors, without_rendered_sensors
 from arena_runtime.sim._walls import realize_renderable, sloped_box
+from arena_runtime.sim.gazebo_simulator.tiled_box import tiled_box
 from arena_runtime.sim.loop_rates import DEFAULT_ROS, LoopConstraints, LoopRates, resolve
 from arena_runtime.static_tf import StaticTransformBroadcaster
 
@@ -109,6 +111,12 @@ _SET_PHYSICS_TIMEOUT_MS = 5000
 _SET_PHYSICS_ATTEMPTS = 3
 _CLEANUP_ATTEMPTS = 5
 _WORLD_STATS_TOPIC = '/world/default/stats'
+_RENDER_MODEL = 'render_engine'
+_RENDER_TOPIC = '/gazebo/render/ready'
+_RENDER_LIMIT_S = 180.0
+_RENDER_POLL_S = 0.25
+_SCENE_SERVICE = '/world/default/scene/info'
+_SCENE_TIMEOUT_MS = 1000
 _BATCH_STALL_S = 5.0
 _BATCH_POLL_S = 0.05
 _UNPAUSE_CONFIRM_S = 2.0
@@ -143,6 +151,30 @@ async def _list_models() -> list[str]:
         if stripped.startswith('- '):
             names.append(stripped[2:].strip())
     return names
+
+
+async def scene_models(gz_node: gz.transport13.Node, service: str = _SCENE_SERVICE) -> list[str]:
+    """Names of the models gz's scene holds."""
+    ok, scene = await asyncio.get_running_loop().run_in_executor(None, gz_node.request, service, empty_pb2.Empty(), empty_pb2.Empty, scene_pb2.Scene, _SCENE_TIMEOUT_MS)
+    if not ok:
+        raise SimUnavailable(f"gz did not answer {service} within {_SCENE_TIMEOUT_MS / 1000:.0f} s")
+    return [model.name for model in scene.model]
+
+
+async def render_engine_up(gz_node: gz.transport13.Node, topic: str, list_models: typing.Callable[[], typing.Awaitable[list[str]]], limit: float) -> bool | None:
+    """Wait up to `limit` wall seconds until gz publishes `topic`, None for a world without the `render_engine` model."""
+    end = time.monotonic() + limit
+    listed = False
+    while not gz_node.topic_info(topic)[0]:
+        if time.monotonic() >= end:
+            return False
+        if not listed:
+            with contextlib.suppress(SimUnavailable):
+                if _RENDER_MODEL not in await list_models():
+                    return None
+                listed = True
+        await asyncio.sleep(_RENDER_POLL_S)
+    return True
 
 
 class GazeboHost(SimLifecycle):
@@ -193,6 +225,7 @@ class GazeboHost(SimLifecycle):
                         arguments=[
                             "/world/default/create@ros_gz_interfaces/srv/SpawnEntity",
                             "/world/default/remove@ros_gz_interfaces/srv/DeleteEntity",
+                            "/world/default/remove/blocking@ros_gz_interfaces/srv/DeleteEntity",
                             "/world/default/set_pose@ros_gz_interfaces/srv/SetEntityPose",
                             "/world/default/control@ros_gz_interfaces/srv/ControlWorld",
                         ],
@@ -201,10 +234,23 @@ class GazeboHost(SimLifecycle):
                 ]
             )
         )
+        await self.ensure_reachable()
+
+    async def ensure_reachable(self) -> None:
         await asyncio.gather(
             self._service_control_world.ensure(),
             self._service_delete_entity.ensure(),
         )
+        await self._await_render_engine()
+
+    async def _await_render_engine(self) -> None:
+        """Wait until gz has loaded its render engine, a world without the `render_engine` model is not waited for."""
+        started = time.monotonic()
+        up = await render_engine_up(self._gz_node, _RENDER_TOPIC, lambda: scene_models(self._gz_node), _RENDER_LIMIT_S)
+        if up:
+            self._logger.info(f"gz's render engine is up, waited {time.monotonic() - started:.1f} s for it")
+        elif up is False:
+            self._logger.warning(f"gz's render engine is not up after {_RENDER_LIMIT_S:.0f} s, going on without it. The first episode may stall until it is")
 
     async def pause(self) -> bool:
         self._control_generation += 1
@@ -482,7 +528,7 @@ class GazeboSimulator(BaseSim):
         self._material_publisher = self._gz_node.advertise(_MATERIAL_COLOR_TOPIC, material_color_pb2.MaterialColor)
         self._glow_visuals: dict[str, tuple[str, dict[str, tuple[str, tuple[float, float, float]]]]] = {}
         self._glow_lights: dict[str, tuple[Light, float]] = {}
-        self._material_texture_cache: dict[str, dict[str, str]] = {}
+        self._looks: dict[str, Look | None] = {}
         self._spawned_names: set[str] = set()
         self._ghosts: set[str] = set()
         self._entity_ids: dict[str, int] = {}
@@ -766,8 +812,8 @@ class GazeboSimulator(BaseSim):
     async def spawn_floors(self, floors: Sequence[Floor]) -> bool:
         for floor in floors:
             name = self._realizer.realize(f"floor_{next(self._wall_counter)}")
-            textures = await self._resolve_wall_textures(floor.material)
-            floor_sdf = _generate_floor_sdf(name, floor, textures)
+            look = await self._look(floor.material)
+            floor_sdf = _generate_floor_sdf(name, floor, look)
             async with self._semaphore:
                 if not await self._spawn_sdf(name, floor_sdf, self._offset(floor.pos.x, floor.pos.y)):
                     raise RuntimeError(f"spawn_floors: {name} did not spawn")
@@ -777,8 +823,8 @@ class GazeboSimulator(BaseSim):
     async def spawn_ceilings(self, ceilings: Sequence[Ceiling]) -> bool:
         for ceiling in ceilings:
             name = self._realizer.realize(f"ceiling_{next(self._wall_counter)}")
-            textures = await self._resolve_wall_textures(ceiling.material)
-            ceiling_sdf = _generate_ceiling_sdf(name, ceiling, textures)
+            look = await self._look(ceiling.material)
+            ceiling_sdf = _generate_ceiling_sdf(name, ceiling, look)
             async with self._semaphore:
                 if not await self._spawn_sdf(name, ceiling_sdf, self._offset(ceiling.pos.x, ceiling.pos.y)):
                     raise RuntimeError(f"spawn_ceilings: {name} did not spawn")
@@ -883,10 +929,10 @@ class GazeboSimulator(BaseSim):
         return moved
 
     async def spawn_box(self, name: str, size: tuple[float, float, float], pose: Pose, material: MaterialIdentifier | None = None, *, velocity: tuple[float, float, float] | None = None, comb: bool = False, in_wall: bool = False) -> bool:
-        textures = await self._resolve_wall_textures(material)
+        look = await self._look(material)
         if velocity is not None:
             self._moving_boxes[name] = pose.orientation
-        sdf = _generate_box_sdf(name, size, textures=textures, velocity=None if velocity is None else _body_frame(pose.orientation, velocity), comb=comb, in_wall=in_wall)
+        sdf = _generate_box_sdf(name, size, look=look, velocity=None if velocity is None else _body_frame(pose.orientation, velocity), comb=comb, in_wall=in_wall)
         async with self._semaphore:
             return await self._spawn_sdf(name, sdf, self._placed(pose))
 
@@ -1275,27 +1321,20 @@ class GazeboSimulator(BaseSim):
             half_step = Time.from_float((self.node.sim_time - before).to_seconds() / 2)
         return True
 
-    async def _resolve_wall_textures(self, material: MaterialIdentifier | None) -> dict[str, str]:
-        """Resolve a wall material to absolute PBR texture paths, cached per identifier. Empty for unset/unresolvable materials."""
+    async def _look(self, material: MaterialIdentifier | None) -> Look | None:
+        """What a material shows, cached per identifier. None for an unset or unresolvable one and for one that states no look."""
         if material is None:
-            return {}
+            return None
         key = f"{material!r}|{material.modifiers!r}"
-        cached = self._material_texture_cache.get(key)
-        if cached is not None:
-            return cached
-        result: dict[str, str] = {}
-        try:
-            resolved = await material.resolve()
-            mdl = MdlUtil(Path(resolved.path))
-            for name, slot in (("albedo", "diffuse_texture"), ("normal", "normalmap_texture")):
-                tex = mdl.texture(slot)
-                if tex is not None and tex.exists():
-                    result[name] = str(tex)
-        except Exception as e:
-            self._logger.warning(f"Failed to resolve wall material textures for {material!r}: {e}")
-            result = {}
-        self._material_texture_cache[key] = result
-        return result
+        if key not in self._looks:
+            try:
+                resolved = await self._material(material)
+                look = None if resolved is None else Look.of(Path(resolved.path))
+                self._looks[key] = None if look is None else look.existing()
+            except Exception as e:
+                self._logger.warning(f"Failed to resolve the look of material {material!r}: {e}")
+                self._looks[key] = None
+        return self._looks[key]
 
     async def spawn_walls(self, walls: Sequence[Wall], clear_existing: bool = True) -> bool:
         if clear_existing:
@@ -1304,7 +1343,7 @@ class GazeboSimulator(BaseSim):
             segments, obstacles = await realize_renderable(wall, (ModelType.SDF,))
             boxes = []
             for segment in segments:
-                boxes.append((segment, await self._resolve_wall_textures(segment.material)))
+                boxes.append((segment, await self._look(segment.material)))
             wall_name = self._realizer.realize(f"wall_{next(self._wall_counter)}")
             if boxes:
                 wall_sdf = _generate_wall_sdf(wall_name, boxes)
@@ -1457,7 +1496,7 @@ class GazeboSimulator(BaseSim):
         )
         self._service_delete_entity = self.node.create_client_wrapper(
             DeleteEntity,
-            "/world/default/remove",
+            "/world/default/remove/blocking",
         )
         self._service_set_entity_pose = self.node.create_client_wrapper(
             SetEntityPose,
@@ -1660,19 +1699,21 @@ def _visual_urdf(urdf: str, sensors: Collection[str]) -> str:
     return xml.etree.ElementTree.tostring(root, encoding='unicode')
 
 
-def _wall_material_sdf(textures: dict[str, str] | None) -> str:
-    """PBR metal block when an albedo map is available, else the flat-gray fallback.
+def _wall_material_sdf(look: Look | None) -> str:
+    """PBR metal block of a look with a picture or a color, else the flat-gray fallback.
 
     The diffuse/ambient base colors double as the albedo under ogre2 (its PBR path renders
     an ambient-only material black), so they keep walls visible under both render engines.
     """
-    if textures and textures.get("albedo"):
-        normal = f"<normal_map>{textures['normal']}</normal_map>" if textures.get("normal") else ""
+    if look is not None and (look.texture or look.color):
+        red, green, blue = look.linear_color or (1.0, 1.0, 1.0)
+        albedo = f"<albedo_map>{look.texture}</albedo_map>" if look.texture else ""
+        normal = f"<normal_map>{look.normal_texture}</normal_map>" if look.normal_texture else ""
         return f"""<material>
-                    <diffuse>1 1 1 1</diffuse>
+                    <diffuse>{red:g} {green:g} {blue:g} 1</diffuse>
                     <pbr>
                         <metal>
-                            <albedo_map>{textures["albedo"]}</albedo_map>
+                            {albedo}
                             {normal}
                             <roughness>0.8</roughness>
                             <metalness>0.0</metalness>
@@ -1686,8 +1727,15 @@ def _wall_material_sdf(textures: dict[str, str] | None) -> str:
                 </material>"""
 
 
-def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]]) -> str:
-    """SDF model with one box link per (WallSegment, textures) pair, each at the segment's own z/height."""
+def _box_geometry(size: tuple[float, float, float], look: Look | None) -> str:
+    """The shape of a box, its pictures repeated by their own size when it has any."""
+    if look is not None and (look.texture or look.normal_texture):
+        return f"<mesh><uri>{tiled_box(size, look.texture_size).as_uri()}</uri><scale>{size[0]} {size[1]} {size[2]}</scale></mesh>"
+    return f"<box><size>{size[0]} {size[1]} {size[2]}</size></box>"
+
+
+def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, Look | None]]) -> str:
+    """SDF model with one box link per (WallSegment, look) pair, each at the segment's own z/height."""
     sdf_template = """
         <sdf version="1.6">
             <model name="{name}">
@@ -1701,9 +1749,7 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]
         <link name="wall_segment_{index}">
             <visual name="visual">
                 <geometry>
-                    <box>
-                        <size>{length} {thickness} {height}</size>
-                    </box>
+                    {geometry}
                 </geometry>
                 <cast_shadows>{cast_shadows}</cast_shadows>
                 {material}
@@ -1720,7 +1766,7 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]
                 </geometry>
             </collision>"""
     links = []
-    for i, (segment, textures) in enumerate(boxes):
+    for i, (segment, look) in enumerate(boxes):
         sloped = sloped_box(segment)
         if sloped is not None:
             (length, thickness, height), pose = sloped
@@ -1728,16 +1774,14 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]
             links.append(
                 link_template.format(
                     index=i,
-                    length=length,
-                    thickness=thickness,
-                    height=height,
+                    geometry=_box_geometry((length, thickness, height), look),
                     x=pose.position.x,
                     y=pose.position.y,
                     z=pose.position.z,
                     roll=roll,
                     pitch=pitch,
                     yaw=yaw,
-                    material=_wall_material_sdf(textures),
+                    material=_wall_material_sdf(look),
                     cast_shadows=str(segment.shadows).lower(),
                     collision=collision_template.format(length=length, thickness=thickness, height=height) if segment.solid else "",
                 )
@@ -1751,16 +1795,14 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]
         links.append(
             link_template.format(
                 index=i,
-                length=length,
-                thickness=segment.width,
-                height=segment.height,
+                geometry=_box_geometry((length, segment.width, segment.height), look),
                 x=(x1 + x2) / 2,
                 y=(y1 + y2) / 2,
                 z=segment.start.z + segment.height / 2.0,
                 roll=0,
                 pitch=0,
                 yaw=orientation,
-                material=_wall_material_sdf(textures),
+                material=_wall_material_sdf(look),
                 cast_shadows=str(segment.shadows).lower(),
                 collision=collision_template.format(length=length, thickness=segment.width, height=segment.height) if segment.solid else "",
             )
@@ -1771,8 +1813,8 @@ def _generate_wall_sdf(name: str, boxes: list[tuple[WallSegment, dict[str, str]]
     return sdf_template.format(name=name, links="\n".join(links))
 
 
-def _generate_floor_sdf(name: str, floor: Floor, textures: dict[str, str]) -> str:
-    """SDF model with one thin box link: visual raised above the level base, collision top flush with it."""
+def _generate_floor_sdf(name: str, floor: Floor, look: Look | None) -> str:
+    """SDF model with one thin box link whose visual top sits 1 mm above the level base and the collision top."""
     thickness = 0.02
     collision_depth = 0.5
     return f"""
@@ -1781,13 +1823,11 @@ def _generate_floor_sdf(name: str, floor: Floor, textures: dict[str, str]) -> st
                 <pose>0 0 0 0 0 0</pose>
                 <link name="floor_link">
                     <visual name="visual">
-                        <pose>0 0 {thickness / 2.0 + 0.001} 0 0 0</pose>
+                        <pose>0 0 {0.001 - thickness / 2.0} 0 0 0</pose>
                         <geometry>
-                            <box>
-                                <size>{floor.x_length} {floor.y_length} {thickness}</size>
-                            </box>
+                            {_box_geometry((floor.x_length, floor.y_length, thickness), look)}
                         </geometry>
-                        {_wall_material_sdf(textures)}
+                        {_wall_material_sdf(look)}
                     </visual>
                     <collision name="collision">
                         <pose>0 0 {-collision_depth / 2.0} 0 0 0</pose>
@@ -1806,9 +1846,14 @@ def _generate_floor_sdf(name: str, floor: Floor, textures: dict[str, str]) -> st
         """
 
 
-def _generate_ceiling_sdf(name: str, ceiling: Ceiling, textures: dict[str, str]) -> str:
+def _generate_ceiling_sdf(name: str, ceiling: Ceiling, look: Look | None) -> str:
     """SDF model with a single downward-facing plane, visible only from below."""
     cast_shadows = 'true' if ceiling.cast_shadows else 'false'
+    size = (ceiling.x_length, ceiling.y_length, 1.0)
+    if look is not None and (look.texture or look.normal_texture):
+        geometry = f"<mesh><uri>{tiled_box(size, look.texture_size, underside=True).as_uri()}</uri><scale>{size[0]} {size[1]} 1</scale></mesh>"
+    else:
+        geometry = f"<plane><normal>0 0 -1</normal><size>{size[0]} {size[1]}</size></plane>"
     return f"""
         <sdf version="1.6">
             <model name="{name}">
@@ -1817,12 +1862,9 @@ def _generate_ceiling_sdf(name: str, ceiling: Ceiling, textures: dict[str, str])
                     <visual name="visual">
                         <cast_shadows>{cast_shadows}</cast_shadows>
                         <geometry>
-                            <plane>
-                                <normal>0 0 -1</normal>
-                                <size>{ceiling.x_length} {ceiling.y_length}</size>
-                            </plane>
+                            {geometry}
                         </geometry>
-                        {_wall_material_sdf(textures)}
+                        {_wall_material_sdf(look)}
                     </visual>
                     <pose>{ceiling.pos.x} {ceiling.pos.y} {ceiling.z} 0 0 0</pose>
                 </link>
@@ -2166,7 +2208,7 @@ _BOX_SDF_TEMPLATE = """
         <link name="link">
             <pose>{cx} {cy} {cz} 0 0 0</pose>{body}
             <visual name="{visual}">
-                <geometry><box><size>{sx} {sy} {sz}</size></box></geometry>
+                <geometry>{geometry}</geometry>
                 {material}
             </visual>
             <collision name="collision">
@@ -2202,7 +2244,7 @@ def _generate_box_sdf(
     name: str,
     size: tuple[float, float, float],
     center: tuple[float, float, float] = (0.0, 0.0, 0.0),
-    textures: dict[str, str] | None = None,
+    look: Look | None = None,
     velocity: tuple[float, float, float] | None = None,
     comb: bool = False,
     in_wall: bool = False,
@@ -2219,7 +2261,7 @@ def _generate_box_sdf(
         body = _MOVING_BOX_BODY_SDF.format(mass=m, ixx=m * (sy * sy + sz * sz) / 12.0, iyy=m * (sx * sx + sz * sz) / 12.0, izz=m * (sx * sx + sy * sy) / 12.0)
         plugin = _MOVING_BOX_PLUGIN_SDF.format(vx=velocity[0], vy=velocity[1], vz=velocity[2])
     static = 'true' if velocity is None else 'false'
-    return _BOX_SDF_TEMPLATE.format(name=name, visual="in_wall" if in_wall else "visual", static=static, sx=sx, sy=sy, sz=sz, cx=cx, cy=cy, cz=cz, material=_wall_material_sdf(textures), body=body, plugin=plugin, surface=surface)
+    return _BOX_SDF_TEMPLATE.format(name=name, visual="in_wall" if in_wall else "visual", static=static, sx=sx, sy=sy, sz=sz, cx=cx, cy=cy, cz=cz, geometry=_box_geometry(size, look), material=_wall_material_sdf(look), body=body, plugin=plugin, surface=surface)
 
 
 def _body_frame(orientation: Orientation, velocity: tuple[float, float, float]) -> tuple[float, float, float]:

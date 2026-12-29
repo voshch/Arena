@@ -8,6 +8,8 @@ import threading
 
 import pytest
 
+from clocks import Clock
+
 
 @pytest.fixture(scope="module", autouse=True)
 def _require_ament() -> None:
@@ -62,15 +64,43 @@ def _probe_class() -> type:
     from arena_rclpy_mixins.LifecycleClient import AsyncLifecycleClient
     from arena_rclpy_mixins.ROSParamServer import ROSParamServer
     from arena_rclpy_mixins.ServiceNamespace import ServiceNamespace
+    from arena_rclpy_mixins.Time import Time
 
     from arena_runtime.env.constants.runtime import Configuration
 
     class Probe(AsyncLifecycleClient, ServiceNamespace, ROSParamServer):
+        skew = Clock()
+        launches = 0
+
         def __init__(self, *args: object, **kwargs: object) -> None:
             super().__init__(*args, **kwargs)
             self.conf = Configuration(self)
 
+        @property
+        def wall_time(self) -> Time:
+            return super().wall_time + Time.from_float(self.skew.ahead)
+
+        async def do_launch_tracked(self, launch_description: object) -> object:
+            self.launches += 1
+            return await super().do_launch_tracked(launch_description)
+
     return Probe
+
+
+def _node_processes(name: str) -> dict[int, str]:
+    """The namespace of each running process whose command line names it as the node name, by its pid."""
+    found: dict[int, str] = {}
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit():
+            continue
+        try:
+            with open(f"{entry.path}/cmdline", "rb") as f:
+                remaps = dict(arg.split(":=", 1) for arg in f.read().decode(errors="replace").split("\0") if arg.startswith(("__node:=", "__ns:=")))
+        except OSError:
+            continue
+        if remaps.get("__node") == name:
+            found[int(entry.name)] = remaps.get("__ns", "/")
+    return found
 
 
 async def _graph_settles(node, namespace: str, wanted: dict[str, int], timeout: float) -> list[str]:
@@ -95,7 +125,7 @@ def test_relaunch_replaces_the_bringup_in_the_namespace() -> None:
     context = Context()
     rclpy.init(context=context)
 
-    async def main() -> tuple[bool, bool, bool, list[str], list[str]]:
+    async def main() -> tuple[bool, bool, bool, dict[int, str], dict[int, str], list[str]]:
         node = _probe_class()("probe", namespace=namespace, context=context)
         executor = SingleThreadedExecutor(context=context)
         executor.add_node(node)
@@ -109,31 +139,34 @@ def test_relaunch_replaces_the_bringup_in_the_namespace() -> None:
             assert first is not None
             await asyncio.wait_for(handler.ensure_map_server(), timeout=150.0)
             first_active = await node.wait_for_lifecycle_state_async(map_server, active, timeout=5.0)
+            before = _node_processes("map_server")
             await handler.launch_map_server("warn")
             first_gone = first.task.done()
             await asyncio.wait_for(handler.ensure_map_server(), timeout=150.0)
             relaunch_active = await node.wait_for_lifecycle_state_async(map_server, active, timeout=5.0)
-            names = await _graph_settles(node, f"{namespace}/probe", {"map_server": 1}, timeout=15.0)
+            after = _node_processes("map_server")
             root = await _graph_settles(node, "/", {"map_server": 0}, timeout=15.0)
-            return first_active, first_gone, relaunch_active, names, root
+            return first_active, first_gone, relaunch_active, before, after, root
         finally:
             await node.kill_launches()
             executor.shutdown()
             node.destroy_node()
 
     try:
-        first_active, first_gone, relaunch_active, names, root = asyncio.run(main())
+        first_active, first_gone, relaunch_active, before, after, root = asyncio.run(main())
     finally:
         rclpy.shutdown(context=context)
 
     assert first_active
     assert first_gone
     assert relaunch_active
-    assert names.count("map_server") == 1
+    first, second = ({pid for pid, ns in processes.items() if ns == f"{namespace}/probe"} for processes in (before, after))
+    assert len(first) == len(second) == 1
+    assert first.isdisjoint(after)
     assert "map_server" not in root
 
 
-def _ensure_on_unmanaged_map_server(label: str, yaml_filename: str, wanted: dict[str, int]) -> tuple[bool, bool, list[str]]:
+def _ensure_on_unmanaged_map_server(label: str, yaml_filename: str, wanted: dict[str, int]) -> tuple[bool, bool, list[str], dict[int, str]]:
     import launch
     import launch.events.process
     import launch_ros.actions
@@ -149,7 +182,7 @@ def _ensure_on_unmanaged_map_server(label: str, yaml_filename: str, wanted: dict
     context = Context()
     rclpy.init(context=context)
 
-    async def main() -> tuple[bool, bool, list[str]]:
+    async def main() -> tuple[bool, bool, list[str], dict[int, str]]:
         node = _probe_class()("probe", namespace=namespace, context=context)
         executor = SingleThreadedExecutor(context=context)
         executor.add_node(node)
@@ -178,9 +211,15 @@ def _ensure_on_unmanaged_map_server(label: str, yaml_filename: str, wanted: dict
         try:
             await node.do_launch_tracked(unmanaged)
             unconfigured = await node.wait_for_lifecycle_state_async(map_server, lifecycle_msgs.msg.State.PRIMARY_STATE_UNCONFIGURED, timeout=60.0)
-            await asyncio.wait_for(handler.ensure_map_server(), timeout=150.0)
+            hurry = asyncio.ensure_future(node.skew.run_until(lambda: node.launches > 1, 1.0, every=0.1, patience=150.0))
+            try:
+                await asyncio.wait_for(handler.ensure_map_server(), timeout=150.0)
+            finally:
+                hurry.cancel()
             active = await node.wait_for_lifecycle_state_async(map_server, lifecycle_msgs.msg.State.PRIMARY_STATE_ACTIVE, timeout=5.0)
-            return unconfigured, active, await _graph_settles(node, f"{namespace}/probe", wanted, timeout=15.0)
+            names = await _graph_settles(node, f"{namespace}/probe", wanted, timeout=15.0)
+            managers = {pid: ns for pid, ns in _node_processes("lifecycle_manager_map_server").items() if ns == f"{namespace}/probe"}
+            return unconfigured, active, names, managers
         finally:
             await node.kill_launches()
             executor.shutdown()
@@ -193,15 +232,16 @@ def _ensure_on_unmanaged_map_server(label: str, yaml_filename: str, wanted: dict
 
 
 def test_ensure_moves_an_answering_map_server_to_active_without_a_relaunch() -> None:
-    unconfigured, active, names = _ensure_on_unmanaged_map_server("unmanaged", "", {"map_server": 1, "lifecycle_manager_map_server": 1})
+    unconfigured, active, names, managers = _ensure_on_unmanaged_map_server("unmanaged", "", {"map_server": 1})
 
     assert unconfigured
     assert active
     assert "lifecycle_manager_map_server" not in names
+    assert not managers
 
 
 def test_ensure_relaunches_an_answering_map_server_that_does_not_advance() -> None:
-    unconfigured, active, names = _ensure_on_unmanaged_map_server("stuck", "/nonexistent/map.yaml", {"map_server": 1, "lifecycle_manager_map_server": 1})
+    unconfigured, active, names, _ = _ensure_on_unmanaged_map_server("stuck", "/nonexistent/map.yaml", {"map_server": 1, "lifecycle_manager_map_server": 1})
 
     assert unconfigured
     assert active

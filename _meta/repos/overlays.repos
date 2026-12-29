@@ -7,3 +7,7 @@ repositories:
     type: git
     url: https://github.com/ros-controls/gz_ros2_control.git
     version: jazzy
+  deps/launch_ros:
+    type: git
+    url: https://github.com/ros2/launch_ros.git
+    version: jazzy

@@ -1,4 +1,3 @@
-#! /usr/bin/env python
 """Preload all assets referenced by a world via the standard arena_models resolvers.
 
 Resolves every identifier that the world description and its scenarios reference,
@@ -7,6 +6,7 @@ The normal resolver chain (world-local → shared local → network provider) do
 any missing assets to disk under ``ARENA_ASSETS_DIR/<provider>``. With MuJoCo installed
 it also cuts the collision pieces and converts the meshes and rigs it has none of yet.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -20,17 +20,17 @@ from pathlib import Path
 
 import numpy as np
 import yaml
+
 from arena_assets import hulls
 from arena_assets.hulls import Shape
-
 from arena_simulation_setup.tree import Identifier, Verdict
 from arena_simulation_setup.tree.assets.Human import HumanIdentifier
 from arena_simulation_setup.tree.assets.Object import ObjectIdentifier
 from arena_simulation_setup.tree.assets.Sound import SoundIdentifier
 from arena_simulation_setup.tree.assets.sound_catalog import SoundLibrary
+from arena_simulation_setup.tree.World import WorldIdentifier, WorldView, world_assets
 from arena_simulation_setup.utils.models import ModelType
 from arena_simulation_setup.utils.models.meshes import MESH_MODEL_TYPES, collision_meshes, visual_meshes
-from arena_simulation_setup.tree.World import WorldIdentifier, WorldView, world_assets
 
 
 async def _resolve_all(identifiers: list[Identifier]) -> tuple[int, int]:
@@ -110,7 +110,7 @@ def _write_record(path: Path, solids: dict[Shape, list[Path]]) -> None:
         for source in dict.fromkeys(sources):
             kept = hulls.pieces(source, shape) if source.is_file() else None
             pieces_file = hulls.find(source, shape) if kept else None
-            if pieces_file is not None and refused(str(pieces_file)):
+            if kept is not None and pieces_file is not None and refused(str(pieces_file)):
                 kept = hulls.Hulls((np.concatenate(kept.pieces),), 'fallback hull, MuJoCo refuses a piece')
             meshes.append({'mesh': source.name, 'key': hulls.key(source, shape) if source.is_file() else None, 'shape': shape.value, 'method': kept.method if kept else 'none', 'pieces': len(kept.pieces) if kept else 0})
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -193,10 +193,3 @@ def main() -> int:
         if not args.no_pieces and importlib.util.find_spec('arena_mujoco') is not None:
             _prepare(identifiers, args.dry_run, args.record)
     return 0 if n_ok == n_total else 1
-
-
-if __name__ == '__main__':
-    try:
-        raise SystemExit(main())
-    except KeyboardInterrupt:
-        raise SystemExit(130) from None

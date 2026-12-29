@@ -4,11 +4,12 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 
 import attrs
 from arena_rclpy_mixins.params import ParamHandle
-from arena_runtime.env.task_api import FollowPhase, GoToPhase, LoopPhase, Realizer, TaskPhase, TaskRequest
+from arena_runtime.env.task_api import FollowPhase, GoToPhase, LoopPhase, Realizer, RobotManager, TaskPhase, TaskRequest
 from arena_runtime.env.task_layer import FleetEntry, ResetPlan, RobotReset, TaskContext
 from arena_runtime.shared import Pose, Position, PositionRadius
 from arena_simulation_setup.tree.World import WorldIdentifier
-from arena_simulation_setup.tree.World.Scenario import RobotGoal, Scenario
+from arena_simulation_setup.tree.World.Scenario import RobotGoal, Scenario, ScenarioView
+from arena_simulation_setup.tree.World.start_check import model_outline, robot_outline, start_warnings
 
 from task_generator.tasks.mode import TaskModeKwargs
 from task_generator.tasks.robots import TM_Robots
@@ -120,6 +121,8 @@ class TM_Scenario(TM_Robots):
         live_robots = list(self._ctx.robots.values())
         pairs = pair_robots([(robot.name, robot.model_name) for robot in live_robots], SCENARIO_ROBOTS)
 
+        await self._check_starts(scenario_view, scenario, {entry: live_robots[index] for index, entry in pairs.items()})
+
         self._idle_robots = idle_robots([(robot.name, robot.model_name) for robot in live_robots], SCENARIO_ROBOTS)
 
         if len(pairs) < len(live_robots) and SCENARIO_ROBOTS:
@@ -156,6 +159,21 @@ class TM_Scenario(TM_Robots):
         self._ctx.world_manager.set_mechanism_map(bool(self._mechanism_map.value), agents)
         return plan
 
+    async def _check_starts(self, scenario_view: ScenarioView, scenario: Scenario, robots: Mapping[int, RobotManager]) -> None:
+        """Warn about the robot starts on a wall or outside every zone, once per world, scenario and fleet."""
+        key = (str(self._ctx.world_manager.loaded_world), str(scenario_view.path), tuple(sorted((index, robot.name, robot.model_name) for index, robot in robots.items())))
+        if key in self._starts_checked:
+            return
+        self._starts_checked.add(key)
+        try:
+            outlines = {index: robot_outline(robots[index].caps) if index in robots else model_outline(entry.model) for index, entry in enumerate(scenario.robots) if index in robots or entry.model}
+            warnings = await start_warnings(scenario, self._ctx.world_manager.world, outlines)
+        except Exception as exc:
+            self._logger.warning(f"scenario {scenario_view.path.name}: robot starts not checked: {exc!r}")
+            return
+        for warning in warnings:
+            self._logger.warning(f"scenario {scenario_view.path.name}: {warning}")
+
     async def teardown(self) -> None:
         self._ctx.world_manager.set_mechanism_map(False, [])
         await super().teardown()
@@ -172,6 +190,7 @@ class TM_Scenario(TM_Robots):
 
     def __init__(self, **kwargs: typing.Unpack[TaskModeKwargs]) -> None:
         TM_Robots.__init__(self, **kwargs)
+        self._starts_checked: set[tuple[str, str, tuple[tuple[int, str, str], ...]]] = set()
 
         params = ScenarioRobotParams(self.node, namespace=self.namespace())
         self._config = params.FILE

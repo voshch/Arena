@@ -13,7 +13,7 @@ from arena_simulation_setup.generative.world.barn_cylinder import WorldGenerator
 from arena_simulation_setup.generative.world.empty import WorldGeneratorEmpty
 from arena_simulation_setup.generative.world.hallway import WorldGeneratorHallway
 from arena_simulation_setup.generative.world.utils import line_pairs, to_corners, to_walls
-from arena_simulation_setup.generative.world.world_generator import save_generated
+from arena_simulation_setup.generative.world.world_generator import main, save_generated
 from arena_simulation_setup.tree.assets.Material import MaterialIdentifier
 from arena_simulation_setup.tree.World import WorldView, describe
 from arena_simulation_setup.tree.World.Scenario import ScenarioView
@@ -234,6 +234,30 @@ def test_generated_files_stay_inside_the_world(tmp_path):
     gen = WorldGeneratorEmpty({}, random.Random(0))
     with pytest.raises(ValueError, match="outside the world directory"):
         save_generated(WorldView(tmp_path / "empty"), gen.compute(), {"../escape.yaml": b""})
+
+
+def test_generate_world_without_arguments_shows_its_help_with_the_generators(capsys):
+    with pytest.raises(SystemExit) as exit_:
+        main(["generate_world"])
+    err = capsys.readouterr().err
+    assert exit_.value.code == 2
+    assert "usage: generate_world" in err and "empty" in err and "barn" in err
+
+
+def test_generate_world_lists_the_generators_for_one_it_does_not_know(capsys):
+    with pytest.raises(SystemExit) as exit_:
+        main(["generate_world", "w", "no_such_generator"])
+    err = capsys.readouterr().err
+    assert exit_.value.code == 2
+    assert "invalid choice: 'no_such_generator'" in err and "'empty'" in err
+
+
+@pytest.mark.parametrize("config", ["{bad", "[1]"])
+def test_generate_world_refuses_a_config_that_is_not_a_json_object(capsys, config):
+    with pytest.raises(SystemExit) as exit_:
+        main(["generate_world", "w", "empty", config])
+    assert exit_.value.code == 2
+    assert f"config {config!r} is not" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------

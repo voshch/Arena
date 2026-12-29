@@ -15,7 +15,7 @@ import rosgraph_msgs.msg
 from arena_rclpy_mixins.Time import Time
 from rosidl_runtime_py.utilities import get_message
 
-from arena_runtime.lockstep_gates import Channel, ChannelRegistry, ChannelSpec, GateLedger, Pacer, parse_channel_entry, step_slice
+from arena_runtime.lockstep_gates import Channel, ChannelRegistry, ChannelSpec, GateLedger, Pacer, channel_label, describe_publishers, describe_silence, parse_channel_entry, step_slice
 
 if typing.TYPE_CHECKING:
     import std_msgs.msg
@@ -544,7 +544,9 @@ class LockstepScheduler:
         loop = self._node.event_loop
 
         def _cb(msg: _Stamped) -> None:
-            ledger.observe(channel, Time.from_msg(msg.header.stamp).to_seconds())
+            stamp = Time.from_msg(msg.header.stamp).to_seconds()
+            ledger.observe(channel, stamp)
+            channel.heard = (stamp, self._node.wall_time.to_seconds())
             loop.call_soon_threadsafe(self._arrived.set)
 
         return self._node.create_subscription(get_message(channel.spec.type_name), channel.topic, _cb, 10)
@@ -554,41 +556,58 @@ class LockstepScheduler:
         next_warn = 10.0
         stalled = False
         nudged = False
+        reported: list[Channel] = []
+        labels: list[str] = []
+        outcome = 'cancelled'
         due_time = Time.from_float(ledger.tick)
-        while True:
-            self._arrived.clear()
-            if self._gate_key() != version:
-                # a deregistered channel (env despawn) must not stall the tick forever
-                version = self._gate_key()
-                gated = self._gated()
-                hard_due = [ch for ch in hard_due if ch.topic in gated]
-            waiting = ledger.waiting(hard_due)
-            if not waiting:
-                break
-            elapsed = (self._node.wall_time - start).to_seconds()
-            if elapsed >= _STALL_AFTER and not stalled:
-                stalled = True
-                self._publish_stall(ledger, due_time, hard_due)
-            if elapsed >= next_warn:
-                for ch in waiting:
-                    self._node.get_logger().warning(f"lockstep: waiting on {ch.name} ({ch.topic}) for {elapsed:.0f}s")
-                self._publish_stall(ledger, due_time, hard_due)
-                next_warn += 10.0
-            threshold = next_warn if stalled else min(_STALL_AFTER, next_warn)
-            timeout = max(threshold - elapsed, 0.01)
-            if stalled:
-                timeout = min(timeout, _CLOCK_NUDGE_S)
-            try:
-                await asyncio.wait_for(self._arrived.wait(), timeout=timeout)
-            except TimeoutError:
+        try:
+            while True:
+                self._arrived.clear()
+                if self._gate_key() != version:
+                    # a deregistered channel (env despawn) must not stall the tick forever
+                    version = self._gate_key()
+                    gated = self._gated()
+                    hard_due = [ch for ch in hard_due if ch.topic in gated]
+                waiting = ledger.waiting(hard_due)
+                if not waiting:
+                    outcome = 'over' if all(ch in hard_due for ch in reported) else 'ended by a dropped channel'
+                    break
+                elapsed = (self._node.wall_time - start).to_seconds()
+                if elapsed >= _STALL_AFTER and not stalled:
+                    stalled = True
+                    self._publish_stall(ledger, due_time, hard_due)
+                if elapsed >= next_warn:
+                    if not reported:
+                        reported = waiting
+                        labels = [channel_label(ch, self._registry.env_of(ch.topic)) for ch in waiting]
+                        self._node.get_logger().warning(f"lockstep: stalled for {elapsed:.0f}s at {ledger.tick:.3f}s, waiting on {' and '.join(self._describe(ledger, ch) for ch in waiting)}")
+                    self._publish_stall(ledger, due_time, hard_due)
+                    next_warn += 10.0
+                threshold = next_warn if stalled else min(_STALL_AFTER, next_warn)
+                timeout = max(threshold - elapsed, 0.01)
                 if stalled:
-                    if not nudged:
-                        nudged = True
-                        self._node.get_logger().info(f"lockstep: repeating /clock {self._node.sim_time.to_seconds():.3f}s while waiting on {', '.join(ch.name for ch in waiting)}")
-                    self._pub_clock.publish(rosgraph_msgs.msg.Clock(clock=self._node.sim_time.to_msg()))
+                    timeout = min(timeout, _CLOCK_NUDGE_S)
+                try:
+                    await asyncio.wait_for(self._arrived.wait(), timeout=timeout)
+                except TimeoutError:
+                    if stalled:
+                        if not nudged:
+                            nudged = True
+                            self._node.get_logger().info(f"lockstep: repeating /clock {self._node.sim_time.to_seconds():.3f}s while waiting on {', '.join(ch.name for ch in waiting)}")
+                        self._pub_clock.publish(rosgraph_msgs.msg.Clock(clock=self._node.sim_time.to_msg()))
+        finally:
+            if reported:
+                ended = ' and '.join(f"{label}, {describe_publishers(self._publishers(ch))}" for label, ch in zip(labels, reported, strict=True))
+                self._node.get_logger().warning(f"lockstep: stall at {due_time.to_seconds():.3f}s {outcome} after {(self._node.wall_time - start).to_seconds():.0f}s, it waited on {ended}")
         self._waiting = []
         if stalled:
             self._publish_status(tick=due_time, arrived=[ch.name for ch in hard_due])
+
+    def _publishers(self, channel: Channel) -> list[str]:
+        return sorted({f"{info.node_namespace.rstrip('/')}/{info.node_name}" for info in self._node.get_publishers_info_by_topic(channel.topic)})
+
+    def _describe(self, ledger: GateLedger, channel: Channel) -> str:
+        return describe_silence(channel, self._registry.env_of(channel.topic), ledger.needed(channel), self._node.wall_time.to_seconds(), self._publishers(channel))
 
     def _publish_stall(self, ledger: GateLedger, due_time: Time, hard_due: list[Channel]) -> None:
         waiting_on = [ch.name for ch in ledger.waiting(hard_due)]

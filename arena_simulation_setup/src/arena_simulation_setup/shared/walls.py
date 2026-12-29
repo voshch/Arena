@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import typing
+from collections.abc import Iterable
 
 import attrs
 
@@ -9,6 +10,8 @@ from arena_simulation_setup.utils.cattrs import Serializable
 from arena_simulation_setup.utils.geometry import Position
 
 if typing.TYPE_CHECKING:
+    import shapely
+
     from arena_simulation_setup.tree.Wall import WallRealization
 
 
@@ -96,3 +99,17 @@ class Wall(Serializable):
         if base + segment.height < goal:
             kept[highest] = (base, attrs.evolve(segment, height=goal - base))
         return [segment for _base, segment in kept], obstacles
+
+
+async def wall_bodies(walls: Iterable[Wall]) -> list[shapely.Polygon]:
+    """Plan outline of every solid segment the walls are built from."""
+    import shapely
+
+    bodies = []
+    for wall in walls:
+        segments, _ = await wall.assets()
+        for segment in segments:
+            line = shapely.LineString([(segment.start.x, segment.start.y), (segment.end.x, segment.end.y)])
+            if segment.solid and line.length > 0.0:
+                bodies.append(line.buffer(segment.width / 2.0, cap_style='flat'))
+    return bodies

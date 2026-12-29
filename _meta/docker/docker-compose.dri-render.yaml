@@ -1,0 +1,4 @@
+services:
+  arena:
+    group_add:
+      - "${HOST_RENDER_GID}"

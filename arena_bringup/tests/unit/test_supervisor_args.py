@@ -58,3 +58,15 @@ def test_render_shared_is_read_for_the_gz_env() -> None:
 
     assert parse_args(["sim:=gazebo"]).render_shared == ""
     assert parse_args(["sim.render.shared:=99", "sim.render.slot:=1"]).render_shared == "99"
+
+
+@_skip
+def test_the_physics_of_a_launch_decide_whether_it_cuts_pieces(tmp_path, monkeypatch) -> None:
+    from arena_bringup.supervisor import launch_physics, needs_pieces, parse_args
+
+    installed = tmp_path / ".installed"
+    installed.write_text("gazebo\nmujoco\nflatsim\n")
+    monkeypatch.setenv("INSTALLED", str(installed))
+    physics = {given: launch_physics(parse_args(given.split())) for given in ("sim:=gazebo", "sim:=gazebo sim.physics:=gazebo", "sim:=mujoco", "sim:=flatsim")}
+    assert physics == {"sim:=gazebo": "mujoco", "sim:=gazebo sim.physics:=gazebo": "gazebo", "sim:=mujoco": "mujoco", "sim:=flatsim": "flatsim"}
+    assert [needs_pieces(given) for given in ("mujoco", "gazebo", None)] == [True, False, True]

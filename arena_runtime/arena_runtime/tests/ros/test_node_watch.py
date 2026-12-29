@@ -18,6 +18,7 @@ import pytest
 
 NS = "/node_watch_probe"
 TIMEOUT = 1.0
+RETIRE_S = 60.0
 _CHILD = """
 import rclpy, sys
 rclpy.init()
@@ -56,12 +57,33 @@ rclpy.spin(node)
 """
 
 
+_LATE_ACTION_CHILD = """
+import os, rclpy, sys
+from arena_robots_msgs.action import GotoPose
+from rclpy.action import ActionServer
+rclpy.init()
+node = rclpy.create_node(sys.argv[1], namespace=sys.argv[2])
+def offer_action():
+    if os.path.exists(sys.argv[3]):
+        node.server = ActionServer(node, GotoPose, "goto_pose", lambda goal: GotoPose.Result())
+        timer.cancel()
+timer = node.create_timer(0.1, offer_action)
+rclpy.spin(node)
+"""
+
+
 _SILENT_CHILD = """
 import rclpy, sys, time
 rclpy.init()
 nodes = [rclpy.create_node(name, namespace=sys.argv[1]) for name in sys.argv[2:]]
 time.sleep(3600)
 """
+
+
+@pytest.fixture(autouse=True)
+def _own_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test's nodes in a namespace of their own."""
+    monkeypatch.setattr(sys.modules[__name__], "NS", f"/node_watch_probe_{uuid.uuid4().hex[:8]}")
 
 
 def _tally(limit: int = 3) -> typing.Any:
@@ -195,6 +217,78 @@ def test_a_removed_robots_frozen_node_is_neither_pinged_nor_named(rclpy_context:
     _with_pinger(scenario)
 
 
+def test_a_killed_node_counts_as_replaced_once_its_successor_answers(rclpy_context: object) -> None:
+    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        from arena_runtime.env.robot_manager.robot_manager import _REPLACED_PING, _REPLACED_TIMEOUT
+
+        await _until_all_answer(pinger, 4)
+        listed = {f"{NS}/victim"}
+        assert listed <= pinger.present()
+        children["victim"].kill()
+        children["victim"].wait()
+        assert listed <= pinger.present()
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(1.5):
+                await pinger.replaced(listed, {}, 0.5)
+        children.update(_spawn("victim"))
+        async with asyncio.timeout(_REPLACED_TIMEOUT):
+            await pinger.replaced(listed, {}, _REPLACED_PING)
+        pinger.close()
+
+    _with_pinger(scenario)
+
+
+def test_a_node_without_a_successor_counts_as_replaced_once_it_left(rclpy_context: object) -> None:
+    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        from arena_runtime.env.robot_manager.robot_manager import _REPLACED_PING, _REPLACED_TIMEOUT
+
+        children["silent"] = subprocess.Popen([sys.executable, "-c", _SILENT_CHILD, NS, "silent"])
+        await _until_all_answer(pinger, 4)
+        listed = {f"{NS}/silent"}
+        while not listed <= pinger.present():
+            await asyncio.sleep(0.2)
+        waiting = asyncio.create_task(pinger.replaced(listed, {}, _REPLACED_PING))
+        await asyncio.sleep(1.5)
+        assert not waiting.done()
+        children["silent"].send_signal(signal.SIGINT)
+        async with asyncio.timeout(_REPLACED_TIMEOUT):
+            await waiting
+        pinger.close()
+
+    _with_pinger(scenario)
+
+
+def test_a_killed_action_server_counts_as_replaced_once_its_successor_offers_the_action(rclpy_context: object, tmp_path: Path) -> None:
+    def server(offer: Path) -> subprocess.Popen:
+        return subprocess.Popen([sys.executable, "-c", _LATE_ACTION_CHILD, "tasks", NS, str(offer)])
+
+    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        from arena_runtime.env.robot_manager.robot_manager import _REPLACED_PING, _REPLACED_TIMEOUT
+
+        now, later = tmp_path / "now", tmp_path / "later"
+        now.touch()
+        children["tasks"] = server(now)
+        await _until_all_answer(pinger, 5)
+        while not (servers := pinger.action_servers()):
+            await asyncio.sleep(0.2)
+        assert list(servers) == [f"{NS}/goto_pose/_action/status"]
+        children["tasks"].kill()
+        children["tasks"].wait()
+        children["tasks"] = server(later)
+        listed = {f"{NS}/tasks"}
+        async with asyncio.timeout(_REPLACED_TIMEOUT):
+            await pinger.replaced(listed, {}, _REPLACED_PING)
+        waiting = asyncio.create_task(pinger.replaced(listed, servers, _REPLACED_PING))
+        await asyncio.sleep(1.5)
+        assert not waiting.done()
+        later.touch()
+        async with asyncio.timeout(_REPLACED_TIMEOUT):
+            await waiting
+        pinger.close()
+
+    _with_pinger(scenario)
+
+
 def test_a_node_that_dies_mid_episode_is_named(rclpy_context: object) -> None:
     async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
         await _until_all_answer(pinger, 4)
@@ -285,13 +379,15 @@ def test_moveit_helper_nodes_cost_a_round_no_timeout(rclpy_context: object) -> N
 
 
 def _retire(child: subprocess.Popen) -> None:
+    """Stop a child so that its node leaves the graph at once, failing on one that ignores SIGINT."""
     child.send_signal(signal.SIGCONT)
     child.send_signal(signal.SIGINT)
     try:
-        child.wait(timeout=5.0)
+        child.wait(timeout=RETIRE_S)
     except subprocess.TimeoutExpired:
         child.kill()
         child.wait()
+        raise AssertionError(f"child {child.args[3]} ignored SIGINT for {RETIRE_S:.0f} s") from None
 
 
 def _on_running_env(scenario: typing.Callable[[typing.Any, typing.Any, dict[str, subprocess.Popen]], typing.Coroutine[typing.Any, typing.Any, None]], *, auto_reset: bool = False, period: float = 1.0, misses: int = 2, spawn: bool = True) -> None:
@@ -324,7 +420,8 @@ def _on_running_env(scenario: typing.Callable[[typing.Any, typing.Any, dict[str,
                 finally:
                     for child in children.values():
                         _retire(child)
-                    await _until(lambda: not children.keys() & set(rig.probe.get_node_names()), "the children to leave the graph")
+                    mine = {(name, env.get_namespace()) for name in children}
+                    await _until(lambda: not mine & set(rig.probe.get_node_names_and_namespaces()), "the children to leave the graph")
                     await asyncio.wait_for(env.teardown(), 60.0)
             finally:
                 rig.executor.remove_node(env)

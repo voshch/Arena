@@ -37,11 +37,11 @@ def test_spawn_static_sends_a_pose_only_when_both_coordinates_are_given(run, pee
 
 
 def test_spawn_robot_forwards_args_and_despawn_and_move_reach_the_node(run, peers):
-    spawned = run(entities.entities_spawn_robot("burger", env_id=ENV, immediate=True, args={"mobile": "nav2", "robot.train": False, "radius": 0.2}))
+    spawned = run(entities.entities_spawn_robot("burger", env_id=ENV, immediate=True, args={"mobile.adapter": "nav2", "robot.train": False, "radius": 0.2}))
     assert spawned["name"] == "burger_1"
     _, request = peers.humansim.spawns[-1]
     assert request.immediate is True
-    assert {pair.key: pair.value for pair in request.args} == {"mobile": "nav2", "robot.train": "false", "radius": "0.2"}
+    assert {pair.key: pair.value for pair in request.args} == {"mobile.adapter": "nav2", "robot.train": "false", "radius": "0.2"}
     run(entities.entities_despawn_robot("burger_1", env_id=ENV))
     assert peers.humansim.despawns[-1] == "burger_1"
     moved = run(entities.entities_move(ROBOT, 4.0, 5.0, env_id=ENV, yaw=1.0))

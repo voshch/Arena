@@ -34,9 +34,15 @@ already up, and refusing `env.n:=0` then) and is the canonical entry point
 for most sessions. When an env
 it started fails (its `arena_env_node` exits non-zero, a configure error for
 example), it stops everything it started and exits with that env's exit code.
-An env that shuts down cleanly (`arena env <id> down`, an eviction) does not
+An env that shuts down cleanly (`arena env <id> down`) does not
 fail it: a launch that started the runtime keeps running, an attached one ends
-with 0 once none of its children is left.
+with 0 once none of its children is left. When the runtime evicts an env for
+missing heartbeats (`env.heartbeat_timeout`), or an env that runs its own
+episodes gives up (its robots crashed, or failed to reset, in three episodes in
+a row), the launch names it with the reason and its log file, and exits with 1
+if no env is left. When a simulator or renderer process ends by itself, the
+runtime names it with its exit code and last error lines, and the launch ends with a
+nonzero exit code.
 
 ---
 
@@ -80,7 +86,7 @@ arena launch \
     sim:=gazebo \
     world:=map_empty \
     robot:=jackal \
-    robot.mobile.controller:=teb \
+    robot.mobile.controller:=mppi \
     task.robots:=explore \
     task.obstacles:=random
 ```
@@ -89,7 +95,7 @@ arena launch \
 |---|---|
 | `sim:=gazebo` | Starts gz-sim 8 (ogre renderer), on MuJoCo physics when installed, else its own dart physics. `human` defaults to `arena` (arena_humansim) |
 | `world:=map_empty` | Resolved to `arena_simulation_setup/worlds/map_empty/worlds/map_empty.world`; falls back to `configs/gazebo/empty.sdf` if absent |
-| `robot.mobile.controller:=teb` | TEB controller; `mobile` adapter defaults to `nav2` for gazebo, the override lands as ROS param `robot.mobile.controller` and is forwarded to nav2's bringup |
+| `robot.mobile.controller:=mppi` | MPPI controller; `mobile` adapter defaults to `nav2` for gazebo, the override lands as ROS param `robot.mobile.controller` and is forwarded to nav2's bringup |
 | `headless` | Omitted → `false` (sim GUI visible, rviz shown). Pass `headless:=true` to hide the sim GUI (viz also suppressed unless `viz:=true` is set explicitly) |
 | `lockstep:=false` | Free-run the sim instead of the default lockstep scheduler, which advances it tick by tick, gated on every registered hard channel, from bringup on. `arena train` brings the runtime up without it. Toggle later with `arena lockstep on\|off` |
 | `lockstep.paused:=true` | The autostarted lockstep comes up paused (frozen at tick zero) until `arena lockstep resume` |
@@ -248,6 +254,8 @@ node answers within 1 s), then SIGINTs the runtime launch with its
 simulator and waits up to `ARENA_SHUTDOWN_TIMEOUT` (30 s), then SIGTERMs and SIGKILLs the process
 groups still alive. What a launch that exited left running gets its own SIGINT, SIGTERM after 5 s and
 SIGKILL after 8 s. A second Ctrl-C sends SIGTERM to every group, a third SIGKILL.
+Last it ends whatever the launch left behind in any process group and names it. A process that even
+outlives SIGKILL is named too, and the exit code is then nonzero.
 
 To remove an env's sim entities by id, call the cleanup service (or use
 `arena cleanup <env_id>`, see [CLI verbs](#cli-verbs)).
@@ -358,17 +366,17 @@ Add, remove, and list robots in a running fleet at runtime, on top of the
 launch-time `robot:=` seed.
 
 ```bash
-arena robot jackal                       # spawn one jackal (unique auto name)
-arena robot jackal mobile:=manual        # per-instance adapter selection
-arena robot jackal count:=2              # two jackals
-arena robot rm jackal_0                  # despawn by name
-arena robot ls                           # list the current fleet
-arena robot paths 'jackal[top=arm/ur5e]' # list the cap override paths of an entry
+arena robot jackal                        # spawn one jackal (unique auto name)
+arena robot jackal mobile.adapter:=manual # per-instance adapter selection
+arena robot jackal count:=2               # two jackals
+arena robot rm jackal_0                   # despawn by name
+arena robot ls                            # list the current fleet
+arena robot paths 'jackal[top=arm/ur5e]'  # list the cap override paths of an entry
 ```
 
 `<key>:=<value>` tokens describe the robot and are forwarded to the spawn
 service: `name` sets the instance name, `count` spawns that many, and every
-other key reaches `Robot.parse` (e.g. `mobile:=`, `arm:=`). `--flags` control
+other key reaches `Robot.parse` (e.g. `mobile.adapter:=`, `arm:=`). `--flags` control
 the command. Target an env with `--env <id>` or `--ns <ns>` (required when more
 than one env is running); `arena robot ls --all` lists every env.
 
@@ -452,7 +460,7 @@ warning for every period it moves (see
 |---|---|---|
 | `sim.dt` | simulator default | Period of every loop the keys below leave empty. `0` is an error. |
 | `sim.dt.physics` | `sim.dt`, else the simulator's: MuJoCo 2 ms, Isaac 4 ms, Gazebo and dummy 33.3 ms, flatsim the server's | Step of the physics simulator. `0` is an error. |
-| `sim.dt.render` | `sim.dt` | Frame of the simulator you see, the camera frame period. `0`: every physics step, or as close as the simulator can run. With another `sim.physics` it defaults to the period of the env's fastest camera or lidar, at most 33.3 ms under `sim:=mujoco` and in a Gazebo window, and 33.3 ms when the env has neither, and `0` means that default. |
+| `sim.dt.render` | `sim.dt` | Frame of the simulator you see, the camera frame period. `0`: every physics step, or as close as the simulator can run. With another `sim.physics` it defaults to the period of the env's fastest camera or lidar, at most 33.3 ms under `sim:=mujoco` and in a Gazebo window, and 33.3 ms when the env has neither, shorter where a lidar's scans would otherwise come late, and `0` means that default. A value that makes scans come late is kept with a warning. |
 | `sim.dt.ros` | `sim.dt`, else `0.02` raised to the physics step (33.3 ms under Gazebo physics and dummy) | `/clock` and the ROS exchange: joint states, sensors and commands. `0`: every physics step, or as close as the simulator can run. `/clock` also goes out at every step end and pause. |
 
 `sim.dt.physics:=0.005 sim.dt.ros:=0.02` runs MuJoCo or Isaac at the 200 Hz
@@ -546,7 +554,7 @@ shapes of argument:
 | Shape | Example | Lands as | Purpose |
 |---|---|---|---|
 | `robot.<cap>:=<kind>` | `robot.mobile:=rosnav_rl`, `robot.mobile:=drl`, `robot.mobile:=meshnav` | `robot.<cap>_adapter` | Pick which `Bringup` runs for the cap. |
-| `robot.<cap>.<key>:=<val>` | `robot.mobile.controller:=teb`, `robot.mobile.agent:=jackal_pretrained` | `robot.<cap>.<key>` | Override a value from the `<cap>` section of `caps.yaml`. Nav2 keys `local_planner` and `global_planner` are deprecated spellings of `controller` and `planner`. |
+| `robot.<cap>.<key>:=<val>` | `robot.mobile.controller:=mppi`, `robot.mobile.agent:=jackal_pretrained` | `robot.<cap>.<key>` | Override a value from the `<cap>` section of `caps.yaml`. Nav2 keys `local_planner` and `global_planner` are deprecated spellings of `controller` and `planner`. |
 | `robot.<cap>.<kind>.<key>:=<val>` | `robot.mobile.nav2.controller:=mppi`, `robot.mobile.nav2.composition:=false` | `robot.<cap>.<kind>.<key>` | The same for one adapter kind, like its nested block in `caps.yaml`. Wins over the flat key, and warns on a robot bound to another kind. Keys only nav2 reads: `controller`, `planner`, `inter_planner`, `params_overlay`, `composition`. The flat forms keep working. |
 | `robot.<cap>.planner:=<name>` | `robot.mobile.planner:=drlvo`, `robot.mobile:=drl robot.mobile.planner:=drlvo` | `robot.<cap>.<driver>.<key>` | Search the drivers of the cap for the name (only the given driver when `robot.<cap>:=<driver>` is set) and write the key it fits. A name that fits none is an error listing the names that fit. `robot.planner:=<name>` is the same search over every planner, and the most specific level wins, with a warning when two contradict. |
 | `<adapter-kwarg>:=<val>` | `global_planner:=nav2/navfn` | `robot.<cap>.<key>` (via the adapter's launch file) | Adapter-internal launch kwargs (nav2 planner names, or the `<family>/<kind>` form consumed by the `drl` adapter). |
@@ -668,7 +676,8 @@ None of these verbs killall anything. `arena launch` checks for an existing
 runtime via `/arena/register_env`: if present, it attaches additively
 (spawning `env.n` more envs against the existing runtime) and errors out
 only if `sim:=` on the command line mismatches the running runtime's `sim`
-parameter. `arena runtime` will fail if another `/arena` node is already
+parameter. The search for one takes 5 s when none runs, the assets of `world:=` are
+checked and fetched meanwhile. `arena runtime` will fail if another `/arena` node is already
 registered (ROS doesn't allow duplicate node names); kill the prior one
 manually or call `arena cleanup` on its envs first.
 
@@ -680,7 +689,8 @@ The message names the packages and the `arena rebuild <package>` that
 cleans and rebuilds them and their dependents, since a definition older than
 its generated code does not regenerate under `arena build`. `arena fork new`
 rebuilds them the same way. `ARENA_ALLOW_STALE=1` turns the refusal
-into a warning. Python sources follow the symlink install, generated message
+into a warning. A check that passed is repeated once a file it read has another
+size or date. Python sources follow the symlink install, generated message
 code does not.
 
 ### Shell completion

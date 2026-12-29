@@ -1,7 +1,9 @@
+import re
 import typing
 from collections.abc import Mapping
 
 import launch
+import launch.event_handlers
 import launch.events.process
 import launch.launch_description_source
 import launch_ros.actions
@@ -97,6 +99,7 @@ def gz_services_bridge() -> launch_ros.actions.Node:
         arguments=[
             '/world/default/create@ros_gz_interfaces/srv/SpawnEntity',
             '/world/default/remove@ros_gz_interfaces/srv/DeleteEntity',
+            '/world/default/remove/blocking@ros_gz_interfaces/srv/DeleteEntity',
             '/world/default/set_pose@ros_gz_interfaces/srv/SetEntityPose',
             '/world/default/control@ros_gz_interfaces/srv/ControlWorld',
         ],
@@ -107,3 +110,47 @@ def fail_without(event: launch.events.process.ProcessExited, context: launch.Lau
     """The `on_exit` of a process that never ends by itself: fail the launch, unless it is shutting down already."""
     if not context.is_shutdown:
         raise RuntimeError(f'{event.process_name} exited with code {event.returncode}')
+
+
+class NeededProcess(launch.actions.ExecuteProcess):
+    """A process that never ends by itself: when it does, the launch fails with its name, exit code and last errors."""
+
+    _TAIL_CHARS = 20_000
+    _LATE_OUTPUT_S = 0.5
+    _ERROR = re.compile(r"error|fatal|abort|exception|fault|fail|unable|cannot|can't|couldn't|could not|what\(\)", re.IGNORECASE)
+    _LAUNCH_FAILED = re.compile(r"Caught exception in launch[^:]*: ")
+    _RUBY_DUMP = "[BUG]"
+    _STACK_FRAME = re.compile(r"#\d+ ")
+    _COLOR = re.compile(r"\x1b\[[0-9;]*m")
+
+    def __init__(self, **kwargs: typing.Any) -> None:
+        super().__init__(on_exit=self._on_exit, **kwargs)
+        self._tail = ""
+
+    def execute(self, context: launch.LaunchContext) -> list[launch.LaunchDescriptionEntity] | None:
+        context.register_event_handler(launch.event_handlers.OnProcessIO(target_action=self, on_stdout=self._note, on_stderr=self._note))
+        return super().execute(context)
+
+    def _note(self, event: launch.events.process.ProcessIO) -> None:
+        self._tail = (self._tail + event.text.decode(errors="replace"))[-self._TAIL_CHARS :]
+
+    def _on_exit(self, event: launch.events.process.ProcessExited, context: launch.LaunchContext) -> list[launch.LaunchDescriptionEntity] | None:
+        if context.is_shutdown:
+            return None
+        return [launch.actions.TimerAction(period=self._LATE_OUTPUT_S, actions=[launch.actions.OpaqueFunction(function=self._fail, args=[event])])]
+
+    def _fail(self, context: launch.LaunchContext, event: launch.events.process.ProcessExited) -> None:
+        if not context.is_shutdown:
+            errors = self.last_errors(self._tail)
+            raise RuntimeError(f"{event.process_name} exited with code {event.returncode}" + (f" ({errors})" if errors else ""))
+
+    @classmethod
+    def last_errors(cls, output: str) -> str:
+        """The failure a nested launch named, else the last three error lines, else the last three lines."""
+        lines = [line.strip() for line in cls._COLOR.sub("", output).splitlines() if line.strip() and not cls._STACK_FRAME.match(line.strip())]
+        for line in reversed(lines):
+            if named := cls._LAUNCH_FAILED.search(line):
+                return line[named.end() :]
+        dump = next((index for index, line in enumerate(lines) if cls._RUBY_DUMP in line), len(lines))
+        lines = lines[: dump + 1]
+        return " | ".join(([line for line in lines if cls._ERROR.search(line)] or lines)[-3:])

@@ -14,11 +14,11 @@ import xml.etree.ElementTree as ET
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription, SomeSubstitutionsType
-from launch.actions import ExecuteProcess, GroupAction, LogInfo, OpaqueFunction, SetEnvironmentVariable
+from launch.actions import GroupAction, LogInfo, OpaqueFunction, SetEnvironmentVariable
 from launch.conditions import IfCondition
 from launch.substitutions import PathJoinSubstitution
 
-from arena_bringup.actions import gz_services_bridge
+from arena_bringup.actions import NeededProcess, gz_services_bridge
 from arena_bringup.defaults import gz_discovery_env
 from arena_bringup.future import IfElseSubstitution, PythonExpression  # noqa
 from arena_bringup.gazebo_gui import fixed_viewport_config, parse_resolution
@@ -63,6 +63,8 @@ _VGLRUN = '/opt/VirtualGL/bin/vglrun'
 _GLXINFO = '/opt/VirtualGL/bin/glxinfo'
 _VGL = [_VGLRUN, '-d', 'egl']
 _XVFB_TIMEOUT = 10.0
+_GZ_STOP_S = 15.0
+"""Time `gz sim` gets to stop: it gives its window 5 s and then its server 5 s, longer on a busy core, before it kills them."""
 _SOFTWARE_RENDERERS = ('llvmpipe', 'softpipe', 'swrast')
 
 
@@ -104,6 +106,28 @@ def _private_display() -> str:
     if not number:
         raise RuntimeError(f"Xvfb served no display within {_XVFB_TIMEOUT:.0f} s")
     return f":{number}"
+
+
+_EGL_PROBE = """
+import ctypes as c
+egl = c.CDLL('libEGL.so.1')
+egl.eglGetProcAddress.restype = c.c_void_p
+query = c.CFUNCTYPE(c.c_uint, c.c_int, c.POINTER(c.c_void_p), c.POINTER(c.c_int))(egl.eglGetProcAddress(b'eglQueryDevicesEXT'))
+display = c.CFUNCTYPE(c.c_void_p, c.c_uint, c.c_void_p, c.c_void_p)(egl.eglGetProcAddress(b'eglGetPlatformDisplayEXT'))
+egl.eglQueryString.restype, egl.eglQueryString.argtypes = c.c_char_p, [c.c_void_p, c.c_int]
+devices, count = (c.c_void_p * 16)(), c.c_int()
+query(16, devices, c.byref(count))
+displays = [d for device in devices[: count.value] if (d := display(0x313F, device, None))]
+raise SystemExit(not any(egl.eglInitialize(c.c_void_p(d), None, None) and egl.eglQueryString(d, 0x3053) == b'NVIDIA' for d in displays))
+"""
+
+
+def _egl_renders() -> bool:
+    """Whether EGL opens the NVIDIA GPU, which ogre2 needs to render headless."""
+    try:
+        return subprocess.run([sys.executable, '-c', _EGL_PROBE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
 
 
 def _select_render_engine() -> str:
@@ -240,6 +264,16 @@ def generate_launch_description():
         else_value=desired_world,
     )
 
+    def _load_render_engine_at_start(world_sdf_path: str) -> None:
+        """Add the lidar nobody reads to the world SDF in place, gz loads its render engine once a sensor exists."""
+        tree = ET.parse(world_sdf_path)
+        world_el = tree.getroot().find('world')
+        model_el = ET.parse(os.path.join(package_root, 'configs', 'gazebo', 'render_engine.sdf')).getroot().find('model')
+        if world_el is None or model_el is None:
+            raise RuntimeError(f'{world_sdf_path} holds no world or render_engine.sdf no model')
+        world_el.append(model_el)
+        tree.write(world_sdf_path, xml_declaration=True, encoding='utf-8')
+
     def _render_only_world(world_sdf_path: str) -> None:
         """Strip the physics of the world SDF in place, it then steps once per pose packet."""
         tree = ET.parse(world_sdf_path)
@@ -370,6 +404,8 @@ def generate_launch_description():
             gz_args += " -s"
             if engine == "ogre2":
                 gz_args += " --headless-rendering"
+                if _egl_renders():
+                    _load_render_engine_at_start(resolved_world)
             elif not os.environ.get('DISPLAY'):
                 display = _private_display()
         else:
@@ -393,11 +429,12 @@ def generate_launch_description():
         gz_bin = shutil.which('gz')
         if gz_bin is None:
             raise RuntimeError("gz not found on PATH")
-        gz_server = ExecuteProcess(
+        gz_server = NeededProcess(
             cmd=[*(_VGL if gpu else []), 'ruby', gz_bin, 'sim', *shlex.split(gz_args), '--force-version', '8'],
             name='gazebo',
             output='screen',
             additional_env=gz_env,
+            sigterm_timeout=str(_GZ_STOP_S),
         )
         return [
             LogInfo(msg=f"gazebo render engine: {engine} (ogre2 = PBR/textures, needs GPU)"),

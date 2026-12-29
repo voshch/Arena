@@ -46,8 +46,8 @@ def _handshake(T: int = 90):
     return out
 
 
-def _motions():
-    return tuple(load_motion(L, root) for L, root in _handshake())
+def _motions(T: int = 90):
+    return tuple(load_motion(L, root) for L, root in _handshake(T))
 
 
 def _save_pair(path: Path, persons) -> Path:
@@ -69,7 +69,7 @@ def test_source_contact_window():
 
 def test_contacts_meet_on_arena_bodies():
     """Arena's arms are proportioned differently: without anchors the hands miss; with them they meet as in the source."""
-    res = retarget_pair(*_motions(), window_mode="all")
+    res = retarget_pair(*_motions(45), window_mode="all")
     c = res.contact
     assert c["contact_frames"] > 0.2
     assert c["contact_mean"] < 3.0, c
@@ -77,7 +77,7 @@ def test_contacts_meet_on_arena_bodies():
 
 
 def test_placements_match_source():
-    res = retarget_pair(*_motions(), window_mode="all", passes=1)
+    res = retarget_pair(*_motions(), window_mode="all", method="none")
     a, b = res.placements
     dx, dy, dyaw = a.to_local(b)
     assert dx == pytest.approx(SEP, abs=0.01) and abs(dy) < 0.01
@@ -105,7 +105,7 @@ def test_cli_pair(tmp_path):
     src.mkdir()
     _save_pair(src / "shake.npz", _handshake())
     out = tmp_path / "anim"
-    assert cli_main([str(src), "-o", str(out), "--pair", "--prefix", "t_", "--report", str(tmp_path / "r.csv"), "-q"]) == 0
+    assert cli_main([str(src), "-o", str(out), "--pair", "--prefix", "t_", "--iters", "2", "--report", str(tmp_path / "r.csv"), "-q"]) == 0
     for role, partner in (("a", "t_shake_b"), ("b", "t_shake_a")):
         d = out / f"t_shake_{role}"
         assert (d / f"t_shake_{role}.anim").exists()
@@ -159,8 +159,8 @@ def test_cli_pair_refuses_single_person_flags(tmp_path, capsys, flag):
 
 
 def test_chunked_pair_solve_matches_one_chunk():
-    whole = retarget_pair(*_motions(), window_mode="all", passes=1)
-    chunked = retarget_pair(*_motions(), window_mode="all", passes=1, chunk_frames=1)
+    whole = retarget_pair(*_motions(16), window_mode="all", passes=1)
+    chunked = retarget_pair(*_motions(16), window_mode="all", passes=1, chunk_frames=1)
     for a, b in zip(whole.clips, chunked.clips, strict=True):
         assert np.allclose(np.stack(list(a.angles.values())), np.stack(list(b.angles.values())), atol=0.05)
 

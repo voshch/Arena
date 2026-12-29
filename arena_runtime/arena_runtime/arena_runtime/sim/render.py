@@ -53,6 +53,7 @@ _LATCHED = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.T
 _RELIABLE = rclpy.qos.QoSProfile(depth=100, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE)
 _CLOCK = rclpy.qos.QoSProfile(depth=10, reliability=rclpy.qos.ReliabilityPolicy.BEST_EFFORT)
 _RESEND = 3
+_SCAN = 'sensor_msgs/msg/LaserScan'
 
 
 class MovingBox(typing.NamedTuple):
@@ -112,6 +113,21 @@ def frame_period(cameras: Sequence[Mapping[str, typing.Any]], cap: float) -> flo
     return min((*(period for camera in cameras if (period := float(camera['period'])) > 0.0), cap if cameras else WINDOW_PERIOD_S))
 
 
+def late_scans(cameras: Sequence[Mapping[str, typing.Any]], period: float, step: float) -> list[Mapping[str, typing.Any]]:
+    """The lidars of `cameras` whose scans come later than due with a frame every `period` on a clock of `step`."""
+    if period <= step + 1e-6:
+        return []
+    ratios = ((camera, float(camera['period']) / period) for camera in cameras if camera.get('type') == _SCAN and float(camera['period']) > 0.0)
+    return [camera for camera, ratio in ratios if not math.isclose(ratio, round(ratio), abs_tol=1e-3)]
+
+
+def scan_period(cameras: Sequence[Mapping[str, typing.Any]], period: float, step: float) -> float:
+    """The longest render period up to `period` that has every scan of `cameras` on time, at the least the clock's `step`."""
+    scan = min((float(camera['period']) for camera in late_scans(cameras, period, step)), default=0.0)
+    parts = (scan / count for count in range(math.ceil(scan / period), math.ceil(scan / step)))
+    return period if not scan else next((part for part in parts if not late_scans(cameras, part, step)), step)
+
+
 def owned_cameras(manifest: Sequence[Mapping[str, typing.Any]], namespaces: Sequence[str]) -> list[Mapping[str, typing.Any]]:
     """The cameras of the renderer's manifest that publish under one of `namespaces`."""
     return [camera for camera in manifest if any(str(camera['topic']).startswith(namespace.rstrip('/') + '/') for namespace in namespaces)]
@@ -139,6 +155,7 @@ class Rendered(_Physics):
     _render_seen: TimeMsg | None
     _render_queued: TimeMsg | None
     _render_channels: list[LockstepChannel]
+    _render_note: str
     _render_register: asyncio.Lock
     _render_tasks: set[asyncio.Task[None]]
     _render_manifest: list[Mapping[str, typing.Any]]
@@ -148,6 +165,7 @@ class Rendered(_Physics):
     def __init__(self, **kwargs: typing.Unpack[SimKwargs]) -> None:
         super().__init__(**kwargs)
         self._render = self.RENDERER(**kwargs)
+        self._render._missing_materials = self._missing_materials
         self._rendered_robots = {}
         self._render_poses = {}
         self._render_moving = {}
@@ -157,6 +175,7 @@ class Rendered(_Physics):
         self._render_next = 0.0
         self._render_clock = self._render_seen = self._render_queued = None
         self._render_channels = []
+        self._render_note = ''
         self._render_register = asyncio.Lock()
         self._render_tasks = set()
         self._render_manifest = []
@@ -186,7 +205,7 @@ class Rendered(_Physics):
 
     def _claim_cameras(self) -> None:
         cameras = owned_cameras(self._render_manifest, self._namespaces())
-        self._render_period = declare(self.node, NodeParams.RENDER_DT).value or frame_period(cameras, self._render.render_cap())
+        self._render_period = self._fit_scans(cameras)
         channels = [camera_channel(camera, self._render_period) for camera in cameras]
         if channels == self._render_channels:
             return
@@ -197,6 +216,18 @@ class Rendered(_Physics):
         except RuntimeError:
             loop = self.node.event_loop
             loop.call_soon_threadsafe(lambda: self._keep_render_task(loop.create_task(coro)))
+
+    def _fit_scans(self, cameras: Sequence[Mapping[str, typing.Any]]) -> float:
+        """The render period for the claimed `cameras`, a changed or badly set one is named in the log."""
+        wanted, step = declare(self.node, NodeParams.RENDER_DT).value, declare(self.node, NodeParams.SIM_DT_ROS).value
+        shown = wanted or frame_period(cameras, self._render.render_cap())
+        period = wanted or scan_period(cameras, shown, step)
+        names = ', '.join(f"{camera['topic']} ({1.0 / float(camera['period']):g} Hz)" for camera in late_scans(cameras, shown, step))
+        note = f'{self._render.SIM_NAME} draws a frame every {period * 1e3:.3g} ms, ' + ('sim.dt.render:= asks for it, scans come late: ' if wanted else f'{shown * 1e3:.3g} ms would be late for the scans of ') + names if names else ''
+        if note and note != self._render_note:
+            (self._logger.warning if wanted else self._logger.info)(note)
+        self._render_note = note
+        return period
 
     def _keep_render_task(self, task: asyncio.Task[None]) -> None:
         self._render_tasks.add(task)

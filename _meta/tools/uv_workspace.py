@@ -45,7 +45,7 @@ SETUP_KWARG_FIELDS = {
 COMPOSE_PROJECT_KEYS = ("name", "version", "requires-python", "dependencies")
 ENTRY_POINT_FIELDS = ("scripts", "gui-scripts", "entry-points")
 SUPERPROJECT = "."
-REPO_UV_DROPPED = ("package", "default-groups", "workspace", "sources")
+REPO_UV_DROPPED = ("package", "default-groups", "workspace", "sources", "constraint-dependencies", "exclude-newer-package")
 LOCK_HINT = "run python3 _meta/tools/uv_workspace.py lock"
 UV_VERSION = "0.9.26"
 HOOKS_DIR = "_meta/tools/githooks"
@@ -92,7 +92,7 @@ def walk(root: pathlib.Path, *, strict: bool) -> Iterator[tuple[pathlib.Path, li
     """Yield (dir, filenames) under root, pruning skip dirs and, when strict, excluded and ignored subtrees."""
     for dirpath, dirnames, filenames in os.walk(root):
         here = pathlib.Path(dirpath)
-        if strict and IGNORE_MARKERS.intersection(filenames):
+        if strict and here != root and IGNORE_MARKERS.intersection(filenames):
             dirnames[:] = []
             continue
         rel = rel_posix(here, root) if here != root else "."
@@ -416,8 +416,8 @@ def lock_versions(path: pathlib.Path) -> dict[str, set[str]]:
     return versions
 
 
-def collect_pins(root: pathlib.Path, repos: dict[str, list[str]], *, allow_missing: bool) -> dict[str, str]:
-    """Single-version registry pins from the locks of the given repos, refusing cross-repo conflicts."""
+def pin_owners(root: pathlib.Path, repos: dict[str, list[str]], *, allow_missing: bool) -> dict[str, dict[str, list[str]]]:
+    """The locks behind each single-version registry pin, by package and version."""
     owners: dict[str, dict[str, list[str]]] = {}
     for repo, members in sorted(repos.items()):
         home = lock_home(repo, members, root)
@@ -429,10 +429,37 @@ def collect_pins(root: pathlib.Path, repos: dict[str, list[str]], *, allow_missi
                 print(f"warning: {lock_label(home)} locks several versions of {name}, left unpinned", file=sys.stderr)
                 continue
             owners.setdefault(name, {}).setdefault(next(iter(versions)), []).append(lock_label(home))
-    conflicts = [f"  {name}: " + ", ".join(f"{version} in {' '.join(labels)}" for version, labels in sorted(by_version.items())) for name, by_version in sorted(owners.items()) if len(by_version) > 1]
+    return owners
+
+
+def collect_pins(root: pathlib.Path, repos: dict[str, list[str]], *, allow_missing: bool) -> dict[str, str]:
+    """Single-version registry pins from the locks of the given repos, refusing cross-repo conflicts the superproject's lock does not decide."""
+    return settled_pins(pin_owners(root, repos, allow_missing=allow_missing))
+
+
+def decided_version(by_version: dict[str, list[str]]) -> str | None:
+    """The version the superproject's lock holds, or the only one there is."""
+    return next((version for version, labels in by_version.items() if len(by_version) == 1 or lock_label(SUPERPROJECT) in labels), None)
+
+
+def settled_pins(owners: dict[str, dict[str, list[str]]]) -> dict[str, str]:
+    pins = {name: decided_version(by_version) for name, by_version in owners.items()}
+    conflicts = [f"  {name}: " + ", ".join(f"{version} in {' '.join(labels)}" for version, labels in sorted(by_version.items())) for name, by_version in sorted(owners.items()) if pins[name] is None]
     if conflicts:
         raise WorkspaceError("repo locks pin different versions, " + LOCK_HINT + " on a full tree:\n" + "\n".join(conflicts))
-    return {name: next(iter(by_version)) for name, by_version in owners.items()}
+    return {name: version for name, version in pins.items() if version is not None}
+
+
+def report_overruled(owners: dict[str, dict[str, list[str]]], *, listed: bool) -> None:
+    """Say in one line, or with `listed` one per package, where a submodule's lock differs from the superproject's."""
+    overruled = [(name, decided_version(by_version), other, labels) for name, by_version in sorted(owners.items()) for other, labels in sorted(by_version.items()) if other != decided_version(by_version)]
+    if not overruled:
+        return
+    if listed:
+        for name, version, other, labels in overruled:
+            print(f"  {name}: {version}, not the {other} of {' '.join(labels)}")
+    packages, locks = {entry[0] for entry in overruled}, {label for entry in overruled for label in entry[3]}
+    print(f"{lock_label(SUPERPROJECT)} decides {len(packages)} package version(s) that {len(locks)} submodule lock(s) hold differently" + ("" if listed else ", compose --differences lists them"))
 
 
 def compose_text(root: pathlib.Path, out: pathlib.Path, pins: dict[str, str]) -> tuple[str, int]:
@@ -469,7 +496,9 @@ def write_composed(root: pathlib.Path, out: pathlib.Path, pins: dict[str, str]) 
 def run_compose(args: argparse.Namespace) -> int:
     root = args.root
     repos = repo_members(root)
-    write_composed(root, (root / args.out).resolve(), collect_pins(root, repos, allow_missing=False))
+    owners = pin_owners(root, repos, allow_missing=False)
+    write_composed(root, (root / args.out).resolve(), settled_pins(owners))
+    report_overruled(owners, listed=args.differences)
     install_repo_hooks(root, repos)
     return 0
 
@@ -664,6 +693,34 @@ def lock_problems(root: pathlib.Path, home: str, members: list[str], manifest: d
     return [f"{label} is stale ({', '.join(stale)}), {LOCK_HINT}"] if stale else []
 
 
+def bound_problems(root: pathlib.Path, data: dict, members: list[str]) -> list[str]:
+    """Packages the manifests list without an upper bound, with different ones, or with a `~=N.0`, which `colcon test` crashes on, `[tool.arena] unbounded` lists the exceptions. The `shared` packages also go into other environments and only need an upper bound."""
+    settings = data.get("tool", {}).get("arena", {})
+    free = own_packages(root) | {canonical(name) for name in settings.get("unbounded", [])}
+    shared = {canonical(name) for name in settings.get("shared", [])}
+    bounds: dict[str, dict[tuple[str, ...], list[str]]] = {}
+    for place in (SUPERPROJECT, *members):
+        manifest = load_toml(root / place / "pyproject.toml") or {}
+        entries = declared_requirements(manifest).union(*declared_groups(manifest).values())
+        for name, _, specifier in entries:
+            capped = any(part.startswith(("~=", "==", "<")) for part in specifier)
+            if capped and canonical(manifest.get("project", {}).get("name", "")) in shared:
+                continue
+            bounds.setdefault(name, {}).setdefault(specifier, []).append(manifest_label(place))
+    problems = []
+    for name, by_bound in sorted(bounds.items()):
+        if name in free:
+            continue
+        places = "; ".join(f"{','.join(bound) or 'no version'} in {', '.join(sorted(set(labels)))}" for bound, labels in sorted(by_bound.items()))
+        if not all(any(part.startswith(("~=", "==", "<")) for part in bound) for bound in by_bound):
+            problems.append(f"{name} needs a bound such as ~=1.2 ({places}), or a place in [tool.arena] unbounded")
+        elif len(by_bound) > 1:
+            problems.append(f"{name} has different bounds ({places})")
+        elif any(re.fullmatch(r"~=\d+(\.0)+", part) for bound in by_bound for part in bound):
+            problems.append(f"{name} needs its bound as >=N.0,<N+1, `colcon test` crashes on ~=N.0 ({places})")
+    return problems
+
+
 def check(root: pathlib.Path) -> list[str]:
     data = load_root(root)
     problems = []
@@ -687,7 +744,11 @@ def check(root: pathlib.Path) -> list[str]:
         problems += lock_problems(root, home, [] if home in members else members, manifest)
     for member in compute_members(root):
         problems += check_member(member, root)
-    return problems
+    try:
+        collect_pins(root, repos, allow_missing=True)
+    except WorkspaceError as conflict:
+        problems.append(str(conflict))
+    return problems + bound_problems(root, data, compute_members(root))
 
 
 def run_check(args: argparse.Namespace) -> int:
@@ -774,6 +835,7 @@ def build_parser() -> argparse.ArgumentParser:
     members.set_defaults(run=run_members)
     compose = sub.add_parser("compose", parents=[common], help="write the composed uv workspace pyproject.toml, pinned by the present repos' uv.lock files")
     add_out(compose)
+    compose.add_argument("--differences", action="store_true", help="name each package version a submodule's uv.lock holds differently from the root's, which wins")
     compose.set_defaults(run=run_compose)
     lock = sub.add_parser("lock", parents=[common], help="on a full tree, write repo manifests, lock the composed workspace and derive every repo's uv.lock from it")
     add_out(lock)

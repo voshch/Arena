@@ -19,6 +19,8 @@ pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("
 WIDTH, HEIGHT = 32, 24
 FPS = 10
 FRAMES = 10
+CLI = [sys.executable, "-m", "arena_cam.cli"]
+SHORT_HOLD = [sys.executable, "-c", "import sys; from arena_cam import cli, client; client.HOLD_TIMEOUT = 1.0; cli.main(sys.argv[1:])"]
 
 
 class Viewport:
@@ -30,7 +32,7 @@ class Viewport:
         from arena_runtime_msgs.srv import LifecycleHold, LifecycleStep
         from geometry_msgs.msg import PoseStamped
         from rosgraph_msgs.msg import Clock
-        from viewport_control_msgs.srv import ViewportCapture, ViewportSetView
+        from viewport_control_msgs.srv import ViewportCapture, ViewportSetReferenceFrame, ViewportSetView
 
         self.node = rclpy.create_node("arena_cam_record_viewport")
         self.failures = dict(failures)
@@ -38,6 +40,7 @@ class Viewport:
         self.clock_ns = 0
         self.lock = threading.Lock()
         self.node.create_service(ViewportSetView, "/arena/viewport/set_view", self._ok)
+        self.node.create_service(ViewportSetReferenceFrame, "/arena/viewport/set_reference_frame", self._ok)
         self.node.create_service(ViewportCapture, "/arena/viewport/capture", self._capture)
         if hold:
             self.node.create_service(LifecycleHold, "/arena/sim_lifecycle/hold", self._hold)
@@ -95,7 +98,7 @@ class Viewport:
         return response
 
 
-def _take(tmp_path: Path, viewport: Viewport) -> tuple[subprocess.CompletedProcess[str], int]:
+def _take(tmp_path: Path, viewport: Viewport, cli: list[str] = CLI) -> tuple[subprocess.CompletedProcess[str], int]:
     executor = rclpy.executors.MultiThreadedExecutor(num_threads=2)
     executor.add_node(viewport.node)
     spin = threading.Thread(target=executor.spin, daemon=True)
@@ -103,7 +106,7 @@ def _take(tmp_path: Path, viewport: Viewport) -> tuple[subprocess.CompletedProce
     out = tmp_path / "take.mp4"
     try:
         done = subprocess.run(
-            [sys.executable, "-m", "arena_cam.cli", "hold", f"duration={FRAMES / FPS}", "--sim", f"--record={out}", "--fps", str(FPS), "--lockstep"],
+            [*cli, "hold", f"duration={FRAMES / FPS}", "--sim", f"--record={out}", "--fps", str(FPS), "--lockstep"],
             capture_output=True,
             text=True,
             timeout=180,
@@ -148,7 +151,7 @@ def test_a_capture_that_keeps_failing_stops_the_take_and_exits_nonzero(tmp_path:
 
 
 def test_a_hold_that_times_out_exits_nonzero(tmp_path: Path) -> None:
-    done, frames = _take(tmp_path, Viewport({}, hold=False))
+    done, frames = _take(tmp_path, Viewport({}, hold=False), SHORT_HOLD)
     assert done.returncode == 1
     assert "sim hold timed out" in done.stderr
     assert frames == 0

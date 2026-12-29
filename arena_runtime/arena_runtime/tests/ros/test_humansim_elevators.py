@@ -6,6 +6,7 @@ import itertools
 import math
 import typing
 
+import numpy as np
 import pytest
 
 pytest.importorskip("rclpy")
@@ -61,7 +62,7 @@ def test_cabin_goes_to_the_engine_in_the_laid_out_frame(rig: BridgeRig) -> None:
 
     assert msg.name == realizer.prefix("lift", "1")
     assert (msg.hold.x, msg.hold.y) == pytest.approx((34.0, 2.0))
-    assert [(p.x, p.y) for p in msg.footprint] == pytest.approx([(33.0, 0.5), (35.0, 0.5), (35.0, 3.125), (33.0, 3.125)])
+    assert np.array([(p.x, p.y) for p in msg.footprint]) == pytest.approx(np.array([(33.0, 0.5), (35.0, 0.5), (35.0, 3.125), (33.0, 3.125)]))
     assert msg.open is False
     assert msg.delay < 0.0
 
@@ -97,14 +98,14 @@ def test_teleport_reaches_the_engine_by_agent_id_in_the_engine_frame(rig: Bridge
 
     (request,) = rig.engine["teleport_agents"]
     assert list(request.agent_id) == [7, 12]
-    assert [(pose.x, pose.y) for pose in request.pose] == pytest.approx([(31.0, 2.0), (0.5, -1.0)])
+    assert np.array([(pose.x, pose.y) for pose in request.pose]) == pytest.approx(np.array([(31.0, 2.0), (0.5, -1.0)]))
     assert [pose.theta for pose in request.pose] == pytest.approx([math.pi / 2, 0.0])
     assert rig.engine.stimuli == [(7, "teleported", 1.0), (12, "teleported", 1.0)]
 
-    frame = AgentFrame(agent_id=[7, 12], x=[0.0, 0.0], y=[0.0, 0.0], theta=[0.0, 0.0], vx=[0.0, 0.0], vy=[0.0, 0.0])
+    frame = AgentFrame(agent_id=[7, 12], x=[0.0, 0.0], y=[0.0, 0.0], theta=[0.0, 0.0], vx=[0.0, 0.0], vy=[0.0, 0.0], animation_state=[0, 0])
     frame.header.stamp.sec = 1
     rig.bridge._agent_states_callback(frame)
-    later = AgentFrame(agent_id=[7, 12], x=[10.0, 10.0], y=[0.0, 0.0], theta=[0.0, 0.0], vx=[0.0, 0.0], vy=[0.0, 0.0])
+    later = AgentFrame(agent_id=[7, 12], x=[10.0, 10.0], y=[0.0, 0.0], theta=[0.0, 0.0], vx=[0.0, 0.0], vy=[0.0, 0.0], animation_state=[0, 0])
     later.header.stamp.sec = 3
     rig.bridge._agent_states_callback(later)
     assert list(rig.bridge._interpolate_agent_states(int(2.0e9)).x) == [10.0, 10.0]
