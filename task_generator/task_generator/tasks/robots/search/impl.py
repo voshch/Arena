@@ -53,6 +53,7 @@ class TM_Search(TM_Scenario):
 
     def __init__(self, **kwargs: typing.Unpack[TaskModeKwargs]) -> None:
         TM_Robots.__init__(self, **kwargs)
+        self._starts_checked = set()
 
         self._params = SearchParams(self.node, namespace=self.namespace())
         scenario = ScenarioRobotParams(self.node, namespace=SCENARIO_NS)
