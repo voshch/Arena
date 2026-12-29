@@ -20,11 +20,31 @@ SCENARIO = {
         {"start": [5.0, 6.0, 0.0], "level": "0", "phases": []},
     ],
 }
-SEARCH_SCENARIO = {
-    "format": "arena-scenario/2",
-    "humans": [{"name": "ann", "model": "Common/adult_male_casual", "pose": [8.0, 8.0, 0.0]}],
-    "robots": [{"start": [1.0, 2.0, 0.0], "level": "0"}, {"start": [5.0, 6.0, 0.0], "level": "0"}],
-}
+
+
+def _search_scenario(*people: str, callers: bool) -> dict[str, object]:
+    sounding = {"preset": "sound", "params": {"sounding": False}}
+    return {
+        "format": "arena-scenario/2",
+        "humans": [{"name": name, "model": "Common/adult_male_casual", "pose": [8.0, 8.0, 0.0]} for name in people],
+        "sounds": [{"name": f"call_{name}", "asset_id": "greeting", "position": [8.0, 8.0], "semantics": [sounding]} for name in people],
+        "robots": [{"start": [1.0, 2.0, 0.0], "level": "0"}, {"start": [5.0, 6.0, 0.0], "level": "0"}],
+        "callers": [{"person": name, "sound": f"call_{name}", "period_s": 10.0, "on_s": 2.0} for name in people] if callers else [],
+    }
+
+
+class _Episode:
+    """What a mode tells the running episode."""
+
+    def __init__(self) -> None:
+        self.occluder_heights: list[float | None] = []
+        self.timeline: list[object] = []
+
+    def register_occluder_height(self, height: float | None) -> None:
+        self.occluder_heights.append(height)
+
+    def add_timeline(self, entries: list[object]) -> None:
+        self.timeline.extend(entries)
 
 
 class _World:
@@ -32,7 +52,7 @@ class _World:
 
     def __init__(self) -> None:
         self.mechanism_map: tuple[bool, list[str]] | None = None
-        self.occluder_heights: list[float | None] = []
+        self.episode = _Episode()
 
     def write_scenario(self, doc: dict[str, object]) -> None:
         from arena_simulation_setup.tree import local_root
@@ -81,7 +101,7 @@ def _reset(key: object, registry: object, world: _World, names: tuple[str, ...])
                 world_manager=world,
                 realizer=Realizer(level_origins={"0": (100.0, 0.0)}),
                 conf=SimpleNamespace(RNG=rng),
-                episode=SimpleNamespace(register_occluder_height=world.occluder_heights.append),
+                episode=world.episode,
             )
             mode = registry.get(key)(ctx=ctx, namespace=registry.meta(key).namespace, node=node)
             return await mode.reset()
@@ -133,10 +153,25 @@ def test_search_plan_judges_each_robot_on_the_only_person_without_sending_a_goal
     from task_generator.tasks.registry import ROBOTS_MODES
 
     world = _World()
-    world.write_scenario(SEARCH_SCENARIO)
+    world.write_scenario(_search_scenario("ann", callers=False))
 
     plan = _reset(Modes.TM_Robots.SEARCH, ROBOTS_MODES, world, ("r0", "r1"))
 
     goals = [phase for entry in plan.robots.values() for phase in entry.task.phases]
     assert [(goal.target, goal.dispatch) for goal in goals] == [("ann", False)] * 2
-    assert world.occluder_heights == [None]
+    assert world.episode.timeline == []
+    assert world.episode.occluder_heights == [None]
+
+
+def test_search_plan_of_a_team_waits_for_every_caller_and_marks_each_find(rclpy_context: object) -> None:
+    from task_generator.modes import Modes
+    from task_generator.tasks.registry import ROBOTS_MODES
+
+    world = _World()
+    world.write_scenario(_search_scenario("ann", "bob", callers=True))
+
+    plan = _reset(Modes.TM_Robots.SEARCH, ROBOTS_MODES, world, ("r0", "r1"))
+
+    goals = [phase for entry in plan.robots.values() for phase in entry.task.phases]
+    assert [(goal.target, goal.dispatch) for goal in goals] == [(None, False)] * 2
+    assert [action["entity"] for entry in world.episode.timeline for action in entry.set] == ["ann", "bob"]

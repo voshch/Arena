@@ -8,7 +8,7 @@ from arena_runtime.env.task_api import FollowPhase, GoToPhase, LoopPhase, Realiz
 from arena_runtime.env.task_layer import FleetEntry, ResetPlan, RobotReset, TaskContext
 from arena_runtime.shared import Pose, Position, PositionRadius
 from arena_simulation_setup.tree.World import WorldIdentifier
-from arena_simulation_setup.tree.World.Scenario import RobotGoal
+from arena_simulation_setup.tree.World.Scenario import RobotGoal, Scenario
 
 from task_generator.tasks.mode import TaskModeKwargs
 from task_generator.tasks.robots import TM_Robots
@@ -97,10 +97,9 @@ class TM_Scenario(TM_Robots):
     _follow_delay: ParamHandle[float]
     _occluder_height: ParamHandle[float]
 
-    def robot_goals(self, entries: Sequence[RobotGoal], humans: frozenset[str]) -> list[RobotGoal]:
+    def robot_goals(self, scenario: Scenario) -> list[RobotGoal]:
         """The scenario's robot entries as this mode runs them."""
-        del humans
-        return list(entries)
+        return list(scenario.robots)
 
     @classmethod
     async def fleet_for(cls, ctx: TaskContext, scenario_file: str) -> Sequence[FleetEntry] | None:
@@ -116,7 +115,7 @@ class TM_Scenario(TM_Robots):
         scenario_view = WorldIdentifier(self._ctx.world_manager.loaded_world).resolve_sync().scenario(self._config.value).resolve_sync()
         scenario = scenario_view.load(converter=zone_conv)
         humans = frozenset(human.name for human in scenario.humans)
-        SCENARIO_ROBOTS = self.robot_goals(scenario.robots, humans)
+        SCENARIO_ROBOTS = self.robot_goals(scenario)
 
         live_robots = list(self._ctx.robots.values())
         pairs = pair_robots([(robot.name, robot.model_name) for robot in live_robots], SCENARIO_ROBOTS)

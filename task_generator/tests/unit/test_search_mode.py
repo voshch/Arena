@@ -151,3 +151,53 @@ def test_line_of_sight_finds_the_target_only_without_a_wall_between():
     assert not blocked.step(_at(0.0, 6.0, walls=_wall_at(5.5)), {})
     _, clear = _monitor(line_of_sight=True)
     assert clear.step(_at(0.0, 6.0, walls=_wall_at(8.0)), {})
+
+
+def _two_callers():
+    from arena_simulation_setup.tree.World.Scenario import Caller
+
+    return [Caller(person=name, sound=f"call_{name}", period_s=10.0, on_s=2.0) for name in ("ann", "ben")]
+
+
+def _team_sample(t: float, found: dict[str, str], **robots: float):
+    from arena_simulation_setup.shared.judge import Sample
+
+    return Sample(t=t, robots={name: (x, 5.0, 0.0) for name, x in robots.items()}, peds={"ann": (1.0, 5.0), "ben": (9.0, 5.0)}, walls=_wall_at(0.0), field=lambda entity, field: found.get(entity) if field == "found" else None)
+
+
+def test_a_team_goal_is_met_once_every_caller_is_found_wherever_the_robot_is():
+    from arena_simulation_setup.shared.judge import PhaseMonitor
+    from task_generator.tasks.robots.search.impl import team_goal
+
+    (phase,) = team_goal(_entry(), _two_callers()).phases
+    assert not phase.dispatch
+    monitor = PhaseMonitor(phase, "rob")
+    assert not monitor.step(_team_sample(0.0, {"ann": "false", "ben": "false"}, rob=900.0), {})
+    assert not monitor.step(_team_sample(1.0, {"ann": "true", "ben": "false"}, rob=900.0), {})
+    assert monitor.step(_team_sample(2.0, {"ann": "true", "ben": "true"}, rob=900.0), {})
+
+
+def test_a_team_goal_refuses_scenario_phases():
+    from task_generator.tasks.robots.search.impl import team_goal
+
+    with pytest.raises(ValueError, match="start only"):
+        team_goal(_entry(phases=[{"goto": "ann"}]), _two_callers())
+
+
+def test_every_caller_gets_a_find_entry_any_robot_can_fire():
+    from arena_simulation_setup.shared.judge import NodeMonitor
+    from task_generator.tasks.robots.search.impl import find_entries
+
+    entries = find_entries(_two_callers(), 3.0, line_of_sight=True, dwell_s=0.0)
+    assert [entry.set for entry in entries] == [[{"entity": name, "field": "found", "value": "true"}] for name in ("ann", "ben")]
+    sample = _team_sample(0.0, {}, far=5.0, near=7.0)
+    fired = [{robot for robot in sample.robots if NodeMonitor(entry.when_node(), robot).step(sample, {})} for entry in entries]
+    assert fired == [set(), {"near"}]
+
+
+def test_a_find_entry_without_line_of_sight_takes_the_distance_alone():
+    from arena_simulation_setup.shared.judge import NodeMonitor
+    from task_generator.tasks.robots.search.impl import find_entries
+
+    entry = find_entries(_two_callers(), 3.0, line_of_sight=False, dwell_s=0.0)[1]
+    assert NodeMonitor(entry.when_node(), "near").step(_team_sample(0.0, {}, near=7.0), {})
