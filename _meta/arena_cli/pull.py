@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from arena_cli import depcheck
+from arena_cli import depcheck, upstream
 from arena_cli.common import CLIError, _cli, _env, _row
 
 CORE_SUBMODULES = ("arena_assets", "arena_evaluation", "arena_planners", "arena_robots", "humansim", "utils/arena_rclpy_mixins")
@@ -41,7 +41,8 @@ def clear_generated_leftovers(root: str, paths: tuple[str, ...]) -> list[str]:
 
 def pull_checkout(root: str, env: dict[str, str]) -> bool:
     """Fast-forward root to its upstream, fetching no submodule."""
-    return subprocess.run(["git", "pull", "--ff-only", "--autostash", "--recurse-submodules=no"], cwd=root, env=env, check=False).returncode == 0
+    with upstream.fetching(root):
+        return subprocess.run(["git", "pull", "--ff-only", "--autostash", "--recurse-submodules=no"], cwd=root, env=env, check=False).returncode == 0
 
 
 def update_submodules(root: str, env: dict[str, str]) -> list[str]:

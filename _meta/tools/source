@@ -13,15 +13,13 @@ SOURCE_FILE=$(realpath "$THIS_FILE")
 export SOURCE_FILE
 export shell
 
-# increase ulimit to fit pythonpath
-current_stack=$(ulimit -s)
-if [ "$current_stack" != "unlimited" ] && [ "$current_stack" -lt 65536 ]; then
-    ulimit -s 65536 2>/dev/null || {
-        echo "Warning: Could not increase stack limit to 65536KB (current: ${current_stack}KB)" >&2
-        echo "Consider running: echo '* soft stack 65536' | sudo tee -a /etc/security/limits.conf" >&2
-    }
-fi
-unset current_stack
+_arena_greet(){
+    case $- in *i*) ;; *) return 0 ;; esac
+    [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || return 0
+    [ -z "${ARENA_SOURCED:-}${ARENA_GREETED:-}${BASH_EXECUTION_STRING:-}${ZSH_EXECUTION_STRING:-}${CI:-}${VSCODE_RESOLVING_ENVIRONMENT:-}${AI_AGENT:-}" ] || return 0
+    export ARENA_GREETED=1
+    ARENA_WS_DIR="$1" ARENA_DIR="$1/src/Arena" INSTALLED="$1/src/Arena/.installed" python3 -S "$1/src/Arena/_meta/tools/greet" || true
+}
 
 if [ -z "${ARENA_WS_DIR:-}" ]; then
     for arena_ws_candidate in "$(pwd)" "$(dirname -- "$THIS_FILE")" "${THIS_FILE%/src/Arena/_meta/tools/source}" "${SOURCE_FILE%/src/Arena/_meta/tools/source}"; do
@@ -39,6 +37,18 @@ fi
 
 export ARENA_WS_DIR
 export ARENA_DIR="$ARENA_WS_DIR/src/Arena"
+_arena_greet "$ARENA_WS_DIR"
+unset -f _arena_greet
+
+# increase ulimit to fit pythonpath
+current_stack=$(ulimit -s)
+if [ "$current_stack" != "unlimited" ] && [ "$current_stack" -lt 65536 ]; then
+    ulimit -s 65536 2>/dev/null || {
+        echo "Warning: Could not increase stack limit to 65536KB (current: ${current_stack}KB)" >&2
+        echo "Consider running: echo '* soft stack 65536' | sudo tee -a /etc/security/limits.conf" >&2
+    }
+fi
+unset current_stack
 
 export INSTALLED="$ARENA_DIR/.installed"
 export TOOLS_DIR="$ARENA_DIR/_meta/tools"

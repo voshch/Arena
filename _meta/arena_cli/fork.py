@@ -827,7 +827,7 @@ def exec_(argv: list[str]) -> None:
         _start(fork, forks[fork]["release"])
     env = _fork_env(fork)
     if not cmd and sys.stdin.isatty():
-        sys.exit(features.compose(["exec", "arena", "/entrypoint.sh", "bash", "--rcfile", _RCFILE, "-i"], env=env))
+        sys.exit(features.compose(["exec", *(["-e", "ARENA_GREETED=1"] if os.environ.get("ARENA_GREETED") else []), "arena", "/entrypoint.sh", "bash", "--rcfile", _RCFILE, "-i"], env=env))
     sys.exit(features.compose(["exec", "-T", "arena", "/entrypoint.sh", "bash", "--norc", "-c", _SOURCED, "bash", shlex.join(cmd) if cmd else "exec bash -s"], env=env))
 
 

@@ -437,7 +437,7 @@ class Supervisor:
             self._node.destroy_client(cli)
 
 
-from arena_bringup import viz_backends
+from arena_bringup import logo, viz_backends
 from arena_bringup.constants import SimSimulator
 from arena_bringup.defaults import anon_arg, default_human, default_physics, default_sim, gz_discovery_env
 from arena_bringup.substitutions import DEPRECATED_LAUNCH_ARGS, resolve_deprecated_args
@@ -521,6 +521,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         runtime_args=runtime_args,
         env_args=env_args,
         viz_args=viz_args,
+        named=[kv[key] for key in ('world', 'robot') if kv.get(key)],
         render_shared=kv.get('sim.render.shared', ''),
     )
 
@@ -695,6 +696,7 @@ def main(argv: list[str] | None = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
     args = parse_args(argv)
+    logo.at_launch(args.anon, [args.sim or default_sim(), *args.named])
 
     os.environ.update(gz_discovery_env(int(os.environ.get('ROS_DOMAIN_ID', '0')), args.render_shared))
     rclpy.init(args=[])
