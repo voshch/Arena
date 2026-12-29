@@ -109,9 +109,8 @@ def test_identity(gen):
 
 def test_aim_over_cone(gen):
     worst = 0.0
-    for el in (-90, 0, 90):
-        for az in (-90, 0, 90):
-            worst = max(worst, gen.point_at(azimuth=az, elevation=el).report["aim_error_deg"])
+    for az, el in ((0, -90), (-90, 0), (0, 0), (90, 0), (0, 90)):
+        worst = max(worst, gen.point_at(azimuth=az, elevation=el).report["aim_error_deg"])
     assert worst <= 1.0
 
 

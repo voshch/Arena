@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import signal
 import subprocess
 import sys
@@ -38,15 +39,21 @@ def _rclpy():
 class Server:
     """The server process and the service clients a task generator would use."""
 
-    def __init__(self, runtime: Runtime, record: Path | None = None) -> None:
+    def __init__(self, runtime: Runtime, record: Path | None = None, log: Path | None = None) -> None:
         self._record = record
+        self._log = log
         self._node = runtime.node
         self.play_client = self._node.create_client(Play, "/arena/env_0/cam/play")
         self.stop_client = self._node.create_client(Trigger, "/arena/env_0/cam/stop")
 
     def __enter__(self) -> Server:
         record = [] if self._record is None else [f"--record={self._record}"]
-        self._process = subprocess.Popen([sys.executable, "-m", "arena_cam.cli", "serve", "--env", "0", "--sim", "--fps", str(FPS), *record])
+        command = [sys.executable, "-m", "arena_cam.cli", "serve", "--env", "0", "--sim", "--fps", str(FPS), *record]
+        if self._log is None:
+            self._process = subprocess.Popen(command)
+        else:
+            with self._log.open("w") as log:
+                self._process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env={**os.environ, "RCUTILS_LOGGING_BUFFERED_STREAM": "0"})
         for client, request in ((self.play_client, Play.Request(root="ghost")), (self.stop_client, Trigger.Request())):
             assert client.wait_for_service(timeout_sec=60.0)
             assert any(self._answer(client, request, 2.0) is not None for _ in range(15))
@@ -199,10 +206,11 @@ def test_a_take_replaced_mid_rig_keeps_only_partial_files(tmp_path: Path) -> Non
 
 
 def test_without_a_run_the_server_plays_and_records_nothing(tmp_path: Path) -> None:
-    with Runtime() as runtime, Server(runtime, record=tmp_path) as server:
+    log = tmp_path / "server.log"
+    with Runtime() as runtime, Server(runtime, record=tmp_path, log=log) as server:
         assert server.play("rig", {"rig": SHORT_RIG}, take="w/ep001").success
         assert runtime.wait(lambda: len(runtime.keyframes) > 0)
-        time.sleep(1.0)
+        assert runtime.wait(lambda: "shot complete" in log.read_text(), timeout=60.0), log.read_text()
     assert not list(tmp_path.rglob("*.mp4"))
 
 
@@ -212,24 +220,23 @@ def test_a_finished_take_is_never_recorded_over(tmp_path: Path) -> None:
     (takes / "w/ep001-a.mp4").write_bytes(b"old")
     with Runtime(run_period_ns=PERIOD_NS) as runtime, Server(runtime, record=tmp_path) as server:
         assert server.play("rig", {"rig": SHORT_RIG}, take="w/ep001").success
-        assert runtime.wait(lambda: len(runtime.beats) > 0)
-        time.sleep(1.0)
+        assert runtime.wait(lambda: ("", "/arena/env_0") in runtime.channels)
     assert (takes / "w/ep001-a.mp4").read_bytes() == b"old"
     assert not list(tmp_path.rglob(f"*{PARTIAL}*"))
 
 
 def test_a_take_whose_cameras_select_no_surface_leaves_no_directory(tmp_path: Path) -> None:
-    with Runtime(run_period_ns=PERIOD_NS) as runtime, Server(runtime, record=tmp_path) as server:
+    log = tmp_path / "server.log"
+    with Runtime(run_period_ns=PERIOD_NS) as runtime, Server(runtime, record=tmp_path, log=log) as server:
         assert server.play("rig", {"rig": VIZ_RIG}, take="w/s/ep001").success
-        time.sleep(2.0)
+        assert runtime.wait(lambda: "select no surface" in log.read_text(), timeout=60.0), log.read_text()
     assert not (tmp_path / "env_0").exists()
 
 
 def test_a_play_without_a_take_records_nothing(tmp_path: Path) -> None:
     with Runtime(run_period_ns=PERIOD_NS) as runtime, Server(runtime, record=tmp_path) as server:
         assert server.play("rig", {"rig": SHORT_RIG}).success
-        assert runtime.wait(lambda: len(runtime.beats) > 0)
-        time.sleep(1.0)
+        assert runtime.wait(lambda: ("", "/arena/env_0") in runtime.channels)
     assert not list(tmp_path.rglob("*.mp4"))
 
 

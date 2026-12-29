@@ -352,9 +352,11 @@ def test_ride_phase_survives_the_recorded_form():
 # RobotManager integration
 
 
-def _run(world_manager: WorldManager, body, *, model: str = "jackal", adapter: str = "none", offset: tuple[float, float] = (0.0, 0.0)) -> None:
+def _run(world_manager: WorldManager, body, *, model: str = "jackal", adapter: str = "none", offset: tuple[float, float] = (0.0, 0.0), serve=None) -> None:
     async def main() -> None:
         async with robot_in_world(world_manager, model, adapter, offset) as rig:
+            if serve is not None:
+                serve(rig)
             await rig.manager.reset(ResetContext(rng=None))
             await body(rig)
 
@@ -449,9 +451,14 @@ def test_costmap_clear_runs_once_per_ride_after_the_delivering_door_opens():
         {"0": [_zone("hall", 0, 0, 40, 40, [_elev("hub", 5, 5, "east", "west"), _elev("east", 35, 5, "hub"), _elev("west", 5, 35, "hub")])]},
     )
 
+    costmaps: list = []
+
+    def serve(rig):
+        costmaps.append(LocalCostmap(rig.node, str(rig.manager.namespace)))
+
     async def body(rig):
         manager = rig.manager
-        costmap = LocalCostmap(rig.node, str(manager.namespace))
+        (costmap,) = costmaps
         clears_before = costmap.clears
         cabin_opens = lambda: costmap.clears - clears_before
         rig.place(2.0, 2.0)
@@ -485,7 +492,7 @@ def test_costmap_clear_runs_once_per_ride_after_the_delivering_door_opens():
         await _tick(rig, 14.0, 7.2, 5.0)
         assert cabin_opens() == 2
 
-    _run(wm, body, adapter="nav2")
+    _run(wm, body, adapter="nav2", serve=serve)
 
 
 def test_ride_outcome_ignores_the_adapter_status():

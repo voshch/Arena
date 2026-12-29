@@ -25,6 +25,7 @@ try:
     from arena_runtime.env.request import ReachPhase
     from arena_runtime.shared import Obstacle
     from arena_runtime.testing.env_host import FakeTaskLayer
+    from clocks import Clock
 except ImportError:
     pytestmark = pytest.mark.skip(reason="ROS2 not available")
 
@@ -102,7 +103,12 @@ def test_a_reach_in_an_object_frame_may_touch_that_object(fake_task_layer: FakeT
     _on_planner(fake_task_layer, tmp_path, body)
 
 
-def test_a_world_object_is_located_by_its_bare_name(fake_task_layer: FakeTaskLayer, tmp_path: Path) -> None:
+def test_a_world_object_is_located_by_its_bare_name(fake_task_layer: FakeTaskLayer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import arena_runtime.env.adapters.arm.moveit
+
+    clock = Clock()
+    monkeypatch.setattr(arena_runtime.env.adapters.arm.moveit, "time", clock)
+
     async def body(rig: RobotRig, planner: Planner) -> None:
         target = Pose(position=Position(0.0, 0.0, 0.05), orientation=Orientation.identity())
         await _reach(rig, planner, "box", target)
@@ -110,8 +116,10 @@ def test_a_world_object_is_located_by_its_bare_name(fake_task_layer: FakeTaskLay
         await until(lambda: len(planner.goals) == 2, "both reach goals")
         assert [list(goal.contact) for goal in planner.goals] == [[object_id("world_box")]] * 2
         await _reach(rig, planner, "ghost", target)
-        await asyncio.sleep(12.0)
-        assert len(planner.goals) == 2
+        await clock.run_until(planner.adapter._deferred.done, 5.0)
+        await _reach(rig, planner, "box", target)
+        await until(lambda: len(planner.goals) >= 3, "the reach after the unknown frame")
+        assert [list(goal.contact) for goal in planner.goals] == [[object_id("world_box")]] * 3
 
     _on_planner(fake_task_layer, tmp_path, body)
 

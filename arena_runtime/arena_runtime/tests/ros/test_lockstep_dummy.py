@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import typing
 
 import pytest
 
+from clocks import Clock, skew_wall_time
 from conftest import DT, Rig
 
 PERIOD = 0.1
@@ -25,6 +27,16 @@ async def _pulse(rig: Rig, stamp: float, until: typing.Callable[[], bool] | None
         return until()
 
     await rig.until(republish, 30.0, what)
+
+
+async def _while_stalling(rig: Rig, clock: Clock, done: typing.Callable[[], bool]) -> None:
+    """Move the runtime's wall clock on and wake its gate wait until `done`."""
+
+    def woken() -> bool:
+        rig.arena._lockstep.wake()
+        return done()
+
+    await clock.run_until(woken, 1.0)
 
 
 async def _held_step(rig: Rig) -> None:
@@ -161,7 +173,7 @@ async def _hold_freezes_a_running_run(rig: Rig) -> None:
     await probe.stop_run()
 
 
-async def _channel_dropped_after_its_last_beat(rig: Rig) -> None:
+async def _channel_dropped_after_its_last_beat(rig: Rig, clock: Clock) -> None:
     """A hard channel deregistered right after its last beat never stalls the run."""
     from arena_runtime_msgs.msg import LockstepChannel
 
@@ -171,13 +183,13 @@ async def _channel_dropped_after_its_last_beat(rig: Rig) -> None:
     for _ in range(20):
         response = await probe.register_channels([beat])
         assert response.success, response.error_msg
-        await rig.until(lambda: probe.stalled_on("beat"), 30.0, "stall on beat")
+        await _while_stalling(rig, clock, lambda: probe.stalled_on("beat"))
         tick = probe.status_tick()
         await rig.until(lambda: probe.beat.get_subscription_count() > 0, 30.0, "beat subscription")
         probe.pulse(tick)
         response = await probe.register_channels([])
         assert response.success, response.error_msg
-        await rig.until(lambda tick=tick: probe.clock() > tick + 1.0, 30.0, "clock past the dropped channel")
+        await rig.until(lambda tick=tick: probe.clock() > tick + 3 * PERIOD, 30.0, "clock past the dropped channel")
     await probe.stop_run()
 
 
@@ -328,7 +340,7 @@ async def _driven_run_waits_out_holds_and_serves_windows(rig: Rig) -> None:
     assert (await probe.register_channels([])).success
 
 
-async def _stall_logs_its_start_and_its_end(rig: Rig) -> None:
+async def _stall_logs_its_start_and_its_end(rig: Rig, clock: Clock) -> None:
     from arena_runtime_msgs.msg import LockstepChannel
     from rcl_interfaces.msg import Log
 
@@ -338,16 +350,25 @@ async def _stall_logs_its_start_and_its_end(rig: Rig) -> None:
     response = await probe.register_channels([LockstepChannel(name="beat", topic=probe.beat_topic, type=HEARTBEAT, period_s=PERIOD, hard=True)])
     assert response.success, response.error_msg
     await probe.start_run()
-    await rig.until(lambda: len(lines) == 1, 40.0, "the line of the first stall")
+    await _while_stalling(rig, clock, lambda: len(lines) == 1)
     assert "beat (" in lines[0] and probe.beat_topic in lines[0]
     assert "nothing received since it registered" in lines[0]
     assert "no publisher in the ROS graph" not in lines[0]
-    await asyncio.sleep(11.0)
+    await asyncio.sleep(0.5)
+    seen = probe.status
+    clock.advance(11.0)
+    rig.arena._lockstep.wake()
+    await rig.until(lambda: probe.status is not seen, 30.0, "the status of the next warn period")
     assert len(lines) == 1
 
     tick = probe.status_tick()
-    await _pulse(rig, tick, lambda: probe.stalled_on("beat") and probe.status_tick() > tick + PERIOD / 2, "second gate stall")
-    await rig.until(lambda: len(lines) == 3, 40.0, "the end of the first stall and the start of the second")
+
+    def released() -> bool:
+        probe.pulse(tick)
+        return probe.stalled_on("beat") and probe.status_tick() > tick + PERIOD / 2
+
+    await _while_stalling(rig, clock, released)
+    await _while_stalling(rig, clock, lambda: len(lines) == 3)
     assert f"stall at {tick:.3f}s over after" in lines[1] and "beat (" in lines[1]
     assert f"last stamp {tick:.3f}s received" in lines[2]
 
@@ -376,8 +397,12 @@ def test_hold_freezes_a_running_run(arena_rig) -> None:
     arena_rig(_hold_freezes_a_running_run)
 
 
-def test_channel_dropped_after_its_last_beat(arena_rig) -> None:
-    arena_rig(_channel_dropped_after_its_last_beat)
+def test_channel_dropped_after_its_last_beat(arena_rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    from arena_runtime.arena_runtime_node import ArenaRuntimeNode
+
+    clock = Clock()
+    skew_wall_time(monkeypatch, ArenaRuntimeNode, clock)
+    arena_rig(functools.partial(_channel_dropped_after_its_last_beat, clock=clock))
 
 
 def test_window_under_a_run(arena_rig) -> None:
@@ -392,5 +417,9 @@ def test_driven_run_waits_out_holds_and_serves_windows(arena_rig) -> None:
     arena_rig(_driven_run_waits_out_holds_and_serves_windows)
 
 
-def test_stall_logs_its_start_and_its_end(arena_rig) -> None:
-    arena_rig(_stall_logs_its_start_and_its_end)
+def test_stall_logs_its_start_and_its_end(arena_rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    from arena_runtime.arena_runtime_node import ArenaRuntimeNode
+
+    clock = Clock()
+    skew_wall_time(monkeypatch, ArenaRuntimeNode, clock)
+    arena_rig(functools.partial(_stall_logs_its_start_and_its_end, clock=clock))

@@ -12,9 +12,12 @@ from pathlib import Path
 
 import pytest
 
+PATIENCE_S = 60.0
+
 DEMO = '''
 import asyncio
 import sys
+from pathlib import Path
 
 from mcp.server.mcpserver import Image
 from mcp.types import InputRequiredResult
@@ -58,13 +61,15 @@ def demo_fail() -> dict[str, object]:
 
 
 @domain.tool()
-async def demo_task(hold_s: float = 0.0, fail: bool = False) -> dict[str, object]:
+async def demo_task(hold_s: float = 0.0, fail: bool = False, release: str = "") -> dict[str, object]:
     """Start an in-process job."""
 
     async def body(handle) -> dict[str, object]:
         handle.log("task started")
         handle.progress(step=1)
         await asyncio.sleep(hold_s)
+        while release and not Path(release).exists():
+            await asyncio.sleep(0.05)
         if fail:
             raise ToolError("task broke")
         return {"done": True}
@@ -243,16 +248,23 @@ def test_interrupt_stops_a_process_job(env: dict[str, str], started: list[subpro
         os.kill(status["pid"], 0)
 
 
-def test_a_second_process_sees_a_running_task_job_and_its_end(env: dict[str, str], started: list[subprocess.Popen[str]]) -> None:
-    process = start(env, started, "demo_task", "hold_s=25")
+def test_a_second_process_sees_a_running_task_job_and_its_end(env: dict[str, str], started: list[subprocess.Popen[str]], tmp_path: Path) -> None:
+    release = tmp_path / "release"
+    process = start(env, started, "demo_task", f"release={release}")
     seen = read_until(process, "following ")
     job_id = seen.rsplit("following ", 1)[1].split(",")[0]
+    began = time.monotonic()
     running = call(env, "jobs_status", f"job_id={job_id}")
+    call_s = time.monotonic() - began
     assert running.returncode == 0, running.stderr
     assert json.loads(running.stdout)["state"] == "running"
-    waited = call(env, "jobs_wait", f"job_id={job_id}", "timeout_s=120")
-    assert waited.returncode == 0, waited.stderr
-    assert json.loads(waited.stdout)["state"] == "succeeded"
+    waiter = start(env, started, "jobs_wait", f"job_id={job_id}", "timeout_s=120")
+    time.sleep(call_s)
+    assert waiter.poll() is None
+    release.touch()
+    waited, waited_err = waiter.communicate(timeout=180)
+    assert waiter.returncode == 0, waited_err
+    assert json.loads(waited)["state"] == "succeeded"
     stdout, _ = process.communicate(timeout=60)
     assert process.returncode == 0
     assert json.loads(stdout)["state"] == "succeeded"
@@ -291,15 +303,17 @@ def subscriber(env: dict[str, str]) -> Iterator[tuple[str, list[str]]]:
     spinner.join(timeout=10)
 
 
-def test_a_fresh_process_sees_the_graph_and_reaches_its_subscribers(env: dict[str, str], subscriber: tuple[str, list[str]]) -> None:
+def test_a_fresh_process_sees_the_graph_and_reaches_its_subscribers(env: dict[str, str], started: list[subprocess.Popen[str]], subscriber: tuple[str, list[str]]) -> None:
     name, received = subscriber
-    graph = call(env, "ros_graph")
-    assert graph.returncode == 0, graph.stderr
-    assert f"/{name}" in json.loads(graph.stdout)["nodes"]
-    published = call(env, "ros_publish", f"topic=/{name}/probe", "type_name=std_msgs/msg/String", 'message={"data": "hello"}')
-    assert published.returncode == 0, published.stderr
-    assert json.loads(published.stdout)["subscribers"] == 1
-    deadline = time.monotonic() + 10
+    graph = start(env, started, "ros_graph")
+    published = start(env, started, "ros_publish", f"topic=/{name}/probe", "type_name=std_msgs/msg/String", 'message={"data": "hello"}', f"match_s={PATIENCE_S}")
+    graph_out, graph_err = graph.communicate(timeout=180)
+    assert graph.returncode == 0, graph_err
+    assert f"/{name}" in json.loads(graph_out)["nodes"]
+    published_out, published_err = published.communicate(timeout=180)
+    assert published.returncode == 0, published_err
+    assert json.loads(published_out)["subscribers"] == 1
+    deadline = time.monotonic() + PATIENCE_S
     while not received and time.monotonic() < deadline:
         time.sleep(0.05)
     assert received == ["hello"]

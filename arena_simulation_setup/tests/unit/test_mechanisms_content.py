@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 from pathlib import Path
 
@@ -80,9 +81,14 @@ def _params() -> list:
     return params
 
 
-def _load(world: str, sid: str):
+@functools.cache
+def _compacted(world: str):
     desc = _view(world).load()
-    compacted = desc.compact_world(dict.fromkeys(desc.level_ids, (0.0, 0.0)))
+    return desc.compact_world(dict.fromkeys(desc.level_ids, (0.0, 0.0)))
+
+
+def _load(world: str, sid: str):
+    compacted = _compacted(world)
     converter = compacted.zone_converter(np.random.default_rng(0))
     return ScenarioView(_WORLDS / world / 'scenarios' / sid).load(converter=converter)
 

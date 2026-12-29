@@ -529,8 +529,10 @@ def test_interrupted_sync_fetch_reaps_its_process_before_returning(tmp_path):
         textwrap.dedent(
             f"""
             import sys
+            from arena_simulation_setup import tree
             from arena_simulation_setup.tree import Identifier, NetResolver
 
+            tree.SUBPROCESS_STOP_S = 0.5
             try:
                 Identifier._run_sync(NetResolver.check_output_async([sys.executable, '-c', {child!r}]))
             except KeyboardInterrupt:
