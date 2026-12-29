@@ -225,6 +225,30 @@ class RobotManager(NodeInterface):
 
         return self._adapter.controls_orientation if isinstance(self._adapter, MobileAdapter) else True
 
+    @property
+    def is_drone(self) -> bool:
+        return 'drone' in self._caps.available
+
+    def _rest_height(self, position: Position) -> float:
+        return self._config.model_params.z_offset + self._environment_manager.footing(position)
+
+    def rest_altitude(self, local: Pose) -> float:
+        """Return the height of the drone above its landed position at this local pose."""
+        return local.position.z - self._rest_height(local.position)
+
+    def altitude_band(self, position: Position) -> tuple[float, float]:
+        """Return the absolute map-height limits over an env-local position."""
+        band = self._caps.drone.altitude
+        rest = self._rest_height(position)
+        return rest + band.min, rest + band.max
+
+    def to_map_pose(self, local: Pose) -> Pose:
+        """Realize a task goal, adding the landed height for drones."""
+        if self.is_drone:
+            position = attrs.evolve(local.position, z=local.position.z + self._rest_height(local.position))
+            local = attrs.evolve(local, position=position)
+        return self._environment_manager.realize(local)
+
     def _base_transform(self) -> geometry_msgs.msg.TransformStamped | None:
         try:
             return self.node.tf_buffer.lookup_transform('map', self.base_frame, rclpy.time.Time())
@@ -245,7 +269,7 @@ class RobotManager(NodeInterface):
             return None
         tr = t.transform.translation
         pose = Pose(
-            Position(tr.x, tr.y),
+            Position(tr.x, tr.y, tr.z if self.is_drone else 0.0),
             Orientation.from_msg(t.transform.rotation),
         )
         return pose, rclpy.time.Time.from_msg(t.header.stamp)
@@ -272,7 +296,8 @@ class RobotManager(NodeInterface):
 
     def _interpolated_pose(self, at_ns: int) -> Pose:
         t = self.node.tf_buffer.lookup_transform('map', self.base_frame, rclpy.time.Time(nanoseconds=at_ns)).transform
-        return Pose(Position(t.translation.x, t.translation.y), Orientation.from_msg(t.rotation))
+        tr = t.translation
+        return Pose(Position(tr.x, tr.y, tr.z if self.is_drone else 0.0), Orientation.from_msg(t.rotation))
 
     @property
     def pose(self) -> Pose | None:
@@ -288,7 +313,7 @@ class RobotManager(NodeInterface):
         state = self._runner.active_state
         if state is None or not isinstance(state.phase, GoToPhase) or state.phase.pose is None or not state.phase.dispatch:
             return None
-        return self._environment_manager.realize(state.phase.pose)
+        return self.to_map_pose(state.phase.pose)
 
     @property
     def runner(self) -> TaskRunner:
@@ -348,6 +373,8 @@ class RobotManager(NodeInterface):
         caps_available = self._caps.available
         caps_to_kind: dict[str, str] = {}
         for cap in caps_available:
+            if cap == 'drone':
+                continue
             if cap == 'mobile' and not self._caps.mobile.drive:
                 continue
             override = self._robot.adapters.get(cap)
@@ -649,9 +676,16 @@ class RobotManager(NodeInterface):
             return None
         here = self._environment_manager.ezilear(pose)
         if phase.hold:
+            if self.is_drone:
+                here.position.z = self.rest_altitude(here)
             return here
         ped = self.node._sample.peds.get(phase.target)
-        return None if ped is None else standoff_pose((here.position.x, here.position.y), ped)
+        if ped is None:
+            return None
+        goal = standoff_pose((here.position.x, here.position.y), ped)
+        if self.is_drone:
+            goal.position.z = self.rest_altitude(here)
+        return goal
 
     @staticmethod
     def _driver_hints(phase: TaskPhase) -> tuple[str, str, float]:
@@ -778,6 +812,13 @@ class RobotManager(NodeInterface):
         phase = state.phase
         self._follow_observer = None
         self._publish_task_phase(state)
+        if self.is_drone and isinstance(phase, GoToPhase) and phase.dispatch and phase.pose is not None:
+            altitude = phase.pose.position.z
+            band = self._caps.drone.altitude
+            if altitude != 0.0 and not band.min <= altitude <= band.max:
+                state.dispatched = True
+                self.fail_phase(f"goal altitude {altitude:g} m is outside the drone flight band [{band.min:g}, {band.max:g}] m")
+                return None
         if isinstance(phase, GoToPhase) and phase.hold and kind_of(phase) not in self._adapters:
             self._adapterless_holds.add(state_index)
         if isinstance(phase, GoToPhase) and phase.pose is None and (phase.dispatch or phase.hold):
@@ -803,7 +844,7 @@ class RobotManager(NodeInterface):
                 self._unsupported_kinds_logged.add(kind)
                 self._logger.warning(f"robot {self.name!r} has no adapter for phase kind {kind.name!r}; synthesizing UNSUPPORTED_CAP failure on next tick")
             return None
-        dispatched = attrs.evolve(phase, pose=self._environment_manager.realize(phase.pose)) if isinstance(phase, GoToPhase) and phase.pose is not None else phase
+        dispatched = attrs.evolve(phase, pose=self.to_map_pose(phase.pose)) if isinstance(phase, GoToPhase) and phase.pose is not None else phase
         return state, adapter, dispatched
 
     async def _send_goal(self, state: PhaseState, adapter: Adapter, dispatched: TaskPhase) -> None:
@@ -1002,7 +1043,7 @@ class RobotManager(NodeInterface):
         if isinstance(phase, GoToPhase) and not phase.dispatch:
             return None
         if isinstance(phase, GoToPhase) and phase.pose is not None:
-            return attrs.evolve(phase, pose=self._environment_manager.realize(phase.pose))
+            return attrs.evolve(phase, pose=self.to_map_pose(phase.pose))
         return phase
 
     def _resolve_target(self, phase: GoToPhase) -> GoToPhase:
@@ -1132,6 +1173,7 @@ class RobotManager(NodeInterface):
             phase,
             tolerance_radius=float(conf.GOAL_TOLERANCE_RADIUS.value if phase.tolerance_radius is None else phase.tolerance_radius),
             tolerance_angle=angle,
+            tolerance_height=0.1 if self.is_drone and phase.tolerance_height is None else phase.tolerance_height,
             hold_time=float(conf.GOAL_HOLD_TIME.value if phase.hold_time is None else phase.hold_time),
             signal=(str(conf.GOAL_SIGNAL.value) or None) if phase.signal is None else (phase.signal or None),
         )
@@ -1166,12 +1208,13 @@ class RobotManager(NodeInterface):
         return None if stamped is None else stamped[1]
 
     def _pose_error(self, target: Pose) -> tuple[float, rclpy.time.Time] | None:
-        """Planar distance from the robot's observed map pose to ``target``, with its TF stamp."""
+        """Distance to the teleport target with its TF stamp, including height for drones."""
         stamped = self.pose_stamped
         if stamped is None:
             return None
         observed, stamp = stamped
-        return math.hypot(observed.position.x - target.position.x, observed.position.y - target.position.y), stamp
+        dz = observed.position.z - target.position.z if self.is_drone else 0.0
+        return math.hypot(observed.position.x - target.position.x, observed.position.y - target.position.y, dz), stamp
 
     async def _await_teleport_landed(self, target: Pose, since: rclpy.time.Time | None) -> tuple[bool, float | None]:
         """Poll TF for a sample stamped after ``since`` within tolerance of ``target``, as ``(landed, last_error)``."""

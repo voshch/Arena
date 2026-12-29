@@ -963,6 +963,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         robots: dict[str, tuple[float, float, float]] = {}
         self._base_heights = {}
         clearance: dict[str, float] = {}
+        altitudes: dict[str, float] = {}
         if self._robots_manager is not None:
             for manager in self._robots_manager.managers.values():
                 pose = manager.pose_at(at_ns)
@@ -970,6 +971,8 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
                     continue
                 local = self._environment_manager.ezilear(pose)
                 robots[manager.name] = (local.position.x, local.position.y, local.orientation.to_yaw())
+                if manager.is_drone:
+                    altitudes[manager.name] = manager.rest_altitude(local)
                 height = manager.base_height if self._environment_manager.stacks_levels else None
                 if height is not None:
                     self._base_heights[manager.name] = height
@@ -986,7 +989,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         if holding != self._holding:
             self._holding = holding
             self._semantics_dirty = True
-        return Sample(t=at_ns / 1e9, robots=robots, peds=peds, field=self._semantic_value, known=frozenset(self._known_subjects), clips=clips, walls=self._judge_walls, family=self._semantic_family, holding=holding, clearance=clearance)
+        return Sample(t=at_ns / 1e9, robots=robots, peds=peds, field=self._semantic_value, known=frozenset(self._known_subjects), clips=clips, walls=self._judge_walls, family=self._semantic_family, holding=holding, clearance=clearance, altitudes=altitudes)
 
     def _wall_grid(self, compacted: Level) -> WallGrid:
         """The loaded world's sight blockers rasterized the way the replay judge rasterizes them."""
@@ -1004,7 +1007,8 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         for manager in managers:
             judged = self._sample.robots.get(manager.name)
             if judged is not None and manager.runner.active is not None:
-                manager.publish_task_pose(Pose(Position(judged[0], judged[1], self._base_heights.get(manager.name, 0.0)), Orientation.from_yaw(judged[2])), self._tick_ns)
+                height = self._sample.altitudes.get(manager.name, self._base_heights.get(manager.name, 0.0))
+                manager.publish_task_pose(Pose(Position(judged[0], judged[1], height), Orientation.from_yaw(judged[2])), self._tick_ns)
         transitions = await asyncio.gather(*(manager.tick(self._sample, self._judge_zones) for manager in managers))
         if any(manager.runner.changed for manager in managers):
             for manager in managers:

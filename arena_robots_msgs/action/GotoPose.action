@@ -2,6 +2,7 @@
 geometry_msgs/PoseStamped target
 float32 pose_tolerance    # 0.0 = adapter default
 float32 yaw_tolerance
+float32 height_tolerance  # metres, 0.0 disables the height check
 bool follow               # moving follow goal, no straight-move shortcut
 ---
 # Result

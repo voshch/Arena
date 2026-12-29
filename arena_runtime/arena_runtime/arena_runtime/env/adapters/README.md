@@ -125,12 +125,21 @@ appears, at most 10 s of wall time later. A cancel or the next dispatch drops th
 | `meshnav.py` | `MeshNavBringup` | `GotoPoseClient` |
 | `none.py` | `NoneBringup` | `GotoPoseClient` |
 | `external.py` | `ExternalBringup` | `GotoPoseClient` |
+| `direct_flight.py` | `DirectFlightBringup` | `GotoPoseClient` |
 | `scripted.py` | `ScriptedBringup` | `GotoPoseClient` |
 | `arm/scripted.py` | `ScriptedArmBringup` | `ReachPoseClient`, `PlayGestureClient` |
 | `gripper/scripted.py` | `ScriptedGripperBringup` | none |
 | `lift/scripted.py` | `ScriptedLiftBringup` | none |
 | `drl.py` | `DrlBringup` | `GotoPoseClient` |
 | `vla.py` | `DrlBringup` | `GotoPoseClient` |
+
+Select `robot.mobile:=direct_flight` for `point_drone` in Gazebo. The
+adapter sends a map-frame `PoseStamped` on `<robot_ns>/goal_pose` and
+the controller publishes body-yaw-frame twists on `<robot_ns>/cmd_vel`.
+Gazebo bridges the twists to the model's VelocityControl plugin.
+`<robot_ns>/odom` exposes the absolute base height and
+`<robot_ns>/task_pose` records altitude relative to the landed pose.
+The lidar publishes on `<robot_ns>/lidar` and `<robot_ns>/lidar/points`.
 
 Follow goals use the mobile adapter as follows:
 
@@ -323,6 +332,11 @@ wall. A lifting or teleporting leaf counts until it is fully open, and only
 doors on the robot's floor count.
 `EnvironmentManager.static_polygons` only supplies the reported centroid.
 Pedestrians are read from the `arena_peds` topic (`PedestrianFrame`).
+For the point drone, the tracker skips the pedestrian's body and device
+when the bottom of the collision sphere reaches or clears the person's
+head. It obtains the head height from the pedestrian's agent type and
+adds the height of their feet. If the body definition cannot be resolved,
+the tracker uses the planar contact test.
 
 An adapter that does not subclass `MobileAdapter` mounts the node in
 `__init__` and adds it to the env node's executor:

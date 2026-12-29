@@ -53,7 +53,9 @@ def via_list(value: object) -> list[str]:
     return out
 
 
-def _pose_dict(pose: Pose) -> list[float]:
+def _pose_dict(pose: Pose, *, include_height: bool) -> list[float]:
+    if include_height or pose.position.z != 0.0:
+        return [float(value) for value in (*pose.position, *pose.orientation)]
     x, y, yaw = pose.to_2d()
     return [float(x), float(y), float(yaw)]
 
@@ -161,6 +163,7 @@ class GoToPhase(TaskPhase):
     pose_zone: str = ""
     via: tuple[str, ...] = attrs.field(default=(), converter=tuple, kw_only=True)
     dispatch: bool = attrs.field(default=True, kw_only=True)
+    tolerance_height: float | None = attrs.field(default=None, kw_only=True)
 
     @property
     def hold(self) -> bool:
@@ -188,6 +191,7 @@ class GoToPhase(TaskPhase):
             target=target,
             tolerance_radius=_optional_float(data.pop("tolerance_radius", None)),
             tolerance_angle=_optional_float(data.pop("tolerance_angle", None)),
+            tolerance_height=_optional_float(data.pop("tolerance_height", None)),
             hold_time=_optional_float(data.pop("hold_time", None)),
             signal=None if data.get("signal") is None else str(data.pop("signal")),
             pose_zone=pose_zone,
@@ -201,10 +205,10 @@ class GoToPhase(TaskPhase):
         if self.target is not None:
             result["goto"] = self.target
             if self.pose is not None:
-                result["pose"] = _pose_dict(self.pose)
+                result["pose"] = _pose_dict(self.pose, include_height=self.tolerance_height is not None)
         elif self.pose is not None:
-            result["goto"] = _pose_dict(self.pose)
-        for key in ("tolerance_radius", "tolerance_angle", "hold_time"):
+            result["goto"] = _pose_dict(self.pose, include_height=self.tolerance_height is not None)
+        for key in ("tolerance_radius", "tolerance_angle", "tolerance_height", "hold_time"):
             value = getattr(self, key)
             if value is not None:
                 result[key] = value
