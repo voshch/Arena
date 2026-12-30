@@ -45,6 +45,17 @@ def test_steering_is_not_forwarded() -> None:
 
 
 @_skip
+def test_overview_is_not_forwarded() -> None:
+    from arena_bringup.supervisor import parse_args
+
+    args = parse_args(["overview:=false", "sim:=gazebo"])
+    assert not args.overview
+    assert not [arg for arg in (*args.runtime_args, *args.env_args) if arg.startswith("overview")]
+    with pytest.raises(SystemExit):
+        parse_args(["overview:=maybe"])
+
+
+@_skip
 def test_steering_rejects_unknown_value() -> None:
     from arena_bringup.supervisor import parse_args
 

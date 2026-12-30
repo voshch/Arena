@@ -25,7 +25,7 @@ MAX_DOMAIN_ID = 232
 
 THEMES = ("auto", "dark", "light")
 
-ANON_VALUES = {"on": True, "true": True, "1": True, "off": False, "false": False, "0": False}
+SWITCH_VALUES = {"on": True, "true": True, "1": True, "off": False, "false": False, "0": False}
 
 
 def gz_discovery_env(domain_id: int, shared: str = "") -> dict[str, str]:
@@ -115,18 +115,30 @@ def workspace_setting(key: str) -> str:
 def resolve_anon(given: str = "") -> bool:
     """Whether to leave Arena's name, logo and colors out: the anon:= value given, else the ARENA_ANON setting, else no."""
     if given:
-        if given.lower() not in ANON_VALUES:
+        if given.lower() not in SWITCH_VALUES:
             raise ValueError(f"anon:={given} is not a value of anon, expected true or false")
-        return ANON_VALUES[given.lower()]
+        return SWITCH_VALUES[given.lower()]
     setting = workspace_setting("ARENA_ANON")
-    if setting and setting.lower() not in ANON_VALUES:
+    if setting and setting.lower() not in SWITCH_VALUES:
         sys.stderr.write(f"ARENA_ANON={setting} is neither on nor off, using on\n")
-    return ANON_VALUES.get(setting.lower(), bool(setting))
+    return SWITCH_VALUES.get(setting.lower(), bool(setting))
 
 
 def anon_arg(given: str = "") -> str:
     """`resolve_anon` as the value of an anon:= launch argument."""
     return str(resolve_anon(given)).lower()
+
+
+def resolve_overview(given: str = "") -> bool:
+    """Whether `arena launch` shows its overview in a terminal instead of the full output: the overview:= value given, else the ARENA_OVERVIEW setting, else yes."""
+    if given:
+        if given.lower() not in SWITCH_VALUES:
+            raise ValueError(f"overview:={given} is not a value of overview, expected true or false")
+        return SWITCH_VALUES[given.lower()]
+    setting = workspace_setting("ARENA_OVERVIEW")
+    if setting and setting.lower() not in SWITCH_VALUES:
+        sys.stderr.write(f"ARENA_OVERVIEW={setting} is neither on nor off, using on\n")
+    return SWITCH_VALUES.get(setting.lower(), True)
 
 
 def resolve_theme(given: str = "", terminal: str = "dark") -> str:

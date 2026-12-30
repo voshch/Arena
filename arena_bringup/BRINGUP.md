@@ -281,6 +281,7 @@ via `/arena/spawn_env`.
 |---|---|---|
 | `headless` | `false` | `true` = hide the sim GUI (server-only mode for Gazebo) and the steering window of `robot.mobile:=manual`. Implicitly sets `viz:=false` unless `viz:=true` is explicit. |
 | `viz` | `true` | Controls whether `arena viz --all` is called after envs come up. Ignored when `headless:=true` unless overridden. |
+| `overview` | `arena settings overview` | `true` shows the steps and a live overview in a terminal, `false` the full output of every part. See [overview](#overview). |
 | `anon` | `arena settings anon` | `true` leaves Arena's name, logo and colors out of every window the launch opens, `false` shows them. See [anon](#anon). |
 | `human.steering` | `auto` | Per-env `human_steering` panel. `auto` = attach when the resolved `human` backend is `dummy` (and not headless). `true` = always attach, wins over `headless`. `false` = never. |
 | `human.robots.visible` | `true` | `false` = pedestrians of the `arena` human backend are not told where the robots are and walk as if none were there. Possessed pedestrians stay visible to the crowd. |
@@ -443,6 +444,21 @@ the server's UNIX socket when it answers, else ROS, `socket` the socket only,
 |---|---|---|
 | `sim.render.shared` | empty | `sim:=gazebo` or `sim:=isaac` with `sim.physics:=mujoco` only. ROS domain of a physics-off renderer that shows several runtimes. Gazebo: started by `arena feature gazebo launch render_only:=true` with `ARENA_RENDER_DOMAINS` set in its environment before it starts, the comma separated ROS domains of every runtime it shows (`ARENA_RENDER_DOMAINS=7,8,9 ROS_DOMAIN_ID=99`), read once when its plugins load, and it takes the gz discovery ports and `GZ_PARTITION=arena-<domain>` of its own `ROS_DOMAIN_ID`. The runtime starts no Gazebo, only its gz services bridge, and the runtime launch and the supervisor (and so every env launch) take the gz discovery ports of that domain (`GZ_DISCOVERY_MSG_PORT` 5500 + 2 x domain, `GZ_DISCOVERY_SRV_PORT` one above) and `GZ_PARTITION=arena-<domain>` instead of their own. Isaac: started by `arena feature isaac launch render_only:=true render_domains:=7,8,9`, the runtime starts no Isaac. Runtimes and a renderer in different containers all need the host's network: `arena settings net local` for the dev container, `arena fork new --net host` for a fork, `--lanes N` makes its forks so by itself. Empty: the runtime starts its own. |
 | `sim.render.slot` | `0` | Index of this runtime on the shared renderer, distinct per runtime (0, 1, 2, ...): its env ids start at 100 x slot (`env_100`, `env_101`, ... for slot 1) and its world slots are packed from (0, 1000 x slot) m, so names and places do not collide in the shared world. |
+
+### overview:=
+
+In a terminal `arena launch` (and `arena demo`) shows its steps, each with a check mark and its time once the part is ready: the assets are there, the simulator and the runtime answer, the env is active, its robot is in the fleet, its first episode runs, the viewer's node is up. Below them stays an overview, redrawn once a second: simulator and physics, real time factor, sim time, the count of warnings and errors, and a row per env with world, robot, planner, episode, state, time and last result. Envs that do not fit the window are summed up in one line.
+
+| What | How it shows |
+|---|---|
+| Warning or error | In full above the overview with the part and node it came from. The same message again, with other numbers or from another env, only raises its count in the overview |
+| A process that dies | Its exit code, its last lines and the path of the log |
+| Ctrl-C | One line per part with its time and the processes that had to be ended by force. Messages while stopping are counted, crashes still show |
+| `L` | Switches between the overview and the full output |
+
+Every line of every part is in `$ARENA_DATA_DIR/launch_logs/<date>-<time>-domain<ROS_DOMAIN_ID>-<pid>.log`, whose path on the host is named at the start and at the end. The newest 20 logs stay, and those of launches that still run.
+
+`overview:=false` writes the full output to the terminal and no such log, `arena settings overview off` does so for every launch, stored as `ARENA_OVERVIEW` in `$ARENA_WS_DIR/.env`. Without a terminal (a pipe, a script, `--bg`, the MCP server), in CI and with `TERM=dumb` the full output comes either way. Single key presses other than `L` are dropped while the overview runs. Text pasted meanwhile stays for the shell, and `L` is off from then on.
 
 ### anon:=
 

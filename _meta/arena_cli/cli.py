@@ -208,6 +208,7 @@ SUPERVISOR_KNOBS = Kv(
     {
         "anon": Static(["true", "false"]),
         "env.n": None,
+        "overview": Static(["true", "false"]),
         "viz": Static(["true", "false"]),
         "headless": Static(["true", "false"]),
         "human.steering": Static(["auto", "true", "false"]),
@@ -231,6 +232,10 @@ def launch(args: list[str]) -> None:
     settings anon` decides. `viz.theme:=dark|light` picks the look of
     those windows, without it `arena settings theme` decides, by default
     the background of the terminal.
+    In a terminal it shows its steps, then a live overview, and names the
+    log file with the full output. The key L or `overview:=false` brings
+    the full output to the terminal, `arena settings overview off` keeps
+    it there.
     `--bg` detaches the whole launch, logging to the ROS log dir, and
     returns. `arena runtime down` stops it.
     """

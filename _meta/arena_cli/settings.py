@@ -29,6 +29,11 @@ THEME_MODES = {
     "light": "always light",
 }
 
+OVERVIEW_MODES = {
+    "on": "steps with check marks and a live overview (default)",
+    "off": "the full output of every part",
+}
+
 RMW_MODES = {
     "fastrtps": "Fast DDS (default)",
     "cyclonedds": "Cyclone DDS",
@@ -261,6 +266,26 @@ def anon(argv: list[str]) -> None:
         print(f"set it with 'arena settings anon {'|'.join(ANON_MODES)}'")
 
 
+def overview(argv: list[str]) -> None:
+    """Show or set what `arena launch` writes to a terminal.
+
+    `arena settings overview [on|off]`. `on` (default) shows the steps of
+    the start with check marks, then a live overview of the simulator and
+    every env, with warnings and errors above it, and keeps the full
+    output in a log file whose path it names. `off` writes the full
+    output to the terminal. Without a terminal the full output comes
+    either way. Read when a launch starts, no `source arena` needed.
+    `overview:=true` or `overview:=false` at a launch wins over it, and
+    the key L switches a running one.
+    """
+    _set_mode("ARENA_OVERVIEW", OVERVIEW_MODES, argv)
+    value = _env_value("ARENA_OVERVIEW")
+    _row("overview", "on" if _defaults().resolve_overview() else "off")
+    _row("source", _host_path(_env_file()) if value else "default")
+    if not argv:
+        print(f"set it with 'arena settings overview {'|'.join(OVERVIEW_MODES)}'")
+
+
 def theme(argv: list[str]) -> None:
     """Show or set whether Arena's windows look dark or light.
 
@@ -285,6 +310,7 @@ COMMANDS = {
     for v in (
         make_verb("anon", anon, complete=Static(ANON_MODES)),
         make_verb("net", net, complete=Static(NET_MODES)),
+        make_verb("overview", overview, complete=Static(OVERVIEW_MODES)),
         make_verb("rmw", rmw, complete=Static(RMW_MODES)),
         make_verb("sim", sim, complete=Static(_sim_modes)),
         make_verb("theme", theme, complete=Static(THEME_MODES)),

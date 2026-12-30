@@ -19,9 +19,11 @@ GRACE_KILL_S = 5.0
 
 _PR_SET_CHILD_SUBREAPER = 36
 
+TERMINAL = 'terminal '
+
 
 class Reaper:
-    """Reaper process fed one process group id per line, and `done` on a clean exit."""
+    """Reaper process fed one process group id per line, the modes of the terminal to restore, and `done` on a clean exit."""
 
     def __init__(self) -> None:
         self._proc = subprocess.Popen(
@@ -39,6 +41,10 @@ class Reaper:
 
     def watch(self, pgid: int) -> None:
         self._send(f'{pgid}\n')
+
+    def restore_terminal(self, modes: str) -> None:
+        if modes:
+            self._send(f'{TERMINAL}{modes}\n')
 
     def release(self) -> None:
         self._send('done\n')
@@ -137,10 +143,18 @@ def stop(pgids: list[int]) -> None:
 
 def main() -> int:
     pgids: list[int] = []
+    modes = ''
     for line in sys.stdin:
         if line.strip() == 'done':
             return 0
+        if line.startswith(TERMINAL):
+            modes = line.removeprefix(TERMINAL)
+            continue
         pgids.append(int(line))
+    if modes:
+        from arena_bringup.overview import restore_terminal
+
+        restore_terminal(modes)
     stop(pgids)
     return 0
 
