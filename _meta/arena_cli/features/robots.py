@@ -491,7 +491,7 @@ _SELECT = Union(Static(_names), _ALL)
 
 def add(argv: list[str]) -> None:
     ap = argparse.ArgumentParser(prog="robots add")
-    ap.add_argument("names", nargs="*", help="robot names and/or component refs (<type>/<name>), a robot also pulls the components its assembly mounts by default and those of its brackets, `rbkairos[top=arm/fr3]`")
+    ap.add_argument("names", nargs="*", help="robot names and/or component refs (<type>/<name>), a robot also pulls the components its assembly mounts by default and those of its brackets, `go1[top=arm/wx250s[tool=gripper/wx250s]]`")
     ap.add_argument("--all", action="store_true", help="fetch every robot and component")
     args = ap.parse_args(argv)
     os.environ.setdefault("GIT_SSH_COMMAND", common._git_ssh_command())
