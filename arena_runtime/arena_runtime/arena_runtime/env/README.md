@@ -478,8 +478,8 @@ robot, `*a`, `+b` or `*a+b` maps numbers affinely, `+[...]` appends, `!delete` r
 a segment `*` matches every key, e.g. `mobile.velocity_limits.linear=[-0.5,1.0]`,
 `mobile.radius=*1.2` or `mobile.limits=*0.5`, see the
 [setup README](../../../../arena_robots/arena_robots/config/setup/README.md#cap-overrides), a repeated key raises), or a bare `<mount|type>=<value>` morphology
-directive whose value takes that part's cap overrides in a bracket,
-`top=arm/fr3[stall_time=2.0]`.
+directive whose value takes that part's cap overrides and the parts on it in a bracket,
+`top=arm/fr3[stall_time=2.0,tool=gripper/franka_hand]`.
 `[...]` is a shell glob class: quote the whole entry, e.g.
 `robot:='jackal[2,mobile.adapter=drl]'`. `arena robot caps <model>` lists a
 model's caps, mounts, catalog variants, and default sensors before you write

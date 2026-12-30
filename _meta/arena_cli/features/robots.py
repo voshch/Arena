@@ -191,9 +191,10 @@ def preset_request(robot_dir: Path) -> tuple[str, set[str]] | None:
     refs: set[str] = set()
     for lhs, raw in (data.get("parts") or {}).items():
         for value in raw if isinstance(raw, list) else [raw]:
-            variant = str(value).partition("[")[0].strip()
-            if variant != "none":
-                refs.add(variant if "/" in variant else f"{lhs}/{variant}")
+            variant, _, nested = str(value).partition("[")
+            if variant.strip() != "none":
+                refs.add(variant.strip() if "/" in variant else f"{lhs}/{variant.strip()}")
+            refs.update(ref.strip() for ref in re.findall(r"=\s*([a-z_]+/[^\[\],=]+)", nested))
     return str(data["robot"]), refs
 
 
@@ -445,12 +446,11 @@ def cmd_check(arena: Path, args: argparse.Namespace) -> int:
 
 def request_refs(arena: Path, spec: str) -> tuple[str, list[str]]:
     """Base robot and the component families a `name[mount=type/variant,...]` request places."""
-    base, _, rest = spec.partition("[")
+    base, _, _ = spec.partition("[")
     refs: list[str] = []
-    for part in rest.rstrip("]").split(","):
-        lhs, _, rhs = part.partition("=")
+    for lhs, rhs in re.findall(r"([^\[\],=]+)=([^\[\],=]+)", spec):
         rhs = rhs.strip()
-        if not rhs or rhs == "none":
+        if rhs == "none":
             continue
         family = resolve_component_ref(arena, rhs if "/" in rhs else f"{lhs.strip()}/{rhs}")
         if family is not None:
@@ -491,11 +491,13 @@ _SELECT = Union(Static(_names), _ALL)
 
 def add(argv: list[str]) -> None:
     ap = argparse.ArgumentParser(prog="robots add")
-    ap.add_argument("names", nargs="*", help="robot names and/or component refs (<type>/<name>), a robot also pulls the components its assembly mounts by default")
+    ap.add_argument("names", nargs="*", help="robot names and/or component refs (<type>/<name>), a robot also pulls the components its assembly mounts by default and those of its brackets, `rbkairos[top=arm/fr3]`")
     ap.add_argument("--all", action="store_true", help="fetch every robot and component")
     args = ap.parse_args(argv)
     os.environ.setdefault("GIT_SSH_COMMAND", common._git_ssh_command())
-    rc = cmd_add(Path(common._env("ARENA_DIR")), args)
+    arena = Path(common._env("ARENA_DIR"))
+    args.names = [name for spec in args.names for base, refs in [request_refs(arena, spec)] for name in (base, *refs)]
+    rc = cmd_add(arena, args)
     complete.invalidate(common._env("ARENA_WS_DIR"))
     sys.exit(_deps_build() or rc)
 
@@ -563,7 +565,7 @@ def check(argv: list[str]) -> None:
     `arena feature robots check [--all] [-q]`: static URI check, `--all` includes robots whose mesh submodules are not checked out.
     `arena feature robots check --sim [--lanes N] <name...|--all> [sim:=...] [KEY:=VALUE ...]`: per robot two episodes of
     map_empty's `preflight` scenario under its default planner, verdict wedged/weak/ok, exit 3 on either.
-    A name may carry a morphology request, `rbkairos[arm_mount=arm/fr3]`, which needs the base robot and each placed component fetched.
+    A name may carry a morphology request, `rbkairos[top=arm/fr3]`, which needs the base robot and each placed component fetched.
     """
     if "--sim" in argv:
         _check_sim([a for a in argv if a != "--sim"])

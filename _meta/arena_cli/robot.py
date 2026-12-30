@@ -268,8 +268,8 @@ def cmd_caps(model: str) -> int:
         print("morphology: not migrated (no assembly.yaml) - lidar=/arm=/etc parametrization unavailable")
     else:
         print("mounts:")
-        for name in sorted(spec.mounts):
-            m = spec.mounts[name]
+        for m in sorted(spec.mounts.values(), key=lambda m: m.path):
+            name = m.label if m.name == "_".join(m.path) else f"{m.label} (id {m.name})"
             xyz = " ".join(f"{v:g}" for v in m.xyz)
             rpy = " ".join(f"{v:g}" for v in m.rpy)
             accepts = ",".join(m.accepts)
@@ -283,7 +283,7 @@ def cmd_caps(model: str) -> int:
                     extra += f"\tparams={p.params}"
                 if p.overrides:
                     extra += f"\toverrides={p.overrides}"
-                print(f"  {t}={p.variant}@{p.mount}{extra}")
+                print(f"  {t}={p.variant}@{spec.mounts[p.mount].label if p.mount else p.mount}{extra}")
 
         from arena_robots.catalog import Catalog
 

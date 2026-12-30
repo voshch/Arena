@@ -710,7 +710,7 @@ completes straight to `key:=`, and `:` after a group name picks the group's own 
 then the cap override paths of that robot (`mobile.vel` to `mobile.velocity_limits.`,
 `<cap>.<instance>.<path>` for the static instances of a robot without an assembly),
 and inside a part's bracket (`top=arm/ur5e[st`) the paths relative to that part's cap
-instance. This is the one completion that imports `arena_robots` in the shell
+instance and the slots on it (`tool=`). This is the one completion that imports `arena_robots` in the shell
 process, so it works where the CLI runs next to the ROS workspace and offers nothing
 elsewhere. `arena robot paths <TAB>` completes the same entries.
 
