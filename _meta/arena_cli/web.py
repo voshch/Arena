@@ -301,7 +301,7 @@ class Hub:
             with self.lock:
                 target = self.targets.get(target_id)
         if target is None:
-            raise HubError(404, f"no arena container {target_id!r}", "the Targets page lists them")
+            raise HubError(404, f"no arena container {target_id!r}", "the All Runtimes page lists them")
         return target
 
     def connect(self, target: Target) -> int:
@@ -483,7 +483,7 @@ def _runtime(target: Target) -> dict[str, typing.Any] | None:
         connection.request("GET", "/api/runtime")
         response = connection.getresponse()
         if response.status == 200:
-            return json.loads(response.read())
+            return json.loads(response.read(), parse_constant=lambda _: None)
     return None
 
 
@@ -570,7 +570,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             elif parts[:1] == ["hub"]:
                 self._hub(method, parts[1:])
             else:
-                raise HubError(404, f"no endpoint {self.path}", "/ is the Targets page, /t/<container>/ a target's dashboard")
+                raise HubError(404, f"no endpoint {self.path}", "/ is the All Runtimes page, /t/<container>/ a target's dashboard")
         except HubError as exc:
             self._json({"error": exc.message, "hint": exc.hint}, exc.status)
         except (BrokenPipeError, ConnectionResetError):
