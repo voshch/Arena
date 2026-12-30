@@ -67,9 +67,11 @@ silent. Setting `sounding` of `callout_<robot>` plays one call-out of
 | `task.callers.callout_asset` | `greeting` | sound asset of a call-out |
 | `task.callers.callout_db` | `70.0` | level in dB at 1 m |
 | `task.callers.callout_s` | `2.0` | seconds a call-out sounds |
-| `task.callers.callout_every_s` | `0.0` | seconds between two fixed call-outs, the robots taking turns, 0 = only when something switches one on |
+| `task.callers.callout_every_s` | `0.0` | seconds between two fixed call-outs, more than `callout_s`, the robots taking turns, 0 = only when something switches one on |
 
-The robots' microphones hear the call-outs too.
+The robots' microphones hear the call-outs too, and a front-end that detects calls
+also detects them, the more so as both default to the `greeting` asset. The
+recorded `sounding` of `callout_<robot>` tells when.
 
 ### `Mod_ClearForbiddenZones`
 

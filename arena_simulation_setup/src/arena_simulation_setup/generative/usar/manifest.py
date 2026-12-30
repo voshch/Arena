@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import math
 from collections.abc import Mapping
 from typing import Annotated, Literal
 
@@ -127,6 +128,8 @@ class Manifest(StudyManifest):
                 raise ValueError(f"{name} repeats a value, got {', '.join(str(value) for value in axis)}")
         if self.suite.callout_every_s and not self.caller_counts:
             raise ValueError("suite.callout_every_s needs callers or answer_delays, nobody hears a call-out otherwise")
+        if self.suite.callout_every_s and math.isclose(math.remainder(self.suite.callout_every_s, self.call_period_s), 0.0, abs_tol=1e-6):
+            raise ValueError(f"suite.callout_every_s {self.suite.callout_every_s:g} is a multiple of call_period_s {self.call_period_s:g}, so every call-out meets a person at the same moment of their own calls")
         missing = sorted(level.value for level in self.call_levels if level not in self.call_db)
         if missing:
             raise ValueError(f"call_db has no level for {', '.join(missing)}")

@@ -1,5 +1,6 @@
 import functools
 import itertools
+import math
 import os
 import typing
 import warnings
@@ -165,6 +166,9 @@ class Caller(Parseable):
     answer_delay_s: float | typing.Literal["random"] | None = None  # from the end of the call-out, None = never answers
 
     def __attrs_post_init__(self) -> None:
+        for name, value in (("period_s", self.period_s), ("on_s", self.on_s), ("offset_s", self.offset_s), ("answer_delay_s", self.answer_delay_s)):
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError(f"caller {self.person!r}: {name} must be finite, got {value}")
         if not 0.0 < self.on_s < self.period_s:
             raise ValueError(f"caller {self.person!r}: on_s must lie between 0 and period_s {self.period_s:g}, got {self.on_s:g}")
         if self.offset_s < 0.0:
@@ -183,7 +187,7 @@ class Caller(Parseable):
         if missing:
             raise ValueError(f"caller needs {', '.join(missing)}")
         delay = value.get("answer_delay_s")
-        if isinstance(delay, str) and delay != RANDOM_DELAY:
+        if isinstance(delay, bool) or (isinstance(delay, str) and delay != RANDOM_DELAY):
             raise ValueError(f"caller answer_delay_s must be a number of seconds or {RANDOM_DELAY!r}, got {delay!r}")
         return cls(
             person=str(value["person"]),
@@ -243,6 +247,13 @@ class Scenario:
                     raise ValueError(f"callers[{index}]: {key} {name!r} is not in the scenario, expected one of {known}")
                 if name in listed[:index]:
                     raise ValueError(f"callers[{index}]: names the {key} {name!r} twice")
+        entities = {**{item.name: "an object" for item in self.objects}, **{light.name: "a light" for light in self.lights}, **{sound.name: "a sound" for sound in self.sounds}}
+        for index, caller in enumerate(self.callers):
+            if caller.person in entities:
+                raise ValueError(f"callers[{index}]: person {caller.person!r} is also {entities[caller.person]}, one name carries one semantic entity")
+        for sound in self.sounds:
+            if any(caller.sound == sound.name for caller in self.callers) and not any(cfg.name == "sounding" for cfg in sound.semantics):
+                raise ValueError(f"callers: the sound {sound.name!r} has no sounding to switch, give it the sound preset")
         owned = {caller.sound for caller in self.callers}
         for index, entry in enumerate(self.timeline):
             for action in entry.set:

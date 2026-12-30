@@ -2,7 +2,8 @@ import math
 import typing
 from collections.abc import Sequence
 
-from arena_simulation_setup.shared import Position, Sound
+import numpy as np
+from arena_simulation_setup.shared import DynamicObstacle, Position, Sound
 from arena_simulation_setup.shared.semantics import parse_semantics
 
 from task_generator.tasks.modules import TM_Module, TM_ModuleKwargs
@@ -11,7 +12,6 @@ from task_generator.tasks.modules.callers.logic import Voices
 
 CALLOUT_PREFIX = "callout_"
 CALLOUT_HEIGHT_M = 0.5
-SOURCE_PREFIX = "environment:"
 NO_BUDGET_S = -1.0  # find_s of a missed person without an episode timeout
 
 
@@ -28,7 +28,8 @@ class Mod_Callers(TM_Module):
         self._stop_hearing = self._ctx.environment_manager.on_person_heard(self._on_heard)
 
     def teardown(self) -> None:
-        self._stop_hearing()
+        if self._stop_hearing is not None:
+            self._stop_hearing()
         self._forget()
 
     def _forget(self) -> None:
@@ -50,9 +51,9 @@ class Mod_Callers(TM_Module):
         scenario = self._task.scenario
         if scenario is None or not scenario.callers:
             return
-        hear = self._ctx.conf.PEDESTRIANS_HEAR
-        if not hear.value and any(caller.answer_delay_s is not None for caller in scenario.callers):
-            raise ValueError("the scenario's callers answer call-outs, which needs auditory.pedestrian_listeners.enabled:=true with acoustics:=arena")
+        hear = self._stop_hearing is not None and self._ctx.conf.PEDESTRIANS_HEAR.value
+        if not hear and any(caller.answer_delay_s is not None for caller in scenario.callers):
+            raise ValueError("the scenario's callers answer call-outs, which needs human:=arena, acoustics:=arena and auditory.pedestrian_listeners.enabled:=true")
         self._sounds = [self._callout(robot.name, robot.base_frame) for robot in self._ctx.robots.values()]
         self._persons = [caller.person for caller in scenario.callers]
         timeout = self._ctx.conf.TIMEOUT.value
@@ -62,10 +63,15 @@ class Mod_Callers(TM_Module):
         self._voices = Voices(
             callers=scenario.callers,
             callouts=[sound.name for sound in self._sounds],
-            seed=int(self._ctx.conf.RNG.stream("modules", "callers").integers(2**32)),
+            draws={human.name: self._draws(human) for human in scenario.humans},
             callout_s=self._params.CALLOUT_S.value,
             callout_every_s=self._params.CALLOUT_EVERY_S.value,
         )
+
+    def _draws(self, person: DynamicObstacle) -> np.random.Generator:
+        """The person's own random stream, the same in every scenario that has them at this spot of the world."""
+        spot = person.pose.position
+        return self._ctx.conf.RNG.stream("modules", "callers", self._ctx.world_manager.loaded_world, person.name, f"{spot.x:.3f}", f"{spot.y:.3f}")
 
     def _callout(self, robot: str, frame: str) -> Sound:
         return Sound(
@@ -83,7 +89,7 @@ class Mod_Callers(TM_Module):
         if self._voices is None or not audible:
             return
         for sound in self._sounds:
-            if source == f"{SOURCE_PREFIX}{self._entity(sound.name)}":
+            if source == self._entity(sound.name):
                 self._voices.hear(person, sound.name)
 
     async def tick(self) -> None:

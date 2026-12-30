@@ -1442,3 +1442,19 @@ def test_a_reset_caller_is_unfound_and_counts_from_the_new_start():
 def test_the_find_time_of_a_caller_is_not_writable():
     with pytest.raises(ValueError, match="not writable"):
         _caller().set_value("find_s", "1.0")
+
+
+def test_a_find_after_the_budget_reads_no_worse_than_a_miss():
+    caller = _caller(budget_s=300.0)
+    caller.step(100.0)
+    caller.step(400.8)
+    caller.set_value("found", "true")
+    assert caller.snapshot().continuous["find_s"] == 300.0
+
+
+def test_a_find_without_a_budget_keeps_its_time():
+    caller = _caller(budget_s=-1.0)
+    caller.step(100.0)
+    caller.step(400.8)
+    caller.set_value("found", "true")
+    assert caller.snapshot().continuous["find_s"] == pytest.approx(300.8)

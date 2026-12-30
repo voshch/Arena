@@ -81,7 +81,8 @@ def _robot(name: str) -> SimpleNamespace:
     return SimpleNamespace(name=name, model_name="jackal", safe_distance=0.5, robot=SimpleNamespace(sim_path=f"sim/{name}"))
 
 
-def _reset(key: object, registry: object, world: _World, names: tuple[str, ...]) -> object:
+def _reset(key: object, registry: object, world: _World, names: tuple[str, ...], params: dict[str, object] | None = None) -> object:
+    import rclpy
     from arena_rclpy_mixins import ArenaMixinNode
     from arena_runtime.env.constants.rng import EpisodeRng
     from arena_runtime.env.realizer import Realizer
@@ -91,7 +92,7 @@ def _reset(key: object, registry: object, world: _World, names: tuple[str, ...])
     from task_generator.tasks import layer
 
     async def main() -> object:
-        node = ArenaMixinNode(f"mode_plans_{uuid.uuid4().hex[:8]}")
+        node = ArenaMixinNode(f"mode_plans_{uuid.uuid4().hex[:8]}", parameter_overrides=[rclpy.Parameter(name, value=value) for name, value in (params or {}).items()])
         try:
             declare_mode_schemas(layer, node)
             rng = EpisodeRng()
@@ -175,3 +176,30 @@ def test_search_plan_of_a_team_waits_for_every_caller_and_marks_each_find(rclpy_
     goals = [phase for entry in plan.robots.values() for phase in entry.task.phases]
     assert [(goal.target, goal.dispatch) for goal in goals] == [(None, False)] * 2
     assert [action["entity"] for entry in world.episode.timeline for action in entry.set] == ["ann", "bob"]
+
+
+@pytest.mark.parametrize(
+    ("params", "when"),
+    [
+        ({"task.search.radius": 2.5, "task.search.line_of_sight": True}, "robot sees ann within 2.5"),
+        ({"task.search.radius": 2.5, "task.search.line_of_sight": False, "task.search.dwell_s": 4.0}, "robot within 2.5 of ann for 4.0"),
+    ],
+)
+def test_search_plan_of_a_team_judges_each_find_by_the_search_params(rclpy_context: object, params: dict[str, object], when: str) -> None:
+    from task_generator.modes import Modes
+    from task_generator.tasks.registry import ROBOTS_MODES
+
+    world = _World()
+    world.write_scenario(_search_scenario("ann", callers=True))
+    _reset(Modes.TM_Robots.SEARCH, ROBOTS_MODES, world, ("r0", "r1"), params)
+    assert [entry.when for entry in world.episode.timeline] == [when]
+
+
+def test_search_plan_of_a_team_refuses_a_single_target(rclpy_context: object) -> None:
+    from task_generator.modes import Modes
+    from task_generator.tasks.registry import ROBOTS_MODES
+
+    world = _World()
+    world.write_scenario(_search_scenario("ann", "bob", callers=True))
+    with pytest.raises(ValueError, match="task.search.target"):
+        _reset(Modes.TM_Robots.SEARCH, ROBOTS_MODES, world, ("r0", "r1"), {"task.search.target": "ann"})

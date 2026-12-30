@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 from arena_simulation_setup.tree.World.Scenario import Caller
 
@@ -12,7 +13,8 @@ CALLOUT = "callout_rob"
 def _voices(*callers: Caller, seed: int = 1, **knobs: object):
     from task_generator.tasks.modules.callers.logic import Voices
 
-    return Voices(callers=callers, callouts=knobs.pop("callouts", (CALLOUT,)), seed=seed, **knobs)
+    draws = {caller.person: np.random.default_rng([seed, index]) for index, caller in enumerate(callers)}
+    return Voices(callers=callers, callouts=knobs.pop("callouts", (CALLOUT,)), draws=draws, **knobs)
 
 
 def _caller(person: str = "ann", *, offset: float = 100.0, delay: object = None) -> Caller:
@@ -110,12 +112,6 @@ def test_random_delays_repeat_with_the_seed_and_stay_within_a_period():
     assert max(delays(1)) - min(delays(1)) > 5.0
 
 
-def test_a_random_draw_does_not_depend_on_who_else_is_there():
-    alone, together = _voices(_caller(delay="random")), _voices(_caller("ben", delay="random"), _caller(delay="random"))
-    together.delay("ben")
-    assert alone.delay("ann") == together.delay("ann")
-
-
 def test_fixed_call_outs_take_turns_over_the_robots():
     spans = _run(_voices(callouts=("callout_a", "callout_b"), callout_s=1.0, callout_every_s=10.0), 27.0)
     assert spans == {"callout_a": [(10.0, 11.0), (20.0, 21.0)], "callout_b": [(15.0, 16.0), (25.0, 26.0)]}
@@ -123,3 +119,48 @@ def test_fixed_call_outs_take_turns_over_the_robots():
 
 def test_no_call_out_sounds_on_its_own_by_default():
     assert _run(_voices(_caller()), 60.0) == {}
+
+
+def test_an_answer_counts_from_the_end_of_the_call_out_and_not_from_the_tick_that_sees_it():
+    voices = _voices(_caller(delay=2.0), callout_s=2.0)
+    voices.tick(3.0, sounding={CALLOUT}, found=set())
+    voices.hear("ann", CALLOUT)
+    voices.tick(5.9, sounding={CALLOUT}, found=set())
+    assert voices.tick(6.9, sounding=set(), found=set()).answering == set()
+    assert voices.tick(7.0, sounding=set(), found=set()).answering == {"ann"}
+
+
+def _late(report_at: float, delay: float) -> list[tuple[float, frozenset[str]]]:
+    """Who answers at each tick when the person's report of a call-out over at 5 s comes in at report_at."""
+    voices, answering = _voices(_caller(delay=delay), callout_s=2.0), []
+    for step in range(30, 120):
+        t = step * TICK
+        answering.append((round(t, 6), voices.tick(t, sounding={CALLOUT} if t < 5.0 else set(), found=set()).answering))
+        if t == pytest.approx(report_at):
+            voices.hear("ann", CALLOUT)
+    return answering
+
+
+@pytest.mark.parametrize(("delay", "start"), [(0.0, 5.4), (2.0, 7.0)])
+def test_a_report_that_comes_in_just_after_the_call_out_is_answered_in_full(delay: float, start: float):
+    times = [t for t, who in _late(5.3, delay) if who]
+    assert (times[0], times[-1]) == (pytest.approx(start, abs=TICK / 2), pytest.approx(start + 2.0 - TICK, abs=TICK / 2 + 0.05))
+
+
+def test_a_report_long_after_the_call_out_is_not_answered():
+    assert not any(who for _, who in _late(6.5, 0.0))
+
+
+def test_repeated_reports_of_one_call_out_are_answered_once():
+    short = Caller(person="ann", sound="call_ann", period_s=10.0, on_s=0.3, offset_s=100.0, answer_delay_s=0.0)
+    voices, on = _voices(short, callout_s=1.0), []
+    for step in range(60):
+        t = step * TICK
+        on.append(bool(voices.tick(t, sounding={CALLOUT} if t < 1.0 else set(), found=set()).answering))
+        voices.hear("ann", CALLOUT)
+    assert sum(now and not before for before, now in zip([False, *on], on)) == 1
+
+
+def test_call_outs_that_never_pause_are_refused():
+    with pytest.raises(ValueError, match="callout_every_s"):
+        _voices(callout_s=2.0, callout_every_s=2.0)

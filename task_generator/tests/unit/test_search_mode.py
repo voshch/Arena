@@ -201,3 +201,12 @@ def test_a_find_entry_without_line_of_sight_takes_the_distance_alone():
 
     entry = find_entries(_two_callers(), 3.0, line_of_sight=False, dwell_s=0.0)[1]
     assert NodeMonitor(entry.when_node(), "near").step(_team_sample(0.0, {}, near=7.0), {})
+
+
+def test_a_find_entry_waits_for_the_dwell():
+    from arena_simulation_setup.shared.judge import NodeMonitor
+    from task_generator.tasks.robots.search.impl import find_entries
+
+    monitor = NodeMonitor(find_entries(_two_callers(), 3.0, line_of_sight=True, dwell_s=2.0)[1].when_node(), "near")
+    assert not monitor.step(_team_sample(0.0, {}, near=7.0), {})
+    assert monitor.step(_team_sample(2.0, {}, near=7.0), {})

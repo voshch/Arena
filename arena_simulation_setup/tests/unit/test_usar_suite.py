@@ -357,6 +357,7 @@ def test_the_readme_lists_the_caller_counts_and_delays_of_a_world(tmp_path: Path
         assert "| world | corners | call level | hiding | rooms | callers | answer delay (s) |" in text
         rows = [line for line in text.splitlines() if line.startswith("| usar_rooms_")]
         assert rows and all(row.endswith("| 1, 2 | 0, random |") for row in rows)
+        assert "each hiding up to 2 calling people for" in text
 
 
 @pytest.fixture(scope="module")
@@ -446,3 +447,9 @@ def test_the_callers_manifest_covers_one_to_three_callers_at_every_answer_delay(
     assert axes == set(itertools.product((1, 2, 3), (0.0, 1.0, 2.0, 4.0, "random")))
     assert {stage["timeout"] for stage in stages(path)} == {"300s"}
     assert not {stage["map"] for stage in stages(path)} & {task.world_key for task in tasks(Manifest.load(STUDY))}
+
+
+def test_the_call_outs_of_the_callers_manifest_meet_the_first_caller_at_every_phase_of_the_call():
+    manifest = Manifest.load(CALLERS)
+    period = round(manifest.call_period_s)
+    assert {round(k * manifest.suite.callout_every_s) % period for k in range(1, period + 1)} == set(range(period))

@@ -73,8 +73,8 @@ class TaskContext:
 ```
 
 `TaskConfiguration` is the part of the env `Configuration` modes read, under the
-same names: `RNG`, `HUMAN`, `SAFE_DIST`, `GOAL_TOLERANCE_RADIUS`, `TIMEOUT` and
-`KG_DERIVE`.
+same names: `RNG`, `HUMAN`, `SAFE_DIST`, `GOAL_TOLERANCE_RADIUS`, `TIMEOUT`,
+`KG_DERIVE` and `PEDESTRIANS_HEAR`.
 
 `EpisodeContext` is what a mode may tell the running episode: `compromise`,
 `abort_episode`, `force_reset`, `register_timeline`, `add_timeline`, `register_conditions`,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import warnings
 from pathlib import Path
 
@@ -864,7 +865,7 @@ def _calling(*callers: dict, timeline: list | None = None) -> dict:
     return {
         "format": "arena-scenario/2",
         "humans": [{"name": name, "model": "Common/adult_male_casual", "pose": [x, 0.0, 0.0]} for x, name in enumerate(("ann", "ben"))],
-        "sounds": [{"name": f"call_{name}", "asset_id": "greeting", "position": [x, 0.0]} for x, name in enumerate(("ann", "ben"))],
+        "sounds": [{"name": f"call_{name}", "asset_id": "greeting", "position": [x, 0.0], "semantics": [{"preset": "sound"}]} for x, name in enumerate(("ann", "ben"))],
         "callers": list(callers),
         "timeline": timeline or [],
     }
@@ -897,6 +898,12 @@ def test_a_caller_without_an_answer_delay_never_answers():
         ([{**ANN, "offset_s": -1.0}], "offset_s"),
         ([{**ANN, "answer_delay_s": -1.0}], "answer_delay_s"),
         ([{**ANN, "answer_delay_s": "later"}], "answer_delay_s"),
+        ([{**ANN, "answer_delay_s": math.nan}], "answer_delay_s"),
+        ([{**ANN, "answer_delay_s": math.inf}], "answer_delay_s"),
+        ([{**ANN, "answer_delay_s": True}], "answer_delay_s"),
+        ([{**ANN, "offset_s": math.nan}], "offset_s"),
+        ([{**ANN, "offset_s": math.inf}], "offset_s"),
+        ([{**ANN, "period_s": math.inf}], "period_s"),
         ([{**ANN, "delay": 1.0}], "delay"),
         ([{key: value for key, value in ANN.items() if key != "period_s"}], "period_s"),
     ],
@@ -911,3 +918,17 @@ def test_a_timeline_may_not_switch_the_sound_of_a_caller():
     with pytest.raises(ValueError, match="call_ann"):
         parse_scenario(_calling(ANN, timeline=[entry]))
     assert parse_scenario(_calling(timeline=[entry])).callers == []
+
+
+def test_a_caller_named_like_a_sound_is_refused():
+    doc = _calling({**ANN, "sound": "ann"})
+    doc["sounds"][0]["name"] = "ann"
+    with pytest.raises(ValueError, match="'ann' is also a sound"):
+        parse_scenario(doc)
+
+
+def test_a_caller_needs_a_sound_that_can_be_switched():
+    doc = _calling(ANN)
+    doc["sounds"][0]["semantics"] = []
+    with pytest.raises(ValueError, match="'call_ann' has no sounding"):
+        parse_scenario(doc)

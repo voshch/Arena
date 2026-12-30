@@ -53,7 +53,7 @@ class PedestrianHearing:
         self._listeners: list[Callable[[int, str, bool], None]] = []
 
     def listen(self, heard: Callable[[int, str, bool], None]) -> Callable[[], None]:
-        """Call `heard` with (agent id, source id, audible) on every report, until the returned function is called."""
+        """Call `heard` with (agent id, sound entity, audible) on every report, until the returned function is called."""
         self._listeners.append(heard)
         return lambda: self._listeners.remove(heard)
 

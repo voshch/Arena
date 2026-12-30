@@ -1,5 +1,7 @@
 # USAR answering callers: 1 to 3 people who call on and off and answer a robot's call-out after 0, 1, 2 or 4 s or a random delay (30 scenarios).
-# Open doorways, calls of 2 s every 10 s at 50 dB, a person found in line of sight within 3 m, at most 300 s. Each robot calls out every 20 s.
+# Open doorways, calls of 2 s every 10 s at 50 dB, a person found in line of sight within 3 m, at most 300 s.
+# Each robot calls out every 23 s, so over ten call-outs one starts at every second of a person's own 10 s beat.
+# A demonstration on one world, too few worlds for a study.
 # Write the suite bundle usar_callers_test with `generate_usar configs/usar/callers.yaml --suite usar_callers --write`.
 name: usar_callers
 seed: 18
@@ -17,5 +19,5 @@ call_on_s: 2.0
 suite:
   robot: jackal
   episodes: 1
-  callout_every_s: 20.0
+  callout_every_s: 23.0
   search: {radius: 3.0, line_of_sight: true}

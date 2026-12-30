@@ -22,6 +22,7 @@ if typing.TYPE_CHECKING:
     from arena_runtime.humans import BaseHumanSimulator
 
 CONTINUOUS_QOS_DEPTH = 64
+ENVIRONMENT_SOURCE = "environment:"
 _RECORDED_TOPIC_FIELDS = ("key", "topic", "msg_type", "robot_scoped", "throttled", "qos_transient_local", "reliable", "depth", "recorded")
 
 
@@ -119,7 +120,7 @@ class ArenaAcousticsSimulator(BaseAcousticsSimulator):
                     continue
                 if listener.kind is not ListenerKind.AGENT:
                     continue
-                await hearing.on_heard(int(listener.owner), msg.source.kind, msg.source.id, bool(msg.source.active and audible and not stopped))
+                await hearing.on_heard(int(listener.owner), msg.source.kind, msg.source.id.removeprefix(ENVIRONMENT_SOURCE), bool(msg.source.active and audible and not stopped))
 
         human.node.create_subscription(
             ContinuousReceptions,
@@ -164,7 +165,7 @@ class ArenaAcousticsSimulator(BaseAcousticsSimulator):
         from arena_auditory.api import SourceSpec
 
         source = SourceSpec(
-            id=f"environment:{sound.entity}",
+            id=f"{ENVIRONMENT_SOURCE}{sound.entity}",
             group_id=sound.group_id,
             kind=sound.kind,
             asset_id=sound.asset_id,

@@ -1025,21 +1025,22 @@ callers:
 
 | key | meaning |
 | --- | --- |
-| `person` | one of the scenario's `humans` |
-| `sound` | one of the scenario's `sounds`, placed where the person is. The caller owns its `sounding`, so no `timeline` entry may set it |
-| `period_s`, `on_s`, `offset_s` | the person's own calls: `on_s` long every `period_s`, the first at `offset_s` (default 0) |
-| `answer_delay_s` | seconds from the end of a call-out the person heard to the answer, one call of `on_s`. `random` draws each delay uniformly from 0 to `period_s`. Without it the person never answers |
+| `person` | one of the scenario's `humans`, whose name no object, sound or light of the scenario shares |
+| `sound` | one of the scenario's `sounds` with the `sound` preset, placed where the person is. The caller owns its `sounding`, so no `timeline` entry may set it |
+| `period_s`, `on_s`, `offset_s` | the person's own calls: `on_s` long every `period_s`, the first at `offset_s` (default 0). They go on beside the answers, and an answer that overlaps one is heard as one longer call |
+| `answer_delay_s` | seconds from the end of a call-out the person heard to the answer, one call of `on_s`. `random` draws each delay uniformly from 0 to `period_s`, from a stream of the episode seed, the world, the person and their spot. Without it the person never answers |
 
 A call-out is the sound `callout_<robot>` every robot carries when the scenario
 has callers. Setting its `sounding` to `true` plays one call-out. Who hears it
-is up to the acoustics, so answers need `acoustics:=arena` and
-`auditory.pedestrian_listeners.enabled:=true`, and the reset fails without the
-latter. A person with an answer pending ignores further call-outs.
+is up to the acoustics, so answers need `human:=arena`, `acoustics:=arena` and
+`auditory.pedestrian_listeners.enabled:=true`, and the reset fails without them.
+A person whose answer is pending or sounding ignores further call-outs.
 
 Every caller carries a `caller` semantic entity: `answering` holds while the
 answer sounds, `found` is set by the `search` robots mode and silences the
-person, and `find_s` is the episode second of the find. Until then `find_s` is the
-episode timeout, so a miss reads as the full budget (-1 without a timeout).
+person, and `find_s` is the episode second of the find, at most the episode
+timeout. Until then `find_s` is the timeout, so a miss reads as the full budget
+(-1 without a timeout).
 
 ## 3. Generate the map
 

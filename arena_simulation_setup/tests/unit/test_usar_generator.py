@@ -358,3 +358,25 @@ def test_caller_counts_and_delays_out_of_range_or_repeated_are_refused(overrides
 def test_call_outs_without_callers_are_refused():
     with pytest.raises(pydantic.ValidationError, match="callout_every_s"):
         manifest(suite={"callout_every_s": 10})
+
+
+def test_call_outs_in_step_with_the_own_calls_are_refused():
+    with pytest.raises(pydantic.ValidationError, match="same moment"):
+        manifest(**{**ANSWERING, "call_period_s": 10.0, "suite": {"callout_every_s": 20}})
+    assert manifest(**{**ANSWERING, "call_period_s": 10.0, "suite": {"callout_every_s": 23}}).suite.callout_every_s == 23.0
+
+
+def test_everyone_but_the_first_calls_at_a_phase_drawn_per_spot(tmp_path: Path):
+    report = cli.run(manifest(**{**ANSWERING, "spots_per_world": 2, "callers": [2], "answer_delays": [0]}), out=tmp_path, write=True)
+    offsets = {o.item.spot_key: [c["offset_s"] for c in yaml.safe_load((report.worlds[o.item.world_key] / "scenarios" / o.item.scenario_key / "scenario.yaml").read_text())["callers"]] for o in report.outcomes}
+    first, second = offsets.values()
+    assert first[0] == second[0] == 1.0
+    assert first[1] != second[1]
+
+
+def test_only_a_task_with_answers_records_the_hearing_launch_key(tmp_path: Path):
+    for answer_delays, hears in (([0], True), ([], None)):
+        report = cli.run(manifest(**{**ANSWERING, "callers": [1], "answer_delays": answer_delays}), out=tmp_path / str(hears), write=True)
+        (outcome,) = report.outcomes
+        run = yaml.safe_load((report.worlds[outcome.item.world_key] / "scenarios" / outcome.item.scenario_key / "provenance.yaml").read_text())["run"]
+        assert run.get("auditory.pedestrian_listeners.enabled") is hears

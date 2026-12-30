@@ -972,7 +972,8 @@ class CallerSemantics(SemanticKind):
         elif on != self._found:
             self._found = on
             elapsed = self._now - self._t0 if self._t0 is not None else 0.0
-            self._find_s = elapsed if on else self._budget_s
+            late = 0.0 <= self._budget_s < elapsed
+            self._find_s = elapsed if on and not late else self._budget_s
 
     def snapshot(self) -> SemanticEntitySnapshot:
         predicates = {'found': self._found, 'answering': self._answering}
