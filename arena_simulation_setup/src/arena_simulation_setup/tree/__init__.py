@@ -7,6 +7,7 @@ import enum
 import itertools
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -531,6 +532,13 @@ class NetResolver(SimplePathResolver[IdentifierT], ResolverBase[IdentifierT], ty
             (entry / self._TTL_MARKER).write_text('1')
         self.invalidate()
         return len(expired)
+
+    def forget(self, identifier: IdentifierT) -> None:
+        """Delete the cached copy of *identifier*."""
+        cached = self.path / identifier.relpath()
+        if cached.is_dir():
+            shutil.rmtree(cached)
+        self.invalidate()
 
     def _complete(self, candidate: Path) -> bool:
         """Fully fetched once: the marker is written only after a successful fetch."""

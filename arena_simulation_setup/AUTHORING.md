@@ -1221,6 +1221,26 @@ do its regions. See
 [worlds/README.md](worlds/README.md) for the full key list of every
 top-level key.
 
+### Scenarios on the asset store
+
+A scenario can live on the asset store instead of its world's folder, for shipped worlds and
+stored ones. `task.scenario.file:=<name>` finds it there when the world's own `scenarios/`
+folder has none of that name, a local one always wins.
+
+```bash
+arena asset push scenario <world>/<name>       # publish worlds/<world>/scenarios/<name>
+arena asset ls scenario --network              # local and stored ones, `shadowed` where both exist
+arena asset find scenario <world>/<name>       # which copy a launch takes
+arena asset expire scenario <world>/<name>     # download the newest version at the next launch
+```
+
+A push takes the whole folder. It refuses `default`, a scenario that does not pass
+`worlds_scenario_validate`, a file reference that leaves the folder or names a missing file, and,
+unless `--force`, a model, clip or sound only this machine has. The stored copy records the
+version of the world it was made for. When the world differs, a launch warns in one line and
+runs. A world that itself comes from the store brings its scenarios along, so there
+`arena asset expire world <world>` fetches a newer one.
+
 ### Scenario cameras
 
 A scenario can carry its own camera setups as plain files,

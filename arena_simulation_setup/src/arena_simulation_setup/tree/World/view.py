@@ -2,9 +2,12 @@ import contextlib
 import logging
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import typing
 import warnings
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from pathlib import Path
 
 import attrs
@@ -15,6 +18,7 @@ from typing_extensions import Self
 from arena_simulation_setup import ARENA_ASSETS_DIR, ASS_DIR
 from arena_simulation_setup.shared import Schedule, Signal
 from arena_simulation_setup.tree import (
+    ASSETS_CLI,
     WORLD_PROVIDERS,
     DynamicPathListResolver,
     DynamicPathResolver,
@@ -23,6 +27,7 @@ from arena_simulation_setup.tree import (
     Identifier,
     LocalResolver,
     NetResolver,
+    PathResolverBase,
     PathView,
     References,
     ResolverBase,
@@ -35,6 +40,7 @@ from .Map import Map
 from .model import FORMAT, LEGACY_FORMAT, Level, World
 from .parse import parse_world
 from .Scenario import ScenarioView
+from .stored import LOCAL_ONLY, ScenarioFolderResolver, StoredScenarioResolver, WorldVersion, announce, digest, neighbors, stored_resolvers
 from .write import to_yaml, write_world
 
 if typing.TYPE_CHECKING:
@@ -61,13 +67,36 @@ def _adopt_linked(kind: str, where: Path, own: list[_LinkedT], theirs: Iterable[
             raise ValueError(f'{kind} {item.name!r} of {where} differs from the one this world already has')
 
 
+def _run_worlds() -> Path | None:
+    """The worlds folder of a benchmark run, whose scenario copies come before every other source."""
+    root = os.environ.get('ARENA_SCENARIO_PATH')
+    return Path(root) if root else None
+
+
 class WorldView(PathView):
+    def __init__(self, path: Path, asked_as: str = '') -> None:
+        super().__init__(path)
+        self._asked_as = asked_as
+
+    @property
+    def asked_as(self) -> str:
+        """The name this world was resolved by, empty for a view of a bare folder."""
+        return self._asked_as
+
     @property
     def scenario(self) -> type[Identifier[ScenarioView]]:
-        class ScenarioIdentifier(Identifier[ScenarioView]):
+        world = self
+
+        class WorldScenarioIdentifier(Identifier[ScenarioView]):
+            async def resolve_path(self) -> Path:
+                try:
+                    return await super().resolve_path()
+                except FileNotFoundError as exc:
+                    raise FileNotFoundError(missing_scenario(world, self.name)) from exc
+
             @classmethod
             def listall(cls, **kwargs: bool) -> Iterator[Self]:
-                scenarios_dir = self.path / 'scenarios'
+                scenarios_dir = world.path / 'scenarios'
                 if not scenarios_dir.is_dir():
                     yield from ()
                     return
@@ -81,9 +110,32 @@ class WorldView(PathView):
                 del kwargs
                 return ScenarioView(path)
 
-        ScenarioIdentifier.use(SimplePathResolver(ScenarioIdentifier, self.path / 'scenarios'))
-        ScenarioIdentifier.use(FallbackResolver(ScenarioIdentifier, self.path / 'scenarios'))
-        return ScenarioIdentifier
+        run_worlds = _run_worlds()
+        if run_worlds is not None and self.asked_as:
+            WorldScenarioIdentifier.use(ScenarioFolderResolver(WorldScenarioIdentifier, run_worlds / self.asked_as / 'scenarios'))
+        WorldScenarioIdentifier.use(ScenarioFolderResolver(WorldScenarioIdentifier, self.path / 'scenarios'))
+        if self.asked_as and run_worlds is None and len(composite_parts(self.asked_as)) == 1:
+            WorldScenarioIdentifier.use(PublishedScenarios(WorldScenarioIdentifier, self.asked_as))
+        WorldScenarioIdentifier.use(FallbackResolver(WorldScenarioIdentifier, self.path / 'scenarios'))
+        return WorldScenarioIdentifier
+
+    def stored_scenarios(self) -> list[str]:
+        """Scenarios of this world on the asset store as far as known, without waiting for the store."""
+        if not self.asked_as:
+            return []
+        return sorted({item.scenario for resolver in ScenarioIdentifier.stored() for item in resolver.known() if item.world == self.asked_as})
+
+    def version(self) -> WorldVersion:
+        """Checksums of this world with its linked levels, over the files as written and over what they load to, without the KG."""
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', DeprecationWarning)
+            world = self.load(validate=False, derive='off')
+        files = [path for root in (self.path, *world.sources) for path in (root / 'world.yaml', root / LEGACY_GRAPH_FILE, *(entry / 'world.yaml' for entry in WorldView(root)._legacy_level_dirs())) if path.is_file()]
+        return WorldVersion(files=digest(path.read_bytes() for path in files), content=digest([write_world(_written_out(world)).encode()]))
+
+    def announce_scenario(self, scenario: ScenarioView, log: Callable[[str], object]) -> None:
+        """Name the version of a scenario from the store, and warn when it was made for another version of this world, once per process."""
+        announce(f'{self.asked_as or self.name}/{scenario.path.name}', scenario.path, self.version, log)
 
     @property
     def world_path(self) -> Path:
@@ -284,9 +336,8 @@ class WorldView(PathView):
         compacted = description.compact_world(dict.fromkeys(description.level_ids, (0.0, 0.0)))
         zone_converter = compacted.zone_converter(np.random.default_rng(0))
 
-        for scenario in self.scenario.listall():
-            if not isinstance(scenarios, bool) and scenario.name not in scenarios:
-                continue
+        wanted = self.scenario.listall() if isinstance(scenarios, bool) else [self.scenario(name) for name in scenarios]
+        for scenario in wanted:
             view = scenario.resolve_sync()
             try:
                 entries = list(view.identifiers(converter=zone_converter))
@@ -393,11 +444,16 @@ def _dynamic_path_resolvers() -> Iterator[ResolverBase]:
                 yield resolver
 
 
+def _written_out(world: World, lighting: str = 'authored') -> World:
+    """`world` with its links replaced by what they name."""
+    return attrs.evolve(world, levels={level_id: attrs.evolve(level.with_lighting(lighting), source='', prefix='') for level_id, level in world.levels.items()}, sources=[], linked_kg=None, linked_scope=[])
+
+
 def save_snapshot(world: World, directory: Path, lighting: str = 'authored', level_origins: dict[str, tuple[float, float]] | None = None) -> Path:
     """Write `world` as it runs into `directory`: levels under `lighting`, links written out, every fact and the runtime's `level_origins`."""
     from arena_simulation_setup.kg import dump as dump_kg
 
-    realized = attrs.evolve(world, levels={level_id: attrs.evolve(level.with_lighting(lighting), source='', prefix='') for level_id, level in world.levels.items()}, sources=[], linked_kg=None, linked_scope=[])
+    realized = _written_out(world, lighting)
     directory.mkdir(parents=True, exist_ok=True)
     files = {'world.yaml': write_world(realized)}
     if realized.kg is not None:
@@ -409,6 +465,30 @@ def save_snapshot(world: World, directory: Path, lighting: str = 'authored', lev
         partial.write_text(text, encoding='utf-8')
         partial.replace(directory / name)
     return directory
+
+
+def copy_scenario(world: str, name: str, worlds: Path) -> Path:
+    """The copy of a scenario as `worlds`/<world>/scenarios/<name>, written whole with the neighbor scenarios whose files it uses unless it is there already."""
+    target = worlds / world / 'scenarios' / name
+    if not target.is_dir():
+        _copy_whole(WorldIdentifier(world).resolve_sync().scenario(name).resolve_sync().path, target)
+    return target
+
+
+def _copy_whole(source: Path, target: Path) -> None:
+    if target.is_dir():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=f'.{target.name}.') as staging:
+        copied = Path(staging) / target.name
+        shutil.copytree(source, copied, ignore=shutil.ignore_patterns('.ttl'))
+        for neighbor in neighbors(copied):
+            if neighbor != target.name and (source.parent / neighbor).is_dir():
+                _copy_whole(source.parent / neighbor, target.parent / neighbor)
+        with contextlib.suppress(OSError):
+            copied.rename(target)
+    if not target.is_dir():
+        raise OSError(f'could not write {target}')
 
 
 def _drop_foreign_destinations(world: World) -> None:
@@ -475,7 +555,7 @@ class WorldIdentifier(Identifier[WorldView]):
 
     def load(self, path: Path, /, **kwargs: object) -> WorldView:
         del kwargs
-        return WorldView(path)
+        return WorldView(path, asked_as=self.name)
 
     @classmethod
     def split_filter(cls, raw: str) -> 'tuple[str, set[str] | None]':
@@ -591,6 +671,34 @@ def _world_on_disk(raw: str) -> Path | None:
     return local
 
 
+class StoredWorldResolver(NetResolver[WorldIdentifier]):
+    """Worlds of one source, a folder there that holds only published scenarios is none."""
+
+    async def resolve(self, identifier: WorldIdentifier) -> Path | None:
+        found = await super().resolve(identifier)
+        if found is None or next(found.rglob('world.yaml'), None) is not None:
+            return found
+        self._cache.pop(identifier, None)
+        self._absent.add(str(identifier.relpath()))
+        return None
+
+    async def locate(self, identifier: WorldIdentifier) -> Path | None:
+        found = await super().locate(identifier)
+        if found is None:
+            return None
+        if found.is_dir():
+            return found if next(found.rglob('world.yaml'), None) is not None else None
+        name = str(identifier.relpath())
+        prefix = [*ASSETS_CLI, '-s', 'net', self._provider]
+        try:
+            top = await self.check_output_async([*prefix, 'exists', '--no-annotation', f'{name}/world.yaml'])
+            levels = await self.check_output_async([*prefix, 'list', name, '--children', '--containing', 'world.yaml'])
+        except (subprocess.CalledProcessError, OSError) as exc:
+            logger.warning('could not check world %s on %s: %s', name, self._provider, self._reason(exc))
+            return None
+        return found if top.decode().split()[-1:] == ['1'] or levels.strip() else None
+
+
 def world_dir(raw: str) -> Path:
     """The world directory touch_world takes: an existing directory, else the world name's first hit on disk, the asset store asked only to say a world is there alone."""
     path = Path(raw).expanduser()
@@ -627,4 +735,126 @@ WorldIdentifier.use(*(SimplePathResolver(WorldIdentifier, root) for root in _wor
 WorldIdentifier.use(LocalResolver(WorldIdentifier, 'worlds'))
 WorldIdentifier.use(DynamicPathResolver(WorldIdentifier, DynamicPaths.IMPORTED, fn=lambda p: p / 'worlds'))
 WorldIdentifier.use(SimplePathResolver(WorldIdentifier, ASS_DIR / 'worlds'))
-WorldIdentifier.use(*NetResolver.all(WorldIdentifier, providers=WORLD_PROVIDERS, formats=(), annotated=False, list_containing='world.yaml'))
+WorldIdentifier.use(*StoredWorldResolver.all(WorldIdentifier, providers=WORLD_PROVIDERS, formats=(), annotated=False, list_containing='world.yaml'))
+
+
+@attrs.define(eq=False, hash=False)
+class ScenarioIdentifier(Identifier[ScenarioView]):
+    """A scenario by `<world>/<scenario>`."""
+
+    def __attrs_post_init__(self) -> None:
+        parts = self.name.split('/')
+        if len(parts) != 2 or any(part in ('', '.', '..') for part in parts):
+            raise ValueError(f'a scenario is named <world>/<scenario>, got {self.name!r}')
+
+    def __hash__(self) -> int:
+        return hash(self.name)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, ScenarioIdentifier) and self.name == other.name
+
+    @property
+    def world(self) -> str:
+        return self.name.split('/')[0]
+
+    @property
+    def scenario(self) -> str:
+        return self.name.split('/')[1]
+
+    def relpath(self) -> Path:
+        return Path(self.world) / 'scenarios' / self.scenario
+
+    @classmethod
+    def from_relpath(cls, relpath: Path) -> Self:
+        world, folder, scenario = relpath.parts
+        if folder != 'scenarios':
+            raise ValueError(f'expected <world>/scenarios/<scenario>, got {relpath}')
+        return cls(f'{world}/{scenario}')
+
+    def load(self, path: Path, /, **kwargs: object) -> ScenarioView:
+        del kwargs
+        view = ScenarioView(path)
+        view.world_name = self.world
+        return view
+
+    @classmethod
+    def stored(cls) -> list[StoredScenarioResolver]:
+        return [resolver for resolver in cls._resolvers if isinstance(resolver, StoredScenarioResolver)]
+
+
+class WorldFolderScenarios(ResolverBase[ScenarioIdentifier]):
+    """The scenarios in the folders of the worlds on disk."""
+
+    async def resolve(self, identifier: ScenarioIdentifier) -> Path | None:
+        for resolver in WorldIdentifier._resolvers:
+            root = resolver.path if isinstance(resolver, PathResolverBase) else None
+            if root is None or not (root / identifier.world).is_dir():
+                continue
+            return await ScenarioFolderResolver(ScenarioIdentifier, root).resolve(identifier)
+        return None
+
+    def listall(self, **kwargs: bool) -> Iterator[ScenarioIdentifier]:
+        del kwargs
+        seen: set[str] = set()
+        for resolver in WorldIdentifier._resolvers:
+            if not isinstance(resolver, PathResolverBase) or not resolver.path.is_dir():
+                continue
+            for world in sorted(entry for entry in resolver.path.iterdir() if entry.name not in seen and not entry.name.startswith('.') and (entry / 'scenarios').is_dir()):
+                seen.add(world.name)
+                yield from (ScenarioIdentifier(f'{world.name}/{entry.name}') for entry in sorted((world / 'scenarios').iterdir()) if entry.is_dir())
+
+
+class PublishedScenarios(ResolverBase):
+    """The scenarios of one world that are published on their own."""
+
+    def __init__(self, _T: type[Identifier], /, world: str) -> None:
+        super().__init__(_T)
+        self._world = world
+
+    def _identifier(self, name: str) -> ScenarioIdentifier | None:
+        try:
+            return ScenarioIdentifier(f'{self._world}/{name}')
+        except ValueError:
+            return None
+
+    async def resolve(self, identifier: Identifier) -> Path | None:
+        published = self._identifier(identifier.name)
+        if published is None:
+            return None
+        for resolver in ScenarioIdentifier.stored():
+            found = await resolver.resolve(published)
+            if found is not None:
+                return found
+        return None
+
+    async def locate(self, identifier: Identifier) -> Path | None:
+        published = self._identifier(identifier.name)
+        if published is None:
+            return None
+        for resolver in ScenarioIdentifier.stored():
+            found = await resolver.locate(published)
+            if found is not None:
+                return found
+        return None
+
+    def __repr__(self) -> str:
+        return f'{self.__class__.__name__}({self._world}/scenarios on {", ".join(WORLD_PROVIDERS)})'
+
+
+def missing_scenario(world: WorldView, name: str) -> str:
+    """Why a scenario of `world` was not found, in one line."""
+    where = f'world {world.asked_as or world.name} has no scenario {name!r} in {world.path / "scenarios"}'
+    if not world.asked_as or name == LOCAL_ONLY or len(composite_parts(world.asked_as)) > 1:
+        return where
+    if (run_worlds := _run_worlds()) is not None:
+        return f'{where}, and the benchmark run has no copy of it in {run_worlds}'
+    try:
+        published = ScenarioIdentifier(f'{world.asked_as}/{name}')
+    except ValueError:
+        return where
+    answers = [f'{resolver._provider} could not deliver it: {reason}' if (reason := resolver.failure(published)) else f'{resolver._provider} does not have it' for resolver in ScenarioIdentifier.stored()]
+    return '; '.join((where, *answers))
+
+
+ScenarioIdentifier.use(WorldFolderScenarios(ScenarioIdentifier))
+ScenarioIdentifier.use(*stored_resolvers(ScenarioIdentifier))

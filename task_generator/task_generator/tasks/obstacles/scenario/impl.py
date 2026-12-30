@@ -35,7 +35,9 @@ class TM_Scenario(TM_Obstacles):
         rng = self._ctx.conf.RNG.stream("obstacles", "scenario")
         zone_conv = world_description.zone_converter(rng, is_valid=is_valid)
 
-        scenario_view = WorldIdentifier(self._ctx.world_manager.loaded_world).resolve_sync().scenario(scenario_name).resolve_sync()
+        world_view = await WorldIdentifier(self._ctx.world_manager.loaded_world).resolve()
+        scenario_view = await world_view.scenario(scenario_name).resolve()
+        await asyncio.to_thread(world_view.announce_scenario, scenario_view, self._logger.warning)
         point_scenario_assets(scenario_view.path)
         scenario = scenario_view.load(converter=zone_conv)
         scenario.objects = await self._place_on_volumes(scenario.objects, rng, robots or {}, is_valid)

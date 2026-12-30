@@ -18,7 +18,8 @@ if typing.TYPE_CHECKING:
     from pathlib import Path
 
     from arena_simulation_setup.tree import AssetIdentifier, NetResolver
-    from arena_simulation_setup.tree.World import WorldView
+    from arena_simulation_setup.tree.World import ScenarioIdentifier, WorldView
+    from arena_simulation_setup.tree.World.Scenario import ScenarioView
 
     from arena_evaluation.benchmark.config import Suite
 
@@ -50,6 +51,7 @@ KINDS = {
     "animation": Kind("pedestrian animation clips", f"{_TREE}.assets.Animation", "AnimationIdentifier", "NETWORK_PROVIDERS", parse=True),
     "camera": Kind("camera setups", f"{_TREE}.assets.Camera", "CameraIdentifier", "NETWORK_PROVIDERS", parse=True),
     "world": Kind("worlds", f"{_TREE}.World", "WorldIdentifier", "WORLD_PROVIDERS", closure="world", repo_subdir="worlds"),
+    "scenario": Kind("scenarios published on their own, named <world>/<scenario>", f"{_TREE}.World", "ScenarioIdentifier", "WORLD_PROVIDERS", closure="scenario"),
     "suite": Kind("benchmark suites", _BENCH, "SuiteIdentifier", "BENCHMARK_PROVIDERS", bundle=True, closure="suite"),
     "contest": Kind("benchmark contests", _BENCH, "ContestIdentifier", "BENCHMARK_PROVIDERS", bundle=True),
     "manifest": Kind("report manifests", _BENCH, "ManifestIdentifier", "BENCHMARK_PROVIDERS", bundle=True),
@@ -104,7 +106,10 @@ def _identifier_type(kind: str) -> type[AssetIdentifier]:
 
 def _identifier(kind: str, name: str) -> AssetIdentifier:
     identifier_t = _identifier_type(kind)
-    return identifier_t.parse(name) if _kind(kind).parse else identifier_t(name)
+    try:
+        return identifier_t.parse(name) if _kind(kind).parse else identifier_t(name)
+    except ValueError as exc:
+        raise CLIError(str(exc)) from None
 
 
 def find(argv: list[str]) -> int:
@@ -299,7 +304,53 @@ def _suite_dangling(suite: Suite, source: Path) -> list[str]:
     return dangling
 
 
-_PREFLIGHTS = {"world": _world_dangling, "suite": _suite_dangling}
+def _scenario_dangling(view: ScenarioView, source: Path) -> list[str]:
+    """Scenario references that nobody else could resolve, its world included."""
+    import numpy as np
+    from arena_simulation_setup import ASS_DIR
+    from arena_simulation_setup.tree import NetResolver
+    from arena_simulation_setup.tree.World import WorldIdentifier, point_scenario_assets, world_assets
+
+    name = view.world_name
+    world = WorldIdentifier(name).resolve_sync()
+    description = world.load(validate=False)
+    shared = [source, ASS_DIR]
+    dangling: list[str] = []
+    hit = WorldIdentifier(name).resolve_source_sync()
+    assert hit.path is not None
+    if isinstance(hit.resolver, NetResolver):
+        shared.append(hit.path)
+    elif not hit.path.is_relative_to(ASS_DIR / "worlds"):
+        dangling.append(f"world {name} (only at {hit.path})")
+    converter = description.compact_world(dict.fromkeys(description.level_ids, (0.0, 0.0))).zone_converter(np.random.default_rng(0))
+    point_scenario_assets(source)
+    with world_assets(world, description):
+        for identifier in {(type(entry), entry.shortname): entry for entry in view.identifiers(converter)}.values():
+            try:
+                found = identifier.resolve_source_sync()
+            except FileNotFoundError:
+                dangling.append(f"{identifier.shortname} (unresolvable)")
+                continue
+            assert found.path is not None
+            if not isinstance(found.resolver, NetResolver) and not any(found.path.is_relative_to(root) for root in shared):
+                dangling.append(f"{identifier.shortname} (only at {found.path})")
+    return dangling
+
+
+def _scenario_refusals(identifier: ScenarioIdentifier, source: Path) -> list[str]:
+    """Why a scenario cannot be published at all."""
+    from arena_simulation_setup.tree.World import WorldIdentifier
+    from arena_simulation_setup.tree.World.check import check_scenario
+    from arena_simulation_setup.tree.World.Scenario import ScenarioView
+    from arena_simulation_setup.tree.World.stored import LOCAL_ONLY, reference_problems
+
+    if identifier.scenario == LOCAL_ONLY:
+        return [f"{LOCAL_ONLY} is always read from the world's own folder, publish it under another name"]
+    problems = reference_problems(source)
+    return problems or check_scenario(ScenarioView(source).read(), WorldIdentifier(identifier.world).resolve_sync().load(validate=False))[1]
+
+
+_PREFLIGHTS = {"world": _world_dangling, "suite": _suite_dangling, "scenario": _scenario_dangling}
 
 
 def _config_source(identifier: AssetIdentifier) -> Path:
@@ -332,6 +383,7 @@ def expire(argv: list[str]) -> int:
         return 0
 
     from arena_simulation_setup.tree import Identifier, NetResolver
+    from arena_simulation_setup.tree.World import ScenarioIdentifier
 
     buckets = list(dict.fromkeys(bucket for kind in KINDS for bucket in _buckets(kind)))
     if "--bucket" in opts:
@@ -339,7 +391,8 @@ def expire(argv: list[str]) -> int:
             raise CLIError(f"{opts['--bucket']} is not a configured bucket, expected one of {', '.join(buckets)}")
         buckets = [str(opts["--bucket"])]
     for bucket in buckets:
-        print(f"{bucket}: expired {NetResolver(Identifier, provider=bucket).expire()} cached asset(s)")
+        stored = sum(resolver.expire() for resolver in ScenarioIdentifier.stored() if resolver._provider == bucket)
+        print(f"{bucket}: expired {NetResolver(Identifier, provider=bucket).expire() + stored} cached asset(s)")
     return 0
 
 
@@ -362,8 +415,17 @@ def _publishable(kind: str, name: str, identifier: AssetIdentifier, force: bool)
             print(f"{name} ships in the repo, so a published copy would never be read. Use --force to publish anyway.", file=sys.stderr)
             return None
 
-    source = _config_source(identifier) if spec.bundle else identifier.resolve_source_sync().path
+    try:
+        source = _config_source(identifier) if spec.bundle else identifier.resolve_source_sync().path
+    except FileNotFoundError:
+        raise CLIError(f"{kind} {name} does not exist, 'arena asset find {kind} {name}' shows where it was looked for") from None
     assert source is not None
+
+    if kind == "scenario" and (refusals := _scenario_refusals(typing.cast("ScenarioIdentifier", identifier), source)):
+        print(f"refusing to publish {name}: it would not run", file=sys.stderr)
+        for entry in refusals:
+            print(f"  {entry}", file=sys.stderr)
+        return None
 
     verdict = "publishing anyway" if force else f"refusing to publish {name}"
     check = _PREFLIGHTS.get(spec.closure) if spec.closure is not None else None
@@ -405,6 +467,22 @@ def _stage(kind: str, source: Path, staged: Path, only: tuple[str, ...]) -> None
         shutil.copy(source, staged / f"{kind}.yaml")
 
 
+def _stamp_scenarios(kind: str, name: str, source: Path, staged: Path) -> None:
+    """Write the version.json of a staged scenario, or of every staged scenario of a world."""
+    from arena_simulation_setup.tree.World import WorldIdentifier
+    from arena_simulation_setup.tree.World.stored import ScenarioVersion
+
+    if kind == "scenario":
+        world, folders = name.split("/")[0], [(source, staged)]
+    else:
+        world = name
+        folders = [(source / "scenarios" / entry.name, entry) for entry in sorted((staged / "scenarios").glob("*")) if any(path.is_file() for path in entry.rglob("*"))]
+    if folders:
+        made_for = WorldIdentifier(world).resolve_sync().version()
+        for original, copy in folders:
+            ScenarioVersion.of(original, world, made_for).write(copy)
+
+
 def _local_identifiers(kind: str) -> list[AssetIdentifier]:
     from arena_simulation_setup.tree import NetResolver
 
@@ -431,6 +509,8 @@ def push(argv: list[str]) -> int:
     spec = _kind(kind)
     if ("--all" in opts) == (len(pos) == 2):
         raise CLIError(f"pass one {kind} name or --all, run 'arena asset ls {kind}' to list them")
+    if kind == "scenario" and ("--all" in opts or "--only" in opts):
+        raise CLIError("a scenario is published whole and one at a time, without --all and --only")
     only = tuple(str(opts["--only"]).split(",")) if "--only" in opts else ()
     if only and spec.bundle:
         raise CLIError(f"--only filters directory assets, a {kind} publishes one file")
@@ -450,9 +530,12 @@ def push(argv: list[str]) -> int:
     target = f"{bucket}:{prefix}"
     with tempfile.TemporaryDirectory() as staging:
         root = Path(staging) / "publish"
-        for source, relpath in zip(sources, relpaths, strict=True):
+        for name, source, relpath in zip(names, sources, relpaths, strict=True):
             assert source is not None
-            _stage(kind, source, root / os.path.relpath(relpath, prefix), only)
+            staged = root / os.path.relpath(relpath, prefix)
+            _stage(kind, source, staged, only)
+            if kind in ("scenario", "world"):
+                _stamp_scenarios(kind, name, source, staged)
         if kind in _WITH_PIECES and not only and "--dry-run" not in opts:
             subprocess.run(["ros2", "run", "arena_assets", "arena_assets", "pieces", str(root)], stdout=subprocess.DEVNULL, check=False)
         files = sorted(f for f in root.rglob("*") if f.is_file())
@@ -479,6 +562,8 @@ def push(argv: list[str]) -> int:
     if not summary["sent"]:
         print(f"{kind} {' '.join(names[:3])}{' ...' if len(names) > 3 else ''} is up to date on {target}: all {summary['files']} file(s) already there")
         return 0
+    if kind == "scenario":
+        print(f"the copy at {sources[0]} still comes before the published one on this machine")
     print(f"published {len(names)} {kind} to {target}: sent {summary['sent']} of {summary['files']} file(s), {summary['bytes'] / 1e6:.1f} MB, {summary['skipped']} already up to date")
     return 0
 
@@ -522,8 +607,6 @@ def rm(argv: list[str]) -> int:
     uploader or an admin. The cached copy goes too, so the asset is not served from the
     cache afterwards. Local copies are never touched.
     """
-    import shutil
-
     (kind, name), opts = _parse(argv, ("KIND", "NAME"), flags=("--yes",), valued=("--bucket",))
     bucket = _bucket_of(opts, kind)
     identifier = _identifier(kind, name)
@@ -539,11 +622,7 @@ def rm(argv: list[str]) -> int:
     if done.returncode != 0:
         return done.returncode
     _drop_listing(kind, bucket)
-    resolver = _net_resolver(kind, bucket)
-    cached = resolver.path / prefix
-    if cached.is_dir():
-        shutil.rmtree(cached)
-    resolver.invalidate()
+    _net_resolver(kind, bucket).forget(identifier)
     print(f"removed {kind} {name} from {target}: {len(done.stdout.split())} file(s)")
     return 0
 
