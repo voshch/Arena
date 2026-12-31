@@ -25,7 +25,7 @@ from arena_viz import DisplayKind, StyleSpec, env_namespace
 from rerun_utils.blueprint import blueprint
 from rerun_utils.entity_paths import display_path
 from rerun_utils.renderers import REGISTRY, RendererCtx
-from rerun_utils.params import GRPC_PORT, MAX_RATE_HZ, MEMORY_LIMIT, WEB_PORT
+from rerun_utils.params import ANON, GRPC_PORT, MAX_RATE_HZ, MEMORY_LIMIT, THEME, WEB_PORT
 from rerun_utils.stream import Stream, recording
 from rerun_utils.tf_mirror import TFMirror
 
@@ -40,6 +40,8 @@ class RerunBridge(ArenaMixinNode):
     def __init__(self, TASKGEN_NODE: str = '/arena_env_node') -> None:
         super().__init__('rerun_bridge')
         self._TASKGEN_NODE = TASKGEN_NODE
+        self._anon = declare(self, ANON)
+        self._theme = declare(self, THEME)
         self._web_port = declare(self, WEB_PORT)
         self._grpc_port = declare(self, GRPC_PORT)
         self._memory_limit = declare(self, MEMORY_LIMIT)
@@ -105,7 +107,7 @@ class RerunBridge(ArenaMixinNode):
 
         web_port = self._web_port.value
         grpc_port = self._grpc_port.value
-        rec = recording(f"arena_env_{self._env_id}", self._max_rate_hz.value)
+        rec = recording(f"env_{self._env_id}" if self._anon.value else f"Arena env_{self._env_id}", self._max_rate_hz.value)
         bind_ip = '0.0.0.0' if os.environ.get('ARENA_ISOLATED') == '1' else '127.0.0.1'
         grpc_uri = rr.serve_grpc(
             bind_ip=bind_ip,
@@ -119,7 +121,7 @@ class RerunBridge(ArenaMixinNode):
             open_browser=False,
             connect_to=grpc_uri,
         )
-        viewer_url = f"http://localhost:{web_port}/?url={urllib.parse.quote(grpc_uri, safe='')}"
+        viewer_url = f"http://localhost:{web_port}/?url={urllib.parse.quote(grpc_uri, safe='')}{'' if self._anon.value else f'&theme={self._theme.value}'}"
         self.get_logger().info(f"rerun web viewer: open {viewer_url}")
 
         stream = Stream(rec, self._max_rate_hz.value, lambda: self.sim_time.to_nanoseconds() * 1e-9)

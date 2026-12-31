@@ -54,3 +54,36 @@ links. `hri_producer` turns `Pedestrian.body` into those joint positions.
 **Fallback gait.** A pedestrian without a body pose gets a gait from
 `hri_producer`'s own `GaitGenerator`, from its speed and `animation_state`,
 posed over its model's stance. Mixed messages are handled per body.
+
+## rviz_config
+
+[`rviz_utils/scripts/rviz_config.py`](rviz_utils/scripts/rviz_config.py)
+
+Builds the rviz config of one env from its viz manifest, starts rviz2 and keeps its displays in step
+with the fleet.
+
+| Launch argument | Default | Meaning |
+| --- | --- | --- |
+| `ns` | required | Namespace of the env node. |
+| `view` | `map` | Camera view, `map`, `robot` or `robot3p`. |
+| `robot` | `0` | Index of the robot the robot views follow. |
+| `viewport.resolution` | panel size | Capture size of the viewport, `WxH`. |
+| `anon` | `false` | `true` starts plain rviz titled "RViz", without the Arena name, start picture and colors. |
+| `theme` | `dark` | Arena look on a `dark` or `light` ground, without effect under `anon`. |
+
+**Arena look.** [`rviz_utils/look.py`](rviz_utils/look.py) holds everything `anon:=true` leaves out, in
+the palette of `theme`. Every color stands once in [`rviz_utils/palette.py`](rviz_utils/palette.py):
+
+- Start picture (`config/look/splash-<theme>.png`) through rviz2's `-s`, accents through Qt's
+  `-stylesheet` ([`config/look/window.qss`](config/look/window.qss)) and the window palette through
+  [`config/look/kdeglobals`](config/look/kdeglobals), which Qt's KDE platform theme reads. Both files
+  are templates filled from the palette.
+- Colors of the ground, grid, paths, lidar, goal and footprint. Maps and costmaps are drawn by
+  `task_generator_gui::MapDisplay` in its schemes `arena_map` and `arena_costmap`, with the palette's
+  colors as its color properties.
+- Repainted copies of markers, under `dark` also of robot descriptions and pedestrian bodies, on
+  `<env_ns>/viewer/<theme>/`. The original topics stay as they are. A copy of an unlatched marker
+  topic runs only while it is watched. Dark `.dae` meshes get a light copy in the temporary
+  directory, textured ones stay dark.
+
+Topic names and frames show in the displays panel in both modes.

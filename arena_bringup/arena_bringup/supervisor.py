@@ -35,6 +35,7 @@ from rcl_interfaces.srv import GetParameters
 from std_srvs.srv import Trigger
 
 from arena_bringup.constants import GAVE_UP_REASON
+from arena_bringup.overview import Overview
 from arena_bringup.reaper import GRACE_INT_S, GRACE_KILL_S, GRACE_TERM_S, Reaper, adopt_orphans, descendants, group_alive, process_alive, stop
 
 REGISTER_ENV_SERVICE = '/arena/register_env'
@@ -123,12 +124,15 @@ def _named(processes: Mapping[int, str]) -> str:
 
 
 class Supervisor:
-    def __init__(self, node: rclpy.node.Node) -> None:
+    def __init__(self, node: rclpy.node.Node, view: Overview | None = None) -> None:
         self._node = node
+        self._view = view
         self._children: dict[str, subprocess.Popen] = {}
         self._signal_count = 0
         adopt_orphans()
         self._reaper = Reaper()
+        if view is not None:
+            self._reaper.restore_terminal(view.terminal_modes())
         self._swept: set[str] = set()
         self._interrupted: set[int] = set()
         self._orphaned: dict[int, tuple[float, int]] = {}
@@ -144,7 +148,15 @@ class Supervisor:
         self.survivors: dict[int, str] = {}
 
     def spawn(self, role: str, cmd: list[str]) -> subprocess.Popen:
-        proc = subprocess.Popen(cmd, start_new_session=True)
+        if self._view is None:
+            proc = subprocess.Popen(cmd, start_new_session=True)
+        else:
+            output = self._view.output(role)
+            try:
+                proc = subprocess.Popen(cmd, start_new_session=True, stdout=output, stderr=output)
+            finally:
+                os.close(output)
+            self._view.spawned(role, proc)
         self._reaper.watch(proc.pid)
         self._children[role] = proc
         sys.stderr.write(f'arena launch: spawned {role} (pid={proc.pid})\n')
@@ -223,6 +235,8 @@ class Supervisor:
         if n == 1:
             self.stopping = True
             os.write(self._wake, b'\0')
+            if self._view is not None:
+                self._view.stopping()
             sys.stderr.write(f'arena launch: stopping {len(self.alive())} child(ren), the runtime last (Ctrl-C again to escalate)\n')
             return
         snap = self.alive()
@@ -231,6 +245,8 @@ class Supervisor:
         elif n == 3:
             sig, label = signal.SIGKILL, 'SIGKILL'
         else:
+            if self._view is not None:
+                self._view.restore()
             os._exit(130)
         sys.stderr.write(f'arena launch: {label} -> {len(snap)} child(ren) (Ctrl-C again to escalate)\n')
         self._signal_pgs(snap, sig)
@@ -244,6 +260,8 @@ class Supervisor:
 
     def cleanup(self) -> None:
         """Stop the children, then what they left behind."""
+        if self._view is not None and self.alive():
+            self._view.stopping(asked=self.stopping)
         self._stop_children()
         self._stop_leftovers()
 
@@ -367,6 +385,10 @@ class Supervisor:
             answered |= {name for name, call in calls.items() if call.done()}
         return answered
 
+    def attached(self, physics: str | None) -> None:
+        if self._view is not None:
+            self._view.attached(physics)
+
     def kill(self, proc: subprocess.Popen) -> None:
         """End a child's process group at once."""
         self._signal_pgs([('', proc)], signal.SIGKILL)
@@ -378,6 +400,8 @@ class Supervisor:
             if proc.pid in self._interrupted:
                 continue
             self._interrupted.add(proc.pid)
+            if self._view is not None:
+                self._view.interrupted(role)
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 if proc.poll() is None and (role == 'runtime' or role.startswith('env_')):
                     os.kill(proc.pid, signal.SIGINT)
@@ -437,14 +461,14 @@ class Supervisor:
             self._node.destroy_client(cli)
 
 
-from arena_bringup import viz_backends
+from arena_bringup import logo, overview, viz_backends
 from arena_bringup.constants import SimSimulator
-from arena_bringup.defaults import default_human, default_physics, default_sim, gz_discovery_env
+from arena_bringup.defaults import anon_arg, default_human, default_physics, default_sim, gz_discovery_env, resolve_overview, resolve_theme
 from arena_bringup.substitutions import DEPRECATED_LAUNCH_ARGS, resolve_deprecated_args
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    """Forward every k:=v to both runtime and env. Supervisor-only knobs: env.n / viz / viz.* / human.steering."""
+    """Forward every k:=v to both runtime and env. Supervisor-only knobs: env.n / viz / viz.* / human.steering, overview, `anon` and `viz.theme` go to the runtime and every viewer."""
     env_n = 1
     headless = False
     viz = True
@@ -452,6 +476,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     steering = 'auto'
     sim: str | None = None
     human: str | None = None
+    anon = ''
+    tidy = ''
     runtime_args: list[str] = []
     env_args: list[str] = []
     viz_args: dict[str, str] = {}
@@ -480,6 +506,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                 sys.stderr.write(f'arena launch: human.steering must be auto|true|false, got {value!r}\n')
                 raise SystemExit(2)
             continue
+        if key == 'anon':
+            anon = value
+            continue
+        if key == 'overview':
+            tidy = value
+            continue
+        if key == 'viz.anon':
+            sys.stderr.write('arena launch: anon covers every window at once, use anon:=true|false\n')
+            raise SystemExit(2)
         if key.startswith('viz.'):
             viz_args[key[len('viz.') :]] = value
             continue
@@ -495,7 +530,21 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     if headless and not viz_set:
         viz = False
 
+    try:
+        anon = anon_arg(anon)
+        shows_overview = resolve_overview(tidy)
+        theme = viz_args['theme'] = resolve_theme(viz_args.get('theme', '')) if anon == 'true' else logo.theme(viz_args.get('theme', ''))
+    except ValueError as exc:
+        sys.stderr.write(f'arena launch: {exc}\n')
+        raise SystemExit(2) from None
+    runtime_args += [f'anon:={anon}', f'viz.theme:={theme}']
+    viz_args['anon'] = anon
+
     return argparse.Namespace(
+        anon=anon == 'true',
+        theme=theme,
+        overview=shows_overview,
+        world=kv.get('world', ''),
         env_n=env_n,
         headless=headless,
         viz=viz,
@@ -505,6 +554,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         runtime_args=runtime_args,
         env_args=env_args,
         viz_args=viz_args,
+        named=[kv[key] for key in ('world', 'robot') if kv.get(key)],
         render_shared=kv.get('sim.render.shared', ''),
     )
 
@@ -595,6 +645,7 @@ def run(args: argparse.Namespace, sup: Supervisor) -> int:
         sys.stderr.write('arena launch: attaching to existing runtime\n')
         runtime = None
         running = sup.get_param_string('/arena', 'sim.physics') or sup.get_param_string('/arena', 'sim')
+        sup.attached(running)
         if preload is not None and needs_pieces(running) != needs_pieces(physics):
             sup.kill(preload)
             preload = spawn_preload(args, sup, running)
@@ -661,7 +712,7 @@ def run(args: argparse.Namespace, sup: Supervisor) -> int:
             if panel:
                 sup.spawn(
                     f'human_{viz_backends.env_idx_from_ns(ns)}',
-                    ['rqt', '--standalone', 'human_steering', '--args', '--ns', ns],
+                    ['rqt', '--standalone', 'human_steering', '--args', '--ns', ns, *(['--anon'] if args.anon else ['--theme', args.theme])],
                 )
 
     while (runtime.poll() is None if runtime is not None else sup.alive()) and not sup.stopping:
@@ -679,11 +730,31 @@ def main(argv: list[str] | None = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
     args = parse_args(argv)
+    logo.at_launch(args.anon, [args.sim or default_sim(), *args.named])
 
     os.environ.update(gz_discovery_env(int(os.environ.get('ROS_DOMAIN_ID', '0')), args.render_shared))
+    view = overview.create(args.overview, theme=args.theme, sim=args.sim or default_sim(), physics=launch_physics(args), world=args.world.partition('[')[0], env_n=args.env_n)
+    if view is None:
+        return supervise(args, None)
+    view.start()
+    rc = 1
+    try:
+        rc = supervise(args, view)
+    except Exception:
+        view.note_exception()
+        raise
+    finally:
+        view.close(rc)
+    return rc
+
+
+def supervise(args: argparse.Namespace, view: Overview | None) -> int:
+    """Run the launch to its end and return its exit code."""
     rclpy.init(args=[])
     node = rclpy.create_node('arena_supervisor')
-    sup = Supervisor(node)
+    if view is not None:
+        view.watch(node)
+    sup = Supervisor(node, view)
 
     signal.signal(signal.SIGINT, sup.signal_handler)
     signal.signal(signal.SIGTERM, sup.signal_handler)
@@ -693,6 +764,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         sup.cleanup()
         sup.release()
+        if view is not None:
+            view.unwatch()
         with contextlib.suppress(Exception):
             node.destroy_node()
         with contextlib.suppress(Exception):

@@ -31,13 +31,20 @@ from arena_runtime_msgs.msg import AdapterVizManifest, RobotDescriptor, RobotFle
 from arena_viz import DisplayKind, env_namespace
 from rviz_display_control_msgs.msg import DisplaySet, DisplaySpec
 
+from rviz_utils.look import ArenaLook
+from rviz_utils.params import ANON, ROBOT, THEME, VIEW, VIEWPORT_RESOLUTION
 from rviz_utils.renderers import REGISTRY
-from rviz_utils.params import ROBOT, VIEW, VIEWPORT_RESOLUTION
 
 
-class _VisualizationManager(TypedDict):
-    Views: dict[str, object]
-    Tools: list[object]
+_VisualizationManager = TypedDict(
+    "_VisualizationManager",
+    {
+        "Displays": list[object],
+        "Global Options": dict[str, object],
+        "Tools": list[object],
+        "Views": dict[str, object],
+    },
+)
 
 
 _RvizConfig = TypedDict(
@@ -59,6 +66,8 @@ class ConfigFileGenerator(ArenaMixinNode):
     _frame_prefix: str
     _env_id: int
     _tf_namespace: str
+    _look: ArenaLook | None
+    _display_set_topic: str
 
     def __init__(self, TASKGEN_NODE: str = '/arena_env_node'):
         super().__init__('rviz_config_generator')
@@ -67,6 +76,8 @@ class ConfigFileGenerator(ArenaMixinNode):
         self._view = declare(self, VIEW)
         self._robot = declare(self, ROBOT)
         self._viewport_resolution = declare(self, VIEWPORT_RESOLUTION)
+        self._anon = declare(self, ANON)
+        self._theme = declare(self, THEME)
 
     async def _await_param(
         self,
@@ -99,13 +110,16 @@ class ConfigFileGenerator(ArenaMixinNode):
         self._frame_prefix = (await self._await_param(get_parameters_cli, 'prefix')).string_value
         self._env_id = (await self._await_param(get_parameters_cli, 'env_id')).integer_value
         self._tf_namespace = (await self._await_param(get_parameters_cli, 'tf_namespace')).string_value
+        env_ns = env_namespace(self._TASKGEN_NODE)
+        self._look = None if self._anon.value else ArenaLook(self, env_ns, self._theme.value)
         self._robots = []
         self._fleet_seen = False
         self._viz_manifest = None
         self._node_params = []
 
         _manifest_qos = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
-        self._display_set_pub = self.create_publisher(DisplaySet, os.path.join(self._TASKGEN_NODE, 'state', 'display_set'), qos_profile=_manifest_qos)
+        self._display_set_topic = os.path.join(self._TASKGEN_NODE, 'state', 'display_set', *((self._theme.value,) if self._look else ()))
+        self._display_set_pub = self.create_publisher(DisplaySet, self._display_set_topic, qos_profile=_manifest_qos)
 
         manifest_topic = os.path.join(self._TASKGEN_NODE, 'state', 'viz_manifest')
         self.create_subscription(
@@ -132,10 +146,12 @@ class ConfigFileGenerator(ArenaMixinNode):
                 await asyncio.sleep(1.0)
 
         config_file = self.create_config()
+        title = 'Arena RViz' if self._look else 'RViz'
+        if self._env_id:
+            title += f': env {self._env_id}'
 
         rviz_parameters: list[dict[str, object]] = [{"use_sim_time": True}]
 
-        env_ns = env_namespace(self._TASKGEN_NODE)
         viewer_tf = f"{env_ns}/viewer/tf"
 
         launch_task = await self._launch_manager.launch_description(
@@ -159,7 +175,8 @@ class ConfigFileGenerator(ArenaMixinNode):
                         executable="rviz2",
                         name="rviz2",
                         namespace=self._TASKGEN_NODE,
-                        arguments=['-d', config_file],
+                        arguments=['-d', config_file, '-t', title, *(self._look.window_arguments() if self._look else ())],
+                        additional_env=self._look.window_environment() if self._look else {},
                         parameters=rviz_parameters,
                         remappings=[('/tf', viewer_tf), ('/tf_static', self._tf_namespace + '/tf_static')],
                         output="screen",
@@ -203,6 +220,8 @@ class ConfigFileGenerator(ArenaMixinNode):
             full_dict = renderer(d, None)
             if full_dict is None:
                 continue
+            if self._look:
+                self._look.dress_display(DisplayKind(d.kind), full_dict)
             specs.append(DisplaySpec(
                 id=f"env::{d.group}::{d.kind}::{d.topic}",
                 group_path=d.group,
@@ -225,6 +244,8 @@ class ConfigFileGenerator(ArenaMixinNode):
                 full_dict = renderer(d, robot)
                 if full_dict is None:
                     continue
+                if self._look:
+                    self._look.dress_display(DisplayKind(d.kind), full_dict)
                 specs.append(DisplaySpec(
                     id=f"robot::{entry.robot_ns}::{d.kind}::{d.topic}",
                     group_path=f"Robot: {robot.name}",
@@ -233,7 +254,7 @@ class ConfigFileGenerator(ArenaMixinNode):
                     require_topic=d.topic if d.topic_must_exist else "",
                 ))
 
-        self._display_set_pub.publish(DisplaySet(root_group="Arena", displays=specs, node_params=self._node_params))
+        self._display_set_pub.publish(DisplaySet(root_group="Arena" if self._look else "Displays", displays=specs, node_params=self._node_params))
 
     def _build_node_params(self) -> list[rcl_interfaces.msg.Parameter]:
         return self._flatten_params(self._collect_moveit_params())
@@ -274,6 +295,8 @@ class ConfigFileGenerator(ArenaMixinNode):
     def create_config(self) -> str:
         skeleton = self._read_default_file()
         skeleton["Visualization Manager"]["Views"]["Current"] = self._build_view()
+        if self._look:
+            self._look.dress_scene(skeleton["Visualization Manager"])
         self._add_plugins(skeleton)
         file_path = self._tmp_config_file(skeleton, prefix=f"env{self._env_id}_")
         self.get_logger().info(f'created config file at {file_path}')
@@ -350,6 +373,7 @@ class ConfigFileGenerator(ArenaMixinNode):
             content = content.format(
                 arena_env_node=self._TASKGEN_NODE,
                 fixed_frame=fixed_frame,
+                display_set=self._display_set_topic,
             )
             return yaml.safe_load(content)
 

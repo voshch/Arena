@@ -61,6 +61,8 @@ arena feature vllm install # optional: local LLM backend
 arena feature docker gpu on # optional: NVIDIA GPU passthrough, needed for training
 arena settings net lan # optional: let ROS 2 traffic leave this host, for real robots
 arena settings rmw cyclonedds # optional: run Cyclone DDS instead of Fast DDS
+arena settings anon on # optional: no Arena name, logo or colors in windows, pages and files, for example for a double-blind paper
+arena settings theme light # optional: dark or light windows, by default as the background of the terminal
 arena settings sim # optional: shows or sets the simulator a launch without sim:= uses
 ```
 
@@ -77,6 +79,8 @@ arena update            # pull every repo, apply patches, install the ROS system
 arena update --commit   # the same, then commit the container to its image when it gained system packages
 arena build
 ```
+
+`source arena` shows `update available` when the upstream of the checked out branch has commits the checkout lacks, as of the last fetch. It fetches that one branch in the background, at most every 4 hours and never in a fork, a script or CI, and the result shows at the next `source arena`.
 
 `arena update` ends with a summary of the system packages it installed, the Fast DDS release (`fastdds`, checked also with `ROSDEP=0`), the venv check, the image and the steps it skipped, and exits 2 when it skipped one. It sources the environment again when it ends, so the next `arena build` in the same shell finds the packages it installed, and rosdep leaves out the keys of `ROSDEP_SKIP_KEYS` in [depcheck.py](_meta/arena_cli/depcheck.py), which have no release to install (`ROSDEP_EXCLUDES` replaces the list). The tree, `build`, `install` and the venv are mounted from the host and outlive the container. System packages, installed by `arena update` and `arena deps` through rosdep, land in the container's own layer: a recreated container (`source arena` after a compose change, `arena feature docker down`) loses them unless `arena feature docker commit` or `arena update --commit` wrote them into the image. A fork keeps its system packages until `arena fork down`, and its `arena feature docker build` and `commit` change no image. In a fork, `arena feature isaac install` or `update` builds the fork's own `arena_isaac:<tag>-<fork>`, which `arena fork down` removes, and a fork without one runs on the shared image. `arena healthcheck` names missing system packages (`rosdep`), a Fast DDS older than 3.6.3 (`fastdds >= 3.6.3`, which `arena update` upgrades and the dev image build refuses) and venv packages that miss a requirement the tree declares or differ from the locks (`python`), each with the command that fixes it.
 

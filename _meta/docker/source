@@ -333,6 +333,7 @@ do_run(){
 
     local agent
     agent=$(arena_ssh_agent) || agent=""
+    local greeted=${arena_greeted:-}${CI:-}${AI_AGENT:-}${VSCODE_RESOLVING_ENVIRONMENT:-}
 
     if [ -n "$arena_fork" ]; then
         local fork
@@ -352,14 +353,18 @@ do_run(){
         fi
         local fork_script='source /opt/arena_ws/source >/dev/null || exit 1; fork=$1; shift; arena fork exec "$fork" ${1:+bash} "$@"'
         if [ -t 0 ] && [ -t 1 ] && [ "$#" -eq 0 ]; then
-            arena_docker_compose exec "$arena_service" /entrypoint.sh bash --norc -c "$fork_script" bash "$fork"
+            arena_docker_compose exec ${greeted:+-e ARENA_GREETED=1} "$arena_service" /entrypoint.sh bash --norc -c "$fork_script" bash "$fork"
+            local fork_rc=$?
+            arena_greeted=1
+            return $fork_rc
         else
             arena_docker_compose exec -T "$arena_service" /entrypoint.sh bash --norc -c "$fork_script" bash "$fork" "$@"
         fi
     elif [ -t 0 ] && [ -t 1 ]; then
-        arena_docker_compose exec ${agent:+-e "SSH_AUTH_SOCK=$agent"} ${ARENA_ASSETS_TOKEN:+-e ARENA_ASSETS_TOKEN} "$arena_service" /entrypoint.sh \
+        arena_docker_compose exec ${agent:+-e "SSH_AUTH_SOCK=$agent"} ${ARENA_ASSETS_TOKEN:+-e ARENA_ASSETS_TOKEN} ${greeted:+-e ARENA_GREETED=1} "$arena_service" /entrypoint.sh \
             bash --rcfile /opt/arena_ws/src/Arena/_meta/docker/features/docker/rcfile -i
         local shell_rc=$?
+        arena_greeted=1
         if _host_verb_follow; then
             source "$ARENA_DIR/_meta/docker/source" "$@"
             return $?

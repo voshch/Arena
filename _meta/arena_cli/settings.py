@@ -18,6 +18,22 @@ NET_MODES = {
     "lan": "the container shares the host's network, ROS 2 uses every interface",
 }
 
+ANON_MODES = {
+    "off": "Arena's name, logo and colors show (default)",
+    "on": "windows, pages and files carry none of them",
+}
+
+THEME_MODES = {
+    "auto": "as the background of the terminal, dark without one (default)",
+    "dark": "always dark",
+    "light": "always light",
+}
+
+OVERVIEW_MODES = {
+    "on": "steps with check marks and a live overview (default)",
+    "off": "the full output of every part",
+}
+
 RMW_MODES = {
     "fastrtps": "Fast DDS (default)",
     "cyclonedds": "Cyclone DDS",
@@ -33,6 +49,27 @@ def _defaults() -> ModuleType:
     from arena_bringup import defaults
 
     return defaults
+
+
+def take_anon(argv: list[str]) -> tuple[bool, list[str]]:
+    """Whether to leave Arena's name, logo and colors out, by the last anon:= among argv or the saved setting, and argv without it."""
+    given = [arg.partition(":=")[2] for arg in argv if arg.startswith("anon:=")]
+    try:
+        return _defaults().resolve_anon(given[-1] if given else ""), [arg for arg in argv if not arg.startswith("anon:=")]
+    except ValueError as e:
+        raise CLIError(str(e)) from None
+
+
+def take_theme(argv: list[str]) -> tuple[str, list[str]]:
+    """Whether a window looks dark or light, by the last theme:= among argv, the saved setting or the terminal, and argv without it."""
+    _defaults()
+    from arena_bringup.logo import theme as resolve
+
+    given = [arg.partition(":=")[2] for arg in argv if arg.startswith("theme:=")]
+    try:
+        return resolve(given[-1] if given else ""), [arg for arg in argv if not arg.startswith("theme:=")]
+    except ValueError as e:
+        raise CLIError(str(e)) from None
 
 
 def _sim_modes() -> dict[str, str]:
@@ -211,12 +248,72 @@ def sim(argv: list[str]) -> None:
     _sim_status(hint=not argv)
 
 
+def anon(argv: list[str]) -> None:
+    """Show or set whether Arena leaves its own name, logo and colors out.
+
+    `arena settings anon [on|off]`. `off` (default) shows them in every
+    window, page and file of Arena, `on` leaves them out of all of them,
+    for a double-blind paper for example. The simulated world, camera
+    pictures, recordings and topic names are the same either way. Read
+    when something starts, no `source arena` needed. `anon:=true` or
+    `anon:=false` at a launch wins over it for that launch.
+    """
+    _set_mode("ARENA_ANON", ANON_MODES, argv)
+    value = _env_value("ARENA_ANON")
+    _row("anon", "on" if _defaults().resolve_anon() else "off")
+    _row("source", _host_path(_env_file()) if value else "default")
+    if not argv:
+        print(f"set it with 'arena settings anon {'|'.join(ANON_MODES)}'")
+
+
+def overview(argv: list[str]) -> None:
+    """Show or set what `arena launch` writes to a terminal.
+
+    `arena settings overview [on|off]`. `on` (default) shows the steps of
+    the start with check marks, then a live overview of the simulator and
+    every env, with warnings and errors above it, and keeps the full
+    output in a log file whose path it names. `off` writes the full
+    output to the terminal. Without a terminal the full output comes
+    either way. Read when a launch starts, no `source arena` needed.
+    `overview:=true` or `overview:=false` at a launch wins over it, and
+    the key L switches a running one.
+    """
+    _set_mode("ARENA_OVERVIEW", OVERVIEW_MODES, argv)
+    value = _env_value("ARENA_OVERVIEW")
+    _row("overview", "on" if _defaults().resolve_overview() else "off")
+    _row("source", _host_path(_env_file()) if value else "default")
+    if not argv:
+        print(f"set it with 'arena settings overview {'|'.join(OVERVIEW_MODES)}'")
+
+
+def theme(argv: list[str]) -> None:
+    """Show or set whether Arena's windows look dark or light.
+
+    `arena settings theme [auto|dark|light]`. `auto` (default) follows the
+    background of the terminal a window is opened from. RViz, Gazebo,
+    Rerun and the panels of `arena human` and `arena cam` follow it, a
+    Gazebo layout you saved yourself keeps its own colors. Read when a
+    window opens, no `source arena` needed. `viz.theme:=` at `arena
+    launch` and `theme:=` at `arena viz`, `arena human` and `arena cam`
+    win over it, `anon` leaves the plain look of each program.
+    """
+    _set_mode("ARENA_THEME", THEME_MODES, argv)
+    value = _env_value("ARENA_THEME")
+    _row("theme", value or "auto")
+    _row("source", _host_path(_env_file()) if value else "default")
+    if not argv:
+        print(f"set it with 'arena settings theme {'|'.join(THEME_MODES)}'")
+
+
 COMMANDS = {
     v.name: v
     for v in (
+        make_verb("anon", anon, complete=Static(ANON_MODES)),
         make_verb("net", net, complete=Static(NET_MODES)),
+        make_verb("overview", overview, complete=Static(OVERVIEW_MODES)),
         make_verb("rmw", rmw, complete=Static(RMW_MODES)),
         make_verb("sim", sim, complete=Static(_sim_modes)),
+        make_verb("theme", theme, complete=Static(THEME_MODES)),
         make_verb("gpu", _docker.gpu, complete=Static({"on": "enable gpu passthrough", "off": "disable gpu passthrough"})),
     )
 }

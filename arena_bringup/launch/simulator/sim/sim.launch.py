@@ -55,6 +55,20 @@ def generate_launch_description():
         description='true = hide the simulator GUI.',
     )
 
+    anon = LaunchArgument(
+        name='anon',
+        default_value='false',
+        choices=['true', 'false'],
+        description="true = a simulator window without Arena's name and colors.",
+    )
+
+    theme = LaunchArgument(
+        name='theme',
+        default_value='auto',
+        choices=['auto', 'dark', 'light'],
+        description='The look of the Gazebo window, auto = arena settings theme, else dark.',
+    )
+
     physics = LaunchArgument(
         name='sim.isaac.physics',
         default_value='physx',
@@ -171,6 +185,10 @@ def generate_launch_description():
                 use_sim_time.substitution,
                 launch.substitutions.TextSubstitution(text=' headless:='),
                 headless.substitution,
+                launch.substitutions.TextSubstitution(text=' anon:='),
+                anon.substitution,
+                launch.substitutions.TextSubstitution(text=' theme:='),
+                theme.substitution,
                 launch.substitutions.TextSubstitution(text=' world:='),
                 world.substitution,
                 launch.substitutions.TextSubstitution(text=' ${1:+viewport.resolution:="$1"}'),
@@ -220,6 +238,10 @@ def generate_launch_description():
                 use_sim_time.substitution,
                 launch.substitutions.TextSubstitution(text=' headless:='),
                 headless.substitution,
+                launch.substitutions.TextSubstitution(text=' anon:='),
+                anon.substitution,
+                launch.substitutions.TextSubstitution(text=' theme:='),
+                theme.substitution,
                 launch.substitutions.TextSubstitution(text=' world:='),
                 world.substitution,
                 launch.substitutions.TextSubstitution(text=' ${1:+viewport.resolution:="$1"}'),
@@ -262,6 +284,8 @@ def generate_launch_description():
             cmd=['bash', '-c', [
                 launch.substitutions.TextSubstitution(text='exec env PYTHONPATH="${ARENA_DIR:?run source arena first}/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli feature mujoco launch headless:='),
                 headless.substitution,
+                launch.substitutions.TextSubstitution(text=' anon:='),
+                anon.substitution,
                 launch.substitutions.TextSubstitution(text=' viewport:='),
                 launch.substitutions.LaunchConfiguration('sim.mujoco.viewport'),
                 launch.substitutions.TextSubstitution(text=' log_level:='),

@@ -7,6 +7,8 @@
   <license>TODO</license>
 
   <exec_depend>rclpy</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>arena_bringup</exec_depend>
   <exec_depend>arena_mcp</exec_depend>
   <exec_depend>arena_rclpy_mixins</exec_depend>
   <exec_depend>arena_runtime</exec_depend>

@@ -25,7 +25,7 @@ import time
 import typing
 import urllib.parse
 
-from arena_cli import cli, fork, proxy
+from arena_cli import cli, fork, proxy, settings
 from arena_cli.common import CLIError
 
 DEFAULT_PORT = 8760
@@ -301,7 +301,7 @@ class Hub:
             with self.lock:
                 target = self.targets.get(target_id)
         if target is None:
-            raise HubError(404, f"no arena container {target_id!r}", "the Targets page lists them")
+            raise HubError(404, f"no arena container {target_id!r}", "the All Runtimes page lists them")
         return target
 
     def connect(self, target: Target) -> int:
@@ -483,7 +483,7 @@ def _runtime(target: Target) -> dict[str, typing.Any] | None:
         connection.request("GET", "/api/runtime")
         response = connection.getresponse()
         if response.status == 200:
-            return json.loads(response.read())
+            return json.loads(response.read(), parse_constant=lambda _: None)
     return None
 
 
@@ -570,16 +570,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             elif parts[:1] == ["hub"]:
                 self._hub(method, parts[1:])
             else:
-                raise HubError(404, f"no endpoint {self.path}", "/ is the Targets page, /t/<container>/ a target's dashboard")
+                raise HubError(404, f"no endpoint {self.path}", "/ is the All Runtimes page, /t/<container>/ a target's dashboard")
         except HubError as exc:
             self._json({"error": exc.message, "hint": exc.hint}, exc.status)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
     def _page(self) -> None:
+        anon, _ = settings.take_anon([])
+        from arena_bringup.branding import without_brand
+
         if not PAGE.is_file():
             raise HubError(500, f"the dashboard page is missing at {PAGE}", "check out the arena_evaluation submodule")
-        self._send(200, "text/html; charset=utf-8", _mark(PAGE.read_bytes(), self.prefix))
+        self._send(200, "text/html; charset=utf-8", _mark(without_brand(PAGE.read_bytes()) if anon else PAGE.read_bytes(), self.prefix))
 
     def _body(self) -> dict[str, typing.Any]:
         if self.headers.get(CONTROL_HEADER) != "1":

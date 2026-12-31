@@ -27,6 +27,7 @@ qt6_wrap_cpp(MOC_FILES
   include/task_generator_gui/spawn_pedestrian_tool.hpp
   include/task_generator_gui/world_generator_panel.hpp
   include/task_generator_gui/fleet_panel.hpp
+  include/task_generator_gui/map_display.hpp
   include/task_generator_gui/utils/sketch_edit.hpp
   include/task_generator_gui/utils/sketch_canvas.hpp
   include/Qt-MultiSelectComboBox/MultiSelectComboBox.h
@@ -36,6 +37,7 @@ qt6_wrap_cpp(MOC_FILES
   src/task_generator_panel.cpp
   src/task_generator_panel_getset_params.cpp
   src/fleet_panel.cpp
+  src/map_display.cpp
   src/task_generator_panel_dynamic_params.cpp
   src/utils/dynamic_param_tree.cpp
   src/utils/sketch_edit.cpp

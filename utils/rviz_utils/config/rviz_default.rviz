@@ -35,7 +35,7 @@ Panels:
     WorldGeneratorTarget: /world_generator
   - Class: rviz_display_control::Reconciler
     Name: DisplayControl
-    Topic: {arena_env_node}/state/display_set
+    Topic: {display_set}
   - Class: task_generator_gui::FleetPanel
     Name: FleetPanel
     Target: {arena_env_node}

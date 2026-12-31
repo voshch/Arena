@@ -206,11 +206,13 @@ ENV_ARGS = Union(
 )
 SUPERVISOR_KNOBS = Kv(
     {
+        "anon": Static(["true", "false"]),
         "env.n": None,
+        "overview": Static(["true", "false"]),
         "viz": Static(["true", "false"]),
         "headless": Static(["true", "false"]),
         "human.steering": Static(["auto", "true", "false"]),
-        **{f"viz.{k}": v for k, v in _viz_mod.VIZ_KV.keys.items()},
+        **{f"viz.{k}": v for k, v in _viz_mod.VIZ_KV.keys.items() if k != "anon"},
     }
 )
 BG_FLAG = Flags({_bg.FLAG: "run detached, output to a log file"})
@@ -225,6 +227,15 @@ def launch(args: list[str]) -> None:
     envs against it (errors on sim:= mismatch). Otherwise starts
     arena_runtime.launch.py, spawns N envs, and attaches rviz unless
     headless:=true.
+    `anon:=true` leaves Arena's name, logo and colors out of every
+    window it opens, `anon:=false` shows them, without it `arena
+    settings anon` decides. `viz.theme:=dark|light` picks the look of
+    those windows, without it `arena settings theme` decides, by default
+    the background of the terminal.
+    In a terminal it shows its steps, then a live overview, and names the
+    log file with the full output. The key L or `overview:=false` brings
+    the full output to the terminal, `arena settings overview off` keeps
+    it there.
     `--bg` detaches the whole launch, logging to the ROS log dir, and
     returns. `arena runtime down` stops it.
     """
@@ -435,11 +446,17 @@ def cam(args: list[str]) -> None:
       cam drive --record           record the flight from the start, --lockstep frame by frame
       cam pov face=env_0_agent_1 duration=10   look through a pedestrian's eyes
 
+    `anon:=true` opens the drive panel without Arena's name and logo
+    (default: arena settings anon), `theme:=auto|dark|light` picks its
+    look (default: arena settings theme).
+
     FILE lands under $ARENA_DATA_DIR/recordings (.mp4 if no suffix), bare --record names
     it <name>_<YYYYmmdd-HHMMSS>. Each camera records its own file, tagged -sim / -viz<env>
     when there are several. Flags may sit anywhere on the line.
     """
-    _exec("ros2", "run", "arena_cam", "cam", *args)
+    anon, rest = _settings_mod.take_anon(args)
+    theme, rest = _settings_mod.take_theme(rest)
+    _exec("ros2", "run", "arena_cam", "cam", *rest, *(["--anon"] if anon else ["--theme", theme]))
 
 
 def _lockstep_yq(s: str) -> str:

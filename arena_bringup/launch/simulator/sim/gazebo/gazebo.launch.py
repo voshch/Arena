@@ -21,9 +21,9 @@ from launch.conditions import IfCondition
 from launch.substitutions import PathJoinSubstitution
 
 from arena_bringup.actions import NeededProcess, gz_services_bridge
-from arena_bringup.defaults import gz_discovery_env
+from arena_bringup.defaults import THEMES, anon_arg, gz_discovery_env, resolve_theme
 from arena_bringup.future import IfElseSubstitution, PythonExpression  # noqa
-from arena_bringup.gazebo_gui import fixed_viewport_config, parse_resolution
+from arena_bringup.gazebo_gui import fixed_viewport_config, parse_resolution, window_config
 from arena_rclpy_mixins.launch_argument import LaunchArgument
 
 # Appended to gz's default gui.config so the ViewportCamera GUI plugin loads
@@ -31,7 +31,7 @@ from arena_rclpy_mixins.launch_argument import LaunchArgument
 _VIEWPORT_GUI_PLUGIN = """\
 <plugin filename="ViewportCamera" name="Arena viewport camera">
   <gz-gui>
-    <title>Arena viewport camera</title>
+    <title>Viewport camera</title>
     <property type="bool" key="showTitleBar">true</property>
     <property type="string" key="state">docked</property>
   </gz-gui>
@@ -170,6 +170,20 @@ def generate_launch_description():
     headless = LaunchArgument(
         'headless',
         description='true = run the gz-sim server without the GUI.',
+    )
+
+    anon = LaunchArgument(
+        'anon',
+        default_value=anon_arg(),
+        choices=['true', 'false'],
+        description="true = a window without Arena's name and colors.",
+    )
+
+    theme = LaunchArgument(
+        'theme',
+        default_value='auto',
+        choices=list(THEMES),
+        description='A dark or light window, auto = arena settings theme, else dark.',
     )
 
     viewport_resolution = LaunchArgument(
@@ -369,9 +383,9 @@ def generate_launch_description():
         tmp.close()
         return tmp.name
 
-    def _render_gui_config(engine: str, resolution: str) -> str:
+    def _render_gui_config(engine: str, resolution: str, branded: bool, theme: str) -> str:
         """Render a --gui-config temp file from the user's own ~/.gz layout (else the
-        stock config) with the engine pinned and the ViewportCamera plugin ensured."""
+        stock config) with the engine pinned, the ViewportCamera plugin ensured and, when branded, Arena's title and the colors of theme."""
         user_config = os.path.join(os.path.expanduser('~'), '.gz', 'sim', '10', 'gui.config')
         checked_in_config = os.path.join(package_root, 'configs', 'gazebo', 'gui.config')
         base = user_config if os.path.isfile(user_config) else checked_in_config
@@ -388,6 +402,7 @@ def generate_launch_description():
         elif 'Arena viewport camera' not in content:
             # gz config is a flat list of top-level elements, so append the plugin verbatim.
             content = content.rstrip() + '\n\n' + _VIEWPORT_GUI_PLUGIN.strip() + '\n'
+        content = window_config(content, branded, theme)
         tmp = tempfile.NamedTemporaryFile(
             mode='w', suffix='.config', delete=False, prefix='arena_gui_',
         )
@@ -417,7 +432,7 @@ def generate_launch_description():
             elif not os.environ.get('DISPLAY'):
                 display = _private_display()
         else:
-            gz_args += f" --gui-config {_render_gui_config(engine, context.perform_substitution(viewport_resolution.substitution))}"
+            gz_args += f" --gui-config {_render_gui_config(engine, context.perform_substitution(viewport_resolution.substitution), context.perform_substitution(anon.substitution) == 'false', resolve_theme(context.perform_substitution(theme.substitution)))}"
             if engine == "ogre2":
                 gpu = _gpu_renderer()
         if context.perform_substitution(render_only.substitution) == 'true':
@@ -491,6 +506,8 @@ def generate_launch_description():
             use_sim_time,
             world,
             headless,
+            anon,
+            theme,
             viewport_resolution,
             ped_skeleton_enabled,
             render_only,

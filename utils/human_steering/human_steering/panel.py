@@ -64,7 +64,7 @@ _JOINT_GROUPS = (
 )
 _COLLAPSED_GROUPS = frozenset({"Left leg", "Right leg"})
 _BACKEND_BANNER_TEXT = "this env exposes no human control endpoints"
-_BASE_TITLE = "human_steering"
+_BASE_TITLE = "Human Steering"
 _NO_CLIPS_PLACEHOLDER = "no clips in bundle"
 
 _ROSTER_RAIL_WIDTH = 170
@@ -291,8 +291,9 @@ class _RosterRow(QWidget):
 class Panel(QWidget):
     """Toolbar, roster/canvas/controls splitter, status bar, ticks driver + canvas."""
 
-    def __init__(self, parent: object = None, unlimited: bool = False) -> None:
+    def __init__(self, parent: object = None, unlimited: bool = False, branded: bool = True) -> None:
         super().__init__(parent)
+        self._base_title = f"Arena - {_BASE_TITLE}" if branded else _BASE_TITLE
         self._unlimited = unlimited
         self._driver: Driver | None = None
         self._namespaces: Namespaces | None = None
@@ -300,7 +301,7 @@ class Panel(QWidget):
         self._teleop_held: list[int] = []
         self._teleop_filter_installed = False
         self._instance_suffix = ""
-        self.setWindowTitle(_BASE_TITLE)
+        self.setWindowTitle(self._base_title)
 
         self.canvas = Canvas()
         self.canvas.ped_selected.connect(self._select)
@@ -526,9 +527,9 @@ class Panel(QWidget):
     def _refresh_window_title(self) -> None:
         if self._namespaces is not None:
             ns_label = os.path.basename(self._namespaces.env_ns.rstrip("/")) or self._namespaces.env_ns
-            title = f"{_BASE_TITLE} - {ns_label}"
+            title = f"{self._base_title} - {ns_label}"
         else:
-            title = _BASE_TITLE
+            title = self._base_title
         self.setWindowTitle(f"{title}{self._instance_suffix}")
 
     # -- tool / roster wiring --
