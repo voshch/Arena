@@ -107,12 +107,15 @@ class RerunBridge(ArenaMixinNode):
         web_port = self._web_port.value
         grpc_port = self._grpc_port.value
         rec = recording(f"arena_env_{self._env_id}", self._max_rate_hz.value)
+        bind_ip = '0.0.0.0' if os.environ.get('ARENA_ISOLATED') == '1' else '127.0.0.1'
         grpc_uri = rr.serve_grpc(
+            bind_ip=bind_ip,
             grpc_port=grpc_port,
             server_memory_limit=self._memory_limit.value,
             recording=rec,
         )
         rr.serve_web_viewer(
+            bind_ip=bind_ip,
             web_port=web_port,
             open_browser=False,
             connect_to=grpc_uri,
