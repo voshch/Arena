@@ -17,6 +17,9 @@ from arena_runtime.env.robot_manager.task_runner import TaskRunner
 pytest.importorskip("rclpy")
 pytest.importorskip("arena_runtime_msgs.action")
 
+NO_FAILURE = "(?!)"
+pytestmark = pytest.mark.flaky(reruns=1, only_rerun=NO_FAILURE)
+
 TIMEOUT = 60.0
 ZONES: dict = {"kitchen": shapely.Polygon([(0, 0), (0, 4), (4, 4), (4, 0)])}
 OK = (0, None)
