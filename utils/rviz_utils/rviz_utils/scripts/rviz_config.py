@@ -315,7 +315,7 @@ class ConfigFileGenerator(ArenaMixinNode):
             properties = json.loads(plugin.properties_json) if plugin.properties_json else {}
             if plugin.role == "panel":
                 skeleton["Panels"].append({"Class": plugin.class_name, "Name": plugin.name, **properties})
-                skeleton["Window Geometry"][plugin.name] = {"collapsed": False}
+                skeleton["Window Geometry"][plugin.name] = {"collapsed": True}
             elif plugin.role == "tool":
                 skeleton["Visualization Manager"]["Tools"].append({"Class": plugin.class_name, **properties})
             else:

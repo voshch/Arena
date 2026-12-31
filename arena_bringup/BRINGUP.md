@@ -277,6 +277,8 @@ via `/arena/spawn_env`.
 
 ## headless and viz
 
+RViz and MuJoCo open with their side panels hidden, the arrows at the edges of the RViz view and `Tab` and `Shift+Tab` in MuJoCo bring them back.
+
 | Arg | Default | Meaning |
 |---|---|---|
 | `headless` | `false` | `true` = hide the sim GUI (server-only mode for Gazebo) and the steering window of `robot.mobile:=manual`. Implicitly sets `viz:=false` unless `viz:=true` is explicit. |
