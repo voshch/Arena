@@ -418,6 +418,8 @@ def upgrade_scenario(raw: object) -> tuple[dict, list[str]]:
 
 
 class ScenarioView(PathView):
+    world_name: str = ""
+
     _names: typing.ClassVar[Iterable[str]] = [
         "scenario.yaml",
         "scenario.json",

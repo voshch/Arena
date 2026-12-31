@@ -160,10 +160,13 @@ def main() -> int:
                 print(exc, file=sys.stderr)
                 return 1
 
-            known = {scenario.name for scenario in world.scenario.listall()}
-            if unknown := sorted(set(args.scenario or ()) - known):
-                print(f'world {args.world_name} has no scenario {", ".join(unknown)}, only {", ".join(sorted(known)) or "none"}', file=sys.stderr)
-                return 1
+            for name in args.scenario or ():
+                try:
+                    world.scenario(name).resolve_sync()
+                except FileNotFoundError as exc:
+                    known = sorted({*(scenario.name for scenario in world.scenario.listall()), *world.stored_scenarios()})
+                    print(f'{exc}. Known scenarios: {", ".join(known) or "none"}', file=sys.stderr)
+                    return 1
 
             try:
                 stack.enter_context(world_assets(world))

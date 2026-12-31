@@ -84,6 +84,7 @@ class ManagedEnv:
     log_path: pathlib.Path | None = None
     tee_thread: threading.Thread | None = None
     heartbeat_unmatched: bool = False
+    despawn_requested: bool = False
 
     def process_alive(self) -> bool | None:
         """Wrapper liveness for spawned envs, heartbeat publisher presence for registered ones, None while unknown."""
@@ -609,6 +610,8 @@ class ArenaRuntimeNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
             )
             if reason is not None:
                 await self._evict(env_id, reason)
+            elif env is not None and env.despawn_requested:
+                self._publish_shutdown_request(env_id, "despawn_env")
 
     async def _evict(self, env_id: int, reason: str) -> None:
         if not self._env_registry.start_eviction(env_id):
@@ -1163,6 +1166,9 @@ sys.exit(ls.run())
             response.success = False
             response.error_msg = f"env_id {env_id} not registered"
             return response
+        env = self._envs.get(env_id)
+        if env is not None:
+            env.despawn_requested = True
         self._publish_shutdown_request(env_id, "despawn_env")
         self.get_logger().info(f"despawn env_{env_id}")
         response.success = True

@@ -106,8 +106,24 @@ reset and `TM_Scenario` sets it, so what resolves through it swaps with the scen
 | `CameraIdentifier` | [tree/assets/Camera.py](assets/Camera.py) | `DomainAssetIdentifier[CameraView]` | `Camera` | `ScenarioCameraResolver` (`<scenario>/cameras/<name>.yaml`, plain files with no domain), DynamicPaths (world/assets + local), `ASS_DIR / 'assets'`, then NetResolver (`formats=()`, listed by `--children` under `Common/Camera`) |
 | `WallIdentifier` | [tree/Wall.py](Wall.py) | `DomainAssetIdentifier[WallDescription]` | `Wall` | DynamicPaths (world/assets + local), then NetResolver |
 | `WorldIdentifier` | [tree/World/view.py](World/view.py) | `Identifier[WorldView]` | - | `ComposedResolver`, `ARENA_WORLD_PATH` roots, `LocalResolver('worlds')` (also the write target), `ASS_DIR / 'worlds'` (existence-checked), then a `NetResolver` per world source (`WORLD_BUCKETS`, then `ARENA_BUCKETS`) |
+| `ScenarioIdentifier` | [tree/World/view.py](World/view.py) | `Identifier[ScenarioView]` | - | named `<world>/<scenario>`: `WorldFolderScenarios` (the `scenarios/` of every world on disk), then a `StoredScenarioResolver` per world source ([World/stored.py](World/stored.py)) |
 | `EnvironmentIdentifier` | [tree/configs/environment.py](configs/environment.py) | `Identifier[EnvironmentDescription]` | - | `EnvironmentResolver` → `ASS_DIR / 'configs' / 'environment'` |
 | `ParametrizedIdentifier` | [tree/configs/parametrized.py](configs/parametrized.py) | `Identifier[ParametrizedConfig]` | - | `ParametrizedResolver` → `AB_DIR / 'configs' / 'parametrized'` |
+
+### `WorldView.scenario`
+
+A world resolved by name finds a scenario in its own `scenarios/` folder, then under
+`<world>/scenarios/<name>` on the asset store. `default` and the scenarios of a composed
+world (`a,b`) come from the folder only. `StoredScenarioResolver` downloads into
+`$ARENA_ASSETS_DIR/_scenarios/<source>/<world>/scenarios/<name>/<version>/<name>`, a folder per
+version that is written whole after its files match the checksums in `version.json` and never
+changes. A process keeps the version it resolved first, `ARENA_MODELS_TTL` governs when a new
+process asks the store again, and a store that is silent for 10 s or takes 60 s leaves the last
+copy in use with a warning. A miss is asked again after 5 minutes. `WorldView.version()`
+is what `version.json` records of the world: a checksum of its files and one of the loaded world
+with its linked levels written out, without the KG. One of them has to match, else the task
+mode warns once. `ARENA_SCENARIO_PATH` (`<run>/worlds`, set by the benchmark runner) comes before the
+world's folder and leaves the store unasked.
 
 ### `ObjectIdentifier` / `HumanIdentifier`
 

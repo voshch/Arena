@@ -452,7 +452,7 @@ def worlds_vocabularies(uses: Annotated[list[str] | None, Field(description="pac
 
 @domain.tool(read_only=True)
 def worlds_scenarios(name: WorldName) -> list[dict[str, object]]:
-    """The scenarios of a world with their file and format."""
+    """The scenarios of a world with their file and format, then those only the asset store has, as far as its last list tells."""
     from arena_simulation_setup.tree.World.Scenario import LEGACY_SCENARIO_FORMAT
 
     view, _ = _resolve(name)
@@ -465,6 +465,8 @@ def worlds_scenarios(name: WorldName) -> list[dict[str, object]]:
             rows.append({"scenario": identifier.name, "path": scenario.scenario_path, "format": None, "reason": str(exc)})
             continue
         rows.append({"scenario": identifier.name, "path": scenario.scenario_path, "format": raw.get("format", LEGACY_SCENARIO_FORMAT) if isinstance(raw, dict) else None})
+    local = {row["scenario"] for row in rows}
+    rows.extend({"scenario": name, "path": None, "format": None, "source": "asset store"} for name in view.stored_scenarios() if name not in local)
     return rows
 
 
@@ -478,30 +480,12 @@ def _start_warnings(scenario: Scenario, world: World) -> list[str]:
 
 def _scenario_verdict(raw: object, world: World | None) -> dict[str, object]:
     """Parse a format 2 scenario mapping, its zone references sampled from the world's zones when one is given."""
-    import numpy as np
-
     from arena_simulation_setup.shared.render import render_phases
-    from arena_simulation_setup.tree.World.Scenario import articulation_problems, floor_problems, parse_scenario, unnamed_model_problems
-    from arena_simulation_setup.utils.cattrs import converter
+    from arena_simulation_setup.tree.World.check import check_scenario
 
-    convert = converter if world is None else world.compact_world(dict.fromkeys(world.level_ids, (0.0, 0.0))).zone_converter(np.random.default_rng(0))
-    try:
-        scenario = parse_scenario(raw, convert)
-    except Exception as exc:
-        reason = str(exc)
-        if world is None:
-            reason += " (zone references only resolve when the world is given)"
-        return {"valid": False, "reason": reason}
-    problems = unnamed_model_problems(scenario)
-    if world is not None:
-        for index, robot in enumerate(scenario.robots):
-            problems.extend(f"robots[{index}].{key}: no level {value!r}, only {', '.join(world.level_ids)}" for key, value in (("level", robot.level), ("goal_level", robot.goal_level)) if value and value not in world.levels)
-        problems.extend(floor_problems(scenario, world))
-        problems.extend(articulation_problems(scenario, (obj for level in world.levels.values() for obj in level.objects if obj.name)))
-        if isinstance(raw, dict):
-            from arena_simulation_setup.tree.World.lane_check import scenario_lane_problems
-
-            problems.extend(scenario_lane_problems(raw.get("regions"), world))
+    scenario, problems = check_scenario(raw, world)
+    if scenario is None:
+        return {"valid": False, "reason": problems[0] + (" (zone references only resolve when the world is given)" if world is None else "")}
     starts = _start_warnings(scenario, world) if world is not None else []
     if problems:
         return {"valid": False, "reason": "; ".join(problems), "warnings": starts}

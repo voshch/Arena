@@ -14,12 +14,13 @@ from .model import (
     entity_lights,
 )
 from .parse import WorldFormatError, parse_world
-from .view import WorldIdentifier, WorldView, point_scenario_assets, save_snapshot, world_assets
+from .view import ScenarioIdentifier, WorldIdentifier, WorldView, copy_scenario, point_scenario_assets, save_snapshot, world_assets
 from .write import write_world
 
 __all__ = [
     "point_scenario_assets",
     'connections',
+    'copy_scenario',
     'contents',
     'derive',
     'describe',
@@ -34,6 +35,7 @@ __all__ = [
     'WorldIdentifier',
     'WorldMicrophone',
     'WorldView',
+    'ScenarioIdentifier',
     'save_snapshot',
     'world_assets',
     'Zone',

@@ -397,7 +397,7 @@ class EnvNode(ArenaMixinNode, SafeCallbackNode, rclpy.lifecycle.LifecycleNode, m
         self.request_shutdown("arena gone")
 
     def _cb_shutdown_request(self, msg: arena_runtime_msgs.msg.ShutdownRequest) -> None:
-        if msg.env_id != self._env_id:
+        if msg.env_id != self._env_id or self.stopping:
             return
         self.get_logger().info(f"shutdown request received (reason={msg.reason!r}); shutting down")
         self._heartbeat_stop.set()

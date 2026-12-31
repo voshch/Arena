@@ -107,14 +107,17 @@ class TM_Scenario(TM_Robots):
     async def fleet_for(cls, ctx: TaskContext, scenario_file: str) -> Sequence[FleetEntry] | None:
         if not scenario_file:
             return None
-        raw = WorldIdentifier(ctx.world_manager.loaded_world).resolve_sync().scenario(scenario_file).resolve_sync().read()
+        world_view = await WorldIdentifier(ctx.world_manager.loaded_world).resolve()
+        raw = (await world_view.scenario(scenario_file).resolve()).read()
         return declared_fleet(raw.get("robots") or [])
 
     async def reset(self) -> ResetPlan:
         plan = await super().reset()
 
         zone_conv = self._ctx.world_manager.world_compacted().zone_converter(self._ctx.conf.RNG.stream("robots", "scenario"))
-        scenario_view = WorldIdentifier(self._ctx.world_manager.loaded_world).resolve_sync().scenario(self._config.value).resolve_sync()
+        world_view = await WorldIdentifier(self._ctx.world_manager.loaded_world).resolve()
+        scenario_view = await world_view.scenario(self._config.value).resolve()
+        await asyncio.to_thread(world_view.announce_scenario, scenario_view, self._logger.warning)
         scenario = scenario_view.load(converter=zone_conv)
         humans = frozenset(human.name for human in scenario.humans)
         SCENARIO_ROBOTS = self.robot_goals(scenario.robots, humans)

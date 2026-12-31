@@ -58,6 +58,7 @@ def _enum_names(keys: Iterable[enum.Enum]) -> list[str]:
 def _asset_names() -> tuple[dict[str, list[str]], list[str]]:
     """Per-kind asset names for completion: local names plus bucket listings already cached on disk."""
     from arena_simulation_setup.tree import NetResolver
+    from arena_simulation_setup.tree.World.stored import StoredScenarioResolver
 
     from arena_cli import asset
 
@@ -67,7 +68,10 @@ def _asset_names() -> tuple[dict[str, list[str]], list[str]]:
         identifier_t = asset._identifier_type(kind)
         names = {identifier.shortname for identifier in identifier_t.listall()}
         for resolver in identifier_t._resolvers:
-            if isinstance(resolver, NetResolver):
+            if isinstance(resolver, StoredScenarioResolver):
+                names.update(identifier.shortname for identifier in resolver.listall(network=True))
+                deps.append(str(resolver._listing_path))
+            elif isinstance(resolver, NetResolver):
                 names.update(identifier.shortname for identifier in resolver._parse_listing(resolver._cached_listing() or []))
                 deps.append(str(resolver._listing_path))
         values[f"asset.{kind}"] = sorted(names)

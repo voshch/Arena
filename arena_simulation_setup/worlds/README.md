@@ -303,6 +303,8 @@ Resolved by `World.scenario` property which returns a per-world
 `ScenarioIdentifier` class
 ([tree/World/view.py](../src/arena_simulation_setup/tree/World/view.py)).
 `ScenarioView.load()` tries `scenario.yaml` first, then `scenario.json`.
+A scenario the folder does not have is looked up on the asset store, see
+[AUTHORING.md](../AUTHORING.md#scenarios-on-the-asset-store).
 A scenario `generate_scenario` wrote carries its `GENERATED_MARKER` header, see
 [generative/scenario](../src/arena_simulation_setup/generative/scenario/README.md).
 

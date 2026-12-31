@@ -36,8 +36,9 @@ async def list_worlds(world: str) -> list[str]:
 
 
 async def list_scenarios(world: str) -> list[str]:
-    """The scenarios of `world`, FileNotFoundError when it does not exist."""
-    return _shortnames(World.WorldIdentifier(world).resolve_sync().scenario)
+    """The scenarios of `world`, those on the asset store as far as its last list tells, FileNotFoundError when it does not exist."""
+    view = await World.WorldIdentifier(world).resolve()
+    return list(dict.fromkeys([*_shortnames(view.scenario), *view.stored_scenarios()]))
 
 
 async def list_robots(world: str) -> list[str]:

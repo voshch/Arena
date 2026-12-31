@@ -137,6 +137,21 @@ async def _despawn_requests_a_shutdown(rig: Rig) -> None:
     assert [record.env_id for record in fleet.envs] == [env.env_id]
 
 
+async def _despawn_reaches_an_env_that_listens_late(rig: Rig) -> None:
+    from arena_runtime_msgs.msg import ShutdownRequest
+
+    fleet = _Fleet(rig)
+    await fleet.ready()
+    env = await fleet.register()
+    assert (await fleet.despawn(env.env_id)).success
+    await rig.until(lambda: bool(fleet.shutdowns), 30.0, "shutdown request")
+
+    late: list = []
+    rig.probe.create_subscription(ShutdownRequest, "/arena/shutdown_request", late.append, 10)
+    await rig.until(lambda: bool(late), 30.0, "shutdown request after the subscription")
+    assert (late[0].env_id, late[0].reason) == (env.env_id, "despawn_env")
+
+
 async def _evicted(rig: Rig, fleet: _Fleet, env, reason: str) -> None:
     await rig.until(lambda: bool(fleet.shutdowns), 30.0, "shutdown request")
     assert (fleet.shutdowns[0].env_id, fleet.shutdowns[0].reason) == (env.env_id, reason)
@@ -236,6 +251,7 @@ async def _holds_pause_until_the_last_release(rig: Rig) -> None:
         _registration,
         _ready_follows_the_lifecycle,
         _despawn_requests_a_shutdown,
+        _despawn_reaches_an_env_that_listens_late,
         _finalized_env_is_evicted_and_loses_its_holds,
         _silent_ready_env_is_swept,
         _registered_env_whose_node_left_before_its_first_heartbeat_is_swept,

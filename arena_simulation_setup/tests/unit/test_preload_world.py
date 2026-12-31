@@ -84,7 +84,8 @@ def test_a_named_scenario_leaves_the_other_scenarios_out(tmp_path: Path) -> None
     assert 'MISS Common/Human/Preload_Pick_Guest' in named.stdout
     unknown = _preload(tmp_path, 'preload_pick', '--scenario', 'dusk', '--dry-run')
     assert unknown.returncode == 1
-    assert 'has no scenario dusk, only day, night' in unknown.stderr
+    assert "has no scenario 'dusk'" in unknown.stderr
+    assert 'Known scenarios: day, night' in unknown.stderr
 
 
 def test_the_record_names_every_cut_mesh_and_leaves_its_pieces_alone(tmp_path: Path) -> None:
