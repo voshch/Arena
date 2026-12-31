@@ -24,6 +24,7 @@ BUILT = Path("/.built")
 SHOWN_STALE = 8
 LOG_TAIL = 15
 WEAK_OR_WEDGED = 3
+ISAAC_START_S = 900
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 FRAME_S = 0.1
 LABEL_WIDTH = 15
@@ -47,10 +48,12 @@ class Phase:
     EPISODE = re.compile(rb"episode record: id=(\d+) outcome=1 \(RUNNING\)")
     FETCH = b"fetching the assets of world"
     FETCHED = b"Arena Benchmark:"
+    LOADING = b"still loading spawn_env"
     SHUTDOWN = b"benchmark: shutting down arena runtime"
 
-    def __init__(self, log: Path, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, log: Path, clock: Callable[[], float] = time.monotonic, loading: str = "starting") -> None:
         self.log = log
+        self.loading = loading
         self.clock = clock
         self.start = clock()
         self.offset = 0
@@ -72,6 +75,8 @@ class Phase:
             self.total = int(total.group(1))
         elif episode := self.EPISODE.search(line):
             self.label = f"episode {int(episode.group(1))}/{self.total}"
+        elif self.LOADING in line:
+            self.label = self.loading
         elif self.FETCHED in line:
             self.label = "starting"
         elif self.FETCH in line:
@@ -166,7 +171,12 @@ def _launch(sim: str, tokens: list[str]) -> int:
 
     log = Path(common._env("ARENA_WS_DIR")) / "log" / "healthcheck" / f"{sim}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
-    argv = evaluation.benchmark_argv(["--suite", json.dumps(planners.preflight_suite()), "--contest", json.dumps([{"name": "default"}]), *planners.PREFLIGHT_VERDICT, f"sim:={sim}", *tokens])
+    suite, budget, loading = planners.preflight_suite(), [], "starting"
+    if sim == "isaac":
+        suite["launch"]["env.bootstrap_timeout"] = ISAAC_START_S
+        budget = ["--spawn-budget", str(ISAAC_START_S)]
+        loading = "starting, Isaac Sim compiles materials for minutes the first time"
+    argv = evaluation.benchmark_argv(["--suite", json.dumps(suite), "--contest", json.dumps([{"name": "default"}]), *planners.PREFLIGHT_VERDICT, *budget, f"sim:={sim}", *tokens])
     rc = 0
 
     def preflight() -> Step:
@@ -175,7 +185,7 @@ def _launch(sim: str, tokens: list[str]) -> int:
             rc = subprocess.run(argv, stdout=out, stderr=subprocess.STDOUT, check=False).returncode
         return rc == 0, f"{verdict(rc)}, log {log}"
 
-    if not step(f"launch {sim}", preflight, Phase(log)):
+    if not step(f"launch {sim}", preflight, Phase(log, loading=loading)):
         print("\n".join(log.read_text(errors="replace").splitlines()[-LOG_TAIL:]))
     return rc
 

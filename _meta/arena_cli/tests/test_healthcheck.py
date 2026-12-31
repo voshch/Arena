@@ -168,6 +168,19 @@ def test_phase_follows_the_benchmark_log_from_bringup_to_shutdown(tmp_path: Path
     assert phase() == "shutting down (31s)"
 
 
+def test_phase_says_what_a_long_env_start_waits_for(tmp_path: Path) -> None:
+    log = tmp_path / "isaac.log"
+    phase = Phase(log, lambda: 0.0, "compiling")
+    log.write_bytes(b"Arena Benchmark: inline | inline [run_id: x] (1 steps, 1 envs)...\n")
+    assert phase() == "starting (0s)"
+    with log.open("ab") as f:
+        f.write(b"[17:27:20] [INFO] [runner]: still loading spawn_env for default/preflight (15s elapsed, active: x)\n")
+    assert phase() == "compiling (0s)"
+    with log.open("ab") as f:
+        f.write(b"[17:29:20] [INFO] [runner]: Starting step default/preflight (env=0, 2 episodes)\n[env 0] episode record: id=1 outcome=1 (RUNNING) info=''\n")
+    assert phase() == "episode 1/2 (0s)"
+
+
 def test_step_on_a_terminal_redraws_a_live_status(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NO_COLOR", "1")
     monkeypatch.setenv("TERM", "xterm")
