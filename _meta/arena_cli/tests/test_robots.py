@@ -1,6 +1,8 @@
 """Unit tests for the arena_robots feature backend's submodule map."""
 
 import argparse
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -272,3 +274,16 @@ def test_preflight_verbs_complete_the_simulator(tmp_path, monkeypatch) -> None:
     for spec in (robots.COMMANDS["check"].complete, planners.COMMANDS["test"].complete):
         assert "sim:=" in {value for value, _desc, _group in _expand(spec, [], "", Context("", _RUNTIME_MANIFEST)).items}
         assert {"gazebo", "isaac", "mujoco", "flatsim"} <= {value for value, _desc, _group in _expand(spec, [], "sim:=", Context("", _RUNTIME_MANIFEST)).items}
+
+
+def test_a_checkout_made_before_its_sparse_tag_loses_the_other_packages(tmp_path: Path) -> None:
+    repo = tmp_path / "arena_robots" / "deps" / "bot"
+    for package in ("bot_description", "bot_node"):
+        (repo / package).mkdir(parents=True)
+        (repo / package / "package.xml").touch()
+    for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "bot"]):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    (tmp_path / "arena_robots" / ".gitmodules").write_text('[submodule "deps/bot"]\n\tpath = deps/bot\n\tsparse = bot_description\n[submodule "deps/absent"]\n\tpath = deps/absent\n\tsparse = x\n')
+    os.utime(repo / "bot_node" / "package.xml", (1, 1))
+    robots.apply_sparse(tmp_path)
+    assert sorted(path.name for path in repo.iterdir()) == [".git", "bot_description"]

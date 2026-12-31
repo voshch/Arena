@@ -104,7 +104,14 @@ def submodule_sparse(arena: Path) -> dict[str, str]:
 def _apply_sparse(arena: Path, path: str) -> None:
     sparse = submodule_sparse(arena).get(path)
     if sparse and (arena / path / ".git").exists():
+        _git(["update-index", "-q", "--refresh"], arena / path, check=False)
         _git(["sparse-checkout", "set", *sparse.split()], arena / path, check=False)
+
+
+def apply_sparse(arena: Path) -> None:
+    """Limit every checked-out submodule with a `sparse` tag to the directories it names."""
+    for path in submodule_sparse(arena):
+        _apply_sparse(arena, path)
 
 
 def component_families(arena: Path) -> set[str]:

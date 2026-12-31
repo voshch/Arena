@@ -331,6 +331,7 @@ def pull_main(argv: list[str]) -> int:
     """Pull Arena repos/submodules/features, apply patches and refresh rosdep and python deps, 2 when a step was skipped. Chdirs to ARENA_DIR for the duration."""
     from arena_cli import features
     from arena_cli.common import _git_ssh_command, _reg_list, _reg_pull
+    from arena_cli.features import robots
 
     do_commit = parse_args(argv)
     arena_dir = _env("ARENA_DIR")
@@ -380,6 +381,8 @@ def pull_main(argv: list[str]) -> int:
             if failed := update_submodules(arena_dir, env):
                 print(f"submodule checkout had issues in {', '.join(failed)}, resolve manually")
                 skipped.append(f"recursive submodules in {' '.join(failed)}")
+
+            robots.apply_sparse(Path(arena_dir))
 
             if not restore_branches(arena_dir, env):
                 print("submodule branch reset had issues, ignoring")
