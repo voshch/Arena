@@ -47,9 +47,16 @@ def _get(connection: http.client.HTTPConnection) -> bytes:
     return connection.getresponse().read()
 
 
+SLOW_LISTEN = """
+import socket, time
+listen_now = socket.socket.listen
+socket.socket.listen = lambda *args: (time.sleep(0.3), listen_now(*args))[1]
+"""
+
+
 def test_the_hub_reads_a_dashboard_through_a_socket_file_until_stdin_closes(page: int, tmp_path: Path) -> None:
     path = tmp_path / "web.sock"
-    with subprocess.Popen([sys.executable, "-c", proxy.RELAY, "until-eof", f"{path}=127.0.0.1:{page}"], stdin=subprocess.PIPE) as relay:
+    with subprocess.Popen([sys.executable, "-c", SLOW_LISTEN + proxy.RELAY, "until-eof", f"{path}=127.0.0.1:{page}"], stdin=subprocess.PIPE) as relay:
         assert _wait(path.is_socket)
         target = web.Target(container="c", name="a", kind="fork", state="running", port=page, socket=path)
         assert [_get(target.connection(5.0)) for _ in range(3)] == [b"hello"] * 3

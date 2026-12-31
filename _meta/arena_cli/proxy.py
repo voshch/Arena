@@ -46,7 +46,9 @@ async def listen(address, target):
     if os.path.exists(address):
         os.unlink(address)
     os.umask(0o177)
-    return await asyncio.start_unix_server(client, address)
+    server = await asyncio.start_unix_server(client, f"{address}.new")
+    os.rename(f"{address}.new", address)
+    return server
 
 async def answers(target):
     try:
