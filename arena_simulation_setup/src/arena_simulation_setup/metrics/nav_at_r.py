@@ -164,7 +164,7 @@ def _level_nav_at_r(
     value = float(np.dot(masses, shares)) if spawns.sum() else math.nan
     rank = np.zeros(count + 1, dtype=np.int64)
     rank[order + 1] = np.arange(1, count + 1)
-    ranked = rank[labels]  # pyright: ignore[reportCallIssue, reportArgumentType]
+    ranked = rank[labels]
 
     if image is not None:
         _paint(walls_grid, grid, ranked).save(image)

@@ -127,9 +127,9 @@ class NeededProcess(launch.actions.ExecuteProcess):
         super().__init__(on_exit=self._on_exit, **kwargs)
         self._tail = ""
 
-    def execute(self, context: launch.LaunchContext) -> list[launch.LaunchDescriptionEntity] | None:
+    def execute(self, context: launch.LaunchContext) -> None:
         context.register_event_handler(launch.event_handlers.OnProcessIO(target_action=self, on_stdout=self._note, on_stderr=self._note))
-        return super().execute(context)
+        super().execute(context)
 
     def _note(self, event: launch.events.process.ProcessIO) -> None:
         self._tail = (self._tail + event.text.decode(errors="replace"))[-self._TAIL_CHARS :]
