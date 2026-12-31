@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from arena_simulation_setup import tree
 from arena_simulation_setup.tree import SimplePathResolver
 from arena_simulation_setup.tree.World import ScenarioIdentifier, WorldIdentifier, copy_scenario, stored
 from arena_simulation_setup.tree.World.stored import ScenarioVersion, StoredScenarioResolver, WorldVersion
@@ -44,7 +45,8 @@ def store(tmp_path, monkeypatch):
     monkeypatch.setenv("ARENA_ASSETS_NET", "on")
     monkeypatch.setenv("ARENA_ASSETS_TTL", "0")
     monkeypatch.setenv("ARENA_MODELS_TTL", "0")
-    monkeypatch.setattr(stored, "ARENA_ASSETS_DIR", cache)
+    for module in (tree, stored):
+        monkeypatch.setattr(module, "ARENA_ASSETS_DIR", cache)
     yield root
     server.shutdown()
 
