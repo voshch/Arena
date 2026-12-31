@@ -34,6 +34,8 @@ domain = Domain(
 )
 
 RESET_TIMEOUT = 120.0
+FIRST_TIMEOUT_S = 1.0
+FRESH_TIMEOUT_S = 1.0
 BUSY = "RunEpisode is single-flight: wait for the running episode (episode_wait until=terminal) or cancel the job that runs it, an env with task.episode.auto_reset true runs its own episodes and is always busy"
 
 EnvId = Annotated[int | None, Field(description="env to act on, optional when exactly one env runs")]
@@ -89,15 +91,15 @@ async def _latched(msg_type: type, topic: str) -> TopicCache:
     return await ROS.cache(msg_type, topic, qos=LATCHED)
 
 
-async def _fresh(cache: TopicCache, previous: object | None, timeout: float = 1.0) -> object | None:
-    deadline = time.monotonic() + timeout
+async def _fresh(cache: TopicCache, previous: object | None) -> object | None:
+    deadline = time.monotonic() + FRESH_TIMEOUT_S
     while cache.last is previous and time.monotonic() < deadline:
         await asyncio.sleep(0.02)
     return cache.last
 
 
-async def _first(cache: TopicCache, timeout: float = 1.0) -> object | None:
-    return await cache.settled(timeout)
+async def _first(cache: TopicCache) -> object | None:
+    return await cache.settled(FIRST_TIMEOUT_S)
 
 
 async def _resetting(node: str) -> TopicCache:

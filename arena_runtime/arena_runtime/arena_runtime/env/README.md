@@ -184,7 +184,10 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
    episode with the same name, model and scale is moved, one whose model or
    scale changed is removed and spawned), then removes everything still `UNUSED` and puts the world static entities whose authored
    name no obstacle holds any more back at their world pose.
-7. Every `RobotManager.reset(...)` runs, placed at the `start_pose` of its entry. Failures are classified: the episode
+7. The fleet comes to rest (`RobotManager.come_to_rest`), so an episode starts only once
+   its robots stand still and nothing sends them a speed, or with a warning when a
+   robot does not get there within its limit. Every `RobotManager.reset(...)` then runs,
+   placed at the `start_pose` of its entry. Failures are classified: the episode
    fails with the reasons, and a run of consecutive reset failures raises
    `EnvUnusable`, as do robots that crashed in three episodes in a row. An env
    that runs its own episodes gives itself up on `EnvUnusable` (a
@@ -475,8 +478,8 @@ robot, `*a`, `+b` or `*a+b` maps numbers affinely, `+[...]` appends, `!delete` r
 a segment `*` matches every key, e.g. `mobile.velocity_limits.linear=[-0.5,1.0]`,
 `mobile.radius=*1.2` or `mobile.limits=*0.5`, see the
 [setup README](../../../../arena_robots/arena_robots/config/setup/README.md#cap-overrides), a repeated key raises), or a bare `<mount|type>=<value>` morphology
-directive whose value takes that part's cap overrides in a bracket,
-`top=arm/fr3[stall_time=2.0]`.
+directive whose value takes that part's cap overrides and the parts on it in a bracket,
+`top=arm/fr3[stall_time=2.0,tool=gripper/franka_hand]`.
 `[...]` is a shell glob class: quote the whole entry, e.g.
 `robot:='jackal[2,mobile.adapter=drl]'`. `arena robot caps <model>` lists a
 model's caps, mounts, catalog variants, and default sensors before you write
@@ -546,10 +549,20 @@ per-instance syntax, `robot:=<model>[<cap>.<path>=<value>]` or the setup-file ke
 warning for a robot whose adapter is another kind.
 
 Before a teleport the robot gets a stop command. Under a hold the sim then steps
-until TF shows the robot standing still for 0.35 s, at most 1 s of sim time, and
-skips that when TF already shows this much rest (`RobotManager.come_to_rest`). A reset
-brings the whole fleet to rest before it teleports the first robot, so no legged robot
-stands at its start with a paused policy while the sim steps for another.
+until for 0.35 s TF shows the robot standing still, its odometry reports no speed and
+no command on `cmd_vel` asks for one (`Adapter.last_drive`, so neither a planner
+ramping down nor a robot held by a wall with turning wheels counts as resting),
+repeating the stop at each step, and skips that when the robot already rests this
+long (`RobotManager.come_to_rest`). A robot on legs (`RobotCaps.walks`) sways as it
+balances, so its odometry is not asked and it rests once TF shows it no farther than
+0.15 m/s and 0.15 rad/s would take it in these 0.35 s. The wait ends after the robot's
+braking time from top speed (`MobileSpec.braking_time`) plus 1.35 s of sim time, with a
+warning that names the robot and its speed. A reset brings the whole fleet to rest before
+it teleports the first robot, so no legged robot stands at its start with a paused policy
+while the sim steps for another.
+Right before each jump the robot gets the sim time of it on `<robot>/teleport`
+(`std_msgs/Header`, stamp only), from which a walking policy holds its standing pose
+until `reset_end`.
 A teleport under a hold (every reset) advances the held sim one physics step at
 a time through arena_runtime_node's `sim_lifecycle/step` until a TF sample newer than
 the step puts the robot within 0.3 m of the target, at most 5 steps per

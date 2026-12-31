@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 
 import pytest
 
+from clocks import Clock
 from conftest import DT, Rig
 
 
@@ -47,10 +49,16 @@ async def _steps_are_exact_and_the_hold_freezes_the_server(rig: Rig) -> None:
     await rig.until(lambda: probe.clock() > released + 5 * DT, 30.0, "flatsim clock after the release")
 
 
-async def _run_survives_a_server_outage_longer_than_a_step_call(rig: Rig) -> None:
+async def _run_survives_a_server_outage_longer_than_a_step_call(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     import rclpy.executors
+    from rcl_interfaces.msg import Log
 
     probe = rig.probe
+    loop = asyncio.get_running_loop()
+    clock, real_time = Clock(), loop.time
+    monkeypatch.setattr(loop, "time", lambda: real_time() + clock.ahead)
+    failures: list[str] = []
+    probe.create_subscription(Log, "/rosout", lambda msg: failures.append(msg.msg) if msg.msg.startswith("lockstep: step failed") else None, 100)
     server = rig.servers[0]
     await probe.start_run(ungated=True)
     running = probe.clock()
@@ -60,7 +68,7 @@ async def _run_survives_a_server_outage_longer_than_a_step_call(rig: Rig) -> Non
     rig.executor.remove_node(server)
     outage = rclpy.executors.SingleThreadedExecutor()
     outage.add_node(server)
-    await asyncio.sleep(rig.arena._lifecycle._inner._control._timeout + 2.0)
+    await clock.run_until(lambda: any("control_world" in line for line in failures), 5.0)
     assert probe.status is not None and probe.status.active
     assert probe.paused is not None and probe.paused.data
     serving = asyncio.get_running_loop().run_in_executor(None, outage.spin)
@@ -80,5 +88,5 @@ def test_steps_are_exact_and_the_hold_freezes_the_server(flatsim_rig) -> None:
     flatsim_rig(_steps_are_exact_and_the_hold_freezes_the_server)
 
 
-def test_run_survives_a_server_outage_longer_than_a_step_call(flatsim_rig) -> None:
-    flatsim_rig(_run_survives_a_server_outage_longer_than_a_step_call, timeout=150.0)
+def test_run_survives_a_server_outage_longer_than_a_step_call(flatsim_rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    flatsim_rig(functools.partial(_run_survives_a_server_outage_longer_than_a_step_call, monkeypatch=monkeypatch), timeout=300.0)

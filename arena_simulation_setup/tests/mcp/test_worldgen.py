@@ -180,6 +180,8 @@ QUEUE_PEER = r"""
 import asyncio, json, threading
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from arena_runtime_msgs.msg import EnvRecord, EnvRegistry
 from arena_runtime_msgs.srv import QueryTaskModes, QueueEpisode
 from diagnostic_msgs.msg import KeyValue
 from arena_mcp.core import ROS
@@ -203,12 +205,10 @@ def serve_modes(request, response):
 
 async def main():
     own = await ROS.node()
-    for _ in range(2):
-        await asyncio.sleep(1.0)
-        foreign = [name for name in (await ROS.graph())["nodes"] if name != own.get_fully_qualified_name()]
-        if foreign:
-            print(json.dumps({"busy": foreign}))
-            return
+    foreign = [name for name in (await ROS.graph())["nodes"] if name != own.get_fully_qualified_name()]
+    if foreign:
+        print(json.dumps({"busy": foreign}))
+        return
     node = rclpy.create_node("arena_env_node", namespace="/worldgen_test/env_7")
     node.create_service(QueueEpisode, "/worldgen_test/env_7/arena_env_node/config/queue_episode", serve)
     node.create_service(QueryTaskModes, "/worldgen_test/env_7/arena_env_node/query/task_modes", serve_modes)
@@ -222,6 +222,8 @@ async def main():
                 break
             await asyncio.sleep(0.2)
         result = await worldgen_queue("gen_barn", env_id=7, binding={"modes": {"robots": "scenario", "obstacles": "random"}, "params": {"robots": {"file": "barn"}, "obstacles": {"dynamic.n": [3, 3]}}})
+        envs = node.create_publisher(EnvRegistry, "/arena/state/envs", QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        envs.publish(EnvRegistry(envs=[EnvRecord(env_id=7, fqn="/worldgen_test/env_7/arena_env_node")]))
         errors = []
         for name, binding in (("refused_world", None), ("other", {"bogus": 1}), ("../up", None)):
             try:

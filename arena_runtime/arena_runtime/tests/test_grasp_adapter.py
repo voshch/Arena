@@ -8,6 +8,7 @@ import pytest
 from action_msgs.msg import GoalStatus
 from arena_robots.task_kinds import TaskKind
 from arena_simulation_setup.shared.task import TaskRequest
+from clocks import Clock, skew_wall_time
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from robot_rig import GripperServer, on_robot, until
 
@@ -194,10 +195,17 @@ def test_readiness_does_not_wait_on_the_controller_server(fake_task_layer: FakeT
 
 
 def test_grasp_names_the_controller_server_that_is_down(fake_task_layer: FakeTaskLayer, monkeypatch: pytest.MonkeyPatch):
+    from arena_runtime.env.episode_node import EpisodeNode
+
+    clock = Clock()
+    skew_wall_time(monkeypatch, EpisodeNode, clock)
+
     async def body(grasp: Grasping) -> None:
         endpoint = str(grasp.manager.namespace(grasp.manager.caps.gripper["gripper"].controller, "gripper_cmd"))
+        dispatch = asyncio.ensure_future(grasp.adapter.dispatch_phase(GraspPhase(action="close"), grasp.manager))
+        await clock.run_until(dispatch.done, 1.0)
         with pytest.raises(RuntimeError, match=endpoint):
-            await grasp.adapter.dispatch_phase(GraspPhase(action="close"), grasp.manager)
+            await dispatch
 
     _on_grasp(fake_task_layer, monkeypatch, body, serve=False)
 

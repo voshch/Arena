@@ -470,9 +470,10 @@ def worlds_scenarios(name: WorldName) -> list[dict[str, object]]:
 
 def _start_warnings(scenario: Scenario, world: World) -> list[str]:
     from arena_simulation_setup.tree import Identifier
-    from arena_simulation_setup.tree.World.start_check import model_outline, start_warnings
+    from arena_simulation_setup.tree.World.start_check import model_outline, person_warnings, start_warnings
 
-    return Identifier._run_sync(start_warnings(scenario, world, {index: model_outline(robot.model) for index, robot in enumerate(scenario.robots) if robot.model}))
+    outlines = {index: model_outline(robot.model) for index, robot in enumerate(scenario.robots) if robot.model}
+    return [*Identifier._run_sync(start_warnings(scenario, world, outlines)), *Identifier._run_sync(person_warnings(scenario, world))]
 
 
 def _scenario_verdict(raw: object, world: World | None) -> dict[str, object]:

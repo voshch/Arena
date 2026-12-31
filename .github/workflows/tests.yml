@@ -67,6 +67,7 @@ jobs:
       CCACHE_MAXSIZE: 500M
       UV_CACHE_DIR: /github/home/.cache/uv
       UV_LINK_MODE: copy
+      ARENA_TEST_CACHE_DIR: /github/home/.cache/arena-tests
       ARENA_ASSETS_URL: ${{ github.event_name != 'schedule' && 'http://127.0.0.1:9' || '' }}
     steps:
       - run: type -P ccache curl git vcs zstd > /dev/null || { apt-get update && apt-get install -y --no-install-recommends ca-certificates ccache curl git python3-vcstool zstd; }
@@ -126,6 +127,11 @@ jobs:
           restore-keys: |
             ccache-${{ github.workflow }}-
             ccache-
+      - uses: actions/cache@v4
+        with:
+          path: /github/home/.cache/arena-tests
+          key: arena-tests-${{ hashFiles('arena_runtime/arena_runtime/arena_runtime/humans/**/*.py', 'arena_simulation_setup/src/arena_simulation_setup/testing.py', 'arena_simulation_setup/src/arena_simulation_setup/tree/assets/Animation.py', 'arena_simulation_setup/src/arena_simulation_setup/utils/geometry.py', 'arena_assets/**/utils/geom.py', '**/uv.lock') }}
+          restore-keys: arena-tests-
       - name: build the packages
         id: build
         env:
@@ -235,7 +241,7 @@ jobs:
         run: |
           source install/setup.bash
           export PATH=/opt/venv/bin:$PATH
-          python -m pytest --timeout=630 -o faulthandler_timeout=660 -o faulthandler_exit_on_timeout=true _meta/arena_cli/tests _meta/tools/tests
+          ARENA_TEST_DOMAIN_BASE=40 python -m pytest -n auto --timeout=630 -o faulthandler_timeout=660 -o faulthandler_exit_on_timeout=true _meta/arena_cli/tests _meta/tools/tests
       - name: check the types
         if: always() && steps.build.outcome == 'success'
         run: |

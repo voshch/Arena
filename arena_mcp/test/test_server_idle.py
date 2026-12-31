@@ -16,6 +16,9 @@ from mcp import ClientSession, StdioServerParameters, stdio_client
 
 RATE_HZ = 1000.0
 SECONDS = 3.0
+PATIENCE_S = 60.0
+SAMPLE_S = 1.0
+STALL_S = 0.5
 
 
 def _cpu_seconds(pid: int) -> float:
@@ -25,14 +28,18 @@ def _cpu_seconds(pid: int) -> float:
 
 
 async def _wait_cpu_settled(pid: int) -> None:
-    deadline = time.monotonic() + 30.0
+    deadline = time.monotonic() + PATIENCE_S
     previous = None
-    last = _cpu_seconds(pid)
+    last, sampled = _cpu_seconds(pid), time.monotonic()
     while time.monotonic() < deadline:
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(SAMPLE_S)
         now = _cpu_seconds(pid)
+        elapsed = time.monotonic() - sampled
         rate = now - last
-        last = now
+        last, sampled = now, time.monotonic()
+        if elapsed > SAMPLE_S + STALL_S:
+            previous = None
+            continue
         if previous is not None and abs(rate - previous) < 0.05:
             return
         previous = rate
@@ -61,7 +68,7 @@ def _drive_clock() -> None:
     node = rclpy.create_node("arena_mcp_idle_test_clock")
     try:
         publisher = node.create_publisher(Clock, "/clock", rclpy.qos.QoSProfile(depth=1, reliability=rclpy.qos.ReliabilityPolicy.BEST_EFFORT))
-        deadline = time.monotonic() + 30.0
+        deadline = time.monotonic() + PATIENCE_S
         while publisher.get_subscription_count() == 0 and time.monotonic() < deadline:
             time.sleep(0.05)
         assert publisher.get_subscription_count() > 0

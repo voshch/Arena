@@ -142,12 +142,12 @@ def test_static_transforms_hold_the_rep155_frames_and_follow_the_roster():
     assert emptied.transforms == []
 
 
-def test_bodies_over_the_cap_keep_urdf_and_lift_but_wait_for_a_slot(capfd: pytest.CaptureFixture[str]):
+def test_bodies_over_the_cap_keep_urdf_and_lift_but_wait_for_a_slot(caplog: pytest.LogCaptureFixture):
     ids = {f"env_0_agent_{i}" for i in range(3)}
     frames = BodyFrames(max_bodies=2)
     frames.sync(ids)
     frames.sync(ids)
-    assert capfd.readouterr().err.count("max_bodies=2") == 1
+    assert caplog.text.count("max_bodies=2") == 1
     assert frames.active_ids() == ids
     waiting = [bid for bid in sorted(ids) if frames.moving_transforms(bid, {}, _STAMP) is None]
     assert waiting == ["env_0_agent_2"]

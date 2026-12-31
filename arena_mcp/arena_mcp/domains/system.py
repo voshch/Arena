@@ -6,6 +6,7 @@ import re
 import shutil
 import signal
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any
@@ -155,9 +156,8 @@ async def stop_step(job: Job, grace_s: float) -> dict[str, Any]:
         delivered = [pid for pid, _ in targets if proc.signal_group(pid, sent)]
         if not delivered:
             sent = None
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + grace_s
-    while _live(targets) and loop.time() < deadline:
+    deadline = time.monotonic() + grace_s
+    while _live(targets) and time.monotonic() < deadline:
         await asyncio.sleep(0.5)
     survivors = _live(targets)
     job.progress.update(stop_attempts=attempt, survivors=[{"pid": pid, "start": start} for pid, start in survivors])

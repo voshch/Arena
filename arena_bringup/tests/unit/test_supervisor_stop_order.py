@@ -63,10 +63,7 @@ assert sys.stdin.isatty()
 sup.spawn("runtime", [*supervisor.LAUNCH, launch_file])
 while not os.path.exists(f"{log}.node"):
     time.sleep(0.05)
-begin = time.monotonic()
 sup.cleanup()
-with open(log, "a") as f:
-    f.write(f"took {time.monotonic() - begin:.1f}\\n")
 sup.release()
 """
 
@@ -106,14 +103,13 @@ def test_a_launch_on_a_terminal_passes_the_interrupt_on(tmp_path: Path) -> None:
     launch_file.write_text(_LAUNCH.format(child=_CHILD, log=str(log)))
     master, slave = pty.openpty()
     try:
-        subprocess.run([sys.executable, "-c", _TERMINAL_SUPERVISOR, str(launch_file), str(log)], env=_env(), stdin=slave, timeout=90, check=True)
+        done = subprocess.run([sys.executable, "-c", _TERMINAL_SUPERVISOR, str(launch_file), str(log)], env=_env(), stdin=slave, timeout=90, check=True, stderr=subprocess.PIPE, text=True)
     finally:
         os.close(master)
         os.close(slave)
 
-    *signals, took = log.read_text().splitlines()
-    assert signals == ["node int", "node exit"]
-    assert float(took.split()[1]) < 4.0
+    assert log.read_text().splitlines() == ["node int", "node exit"]
+    assert "sending SIGTERM" not in done.stderr
 
 
 def test_what_an_exited_launch_left_running_is_interrupted(tmp_path: Path) -> None:

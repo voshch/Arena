@@ -203,6 +203,7 @@ class Robot(Entity):
 
         if view is not None and view.assembly is not None:
             from arena_robots import assembly as arena_assembly  # noqa: PLC0415
+            from arena_robots import slots  # noqa: PLC0415
 
             try:
                 request, cleared_sockets, cleared_types = arena_assembly.build_request(view.assembly, directives)
@@ -211,12 +212,16 @@ class Robot(Entity):
                 raise RuntimeError(f"robot {name!r}: {e}") from e
 
             if directives:
-                for w in arena_assembly.warn_if_blind(resolved_assembly, {'lidar'}):
+                for w in (*arena_assembly.slot_notices(view.assembly, directives), *arena_assembly.warn_if_blind(resolved_assembly, {'lidar'})):
                     (node.get_logger() if node is not None else rclpy.logging.get_logger(cls.__name__)).warning(f"robot {name!r}: {w}")
 
+            try:
+                frames = slots.frame_ids(view.assembly, frames, resolved_assembly)
+            except slots.SlotError as e:
+                raise RuntimeError(f"robot {name!r}: {e}") from e
             unknown_frames = set(frames) - set(view.assembly.mounts)
             if unknown_frames:
-                raise RuntimeError(f"robot {name!r}: frames override targets unknown mount(s) {sorted(unknown_frames)}; declared mounts: {sorted(view.assembly.mounts)}")
+                raise RuntimeError(f"robot {name!r}: frames override targets unknown mount(s) {sorted(unknown_frames)}; declared mounts: {sorted(m.label for m in view.assembly.mounts.values())}")
             resolved_assembly = arena_assembly.apply_frame_overrides(resolved_assembly, frames)
         elif directives or frames:
             raise RuntimeError(f"robot {name!r}: morphology/frames parametrization requires an assembly.yaml, and {model!r} has none")

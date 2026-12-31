@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import trajectory_msgs.msg
 from arena_robots.caps import ArmSpec
+from clocks import Clock, skew_wall_time
 from robot_rig import RobotRig, TrajectoryServer, on_robot, until
 
 from arena_runtime.env.adapters.arm import park_arms, park_positions, park_seconds
@@ -60,14 +61,13 @@ class TestParkSeconds:
 
 
 PARK_SETTLE = 1.0
-SLACK = 0.5
+SLACK = 0.1
 
 
 class _Parking(typing.NamedTuple):
     rig: RobotRig
     arm: ArmSpec
     trajectories: list
-    received_at: list
 
 
 def _on_parked_robot(layer: FakeTaskLayer, body: typing.Callable[[_Parking], typing.Awaitable[None]], model: str = "tiago", args: dict[str, str] | None = None) -> None:
@@ -76,15 +76,9 @@ def _on_parked_robot(layer: FakeTaskLayer, body: typing.Callable[[_Parking], typ
             arms = rig.manager.caps.arm or {}
             arm = next(iter(arms.values()), None)
             trajectories: list = []
-            received_at: list = []
-
-            def received(trajectory: trajectory_msgs.msg.JointTrajectory) -> None:
-                received_at.append(rig.env.sim_time.to_seconds())
-                trajectories.append(trajectory)
-
             if arm is not None:
-                rig.probe.create_subscription(trajectory_msgs.msg.JointTrajectory, str(rig.manager.namespace(arm.controller, "joint_trajectory")), received, 10)
-            await body(_Parking(rig, arm, trajectories, received_at))  # pyright: ignore[reportArgumentType]
+                rig.probe.create_subscription(trajectory_msgs.msg.JointTrajectory, str(rig.manager.namespace(arm.controller, "joint_trajectory")), trajectories.append, 10)
+            await body(_Parking(rig, arm, trajectories))  # pyright: ignore[reportArgumentType]
 
     asyncio.run(main())
 
@@ -95,34 +89,49 @@ async def _parked_seconds(rig: RobotRig) -> float:
     return rig.env.sim_time.to_seconds() - started
 
 
-def _settled_after_the_trajectory(parking: _Parking) -> float:
-    return parking.rig.env.sim_time.to_seconds() - parking.received_at[0]
+async def _park_on_a_held_sim_clock(parking: _Parking, monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Park on a sim clock the test steps, the wait ending at the park time of `seconds` plus the settle time."""
+    from arena_runtime.sim import dummy_simulator
+
+    env = parking.rig.env
+    server_wait, sim = Clock(), Clock()
+    skew_wall_time(monkeypatch, type(env), server_wait)
+    monkeypatch.setattr(dummy_simulator, "time", sim)
+    sim.hold()
+    started = None
+    while env.sim_time.to_seconds() != started:
+        started = env.sim_time.to_seconds()
+        for _ in range(3):
+            await env.next_clock()
+    park = asyncio.ensure_future(park_arms(parking.rig.manager))
+    await server_wait.run_until(lambda: len(parking.trajectories) == 1 or park.done(), 1.0)
+    sim.advance(seconds + PARK_SETTLE - SLACK)
+    await until(lambda: env.sim_time.to_seconds() >= started + seconds + PARK_SETTLE - 1.5 * SLACK, "the sim short of the settle time")
+    await asyncio.sleep(0.1)
+    assert not park.done()
+    sim.advance(2 * SLACK)
+    await asyncio.wait_for(park, 20.0)
+    sim.release()
 
 
 class TestParkArms:
-    def test_waits_in_sim_time_until_the_parked_arms_settled(self, fake_task_layer: FakeTaskLayer):
+    def test_waits_in_sim_time_until_the_parked_arms_settled(self, fake_task_layer: FakeTaskLayer, monkeypatch: pytest.MonkeyPatch):
         async def body(parking: _Parking) -> None:
-            waited = await _parked_seconds(parking.rig)
-            await until(lambda: len(parking.trajectories) == 1, "the park trajectory")
+            await _park_on_a_held_sim_clock(parking, monkeypatch, 3)
             traj = parking.trajectories[0]
             assert list(traj.points[0].positions) == park_positions(parking.arm)
             assert traj.points[0].time_from_start.sec == 3
-            assert 3 + PARK_SETTLE - SLACK <= _settled_after_the_trajectory(parking) < 3 + PARK_SETTLE + SLACK
-            assert waited >= 3 + PARK_SETTLE
 
         _on_parked_robot(fake_task_layer, body)
 
-    def test_an_override_slowing_the_arm_stretches_the_trajectory_time_and_the_settle_wait(self, fake_task_layer: FakeTaskLayer):
+    def test_an_override_slowing_the_arm_stretches_the_trajectory_time_and_the_settle_wait(self, fake_task_layer: FakeTaskLayer, monkeypatch: pytest.MonkeyPatch):
         pytest.importorskip("xacro")
 
         async def body(parking: _Parking) -> None:
-            waited = await _parked_seconds(parking.rig)
-            await until(lambda: len(parking.trajectories) == 1, "the park trajectory")
+            await _park_on_a_held_sim_clock(parking, monkeypatch, 7.5)
             [point] = parking.trajectories[0].points
             assert point.time_from_start.sec == 7
             assert point.time_from_start.nanosec == pytest.approx(5e8, abs=1)
-            assert 7.5 + PARK_SETTLE - SLACK <= _settled_after_the_trajectory(parking) < 7.5 + PARK_SETTLE + SLACK
-            assert waited >= 7.5 + PARK_SETTLE
 
         _on_parked_robot(fake_task_layer, body, args={"arm.arm.joint_limits.*.max_velocity": "*0.4"})
 

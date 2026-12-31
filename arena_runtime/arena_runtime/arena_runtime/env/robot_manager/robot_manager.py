@@ -64,7 +64,7 @@ if typing.TYPE_CHECKING:
     from arena_simulation_setup.shared.conditions import EpisodeCondition
     from arena_simulation_setup.shared.judge import Sample, Zones
 
-    from arena_runtime.env.adapters import Adapter, ResetContext
+    from arena_runtime.env.adapters import Adapter, Drive, ResetContext
     from arena_runtime.env.adapters.mobile import MobileAdapter
     from arena_runtime.env.request import ElevatorRidePhase, FollowPhase, GoToPhase, TaskKind, TaskPhase, TaskRequest
     from arena_runtime.env.robot_manager.fall_tracker import FallTrackerNode
@@ -108,8 +108,10 @@ _TELEPORT_ATTEMPTS = 3
 _TELEPORT_TICK_CAP = 5
 _TELEPORT_TICK_WAIT = 0.5
 _REST_SPEED = 0.01
+_REST_TURN = 0.05
+_SWAY = 0.15
 _REST_TIME = 0.35
-_REST_TIMEOUT = 1.0
+_REST_MARGIN = 1.0
 _REST_SAMPLES = 8
 
 
@@ -317,6 +319,7 @@ class RobotManager(NodeInterface):
         self._start_pos = Pose()
         self._goal_pos = Pose()
         self._robot_radius = footprint_radius(self._caps, robot.model.name)
+        self._rest_speed, self._rest_turn = (_SWAY, _SWAY) if self.walks else (_REST_SPEED, _REST_TURN)
         self._climbs = self._caps.mobile.climbs if 'mobile' in self._caps.available else frozenset()
         for warning in self._caps.warnings(self.node.physics.value):
             self._logger.warning(f"robot {robot.name!r}: {warning}")
@@ -483,13 +486,14 @@ class RobotManager(NodeInterface):
         _gen_goal_topic = self.namespace("goal_pose")
 
         self._stop_pub = self.node.create_publisher(geometry_msgs.msg.Twist, str(self.namespace("cmd_vel")), 1)
+        self._teleport_pub = self.node.create_publisher(std_msgs.msg.Header, str(self.namespace("teleport")), 10)
         self._task_pose_pub = self.node.create_publisher(geometry_msgs.msg.PoseStamped, str(self.namespace("task_pose")), 10)
         self._goal_pub = self.node.create_publisher(
             geometry_msgs.msg.PoseStamped,
             _gen_goal_topic,
             10,
         )
-        self._publishers += (self._stop_pub, self._task_pose_pub, self._goal_pub)
+        self._publishers += (self._stop_pub, self._teleport_pub, self._task_pose_pub, self._goal_pub)
 
     async def launch(self, node_names: set[str]):
         """Bring up the robot's navstack. Split from set_up_robot so callers can sequence the
@@ -1256,26 +1260,46 @@ class RobotManager(NodeInterface):
             raise self._teleport_never_landed(target, last_error)
 
     async def _await_rest(self) -> None:
-        """Run the sim until the robot has stood still for `_REST_TIME`, at most `_REST_TIMEOUT` sim seconds."""
-        if self._rested():
+        """Run the sim, stopping the robot at each step, until for `_REST_TIME` it has stood still and neither its odometry nor a command said it drives, at most `_rest_limit` sim seconds."""
+        if self._rested() and self._undriven():
             return
         last = self.pose_stamped
-        deadline = self.node.sim_time + Time.from_float(_REST_TIMEOUT)
-        rest = 0.0
+        deadline = self.node.sim_time + Time.from_float(self._rest_limit())
+        rest = moved = turned = 0.0
         while last is not None and self.node.sim_time < deadline:
             since = self._pose_stamp()
+            self._stop_pub.publish(geometry_msgs.msg.Twist())
             if not await self.node.step_seen(_TELEPORT_TICK_WAIT):
                 return
             seen = await self._pose_after(since)
             if seen is None or seen[1] <= last[1]:
                 continue
             elapsed = (seen[1] - last[1]).nanoseconds * 1e-9
-            moved = math.hypot(seen[0].position.x - last[0].position.x, seen[0].position.y - last[0].position.y)
-            turned = abs(math.remainder(seen[0].orientation.to_yaw() - last[0].orientation.to_yaw(), math.tau))
-            rest = rest + elapsed if max(moved, turned) <= _REST_SPEED * elapsed else 0.0
-            if rest >= _REST_TIME:
+            moved = math.hypot(seen[0].position.x - last[0].position.x, seen[0].position.y - last[0].position.y) / elapsed
+            turned = abs(math.remainder(seen[0].orientation.to_yaw() - last[0].orientation.to_yaw(), math.tau)) / elapsed
+            rest = rest + elapsed if moved <= self._rest_speed and turned <= self._rest_turn else 0.0
+            if (self._rested() if self.walks else rest >= _REST_TIME) and self._undriven():
                 return
             last = seen
+        if last is not None:
+            drives = " and ".join(f"was last driven at {drive.speed:.2f}, {self.node.sim_time.to_seconds() - drive.at:.2f} s ago" for drive in self._last_drives())
+            self.node.get_logger().warning(f"robot {self.name!r} did not come to rest within {self._rest_limit():.2f} s of sim time before its start: it moves at {moved:.3f} m/s and turns at {turned:.3f} rad/s" + (f" and {drives}" if drives else ""))
+
+    @property
+    def walks(self) -> bool:
+        """Whether the robot moves on legs, so that it sways while it stands."""
+        return self._caps.walks
+
+    def _rest_limit(self) -> float:
+        """Sim seconds the robot gets to come to rest from top speed."""
+        return max((adapter.braking_time for adapter in self._adapter_instances), default=0.0) + _REST_TIME + _REST_MARGIN
+
+    def _last_drives(self) -> list[Drive]:
+        return [drive for adapter in self._adapter_instances if (drive := adapter.last_drive) is not None]
+
+    def _undriven(self) -> bool:
+        now = self.node.sim_time.to_seconds()
+        return all(now - drive.at >= _REST_TIME for drive in self._last_drives())
 
     def _rested(self) -> bool:
         """Whether TF shows the robot standing still over the last `_REST_TIME` before its latest pose."""
@@ -1290,7 +1314,7 @@ class RobotManager(NodeInterface):
             except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException):
                 return False
             turned = abs(math.remainder(Orientation.from_msg(t.rotation).to_yaw() - last[0].orientation.to_yaw(), math.tau))
-            if max(math.hypot(t.translation.x - last[0].position.x, t.translation.y - last[0].position.y), turned) > _REST_SPEED * _REST_TIME:
+            if math.hypot(t.translation.x - last[0].position.x, t.translation.y - last[0].position.y) > self._rest_speed * _REST_TIME or turned > self._rest_turn * _REST_TIME:
                 return False
         return True
 
@@ -1313,6 +1337,7 @@ class RobotManager(NodeInterface):
         target = self._environment_manager.realize(pose)
         if not stand:
             await self.come_to_rest(pose)
+        self._teleport_pub.publish(std_msgs.msg.Header(stamp=self.node.sim_time.to_msg()))
         if not await self._teleport_stepped(target, stand=stand):
             await self._teleport_windowed(target, stand=stand)
 

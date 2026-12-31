@@ -11,6 +11,8 @@ pytest.importorskip("slam_toolbox")
 import lifecycle_msgs.msg
 import lifecycle_msgs.srv
 from arena_runtime.env.adapters.mobile.nav2 import Nav2Adapter
+from arena_runtime.testing.env_host import EnvHost
+from clocks import Clock, skew_wall_time
 from nav2_msgs.srv import ClearEntireCostmap
 from world_rig import robot_on_dummy
 from slam_toolbox.srv import Reset
@@ -51,13 +53,17 @@ class _Stack:
         return response
 
 
-def _reset_map(mapping: str, slam_state: int = ACTIVE, costmap_up: bool = True) -> tuple[bool, _Stack]:
+def _reset_map(mapping: str, slam_state: int = ACTIVE, costmap_up: bool = True, clock: Clock | None = None) -> tuple[bool, _Stack]:
     async def main() -> tuple[bool, _Stack]:
         async with robot_on_dummy("jackal", {"mobile": "none"}) as rig:
             adapter = Nav2Adapter(rig.manager, mapping=mapping)
             stack = _Stack(rig.node, rig.manager.namespace, slam_state, costmap_up)
             try:
-                return await adapter.reset_map(rig.manager), stack
+                reset = asyncio.ensure_future(adapter.reset_map(rig.manager))
+                if clock is not None:
+                    await clock.run_until(lambda: bool(stack.resets) or reset.done(), 0.0)
+                    await clock.run_until(reset.done, 5.0)
+                return await reset, stack
             finally:
                 await adapter.teardown()
 
@@ -85,8 +91,10 @@ def test_a_slam_toolbox_that_is_not_active_yet_is_left_alone() -> None:
     assert stack.clears == 0
 
 
-def test_a_global_costmap_still_coming_up_skips_the_clear_without_failing_the_reset() -> None:
-    done, stack = _reset_map("slam", costmap_up=False)
+def test_a_global_costmap_still_coming_up_skips_the_clear_without_failing_the_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock()
+    skew_wall_time(monkeypatch, EnvHost, clock)
+    done, stack = _reset_map("slam", costmap_up=False, clock=clock)
     assert not done
     assert stack.resets == [False]
     assert stack.clears == 0

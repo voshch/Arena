@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import math
 import os
 import signal
@@ -16,6 +17,7 @@ import pytest
 pytest.importorskip("rclpy")
 pytest.importorskip("arena_planners")
 
+from clocks import Clock
 from conftest import DT, Rig
 
 RATE_HZ = 9.0
@@ -170,7 +172,8 @@ def test_a_held_planner_lets_its_ticks_pass_without_a_command_until_the_start(ar
     arena_rig(_held_ticks)
 
 
-async def _frozen_reset(rig: Rig) -> None:
+async def _frozen_reset(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    from arena_planners.bridge import edge_node
     from arena_planners.bridge.activity import is_running, process_tree
     from arena_planners.bridge.edge_node import PlannerEdgeNode
 
@@ -184,11 +187,15 @@ async def _frozen_reset(rig: Rig) -> None:
         assert edge._proc is not None
         launcher, planner = process_tree(edge._proc.pid)
         os.kill(planner.pid, signal.SIGSTOP)
+        clock = Clock()
+        monkeypatch.setattr(edge_node, "time", clock)
+        reset = asyncio.ensure_future(edge.request_reset(episode_id="second"))
+        await clock.run_until(reset.done, 1.0, patience=120.0)
         with pytest.raises(RuntimeError, match=f"frozen: no reset reply, .* {planner.pid} "):
-            await asyncio.wait_for(edge.request_reset(episode_id="second"), 120.0)
+            await reset
         await edge.teardown()
         assert not is_running(launcher) and not is_running(planner)
 
 
-def test_a_reset_fails_on_a_frozen_planner_and_teardown_ends_it(arena_rig):
-    arena_rig(_frozen_reset)
+def test_a_reset_fails_on_a_frozen_planner_and_teardown_ends_it(arena_rig, monkeypatch: pytest.MonkeyPatch):
+    arena_rig(functools.partial(_frozen_reset, monkeypatch=monkeypatch))

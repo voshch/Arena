@@ -10,6 +10,7 @@ from arena_simulation_setup.shared.lane import shift_lane_points
 from arena_simulation_setup.tree.assets.Animation import AnimationIdentifier
 from arena_simulation_setup.tree.World import WorldIdentifier, anchor_light, point_scenario_assets
 from arena_simulation_setup.tree.World.Scenario import Scenario, ScenarioView, articulation_problems
+from arena_simulation_setup.tree.World.start_check import person_warnings
 
 from task_generator.tasks.mode import TaskModeKwargs
 from task_generator.tasks.obstacles import Obstacles, RobotStarts, TM_Obstacles
@@ -41,6 +42,7 @@ class TM_Scenario(TM_Obstacles):
         self.scenario = scenario
         self.lights = [anchor_light(light, scenario.objects) for light in scenario.lights]
         await self._check_clips(scenario_view, scenario)
+        await self._check_people(scenario_view, scenario)
         self._ctx.environment_manager.check_stimuli(scenario_view.path.name, scenario.humans, scenario.timeline)
         await self._check_articulations(scenario_view, scenario)
 
@@ -130,6 +132,20 @@ class TM_Scenario(TM_Obstacles):
         if missing:
             self._logger.warning(f"scenario {scenario_view.path.name}: animation clips not found, agents will skip them: {missing} (arena asset find animation <name>)")
 
+    async def _check_people(self, scenario_view: ScenarioView, scenario: Scenario) -> None:
+        """Warn about the people placed on a wall or outside every zone, once per world and scenario."""
+        key = (str(self._ctx.world_manager.loaded_world), str(scenario_view.path))
+        if key in self._people_checked:
+            return
+        self._people_checked.add(key)
+        try:
+            warnings = await person_warnings(scenario, self._ctx.world_manager.world)
+        except Exception as exc:
+            self._logger.warning(f"scenario {scenario_view.path.name}: people not checked: {exc!r}")
+            return
+        for warning in warnings:
+            self._logger.warning(f"scenario {scenario_view.path.name}: {warning}")
+
     async def _check_articulations(self, scenario_view: ScenarioView, scenario: Scenario) -> None:
         """Raise ValueError naming the scenario for `joints`, condition fields and timeline sets its or the world's articulated objects refuse, once per world and scenario."""
         key = (str(self._ctx.world_manager.loaded_world), str(scenario_view.path))
@@ -145,6 +161,7 @@ class TM_Scenario(TM_Obstacles):
         TM_Obstacles.__init__(self, **kwargs)
         self.scenario: Scenario | None = None
         self._articulations_checked: set[tuple[str, str]] = set()
+        self._people_checked: set[tuple[str, str]] = set()
 
         self._params = ScenarioParams(self.node, namespace=self.namespace())
         self._config = self._params.FILE

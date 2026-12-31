@@ -308,6 +308,22 @@ def test_scenario_validate_warns_about_robot_starts(model: str, start: object, f
     assert found is None or (found in verdict["warnings"][0] and verdict["warnings"][0].startswith("robots[0] scout"))
 
 
+@pytest.mark.parametrize(
+    ("start", "waypoints", "found"),
+    [
+        ([24.0, 20.0, 0.0], [[25.0, 20.0, 0.0], "empty_zone"], None),
+        ("empty_zone", [[25.0, 20.0, 0.0]], None),
+        ([0.0, 5.0, 0.0], [[25.0, 20.0, 0.0]], "humans[0] visitor: start [0, 5] on level '0' is on a wall"),
+        ([30.1, 12.2, 0.0], [[30.1, 12.2, 0.0], [0.0, 5.0, 0.0]], "humans[0] visitor: start [30.1, 12.2] on level '0' is outside every zone, waypoint 2 [0, 5] on level '0' is on a wall"),
+    ],
+)
+def test_scenario_validate_warns_once_about_a_person_placed_off_the_floor(start: object, waypoints: list[object], found: str | None):
+    text = yaml.safe_dump({"format": "arena-scenario/2", "humans": [{"name": "visitor", "model": "Common/Human/arenian", "pose": start, "waypoints": waypoints}]})
+    verdict = worlds.worlds_scenario_validate(text, world="map_empty")
+    assert verdict["valid"]
+    assert verdict["warnings"] == ([] if found is None else [found])
+
+
 def test_map_empty_scenarios_end_on_free_floor():
     for name in ("animation_test", "blocked_corridors", "highly_social"):
         verdict = worlds.worlds_scenario("map_empty", name)

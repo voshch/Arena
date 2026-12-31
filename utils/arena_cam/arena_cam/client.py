@@ -95,6 +95,8 @@ FACE_TIMEOUT = 15.0
 
 CAPTURE_ATTEMPTS = 3
 
+HOLD_TIMEOUT = 60.0
+
 _BEAT_MATCH_TIMEOUT = 5.0
 
 # A fresh node discovers the GUI processes one by one, measured up to 1.5 s apart,
@@ -629,7 +631,7 @@ class CamNode(ArenaMixinNode):
 
     async def _run_lockstep(self) -> None:
         """Acquire a sim hold and run the timeline with physics stepped 1/fps per frame."""
-        self._hold_client = self.create_client_wrapper(LifecycleHold, "/arena/sim_lifecycle/hold")
+        self._hold_client = self.create_client_wrapper(LifecycleHold, "/arena/sim_lifecycle/hold", timeout=HOLD_TIMEOUT)
         self._step_client = self.create_client_wrapper(LifecycleStep, "/arena/sim_lifecycle/step")
         req = LifecycleHold.Request()
         req.action = LifecycleHold.Request.ACQUIRE

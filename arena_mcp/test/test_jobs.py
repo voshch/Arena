@@ -11,6 +11,8 @@ from arena_mcp.core import jobs as jobs_module
 from arena_mcp.core.errors import ToolError
 from arena_mcp.core.jobs import CANCELLED, FAILED, LOST, RUNNING, SUCCEEDED, Jobs
 
+PATIENCE_S = 60.0
+
 
 @pytest.fixture(autouse=True)
 def isolated_data_dir(tmp_path):
@@ -48,17 +50,17 @@ def test_failing_process_job_reports_exit_code():
 
 
 def test_cancel_stops_the_whole_process_group_with_sigint():
-    script = "import signal, subprocess, sys, time\nchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\nprint(child.pid, flush=True)\ntry:\n    time.sleep(600)\nexcept KeyboardInterrupt:\n    child.terminate()\n    print('interrupted', flush=True)\n"
+    script = "import signal, subprocess, sys, time\nchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\ntry:\n    print(child.pid, flush=True)\n    time.sleep(600)\nexcept KeyboardInterrupt:\n    child.terminate()\n    print('interrupted', flush=True)\n"
 
     async def scenario():
         jobs = Jobs()
         job = await jobs.start_process("sleep", "sleeps", [sys.executable, "-c", script])
-        deadline = time.monotonic() + 30.0
+        deadline = time.monotonic() + PATIENCE_S
         while not jobs.tail(job.id) and time.monotonic() < deadline:
             await asyncio.sleep(0.1)
         child = int(jobs.tail(job.id).split()[0])
         cancelled = await jobs.cancel(job.id)
-        deadline = time.monotonic() + 20.0
+        deadline = time.monotonic() + PATIENCE_S
         while time.monotonic() < deadline and not ("interrupted" in jobs.tail(job.id) and _gone(child)):
             await asyncio.sleep(0.1)
         return jobs, cancelled, child

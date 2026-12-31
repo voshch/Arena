@@ -446,7 +446,9 @@ def test_free_domain_starts_at_the_configured_base_and_stops_at_232(ws: pathlib.
 
 def test_free_domain_skips_a_domain_a_ros_process_has_bound(ws: pathlib.Path) -> None:
     taken = fork._dds_domains()
-    domain = next(d for d in range(60, 100) if d not in taken)
+    base = int(os.environ.get("ARENA_TEST_DOMAIN_BASE", "0"))
+    workers = range(base, base + int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "0")))
+    domain = next(d for d in range(60, 100) if d not in taken and d not in workers)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(("127.0.0.1", 7400 + 250 * domain + 10))
         assert domain in fork._dds_domains()
