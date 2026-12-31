@@ -4,3 +4,8 @@
 [ -f ~/.bashrc ] && source ~/.bashrc
 
 source /opt/arena_ws/source
+
+HISTFILE="$ARENA_DATA_DIR/.bash_history"
+[ -e "$HISTFILE" ] || cp ~/.bash_history "$HISTFILE" 2>/dev/null
+shopt -s histappend
+PS0='${ history -a; }'"${PS0:-}"
