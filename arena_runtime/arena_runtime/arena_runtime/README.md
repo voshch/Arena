@@ -120,7 +120,8 @@ the lockstep scheduler. Restarting the runtime is the benchmark runner's job.
    The clock starts at `reserve()` time, so an env is covered from registration.
    The env beats from its own thread, so the beat shows a live process, not a responsive executor.
 5. **Despawn**: caller sends `despawn_env`; `arena_runtime_node` publishes a
-   `ShutdownRequest` the env observes and acts on via its own lifecycle.
+   `ShutdownRequest` the env observes and acts on via its own lifecycle, and repeats
+   it on every heartbeat sweep until the env is gone, so an env still starting gets it too.
 6. **Eviction**: on a `sweep_verdict` reason or lifecycle FINALIZED,
    `arena_runtime_node` calls `start_eviction` (marks draining, releases holds),
    logs a warning with the reason and the age of the last heartbeat,
