@@ -303,9 +303,10 @@ do_run(){
         arena_docker image inspect "$ARENA_IMAGE" >/dev/null 2>&1 \
             || arena_compose_build "$arena_service" || return 1
     fi
-    arena_docker_compose \
-        up -d --timeout 0 $nobuild \
-        "$arena_service"
+    (
+        flock -n 9 || { echo "arena: another shell is starting the container, waiting for it..." ; flock 9 ; }
+        arena_docker_compose up -d --timeout 0 $nobuild "$arena_service" 9<&-
+    ) 9<"$ARENA_WS_DIR"
     local kept=""
     [ "$(arena_network)" = host ] && ! grep -qE '^[[:space:]]*ARENA_NET=.' "$ARENA_ENV_FILE" 2>/dev/null && [ -z "${ARENA_NET:-}" ] && kept="shares the host's network, so other users see its ROS traffic"
     arena_shared_in_ram && kept="${kept:+$kept, and }keeps temporary files in RAM"
