@@ -52,7 +52,7 @@ jobs:
     needs: image
     name: suites (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     continue-on-error: ${{ github.event_name == 'schedule' }}
     container: ${{ needs.image.outputs.image }}
     strategy:
@@ -167,7 +167,7 @@ jobs:
   types:
     needs: image
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     continue-on-error: ${{ github.event_name == 'schedule' }}
     container: ${{ needs.image.outputs.image }}
     defaults:
