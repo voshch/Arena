@@ -8,6 +8,10 @@
 #include <rviz_common/display_context.hpp>
 #include <rviz_common/properties/string_property.hpp>
 
+#include <QPainter>
+#include <QPixmap>
+#include <QPixmapCache>
+
 #include <pluginlib/class_list_macros.hpp>
 
 namespace task_generator_gui
@@ -35,6 +39,19 @@ void SpawnPedestrianTool::onInitialize()
 {
   PoseTool::onInitialize();
   setName("Spawn Pedestrian");
+
+  const QPixmap mark(qEnvironmentVariable("ARENA_ICON"));
+  if (!mark.isNull()) {
+    for (const char * name : {"TaskGeneratorPanel", "FleetPanel", "WorldGeneratorPanel", "SpawnPedestrianTool"}) {
+      QPixmapCache::insert(QString("package://task_generator_gui/icons/classes/%1.svg").arg(name), mark);
+    }
+    QPixmapCache::insert("package://rviz_display_control/icons/classes/Reconciler.svg", mark);
+    setIcon(mark);
+    QPixmap padded(mark.size() * 1.5);
+    padded.fill(Qt::transparent);
+    QPainter(&padded).drawPixmap(mark.width() / 2, mark.height() / 4, mark);
+    icon_ = padded;
+  }
 
   service_node_ = std::make_shared<rclcpp::Node>("spawn_pedestrian_tool_node");
   service_node_->get_logger().set_level(rclcpp::Logger::Level::Warn);

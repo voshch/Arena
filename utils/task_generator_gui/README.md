@@ -2,7 +2,9 @@
 
 RViz2 plugins for the Arena-Rosnav task generator. Ships:
 
-- **`TaskGeneratorPanel`** (`rviz_common::Panel`): episode management, task-mode selection, world/robot configuration, live episode history playlist.
+- **`TaskGeneratorPanel`** (`rviz_common::Panel`, shown as Episodes): episode management, task-mode selection, world/robot configuration, live episode history playlist. Parameters show their description as a tooltip.
+- **`FleetPanel`** (`rviz_common::Panel`, shown as Robots): spawn, list and despawn robots of the running fleet.
+- **`WorldGeneratorPanel`** (`rviz_common::Panel`, shown as Worlds): generate a world and stage the result.
 - **`SpawnPedestrianTool`** (`rviz_common::Tool`): toolbar tool that click+drags a pose and calls `runtime/spawn_dynamic` to spawn a dynamic obstacle (pedestrian).
 
 The auditory panel and the spawn microphone and spawn sound tools live in the

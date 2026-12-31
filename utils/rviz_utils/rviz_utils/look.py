@@ -164,9 +164,9 @@ class ArenaLook:
         return ["-s", str(self._assets / f"splash-{self._theme}.png"), "-stylesheet", str(self._window_files / "window.qss")]
 
     def window_environment(self) -> dict[str, str]:
-        """Qt reads the window palette from the kdeglobals file."""
+        """Qt reads the window palette from the kdeglobals file, task_generator_gui the icon of the Arena panels and tool."""
         config_dirs = os.environ.get("XDG_CONFIG_DIRS") or "/etc/xdg"
-        return {"QT_QPA_PLATFORMTHEME": "kde", "KDE_SESSION_VERSION": "5", "XDG_CONFIG_DIRS": f"{self._window_files}:{config_dirs}"}
+        return {"ARENA_ICON": str(self._assets / f"icon-{self._theme}.png"), "QT_QPA_PLATFORMTHEME": "kde", "KDE_SESSION_VERSION": "5", "XDG_CONFIG_DIRS": f"{self._window_files}:{config_dirs}"}
 
     def dress_scene(self, manager: Mapping[str, Any]) -> None:
         manager["Global Options"]["Background Color"] = rviz_color(self._palette.ground)

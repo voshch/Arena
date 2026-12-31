@@ -78,6 +78,8 @@ the palette of `theme`. Every color stands once in [`rviz_utils/palette.py`](rvi
   `-stylesheet` ([`config/look/window.qss`](config/look/window.qss)) and the window palette through
   [`config/look/kdeglobals`](config/look/kdeglobals), which Qt's KDE platform theme reads. Both files
   are templates filled from the palette.
+- The mark (`config/look/icon-<theme>.png`) on the Arena panels and the spawn pedestrian tool, which
+  `task_generator_gui` reads from `$ARENA_ICON`.
 - Colors of the ground, grid, paths, lidar, goal and footprint. Maps and costmaps are drawn by
   `task_generator_gui::MapDisplay` in its schemes `arena_map` and `arena_costmap`, with the palette's
   colors as its color properties.

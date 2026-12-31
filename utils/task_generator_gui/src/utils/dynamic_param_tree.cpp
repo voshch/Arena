@@ -261,8 +261,8 @@ void DynamicParamTree::buildTreeWidgets(const std::shared_ptr<RebuildState>& sta
 
         auto *item = new QTreeWidgetItem(tree_);
         item->setText(0, QString::fromStdString(label.empty() ? leaf : label));
-        if (!desc.description.empty())
-            item->setToolTip(0, QString::fromStdString(desc.description));
+        const QString help = desc.description.empty() ? QString() : "<qt>" + QString::fromStdString(desc.description).toHtmlEscaped() + "</qt>";
+        item->setToolTip(0, help);
 
         QWidget *w = nullptr;
 
@@ -489,6 +489,7 @@ void DynamicParamTree::buildTreeWidgets(const std::shared_ptr<RebuildState>& sta
                 }
             }
 
+            w->setToolTip(help);
             tree_->setItemWidget(item, 1, w);
             (*widget_map_)[leaf] = w;
             (*type_map_)[leaf]   = ptype;
