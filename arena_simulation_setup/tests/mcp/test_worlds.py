@@ -393,16 +393,6 @@ def test_condition_parse_reads_structured_conditions():
     assert not broken["valid"] and "'lt' takes a number" in broken["reason"]
 
 
-@pytest.fixture
-def object_root(local_root):
-    from arena_simulation_setup.tree import DynamicPaths
-
-    previous = DynamicPaths.ARENA.path
-    DynamicPaths.ARENA.path = local_root
-    yield local_root
-    DynamicPaths.ARENA.path = previous
-
-
 def _cabinet(root) -> str:
     name = f"Kitchen/McpCabinet{uuid.uuid4().hex[:8]}"
     bundle = root / "Kitchen" / "Object" / name.split("/")[1]
@@ -428,9 +418,9 @@ def _cabinet_scenario(model: str, until: str | dict, condition: dict, timeline_s
     )
 
 
-def test_scenario_validate_checks_conditions_and_timeline_against_articulated_objects(object_root):
+def test_scenario_validate_checks_conditions_and_timeline_against_articulated_objects(local_root):
     worlds.worlds_write("mcp_scene", yaml.safe_dump(BOX))
-    model = _cabinet(object_root)
+    model = _cabinet(local_root)
     good = worlds.worlds_scenario_validate(
         _cabinet_scenario(model, {"field": "cabinet.openness.door", "ge": 0.8}, {"op": "eventually", "p": {"some": "cabinet.openness", "ge": 0.5}}, {"entity": "cabinet", "field": "openness.door", "value": 0.5}),
         world="mcp_scene",
@@ -451,8 +441,8 @@ def test_scenario_validate_checks_conditions_and_timeline_against_articulated_ob
     assert other["valid"], other
 
 
-def test_scenario_validate_checks_joints_when_triggers_and_world_objects(object_root):
-    model = _cabinet(object_root)
+def test_scenario_validate_checks_joints_when_triggers_and_world_objects(local_root):
+    model = _cabinet(local_root)
     level = {**BOX["levels"][0], "objects": [{"name": "wardrobe", "model": model, "pose": [2.0, 2.0, 0.0], "joints": {"openness": {"lid": 1.0}}}]}
     worlds.worlds_write("mcp_wardrobe", yaml.safe_dump({**BOX, "levels": [level]}))
     scenario = {
