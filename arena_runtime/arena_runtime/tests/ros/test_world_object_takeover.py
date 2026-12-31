@@ -13,7 +13,8 @@ import yaml
 
 pytest.importorskip("rclpy")
 
-from arena_simulation_setup.shared import Obstacle
+from arena_simulation_setup.shared import DynamicObstacle, Obstacle
+from arena_simulation_setup.tree.assets.Human import HumanIdentifier, HumanView
 from arena_simulation_setup.tree.assets.Object import ObjectIdentifier, ObjectView
 from arena_simulation_setup.tree.World import Level
 from arena_simulation_setup.utils.geometry import Pose, Position, Scale
@@ -55,6 +56,16 @@ def _run(level: Level, check: Callable[[EnvironmentManager, dict[str, float]], A
             for obstacle in obstacles:
                 alive.pop(obstacle.name, None)
             return await super().obstacle_delete(obstacles)
+
+        async def pedestrian_spawn(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
+            assert not alive.keys() & {pedestrian.name for pedestrian in pedestrians}
+            alive.update({pedestrian.name: pedestrian.pose.position.x for pedestrian in pedestrians})
+            return await super().pedestrian_spawn(pedestrians)
+
+        async def pedestrian_delete(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
+            for pedestrian in pedestrians:
+                alive.pop(pedestrian.name, None)
+            return await super().pedestrian_delete(pedestrians)
 
     async def main() -> None:
         executor = create_executor()
@@ -129,6 +140,25 @@ def test_an_episode_object_is_replaced_when_its_model_or_scale_changed(tmp_path:
         assert [(obstacle.model.name, obstacle.scale) for obstacle in spawned] == [("crate", None), ("barrel", None), ("barrel", tall.scale)]
 
     _run(Level(), check, spawned)
+
+
+def test_an_object_and_a_person_of_the_same_name_replace_each_other(tmp_path: Path) -> None:
+    bundle = tmp_path / "walker"
+    bundle.mkdir()
+    (bundle / "annotation.yaml").write_text("{}")
+    shelf = _box(tmp_path, "shelf", "3", 3.0)
+    person = DynamicObstacle(name="3", model=HumanIdentifier.inline(HumanView(bundle), name="walker"), pose=Pose(position=Position(5.0, 2.0, 0.0)), waypoints=[])
+
+    async def check(env: EnvironmentManager, alive: dict[str, float]) -> None:
+        for _ in range(2):
+            await env.respawn(lambda: env.spawn_dynamic_obstacles([person]))
+            assert alive == {"3": 5.0}
+            await env.respawn(lambda: env.spawn_obstacles([shelf]))
+            assert alive == {"3": 3.0}
+        await env.respawn(lambda: env.spawn_obstacles([]))
+        assert alive == {}
+
+    _run(Level(), check)
 
 
 def test_world_purge_forgets_the_taken_names(tmp_path: Path) -> None:

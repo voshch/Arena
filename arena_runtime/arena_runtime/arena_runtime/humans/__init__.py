@@ -958,7 +958,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         """Hook fired after a human/move teleport."""
 
     async def spawn_obstacles(self, obstacles: Sequence[Obstacle], layer: ObstacleLayer = ObstacleLayer.INUSE):
-        """Spawns static obstacles, moving a known one of the same model and scale and replacing one whose model or scale changed.
+        """Spawns static obstacles, moving a known one of the same model and scale and replacing one whose model or scale changed or that was a pedestrian.
 
         Args:
             obstacles (Sequence[Obstacle]): Static obstacles to spawn.
@@ -970,7 +970,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         to_register: list[KnownObstacle[Obstacle]] = []
         to_move: list[Obstacle] = []
 
-        await self.withdraw_obstacles([obstacle.name for obstacle in obstacles if (known := self._known_obstacles.get(obstacle.name)) is not None and (known.obstacle.model.name, known.obstacle.scale) != (obstacle.model.name, obstacle.scale)])
+        await self.withdraw_obstacles([obstacle.name for obstacle in obstacles if (known := self._known_obstacles.get(obstacle.name)) is not None and (isinstance(known.obstacle, DynamicObstacle) or (known.obstacle.model.name, known.obstacle.scale) != (obstacle.model.name, obstacle.scale))])
 
         for obstacle in obstacles:
             if (known := self._known_obstacles.get(obstacle.name)) is not None:
@@ -1007,7 +1007,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         await asyncio.gather(*futures)
 
     async def spawn_dynamic_obstacles(self, obstacles: typing.Sequence[DynamicObstacle]):
-        """Spawns dynamic obstacles.
+        """Spawns dynamic obstacles, replacing a static one of the same name.
 
         Args:
             obstacles (typing.Sequence[DynamicObstacle]): Dynamic obstacles to spawn.
@@ -1020,6 +1020,8 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         to_delete: list[DynamicObstacle] = []
         to_spawn_names: set[str] = set()
         all_known: list[KnownObstacle[DynamicObstacle]] = []
+
+        await self.withdraw_obstacles([obstacle.name for obstacle in obstacles if (known := self._known_obstacles.get(obstacle.name)) is not None and not isinstance(known.obstacle, DynamicObstacle)])
 
         for obstacle in obstacles:
             deferred = self._defers_body(obstacle)
@@ -1400,12 +1402,21 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         return await self._remove_regions_impl(regions)
 
     async def withdraw_obstacles(self, names: Collection[str]) -> None:
-        """Remove the named static obstacles from both simulators now, whatever their layer."""
-        static = [known.obstacle for name in names if (known := self._known_obstacles.get(name)) is not None and not isinstance(known.obstacle, DynamicObstacle)]
-        for obstacle in static:
+        """Remove the named obstacles now, whatever their layer: static ones from both simulators, pedestrians with their simulator body."""
+        withdrawn = [known.obstacle for name in names if (known := self._known_obstacles.get(name)) is not None]
+        dynamic = [obstacle for obstacle in withdrawn if isinstance(obstacle, DynamicObstacle)]
+        static = [obstacle for obstacle in withdrawn if not isinstance(obstacle, DynamicObstacle)]
+        embodied = [obstacle for obstacle in dynamic if obstacle.name in self._embodied]
+        for obstacle in withdrawn:
             self._known_obstacles.forget(name=obstacle.name)
+        for obstacle in dynamic:
+            self._ped_bus_index.pop(obstacle.name, None)
+            self._ped_bus_index.pop(obstacle.sim_path, None)
+        self._embodied.difference_update(obstacle.name for obstacle in dynamic)
         if static:
             await asyncio.gather(self._remove_obstacles_impl(static), self._simulator.delete_objects(static))
+        if embodied:
+            await self._simulator.pedestrian_delete(embodied)
 
     async def remove_obstacles(self, purge: ObstacleLayer = ObstacleLayer.UNUSED):
         """Removes obstacles from simulator.
