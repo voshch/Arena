@@ -4,7 +4,7 @@ This page explains how to get a change into Arena and the conventions we follow.
 
 ## Workflow
 
-Every change goes into `jazzy` through a pull request, small fixes and docs included. Name your branch after the kind of change:
+Fixes for Jazzy go into `jazzy` and everything else into `lyrical`, both through a pull request, small fixes and docs included. Name your branch after the kind of change:
 
 | Branch | For |
 |---|---|
