@@ -3,6 +3,7 @@
 import os
 import sys
 from collections.abc import Mapping
+from pathlib import Path
 
 from arena_cli import common, features, launch_tmp
 from arena_cli.common import CLIError, Verb, make_verb
@@ -155,7 +156,7 @@ def _python_version(python: str) -> str:
 
 
 def _bridge_python(build_base: str) -> tuple[str, dict[str, str]]:
-    """Interpreter of Isaac's Python version and the environment its message build runs in: the workspace's own when it has that version and the generators' modules, else one uv keeps in the bridge build base with those modules beside it."""
+    """Interpreter of Isaac's Python version and the environment its message build runs in: the workspace's own when it has that version and the generators' modules, else one uv keeps in the bridge build base with those modules beside it and without the venv's packages."""
     import subprocess
 
     from arena_cli import build
@@ -173,7 +174,8 @@ def _bridge_python(build_base: str) -> tuple[str, dict[str, str]]:
     done = subprocess.run(["uv", "pip", "install", "--quiet", "--python", python, "--target", modules, *BRIDGE_BUILD_MODULES], env=uv_env, capture_output=True, text=True, check=False)
     if done.returncode:
         raise CLIError(f"isaac bridge: installing the message generators' modules for Python {BRIDGE_PYTHON} failed: {done.stderr.strip()}")
-    return python, {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in (modules, os.environ.get("PYTHONPATH", "")) if p)}
+    inherited = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p and not Path(p).is_relative_to(sys.prefix)]
+    return python, {**os.environ, "PYTHONPATH": os.pathsep.join([modules, *inherited])}
 
 
 def _build_bridge() -> int:
