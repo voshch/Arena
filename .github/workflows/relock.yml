@@ -8,7 +8,7 @@ on:
       branch:
         description: Branch to relock
         type: choice
-        options: [jazzy]
+        options: [jazzy, lyrical]
         default: jazzy
       package:
         description: One package to update at once, without the waiting time, all when empty
@@ -16,7 +16,7 @@ on:
 permissions: {}
 
 env:
-  BRANCHES: '["jazzy"]'
+  BRANCHES: '["jazzy", "lyrical"]'
 
 jobs:
   branches:
