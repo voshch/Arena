@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from arena_cli.build import SOURCE_STATE, Workspace, _changed_build_type, _remember_sources, _selects_packages, _source_state, _stale, prune_dangling_links, require_built_interfaces, stale_interfaces, stale_launch_interfaces, tree_workspace
+from arena_cli.build import SOURCE_STATE, Workspace, _changed_build_type, _list_packages, _remember_sources, _selects_packages, _source_state, _stale, prune_dangling_links, require_built_interfaces, stale_interfaces, stale_launch_interfaces, tree_workspace
 from arena_cli.cli import _select_args
 from arena_cli.common import CLIError
 
@@ -424,6 +424,16 @@ def test_stale_launch_interfaces_reads_a_tree_at_its_own_paths(tmp_path: Path, m
     assert stale_launch_interfaces(ws) == []
     (msgs / "srv" / "Spawn.srv").write_text("string name\nbool true_odom\n---\nbool success\n")
     assert stale_launch_interfaces(ws) == ["demo_msgs"]
+
+
+def test_listing_packages_shares_no_log_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if shutil.which("colcon") is None:
+        pytest.skip("colcon is not installed")
+    ws, src = _package(tmp_path, "demo")
+    _manifest(src, "demo", [], interfaces=False)
+    monkeypatch.chdir(tmp_path)
+    assert "demo" in _list_packages(Workspace([str(tmp_path / "src")], [str(tmp_path / "src")], ws.build_base, ws.install_base))
+    assert not (tmp_path / "log").exists()
 
 
 def test_a_passed_check_is_repeated_once_a_file_it_read_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
