@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import signal
 import sys
 import typing
 import urllib.parse
@@ -127,12 +126,6 @@ class RerunBridge(ArenaMixinNode):
         self._ctx = RendererCtx(env_id=self._env_id, node=self, stream=stream, env_namespace=env_namespace(self._TASKGEN_NODE))
         self._dispatch_manifest()
         rr.send_blueprint(blueprint(self._dispatched), recording=rec)
-
-        loop = asyncio.get_running_loop()
-        stop = loop.create_future()
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            loop.add_signal_handler(sig, lambda: stop.set_result(None) if not stop.done() else None)
-        await stop
 
     def _dispatch_manifest(self) -> None:
         robots_by_ns = {r.ns: r for r in self.robots}
