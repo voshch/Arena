@@ -7,6 +7,8 @@ Arena-Rosnav (Arena 5.0) is an open-source ROS 2 platform for social robot navig
 
 On ROS 2 Jazzy, it runs [Nav2](https://nav2.org) controllers and learned planners from [arena-planners](https://github.com/arena-planners) on robots from [arena-robots](https://github.com/arena-robots), with live views in RViz 2 and Rerun.
 
+The `jazzy` branch gets fixes only. New work goes to the `lyrical` branch, and [`arena upgrade lyrical`](#upgrading-to-another-distro) moves an existing workspace there.
+
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
 
 ---
@@ -20,13 +22,13 @@ Prerequisites: [Docker](https://docs.docker.com/engine/install/) or [Podman](htt
 Install Arena with the MuJoCo simulator into `~/arena_ws`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/voshch/Arena/HEAD/install.sh | bash -s 'arena feature mujoco install'
+curl -fsSL https://raw.githubusercontent.com/voshch/Arena/jazzy/install.sh | bash -s 'arena feature mujoco install'
 ```
 
 Every argument is one command that runs in the container after the install:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/voshch/Arena/HEAD/install.sh | bash -s 'arena feature isaac install' 'arena feature planners add drlvo'
+curl -fsSL https://raw.githubusercontent.com/voshch/Arena/jazzy/install.sh | bash -s 'arena feature isaac install' 'arena feature planners add drlvo'
 ```
 
 Then enter the container and launch:

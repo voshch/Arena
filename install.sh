@@ -16,8 +16,8 @@ read_default(){
 usage(){
     cat <<'EOF'
 usage: bash install.sh ['<command>' ...]
-       curl -fsSL https://raw.githubusercontent.com/voshch/Arena/HEAD/install.sh | bash -s ['<command>' ...]
-       curl -fsSL https://raw.githubusercontent.com/voshch/Arena/HEAD/install.sh | bash -s -- --help
+       curl -fsSL https://raw.githubusercontent.com/voshch/Arena/jazzy/install.sh | bash -s ['<command>' ...]
+       curl -fsSL https://raw.githubusercontent.com/voshch/Arena/jazzy/install.sh | bash -s -- --help
 
 Installs Arena, then runs every <command> in its container, in order, up to the first one that fails.
 Quote each command as one argument:
