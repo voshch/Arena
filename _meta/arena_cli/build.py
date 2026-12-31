@@ -74,6 +74,9 @@ def build_python() -> str:
     return subprocess.run(["uv", "python", "find"], cwd=_env("ARENA_DIR"), capture_output=True, text=True, check=False).stdout.strip()
 
 
+COLCON_LIST = ("colcon", "--log-base", os.devnull, "list")
+
+
 def resolve_packages(argv: list[str]) -> list[str]:
     """Package names a colcon selection argv resolves to."""
     import subprocess
@@ -81,7 +84,7 @@ def resolve_packages(argv: list[str]) -> list[str]:
     from arena_cli.common import CLIError
 
     listing = subprocess.run(
-        ["colcon", "list", "--names-only", "--base-paths", *workspace().base_paths, *argv],
+        [*COLCON_LIST, "--names-only", "--base-paths", *workspace().base_paths, *argv],
         capture_output=True,
         text=True,
         check=False,
@@ -97,7 +100,7 @@ def package_paths(names: list[str]) -> dict[str, tuple[str, str]]:
 
     if not names:
         return {}
-    listing = subprocess.run(["colcon", "list", "--base-paths", *workspace().base_paths, "--packages-select", *names], capture_output=True, text=True, check=False)
+    listing = subprocess.run([*COLCON_LIST, "--base-paths", *workspace().base_paths, "--packages-select", *names], capture_output=True, text=True, check=False)
     rows = (line.split() for line in listing.stdout.splitlines())
     return {row[0]: (row[1], row[2].strip("()")) for row in rows if len(row) == 3}
 
@@ -214,7 +217,10 @@ def _remember_sources(ws: Workspace, states: Mapping[str, tuple[int, str]], sinc
 def _list_packages(ws: Workspace) -> str:
     import subprocess
 
-    return subprocess.run(["colcon", "list", "--base-paths", *ws.paths], capture_output=True, text=True, check=False).stdout
+    listing = subprocess.run([*COLCON_LIST, "--base-paths", *ws.paths], capture_output=True, text=True, check=False)
+    if listing.returncode:
+        print(f"warning: colcon list failed: {''.join(listing.stderr.strip().splitlines()[-1:])}", file=sys.stderr)
+    return listing.stdout
 
 
 def stale_packages(ws: Workspace) -> list[tuple[str, str]]:
