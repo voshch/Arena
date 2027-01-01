@@ -36,6 +36,16 @@ def _shell_source() -> str:
     return _FORMATS_SOURCE if features.in_container() else _HOST_SOURCE
 
 
+def _unpack(archive: str, target: str) -> int:
+    """Unzip archive into a directory that gets the name target once it is complete."""
+    import subprocess
+
+    rc = subprocess.run(["unzip", "-o", archive, "-d", f"{target}.part"], check=False).returncode
+    if rc == 0:
+        os.rename(f"{target}.part", target)
+    return rc
+
+
 def _update_host() -> int:
     """Download Isaac Sim, install python deps, write config, init arena_isaac."""
     import shutil
@@ -51,8 +61,7 @@ def _update_host() -> int:
         rc = subprocess.run(["wget", "--content-disposition", url, "-O", "isaac-sim.zip"], check=False).returncode
         if rc:
             return rc
-        os.makedirs(install_dir, exist_ok=True)
-        rc = subprocess.run(["unzip", "isaac-sim.zip", "-d", install_dir], check=False).returncode
+        rc = _unpack("isaac-sim.zip", install_dir)
         if rc:
             return rc
         os.remove("isaac-sim.zip")
