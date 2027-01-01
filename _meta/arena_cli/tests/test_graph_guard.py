@@ -36,12 +36,19 @@ def _guard(kind: str, name: str, wait_s: int = cli._DISCOVERY_WAIT_S) -> subproc
 
 @pytest.fixture
 def listed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A file the ros2 on PATH appends to after each call."""
+    """A file the ros2 on PATH appends the outcome of each call to."""
     real = shutil.which("ros2")
     assert real is not None
     marker = tmp_path / "listed"
     shim = tmp_path / "ros2"
-    shim.write_text(f'#!/bin/bash\n{shlex.quote(real)} "$@"\nrc=$?\necho >> {shlex.quote(str(marker))}\nexit $rc\n')
+    shim.write_text(f"""#!/bin/bash
+start=${{EPOCHREALTIME/[.,]/}}
+out=$({shlex.quote(real)} "$@" 2> {shlex.quote(str(tmp_path))}/error)
+rc=$?
+[ -z "$out" ] || echo "$out"
+echo "ros2 $*: exit $rc after $(((${{EPOCHREALTIME/[.,]/}} - start) / 1000)) ms, $(wc -w <<< "$out") names $(tail -c 300 {shlex.quote(str(tmp_path))}/error)" >> {shlex.quote(str(marker))}
+exit $rc
+""")
     shim.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     return marker
@@ -60,9 +67,10 @@ def test_guard_finds_a_name_advertised_after_its_first_listing(kind: str, listed
     try:
         out, _ = guard.communicate(timeout=wait_s + 10)
     finally:
+        ended = standin.poll()
         standin.kill()
         standin.wait(timeout=10)
-    assert (guard.returncode, out.strip()) == (0, "found")
+    assert (guard.returncode, out.strip()) == (0, "found"), f"{name} advertised by a process that {'ran on' if ended is None else f'ended with {ended}'}\n{listed.read_text()}"
 
 
 @needs_ros2
