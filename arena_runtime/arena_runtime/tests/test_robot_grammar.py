@@ -242,7 +242,29 @@ def test_limits_of_an_entry_reaches_the_config(entry, expected):
 @pytest.mark.parametrize(("requested", "default", "expected"), [(None, True, True), (False, True, False), (True, False, True)])
 def test_the_limits_of_a_robot_win_over_the_env_default(requested, default, expected):
     value = {"name": "r", "model": "jackal", **({} if requested is None else {"limits": requested})}
-    assert Robot.parse(value).limits_of(default) == expected
+    assert Robot.parse(value).limits_of(default, "mujoco") == expected
+
+
+@pytest.mark.parametrize("entry", ["rbrobout[top=lift/ewellix_900mm]", "jackal[top=arm/ur5e[tool=gripper/robotiq_2f_85]]", "jackal[top=arm/fr3[tool=gripper/franka_hand]]"])
+def test_the_parts_of_a_robot_choose_its_limits_under_auto(entry):
+    (config,) = Config.parse(desugar_robot_entry(entry))
+    robot = Robot.parse({"name": "r", "model": config.robot, "parts": config.parts})
+    asked = robot.model.resolve_sync().limited_joints(robot.resolved_assembly, "mujoco")
+    assert asked
+    assert [robot.limits_of(env, "mujoco") for env in (None, False, True)] == [asked, False, True]
+    assert robot.limits_of(None, "gazebo") is False
+
+
+def test_a_robot_whose_parts_ask_for_no_limits_has_none_under_auto():
+    assert Robot.parse({"name": "r", "model": "go1"}).limits_of(None, "mujoco") is False
+
+
+def test_the_env_limits_parameter_is_auto_by_default():
+    node = rclpy.node.Node("limits_default")
+    try:
+        assert env_limits(node) is None
+    finally:
+        node.destroy_node()
 
 
 def test_a_limits_joint_the_robot_does_not_command_is_refused():

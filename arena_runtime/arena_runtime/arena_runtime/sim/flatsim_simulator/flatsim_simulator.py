@@ -340,7 +340,7 @@ class FlatsimSimulator(BaseSim):
                 base_frame=robot.body_of(robot_config).base_frame,
                 odom_frame=robot.odom_frame(robot_config),
                 drives=robot.drives_of(robot_config, effort=False),
-                limits=bool(self._limits_of(robot)),
+                limits=bool(self._limits_of(robot, SimSimulator.FLATSIM)),
             )
             cm_node = launch_ros.actions.Node(
                 package='controller_manager',
@@ -383,7 +383,7 @@ class FlatsimSimulator(BaseSim):
             await self._release(robot.sim_path)
 
             robot_config = arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync()
-            served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='', effort=False, limits=self._limits_of(robot))
+            served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='', effort=False, limits=self._limits_of(robot, SimSimulator.FLATSIM))
             description = mock_arm_hardware(served.path.read_text())
 
             caps = robot.caps_of(robot_config)

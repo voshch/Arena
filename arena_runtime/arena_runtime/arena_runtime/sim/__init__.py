@@ -57,9 +57,9 @@ class BaseSim(NodeInterface[ArenaMixinNode], ObstacleITF, PedestrianITF, RobotIT
         """The ideal parts the robots of this env spawn with."""
         return Ideal.of(self.node)
 
-    def _limits_of(self, robot: Robot) -> bool | list[str]:
-        """The robot's command limits selection, the env's `robot.limits` for a robot that requests none."""
-        return robot.limits_of(env_limits(self.node))
+    def _limits_of(self, robot: Robot, sim: SimSimulator) -> bool | list[str]:
+        """The robot's command limits selection, the env's `robot.limits` for a robot that requests none, the joints its parts ask for in ``sim`` under `auto`."""
+        return robot.limits_of(env_limits(self.node), sim.value)
 
     async def _track_robot_stack(self, sim_path: str, ld: launch.LaunchDescription) -> None:
         """Launch the ROS nodes of a spawned robot in place of the ones it ran before."""

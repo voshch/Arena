@@ -47,6 +47,10 @@ def migrate_deprecated_params(node: rclpy.node.Node) -> list[str]:
     return found
 
 
+def _limits(v: object) -> bool | list[str] | None:
+    return None if v == 'auto' else parse_limits(v)
+
+
 def _positive_or_inf(v: object) -> float:
     if not isinstance(v, (int, float)):
         raise TypeError(f'expected a number, got {v!r}')
@@ -96,7 +100,7 @@ class RobotParams(ParamGroup):
     ARM_ADAPTER = Param[str]('robot.arm_adapter', 'moveit', 'Default arm-cap adapter kind of the fleet robots.')
     LIFT_ADAPTER = Param[str]('robot.lift_adapter', 'direct', 'Default lift-cap adapter kind of the fleet robots.')
     GRIPPER_ADAPTER = Param[str]('robot.gripper_adapter', 'direct', 'Default gripper-cap adapter kind of the fleet robots.')
-    LIMITS = Param[bool | list[str]]('robot.limits', 'false', "Command limits of every fleet robot that requests none: true = the controller manager enforces the URDF limits, false = it does not, a list = on these joints only.", parse=parse_limits)
+    LIMITS = Param[bool | list[str] | None]('robot.limits', 'auto', "Command limits of every fleet robot that requests none: auto = on the joints whose part asks for them, true = the controller manager enforces the URDF limits, false = it does not, a list = on these joints only.", parse=_limits)
     HEARING = Param[str]('robot.hearing', hearing.NONE, 'Robot hearing front-end of every fleet robot.', constraint=Choices(hearing.NONE, *hearing.FRONTENDS))
 
 

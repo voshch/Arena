@@ -46,8 +46,8 @@ if TYPE_CHECKING:
 WORLD_ENTITY_PREFIX = 'world_'
 
 
-def env_limits(node: rclpy.node.Node) -> bool | list[str]:
-    """The env's `robot.limits` selection."""
+def env_limits(node: rclpy.node.Node) -> bool | list[str] | None:
+    """The env's `robot.limits` selection, None for `auto`."""
     return declare(node, RobotParams.LIMITS).value
 
 
@@ -113,9 +113,14 @@ class Robot(Entity):
         out = {} if drives is None else drives.all()
         return out if effort else {name: attrs.evolve(drive, command='position') for name, drive in out.items()}
 
-    def limits_of(self, default: bool | list[str]) -> bool | list[str]:
-        """The instance's command limits selection, ``default`` for a robot that requests none."""
-        return default if self.limits is None else self.limits
+    def limits_of(self, default: bool | list[str] | None, sim: str) -> bool | list[str]:
+        """The instance's command limits selection, ``default`` for a robot that requests none, the joints its parts ask for in ``sim`` when that is None too."""
+        selected = default if self.limits is None else self.limits
+        if selected is not None:
+            return selected
+        if self.resolved_assembly is None:
+            return False
+        return self.model.resolve_sync().limited_joints(self.resolved_assembly, sim) or False
 
     def planar_of(self, view: RobotView) -> PlanarSpec | None:
         """The instance's effective planar spec, None for a robot without a mobile cap."""
@@ -142,10 +147,10 @@ class Robot(Entity):
         dict_value["name"] = setup.name or ""
         return cls.parse(dict_value, node=node, validate=validate)
 
-    def validate_caps(self, default_limits: bool | list[str] = False) -> None:
+    def validate_caps(self, default_limits: bool | list[str] | None = None) -> None:
         """Raise on a cap override the robot's effective caps cannot take, or a `limits` joint it does not command."""
         placements = self.resolved_assembly.placements if self.resolved_assembly is not None else []
-        selected = self.limits_of(default_limits)
+        selected = default_limits if self.limits is None else self.limits
         joints = selected if isinstance(selected, list) else []
         if not self.caps and not joints and not any(p.caps for p in placements):
             return
