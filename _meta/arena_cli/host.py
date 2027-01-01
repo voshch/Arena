@@ -139,7 +139,11 @@ def helper_command(argv: list[str], origin: dict[str, str], image: str, gpu: boo
 
 
 def escape(argv: list[str]) -> int:
-    """Run argv in the helper container and follow its output, the helper outlives this process and the dev container."""
+    """Run argv in the helper container and follow its output, the helper outlives this process and the dev container. An upgrade asks here first, the helper has no terminal."""
+    if argv[0] == "upgrade" and not {"--yes", "--clean"} & set(argv):
+        from arena_cli import upgrade
+
+        return upgrade.run(argv[1:])
     name = helper_name()
     running = features.engine_output(["inspect", "--format", "{{.State.Running}}", name])
     if running is not None and running.strip() == "true":

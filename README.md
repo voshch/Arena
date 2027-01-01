@@ -108,8 +108,8 @@ The history of the shells `source arena` opens, in the dev container and its for
 
 ```sh
 source arena
-arena upgrade                # prints the checks and the plan, changes nothing
-arena upgrade lyrical        # moves the workspace to the lyrical branch
+arena upgrade                # says what it will do and asks, --yes starts without asking
+arena upgrade --dry-run      # prints the checks and the detailed plan, changes nothing
 arena upgrade --clean        # lists what upgrades kept and left behind, --yes removes what was kept
 ```
 
@@ -125,8 +125,8 @@ Some commands change the container itself, so they run outside it: `arena --help
 
 ```sh
 source arena
-arena upgrade           # prints the checks and the plan, changes nothing
-arena upgrade lyrical   # moves the workspace to the lyrical branch
+arena upgrade           # says what it will do and asks, --yes starts without asking
+arena upgrade --dry-run # prints the checks and the detailed plan, changes nothing
 ```
 
 `arena upgrade <branch>` moves an existing workspace to another distro branch of Arena. It runs outside the dev container, in a helper container `<project>-host` on the host's engine, and refuses while Arena or one of its submodules holds uncommitted changes or commits no remote has, while git fails in one of them, or while forks exist. It also refuses a branch that has no `.ros-distro` and upgrade code of its own, or that is of the distro the workspace is on, and names the branches it can go to. It records the distro and branch it leaves, the installed features and the checked-out submodules in `.arena-host/upgrade.json` (format `arena-upgrade/1`), switches Arena to the branch and hands over to that branch's own `arena upgrade --arrive <state file>`, which keeps the old image and trees, builds the image, recreates the container and brings the workspace back up. An upgrade that stopped halfway is resumed by the same command. The shell ends when the container is recreated, and `source arena` follows the helper and enters the new container by itself. Removing what was kept (`arena upgrade --clean`) is a verb of the branch upgraded to. The log is `.arena-host/last.log` in the workspace.

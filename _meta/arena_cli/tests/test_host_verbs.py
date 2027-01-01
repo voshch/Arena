@@ -2,6 +2,7 @@
 
 import json
 import os
+import pty
 import subprocess
 import sys
 from pathlib import Path
@@ -166,12 +167,36 @@ def test_a_fork_blocks_the_upgrade(workspace: Path) -> None:
     assert upgrade.forks() == ["p1"]
 
 
-def test_the_bare_verb_prints_the_plan_and_changes_nothing(workspace: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+SCREEN = """checking the workspace...
+Upgrade this workspace from old to new. This will:
+  - keep your data, worlds and settings
+  - move the old build aside
+  - build the new image, then all packages
+  - reinstall your features and run the health check
+"""
+
+
+def test_without_a_terminal_it_says_how_to_start_and_changes_nothing(workspace: Path) -> None:
+    command = [sys.executable, "-m", "arena_cli", "upgrade", "new"]
+    result = subprocess.run(command, env={**os.environ, "PYTHONPATH": str(META)}, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+    assert (result.returncode, result.stdout) == (1, f"{SCREEN}nothing was changed, there is no terminal to ask in: 'arena upgrade new --yes' starts it\n")
+    assert not (workspace / host.STATE_DIR).exists()
+
+
+@pytest.mark.parametrize(("answer", "started"), [("y", True), ("", False), ("n", False)])
+def test_only_a_yes_starts_the_upgrade(workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], answer: str, started: bool) -> None:
     monkeypatch.setattr(upgrade, "TARGET", "new")
-    assert upgrade.run([]) == 0
-    assert "nothing was changed, run 'arena upgrade new' to do it" in capsys.readouterr().out
-    assert _git(workspace / "src" / "Arena", "rev-parse", "--abbrev-ref", "HEAD") == "old"
-    assert not (workspace / host.STATE_DIR / upgrade.STATE_FILE).exists()
+    terminal, typed = pty.openpty()
+    os.write(terminal, f"{answer}\n".encode())
+    monkeypatch.setattr(sys, "stdin", os.fdopen(typed))
+    if started:
+        with pytest.raises(CLIError, match="no arena image to run the host verb from"):
+            upgrade.run([])
+    else:
+        assert upgrade.run([]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith(SCREEN) and out.endswith("nothing was changed\n") != started
+    assert not (workspace / host.STATE_DIR).exists()
 
 
 def test_a_dry_run_names_the_steps_and_how_to_run_them(workspace: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -212,7 +237,7 @@ def test_a_branch_of_the_distro_the_workspace_is_on_is_refused_before_anything_c
 
 
 def test_a_bad_argument_says_what_is_expected(workspace: Path) -> None:
-    with pytest.raises(CLIError, match=r"expected 'arena upgrade \[BRANCH\] \[--dry-run\]'"):
+    with pytest.raises(CLIError, match=r"expected 'arena upgrade \[BRANCH\] \[--yes \| --dry-run\]'"):
         upgrade.run(["--force"])
 
 
@@ -226,7 +251,7 @@ def test_a_dirty_tree_is_refused_with_the_list(workspace: Path) -> None:
 def test_the_upgrade_switches_the_checkout_and_hands_over_to_the_new_branch(workspace: Path) -> None:
     (workspace / "src" / "Arena" / ".installed").write_text("flatsim\n")
     env = {**os.environ, "PYTHONPATH": str(META)}
-    result = subprocess.run([sys.executable, "-m", "arena_cli", "upgrade", "new"], env=env, capture_output=True, text=True, check=False)
+    result = subprocess.run([sys.executable, "-m", "arena_cli", "upgrade", "new", "--yes"], env=env, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
     state_path = workspace / host.STATE_DIR / upgrade.STATE_FILE
     assert (workspace / "handover.argv").read_text().splitlines() == ["upgrade", upgrade.ARRIVE, str(state_path)]
@@ -265,7 +290,7 @@ def test_an_upgrade_that_stopped_halfway_is_resumed_with_its_original_state(work
     path = _seed_state(workspace, stage="failed", kept_image="arena:arena-ws-old", aside="old-20260101-000000", trees=["build"])
     before = path.read_text()
     env = {**os.environ, "PYTHONPATH": str(META), "ARENA_ROS_DISTRO": "new"}
-    result = subprocess.run([sys.executable, "-m", "arena_cli", "upgrade", "new"], env=env, capture_output=True, text=True, check=False)
+    result = subprocess.run([sys.executable, "-m", "arena_cli", "upgrade", "new", "--yes"], env=env, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
     assert "resuming the upgrade from old to new started 20260101-000000 (stage failed)" in result.stdout
     assert path.read_text() == before
@@ -287,7 +312,7 @@ def test_a_finished_state_of_another_upgrade_is_kept_under_its_own_name(workspac
     path = _seed_state(workspace, stage="done", to="other")
     before = path.read_text()
     env = {**os.environ, "PYTHONPATH": str(META)}
-    result = subprocess.run([sys.executable, "-m", "arena_cli", "upgrade", "new"], env=env, capture_output=True, text=True, check=False)
+    result = subprocess.run([sys.executable, "-m", "arena_cli", "upgrade", "new", "--yes"], env=env, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
     assert json.loads(path.read_text())["to"] == "new"
     assert (path.parent / "upgrade.20260101-000000.json").read_text() == before
@@ -585,7 +610,7 @@ def test_a_resume_builds_again_when_the_commits_it_built_are_not_checked_out(sto
 def test_an_unknown_flag_gets_the_usage_error_and_changes_nothing(workspace: Path, argv: list[str]) -> None:
     path = _seed_state(workspace, kept_image="arena:arena-ws-old", aside="old-20260101-000000", trees=["build"])
     before = path.read_text()
-    with pytest.raises(CLIError, match=r"expected 'arena upgrade \[BRANCH\] \[--dry-run\]' or 'arena upgrade --clean'"):
+    with pytest.raises(CLIError, match=r"expected 'arena upgrade \[BRANCH\] \[--yes \| --dry-run\]' or 'arena upgrade --clean'"):
         upgrade.run(argv)
     assert path.read_text() == before and _git(workspace / "src" / "Arena", "rev-parse", "--abbrev-ref", "HEAD") == "old"
 
