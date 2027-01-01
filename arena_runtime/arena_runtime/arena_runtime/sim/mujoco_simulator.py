@@ -351,6 +351,11 @@ class MujocoSimulator(BaseSim, NodeInterface):
     def robot_controllers(self, robot: Robot) -> list[str]:
         return robot_controllers(arena_robots.Robot.RobotIdentifier(robot.model.name).resolve_sync(), robot.resolved_assembly, policy=robot.policy)
 
+    @staticmethod
+    def _limited_joints(robot: Robot, view: arena_robots.Robot.RobotView) -> list[str]:
+        """The joints the robot's parts ask command limits for in MuJoCo."""
+        return [] if robot.resolved_assembly is None else view.limited_joints(robot.resolved_assembly, SimSimulator.MUJOCO.value)
+
     def robot_helpers(self, robot: Robot) -> list[Helper]:
         return twist_stamper(robot)
 
@@ -358,7 +363,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
         async def impl(robot: Robot) -> bool:
             try:
                 robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
-                served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='')
+                served = render_robot(robot, robot_config, optim=declare(self.node, NodeParams.OPTIM).value, noiseless=self.ideal.noiseless, sensor_prefix='', limited_joints=self._limited_joints(robot, robot_config))
                 await _converted(_urdf_meshes(served.description), (), self._logger.info, self._stopped)
                 rendered = rendered_sensors(served.description, self.RENDERED_SENSORS)
 
@@ -468,6 +473,7 @@ class MujocoSimulator(BaseSim, NodeInterface):
                     odom_frame=robot.odom_frame(robot_config),
                     drives=robot.drives_of(robot_config),
                     policy=robot.policy,
+                    limits=bool(self._limited_joints(robot, robot_config)),
                 )
                 if control_spec.config is not None
                 else None

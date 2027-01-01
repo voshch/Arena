@@ -136,6 +136,12 @@ def _with_policy_controller(control: dict, spec: "PolicyAssemblySpec") -> dict:
     }
 
 
+def _with_command_limits(control: dict) -> dict:
+    """``control`` with a controller manager that enforces the command limits."""
+    cm = control['controller_manager']
+    return {**control, 'controller_manager': {**cm, 'ros__parameters': {**cm['ros__parameters'], 'enforce_command_limits': True}}}
+
+
 def effective_control_yaml(
     resolved: ResolvedAssembly | None,
     view: "RobotView",
@@ -151,6 +157,7 @@ def effective_control_yaml(
     odom_frame: str,
     drives: "Mapping[str, DriveSpec] | None" = None,
     policy: str | None = None,
+    limits: bool = False,
 ) -> str:
     """Render+write the ros2_control YAML for one robot instance, merging
     ``resolved``'s placement control blocks into the chassis config with its
@@ -166,6 +173,8 @@ def effective_control_yaml(
     policy_spec = view.resolve_policy(policy)
     if policy_spec is not None:
         merged = _with_policy_controller(merged, policy_spec)
+    if limits:
+        merged = _with_command_limits(merged)
     check_effort_drives(merged, drives or {})
     return render_ros2_control_yaml(merged, sim_path, frame_prefix)
 

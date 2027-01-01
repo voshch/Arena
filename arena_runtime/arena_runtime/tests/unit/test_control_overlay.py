@@ -35,6 +35,15 @@ def test_rendered_control_yaml_carries_the_overlay_and_prefixed_frames():
     assert params['base_frame_id'] == 'env_0/r/base_link'
 
 
+@pytest.mark.parametrize('limits', [True, False])
+def test_the_controller_manager_enforces_command_limits_only_when_asked(limits):
+    out = Path(effective_control_yaml(None, JACKAL, 'test_limits/jackal', '', sim=SimSimulator.MUJOCO, urdf=JACKAL_URDF, limits=limits, **JACKAL_FRAMES))
+    params = yaml.safe_load(out.read_text())['/**/controller_manager']['ros__parameters']
+    out.unlink()
+    assert params.get('enforce_command_limits', False) is limits
+    assert params['jackal_velocity_controller'] == JACKAL.control_config('mujoco')['controller_manager']['ros__parameters']['jackal_velocity_controller']
+
+
 def _authored_multiplier(sim: SimSimulator) -> float:
     overlay = JACKAL.path / f'control.{sim.value}.yaml'
     source = overlay if overlay.is_file() else JACKAL.path / 'control.yaml'

@@ -51,8 +51,9 @@ def render_robot(
     sensor_prefix: str,
     xacro_args: Mapping[str, object] | None = None,
     effort: bool = True,
+    limited_joints: Collection[str] = (),
 ) -> ServedURDF:
-    """The URDF a simulator loads for ``robot``, its ``noiseless`` sensor kinds without noise, its sensor topics under ``sensor_prefix``, its drives commanded by position unless ``effort``."""
+    """The URDF a simulator loads for ``robot``, its ``noiseless`` sensor kinds without noise, its sensor topics under ``sensor_prefix``, its drives commanded by position unless ``effort``, only ``limited_joints`` keeping command limits when it names any."""
     return serve(
         view,
         robot.resolved_request,
@@ -63,4 +64,5 @@ def render_robot(
         sensor_topic_patches=arena_robots.Sensor.topic_elements(view.effective_sensors(robot.resolved_request, frames=robot.frames), sensor_prefix),
         drives=robot.drives_of(view, effort=effort),
         policy=robot.policy,
+        limited_joints=limited_joints,
     )
