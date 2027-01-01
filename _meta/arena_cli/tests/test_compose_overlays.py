@@ -101,8 +101,9 @@ def test_podman_gets_the_containers_in_a_replaced_ones_network_out_of_the_way(tm
     log = tmp_path / "removed"
     log.touch()
     env = {"PATH": f"{docker.parent}{os.pathsep}{os.environ['PATH']}", "ARENA_WS_DIR": str(tmp_path), "ARENA_DIR": str(ARENA_DIR), "ENGINE": engine, "PLAN": plan, "REMOVED": str(log)}
-    subprocess.run(["bash", "-c", 'source "$0" && arena_docker_compose --progress quiet up -d arena', str(LIB)], env=env, capture_output=True, check=True)
+    result = subprocess.run(["bash", "-c", 'trap "" PIPE; source "$0" && arena_docker_compose --progress quiet up -d arena', str(LIB)], env=env, capture_output=True, text=True, check=True)
     assert log.read_text() == removed
+    assert "write error" not in result.stderr
 
 
 VOLUME_ENGINE = """#!/bin/sh

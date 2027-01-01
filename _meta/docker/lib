@@ -170,7 +170,7 @@ arena_docker_compose(){
             _arena_compose_file "$ARENA_DIR/_meta/docker/features/$feature/docker-compose.yaml"
         done < "$ARENA_DIR/.installed"
     fi
-    if [ -n "$podman" ] && [ "$verb" = up ] && arena_project_containers | grep -q .; then
+    if [ -n "$podman" ] && [ "$verb" = up ] && [ -n "$(arena_project_containers)" ]; then
         ${arena_compose_sudo} env ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-1}" COMPOSE_FILE="$files" \
             docker compose --dry-run --env-file "$ARENA_ENV_FILE" --project-name "$ARENA_PROJECT_NAME" "${@/#quiet/plain}" 2>&1 < /dev/null | arena_free_replaced
     fi
