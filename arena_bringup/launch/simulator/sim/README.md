@@ -89,6 +89,7 @@ arena_mujoco:  run_mujoco.launch.py                           (MuJoCo server)
   `--headless-rendering` under ogre2. Under ogre with `DISPLAY` empty it starts an
   Xvfb for gz to render on, reachable only from its own network namespace, and
   ends it with the launch. Without Xvfb it fails with one line.
+- Interrupts gz and its window together as the launch stops. gz waits for the window to close.
 - Renders the GUI's `--gui-config` from `~/.gz/sim/10/gui.config` or the checked-in
   `configs/gazebo/gui.config` with the ViewportCamera plugin added. A
   `viewport.resolution:=WxH` swaps the docked panels for a hidden ViewportCamera and

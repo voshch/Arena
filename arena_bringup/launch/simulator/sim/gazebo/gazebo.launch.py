@@ -1,4 +1,5 @@
 import atexit
+import contextlib
 import ctypes
 import importlib.util
 import itertools
@@ -16,14 +17,16 @@ import xml.etree.ElementTree as ET
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription, SomeSubstitutionsType
-from launch.actions import GroupAction, LogInfo, OpaqueFunction, SetEnvironmentVariable
+from launch.actions import ExecuteProcess, GroupAction, LogInfo, OpaqueFunction, RegisterEventHandler, SetEnvironmentVariable
 from launch.conditions import IfCondition
+from launch.event_handlers import OnShutdown
 from launch.substitutions import PathJoinSubstitution
 
 from arena_bringup.actions import NeededProcess, gz_services_bridge
 from arena_bringup.defaults import THEMES, anon_arg, gz_discovery_env, resolve_theme
 from arena_bringup.future import IfElseSubstitution, PythonExpression  # noqa
 from arena_bringup.gazebo_gui import fixed_viewport_config, parse_resolution, window_config
+from arena_bringup.reaper import descendants
 from arena_rclpy_mixins.launch_argument import LaunchArgument
 
 # Appended to gz's default gui.config so the ViewportCamera GUI plugin loads
@@ -99,6 +102,19 @@ def _detach_until_parent_dies() -> None:
     """Leave the launch's session, so a terminal Ctrl-C passes this process by, and end with the launch."""
     os.setsid()
     ctypes.CDLL(None).prctl(_PR_SET_PDEATHSIG, signal.SIGTERM)
+
+
+def _stop_window_with(gazebo: ExecuteProcess) -> RegisterEventHandler:
+    """SIGINT to what gazebo started as the launch stops: gz waits for its window to close and never tells it."""
+
+    def interrupt(_context) -> None:
+        if gazebo.process_details is None:
+            return
+        for pid in descendants(gazebo.process_details['pid']):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGINT)
+
+    return RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=interrupt)]))
 
 
 def _private_display() -> str:
@@ -467,6 +483,7 @@ def generate_launch_description():
             *([LogInfo(msg=f"display renders GL in software, gazebo goes through VirtualGL on {gpu}")] if gpu else []),
             *([LogInfo(msg=f"no display for headless ogre, gazebo renders on Xvfb {display}")] if display else []),
             gz_server,
+            _stop_window_with(gz_server),
         ]
 
     gazebo = OpaqueFunction(function=_launch_gazebo)
