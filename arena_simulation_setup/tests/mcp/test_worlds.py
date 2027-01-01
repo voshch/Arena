@@ -395,13 +395,11 @@ def test_condition_parse_reads_structured_conditions():
 
 
 @pytest.fixture
-def object_root(local_root):
+def object_root(local_root, monkeypatch):
     from arena_simulation_setup.tree import DynamicPaths
 
-    previous = DynamicPaths.ARENA.path
-    DynamicPaths.ARENA.path = local_root
-    yield local_root
-    DynamicPaths.ARENA.path = previous
+    monkeypatch.setattr(DynamicPaths.ARENA, "_assigned", local_root)
+    return local_root
 
 
 def _cabinet(root) -> str:
