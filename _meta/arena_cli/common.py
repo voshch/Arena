@@ -1,9 +1,11 @@
 """Shared plumbing for arena CLI modules."""
 
+import contextlib
 import dataclasses
+import fcntl
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, NoReturn
 
 if TYPE_CHECKING:
@@ -141,15 +143,15 @@ def _resourced(cmd: str) -> int:
     ).returncode
 
 
-# installed-features registry, backed by the $INSTALLED file
+# installed-features registry, backed by the $INSTALLED file, and beside it $INSTALLED.unfinished with the features an install or uninstall is at work on
 
 
 BUILTIN_FEATURES = ("planners", "robots")
 
 
-def _reg_file() -> list[str]:
+def _reg_file(suffix: str = "") -> list[str]:
     try:
-        with open(_env("INSTALLED")) as f:
+        with open(_env("INSTALLED") + suffix) as f:
             return [line.strip() for line in f if line.strip()]
     except OSError:
         return []
@@ -175,9 +177,45 @@ def _reg_add(name: str) -> None:
 
 
 def _reg_remove(name: str) -> None:
-    kept = [n for n in _reg_file() if n != name]
-    with open(_env("INSTALLED"), "w") as f:
+    _reg_drop(name)
+    _reg_finish(name)
+
+
+def _reg_drop(name: str, suffix: str = "") -> None:
+    kept = [n for n in _reg_file(suffix) if n != name]
+    with open(_env("INSTALLED") + suffix, "w") as f:
         f.writelines(n + "\n" for n in kept)
+
+
+_UNFINISHED = ".unfinished"
+
+
+@contextlib.contextmanager
+def _reg_lock(name: str) -> Iterator[None]:
+    """Hold the feature while it is installed, updated or uninstalled, refused while another process holds it."""
+    with open(f"{_env('INSTALLED')}.{name}.lock", "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise CLIError(f"another terminal is installing, updating or uninstalling {name}, try again once it is done") from None
+        yield
+
+
+def _reg_begin(name: str) -> None:
+    """Mark the feature unfinished until _reg_finish or _reg_remove."""
+    if name not in _reg_file(_UNFINISHED):
+        with open(_env("INSTALLED") + _UNFINISHED, "a") as f:
+            f.write(name + "\n")
+
+
+def _reg_finish(name: str) -> None:
+    if name in _reg_file(_UNFINISHED):
+        _reg_drop(name, _UNFINISHED)
+
+
+def _reg_done(name: str) -> bool:
+    """Whether the feature is registered and no install or uninstall of it stopped half way."""
+    return _reg_has(name) and name not in _reg_file(_UNFINISHED)
 
 
 def _follows_branch(clone: str, repo: dict[str, str], env: dict[str, str]) -> bool:

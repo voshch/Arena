@@ -57,6 +57,7 @@ def _update() -> int:
     return common._resourced("arena build")
 
 
+@common._reg_lock(NAME)
 def install() -> int:
     """Install MuJoCo, the default physics under sim:=isaac and sim:=gazebo."""
     return default_install(NAME, _update)

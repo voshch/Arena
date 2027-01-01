@@ -239,12 +239,14 @@ def exec_(argv: list[str]) -> None:
     sys.exit(features.compose(["exec", "isaac", *argv]))
 
 
+@common._reg_lock(NAME)
 def uninstall_container(argv: list[str]) -> None:
     """Uninstall and unregister the feature."""
     import subprocess
 
     if argv:
         raise CLIError("unexpected arguments")
+    common._reg_begin(NAME)
     features.compose(["stop", "isaac"])
     features.remove("isaac")
     subprocess.run(["git", "submodule", "deinit", "-f", "arena_isaac"], cwd=common._env("ARENA_DIR"), check=False)

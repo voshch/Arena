@@ -37,6 +37,7 @@ def _update() -> int:
     return features.wait_healthy(*_SERVICES)
 
 
+@common._reg_lock(NAME)
 def install(argv: list[str]) -> None:
     """Install the feature (pull repos, register, run its update)."""
     if argv:
@@ -44,18 +45,24 @@ def install(argv: list[str]) -> None:
     sys.exit(features.default_install(NAME, _update))
 
 
+@common._reg_lock(NAME)
 def update(argv: list[str]) -> None:
     """Update the feature to the latest state."""
     if argv:
         raise CLIError("unexpected arguments")
     common._reg_require(NAME)
-    sys.exit(_update())
+    rc = _update()
+    if rc == 0:
+        common._reg_finish(NAME)
+    sys.exit(rc)
 
 
+@common._reg_lock(NAME)
 def uninstall(argv: list[str]) -> None:
     """Uninstall and unregister the feature."""
     if argv:
         raise CLIError("unexpected arguments")
+    common._reg_begin(NAME)
     features.compose(["--profile", "vllm", "down", "--volumes", *_SERVICES], env=_config_env())
     common._reg_remove(NAME)
 
