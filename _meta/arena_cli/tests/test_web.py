@@ -91,6 +91,7 @@ def fake_docker(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> path
     docker.chmod(docker.stat().st_mode | stat.S_IEXEC)
     stub = tmp_path / "stub_dashboard.py"
     stub.write_text(STUB_DASHBOARD)
+    monkeypatch.setenv("ARENA_DIR", str(pathlib.Path(__file__).resolve().parents[3]))
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
     monkeypatch.setenv("FAKE_DOCKER_LOG", str(tmp_path / "docker.log"))
