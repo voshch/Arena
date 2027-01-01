@@ -299,6 +299,43 @@ def test_a_node_that_dies_mid_episode_is_named(rclpy_context: object) -> None:
     _with_pinger(scenario)
 
 
+def test_a_name_only_clients_ask_for_costs_a_round_no_timeout(rclpy_context: object) -> None:
+    from rcl_interfaces.srv import GetParameters
+
+    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        asked = f"{NS}/nobody/get_parameters"
+        pinger._node.create_client(GetParameters, asked)
+        await _until_all_answer(pinger, 4)
+        for _ in range(150):
+            if asked in {name for name, _ in pinger._node.get_service_names_and_types()}:
+                break
+            await asyncio.sleep(0.2)
+        else:
+            raise AssertionError("the client never showed up in the graph")
+        assert f"{NS}/nobody" not in pinger.present()
+        timeout = 20.0
+        start = time.monotonic()
+        assert await pinger.round(timeout, new_episode=False) is None
+        assert time.monotonic() - start < timeout / 2
+
+    _with_pinger(scenario)
+
+
+def test_a_node_that_exits_between_episodes_is_named_in_the_next(rclpy_context: object) -> None:
+    async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
+        victim = f"{NS}/victim"
+        await _until_all_answer(pinger, 4)
+        children["victim"].send_signal(signal.SIGINT)
+        children["victim"].wait()
+        async with asyncio.timeout(RETIRE_S):
+            while pinger._node.count_services(f"{victim}/get_parameters"):
+                await asyncio.sleep(0.2)
+        assert await _ping(pinger, new_episode=True) is None
+        assert await _named_after_three_misses(pinger, victim) == victim
+
+    _with_pinger(scenario)
+
+
 def test_healthy_nodes_never_fault(rclpy_context: object) -> None:
     async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
         await _until_all_answer(pinger, 4)

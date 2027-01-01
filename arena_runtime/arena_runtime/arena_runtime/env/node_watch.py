@@ -29,6 +29,10 @@ class MissTally:
     limit: int
     _misses: dict[str, int] = attrs.field(factory=dict, init=False)
 
+    def tracks(self, name: str) -> bool:
+        """Whether the node has answered and was not forgotten since."""
+        return name in self._misses
+
     def forget_absent(self, present: set[str]) -> None:
         self._misses = {name: count for name, count in self._misses.items() if name in present}
 
@@ -66,10 +70,10 @@ class NodePinger:
         self._removed: set[str] = set()
 
     def _targets(self) -> dict[str, str]:
-        """Each node under the root and outside removed robots' namespaces, and the service to ping it on."""
+        """Each node under the root and outside removed robots' namespaces, and the service to ping it on, leaving out names that only clients ask for."""
         services = {name for name, _ in self._node.get_service_names_and_types() if name.startswith(f"{self._root}/") and not any(name.startswith(prefix) for prefix in self._removed)}
         nodes = {name.removesuffix(_PARAM_SERVICE) for name in services if name.endswith(_PARAM_SERVICE)} - {self._node.get_fully_qualified_name()}
-        nodes = {name for name in nodes if not _HELPER.search(name)}
+        nodes = {name for name in nodes if not _HELPER.search(name) and (self._tally.tracks(name) or self._node.count_services(name + _PARAM_SERVICE))}
         return {name: name + _STATE_SERVICE if name + _STATE_SERVICE in services else name + _PARAM_SERVICE for name in nodes}
 
     async def _alive(self, service: str, timeout: float) -> bool:
