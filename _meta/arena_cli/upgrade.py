@@ -19,9 +19,10 @@ REMOTE = "refs/remotes/origin/"
 
 HELP = f"""Move this workspace to another distro branch of Arena.
 
-`arena upgrade [BRANCH] [--dry-run]`. BRANCH is a distro branch of Arena
-on origin, {TARGET} being the newest. Without BRANCH, or with `--dry-run`,
-it prints the checks and the plan for {TARGET} and changes nothing. Runs
+`arena upgrade [BRANCH] [--yes | --dry-run]`. BRANCH is a distro branch
+of Arena on origin, {TARGET} when left out. It says what it will do and
+asks first, `--yes` starts without asking, `--dry-run` prints the
+checks and the detailed plan and changes nothing. Runs
 outside the dev container, whichever shell it is typed in: the shell ends
 when the container is recreated and `source arena` enters the new one by
 itself. It refuses while Arena or one of its submodules holds uncommitted
@@ -189,14 +190,36 @@ def unreachable(branch: str, old: str, reachable: dict[str, str], resumed: bool,
     return f"cannot upgrade to '{branch}': {reason}. From {old} this workspace can go to: {', '.join(others) or 'no branch of origin'}"
 
 
+def ask(old: str, branch: str) -> int:
+    """Say what the upgrade will do and start it on a yes."""
+    print(f"""Upgrade this workspace from {old} to {branch}. This will:
+  - keep your data, worlds and settings
+  - move the old build aside
+  - build the new image, then all packages
+  - reinstall your features and run the health check""")
+    if not sys.stdin.isatty():
+        print(f"nothing was changed, there is no terminal to ask in: 'arena upgrade {branch} --yes' starts it")
+        return 1
+    try:
+        answer = input("Continue? [y/N] ")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        print("nothing was changed")
+        return 1
+    return host.escape(["upgrade", branch, "--yes"])
+
+
 def depart(argv: list[str]) -> int:
     """Check, record and switch the checkout, then hand over to the upgrade code of the branch switched to."""
-    rest = [arg for arg in argv if arg != "--dry-run"]
+    rest = [arg for arg in argv if arg not in ("--dry-run", "--yes")]
     if len(rest) > 1 or (rest and rest[0].startswith("-")):
-        raise CLIError(f"expected 'arena upgrade [BRANCH] [--dry-run]', BRANCH is a distro branch of Arena on origin such as {TARGET}, got: {' '.join(argv)}")
-    dry = "--dry-run" in argv or not rest
+        raise CLIError(f"expected 'arena upgrade [BRANCH] [--yes | --dry-run]', BRANCH is a distro branch of Arena on origin such as {TARGET}, got: {' '.join(argv)}")
+    dry = "--dry-run" in argv
     branch = rest[0] if rest else TARGET
     old, image = _env("ARENA_ROS_DISTRO"), _env("ARENA_IMAGE")
+    print("checking the workspace...", flush=True)
     fetched = _git("Arena", "fetch", "--recurse-submodules=no", "origin", branch).returncode == 0 and bool(_lines("Arena", "rev-parse", "--verify", "--quiet", f"{REMOTE}{branch}"))
     reachable = targets()
     path = os.path.join(_env("ARENA_WS_DIR"), host.STATE_DIR, STATE_FILE)
@@ -207,15 +230,17 @@ def depart(argv: list[str]) -> int:
     subs, found = refusals()
     if resumed is not None:
         print(f"arena upgrade: resuming the upgrade from {resumed['from']} to {branch} started {resumed['started']} (stage {resumed['stage']})")
-    else:
+    elif dry:
         print(f"arena upgrade: {old} to {branch}")
-    for step in plan(resumed["from"] if resumed is not None else old, branch, image):
+    for step in plan(resumed["from"] if resumed is not None else old, branch, image) if dry else []:
         print(f"  {step}")
     if found:
         raise CLIError("refusing to upgrade, commit and push or remove these first:\n" + "\n".join(f"  {line}" for line in found))
     if dry:
         print(f"nothing was changed, run 'arena upgrade {branch}' to do it")
         return 0
+    if "--yes" not in argv:
+        return ask(resumed["from"] if resumed is not None else old, branch)
     current = _lines("Arena", "rev-parse", "--abbrev-ref", "HEAD")
     if resumed is None:
         shelve(path)
