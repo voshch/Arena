@@ -62,7 +62,7 @@ __pycache__/
 *log/
 
 # markers
-/.installed
+/.installed*
 
 # folders
 /_assets

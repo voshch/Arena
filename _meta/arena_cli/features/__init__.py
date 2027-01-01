@@ -7,7 +7,7 @@ import sys
 from collections.abc import Callable
 from types import ModuleType
 
-from arena_cli.common import CLIError, Verb, _env, _reg_add, _reg_has, _reg_pull, _reg_remove, _reg_require, make_verb
+from arena_cli.common import CLIError, Verb, _env, _reg_add, _reg_begin, _reg_done, _reg_finish, _reg_has, _reg_lock, _reg_pull, _reg_remove, _reg_require, make_verb
 
 HOST_FEATURES = (
     "auditory",
@@ -151,16 +151,24 @@ def source_verb(emit: Callable[[], str]) -> Verb:
 
 
 def default_install(name: str, update: Callable[[], int]) -> int:
-    """Pull repos, register, run update, rolling back the registration on failure."""
-    if _reg_has(name):
+    """Pull repos, register, run update, rolling back the registration on failure or interrupt. One that was killed goes on."""
+    if _reg_done(name):
         print(f"{name} is already installed.")
         return 0
-    _reg_pull(name)
-    _reg_add(name)
-    if update() == 0:
+    _reg_begin(name)
+    done = False
+    try:
+        _reg_pull(name)
+        _reg_add(name)
+        done = update() == 0
+    finally:
+        if done:
+            _reg_finish(name)
+        else:
+            _reg_remove(name)
+    if done:
         print(f"Installed {name} successfully.")
         return 0
-    _reg_remove(name)
     print(f"Install of {name} failed during update.", file=sys.stderr)
     return 1
 
@@ -174,6 +182,7 @@ def lifecycle_verbs(
 ) -> list[Verb]:
     """Shared install/update/uninstall verbs for simple features, `also` installs what the feature needs beside it on install and update, `required_by` names the features that keep it from being uninstalled."""
 
+    @_reg_lock(name)
     def install(argv: list[str]) -> None:
         """Install the feature (pull repos, register, run its update)."""
         if argv:
@@ -181,14 +190,18 @@ def lifecycle_verbs(
         rc = default_install(name, update_fn)
         sys.exit(also() if rc == 0 and also is not None else rc)
 
+    @_reg_lock(name)
     def update(argv: list[str]) -> None:
         """Update the feature to the latest state."""
         if argv:
             raise CLIError("unexpected arguments")
         _reg_require(name)
         rc = update_fn()
+        if rc == 0:
+            _reg_finish(name)
         sys.exit(also() if rc == 0 and also is not None else rc)
 
+    @_reg_lock(name)
     def uninstall(argv: list[str]) -> None:
         """Uninstall and unregister the feature."""
         if argv:
@@ -196,6 +209,7 @@ def lifecycle_verbs(
         needed = [n for n in required_by if _reg_has(n)]
         if needed:
             raise CLIError(f"{name} is needed by {' and '.join(needed)} and stays installed, first run " + " and ".join(f"'arena feature {n} uninstall'" for n in needed))
+        _reg_begin(name)
         if deinit is not None:
             subprocess.run(["git", "submodule", "deinit", "-f", deinit], cwd=_env("ARENA_DIR"), check=False)
         _reg_remove(name)

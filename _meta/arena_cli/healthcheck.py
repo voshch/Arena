@@ -232,7 +232,8 @@ def run(argv: list[str]) -> None:
         module = features.load(name)
         if module is None:
             continue
-        healthy = step(name, functools.partial(_quiet, module.health)) and healthy
+        health = module.health if common._reg_done(name) else lambda name=name: (False, f"install or uninstall stopped half way, run 'arena feature {name} install' or 'uninstall'")
+        healthy = step(name, functools.partial(_quiet, health)) and healthy
     codes = [0 if healthy else 1]
     targets, tokens = sims(installed, tokens)
     if launch and not ready:

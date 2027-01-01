@@ -10,7 +10,7 @@ import time
 from xml.etree import ElementTree
 
 from arena_cli import features, host
-from arena_cli.common import CLIError, _env, _env_set, _reg_list
+from arena_cli.common import CLIError, _env, _env_set, _reg_done, _reg_list
 from arena_cli.settings import _env_value
 
 TARGET = "lyrical"
@@ -551,7 +551,7 @@ def arrive(path: str) -> int:
             print("arena upgrade: checked out again: " + ", ".join(restored))
             if host.inside("arena", "update"):
                 failed.append("arena update after the submodules")
-        for name in [name for name in state["features"] if name not in _reg_list()]:
+        for name in [name for name in state["features"] if not _reg_done(name)]:
             if host.inside("arena", "feature", name, "install"):
                 failed.append(f"feature {name}")
         state["unbuilt"] = {}
