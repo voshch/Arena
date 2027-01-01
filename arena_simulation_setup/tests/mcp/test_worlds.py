@@ -324,10 +324,11 @@ def test_scenario_validate_warns_once_about_a_person_placed_off_the_floor(start:
     assert verdict["warnings"] == ([] if found is None else [found])
 
 
-def test_map_empty_scenarios_end_on_free_floor():
-    for name in ("animation_test", "blocked_corridors", "highly_social"):
+def test_map_empty_scenarios_stay_on_free_floor():
+    for name in ("4", "5", "animation_test", "blocked_corridors", "default", "highly_social"):
         verdict = worlds.worlds_scenario("map_empty", name)
         assert verdict["valid"], f"{name}: {verdict['reason']}"
+        assert not verdict["warnings"], f"{name}: {verdict['warnings']}"
 
 
 def test_scenario_validate_names_each_entry_whose_model_has_an_empty_name():
