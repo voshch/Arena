@@ -53,6 +53,7 @@ class MobileAdapter(Adapter):
         self._trail.header.frame_id = "map"
         self._trail_start = self.rm.start_pos
         self._trail_dirty = False
+        self._torn_down = False
         self._last_drive: Drive | None = None
         self._trail_pub = self.rm.node.create_publisher(nav_msgs.msg.Path, str(self.rm.namespace("trail")), _TRAIL_QOS)
         self._trail_sub = self.rm.node.create_subscription(nav_msgs.msg.Odometry, str(self.rm.namespace("odom")), self._on_odom, best_effort(1))
@@ -196,6 +197,8 @@ class MobileAdapter(Adapter):
         return self.rm.caps.mobile.braking_time
 
     async def _on_odom(self, msg: nav_msgs.msg.Odometry) -> None:
+        if self._torn_down:
+            return
         if not self.rm.walks:
             self._note_drive(msg.twist.twist)
         self._extend_trail()
@@ -313,6 +316,10 @@ class MobileAdapter(Adapter):
         if pose is None:
             return None
         return self._drive_watch.fault(pose.to_2d(), now, limit, blocked=lambda: self._collision is None or self._collision.crowded(_CROWDED_M))
+
+    async def teardown(self) -> None:
+        self._torn_down = True
+        await super().teardown()
 
     def release(self) -> None:
         super().release()
