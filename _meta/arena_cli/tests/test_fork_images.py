@@ -12,6 +12,7 @@ ENGINE = """#!/bin/sh
 printf '%s\\n' "$*" >> "$ENGINE_LOG"
 case "$1 $2" in
     "image inspect") for name in "$@"; do :; done; grep -qx "$name" "$ENGINE_IMAGES" && echo sha256:0f ;;
+    "run --rm") case "$*" in *"-rf /forks/$ENGINE_STUCK") exit 1 ;; esac ;;
     "rmi "*) [ -z "$ENGINE_RMI_FAILS" ] || { echo "Error response from daemon: image is in use by a container" >&2; exit 1; } ;;
     *) exit 0 ;;
 esac
@@ -81,6 +82,21 @@ def test_fork_down_of_a_fork_on_the_shared_image_removes_no_tag(tmp_path: Path) 
     result, calls = run(tmp_path, DELETE, ["arena_isaac:arena-arena_ws"])
     assert result.returncode == 0, result.stderr
     assert not [call for call in calls if call.startswith("rmi")]
+
+
+def test_down_all_goes_on_past_a_fork_it_can_not_delete_and_names_it(tmp_path: Path) -> None:
+    for name in ("a", "b", "c"):
+        root = tmp_path / "arena_ws" / "build" / ".forks" / name
+        root.mkdir(parents=True)
+        (root / "release").write_text("r\n")
+        (root / "domain").write_text("20\n")
+    result, _ = run(tmp_path, "from arena_cli import fork; fork.down(['--all', '-f'])", [], ENGINE_STUCK="b")
+    assert result.returncode != 0
+    assert "a: pool deleted" in result.stdout
+    assert "c: pool deleted" in result.stdout
+    assert "b: pool deleted" not in result.stdout
+    assert "b: could not delete build/.forks/b" in result.stderr
+    assert result.stderr.strip().endswith("not deleted: b")
 
 
 def test_a_fork_made_from_a_fork_with_its_own_isaac_image_says_it_starts_on_the_shared_one(tmp_path: Path) -> None:

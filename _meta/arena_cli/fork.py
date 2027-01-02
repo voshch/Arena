@@ -19,9 +19,11 @@ import sys
 import threading
 import time
 from collections.abc import Collection, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 
 from arena_cli import build, features, venv_store
 from arena_cli.common import CLIError, Verb, _env, make_verb
+from arena_cli.complete import Flags
 
 DESCRIPTION = """Isolated containers on snapshots of the dev tree or of another fork, each on its own ROS domain.
 
@@ -337,21 +339,25 @@ def _snapshot_source(source: str, base: str) -> str:
         return _snapshot({part: os.path.join(_SOURCE_DIR, part) for part in _OVERLAYS}, base, source)
 
 
-def _snapshot_fork(source: str, base: str, fork: str) -> str:
-    """Freeze fork source as it stands into a release in a helper container that mounts its volumes read-only, returning its id."""
-    project = f"{_env('ARENA_IMAGE_TAG')}-{source}"
-    volumes = {part: f"{project}_fork_{part.replace('-', '_')}" for part in _OVERLAYS}
+def _in_helper(fork: str, parts: Iterable[str], code: str, args: list[str], name: str | None = None) -> list[str]:
+    """Engine arguments that run python code in a helper container, with these volumes of the fork mounted read-only under _SOURCE_DIR."""
+    volumes = {part: f"{_env('ARENA_IMAGE_TAG')}-{fork}_fork_{part.replace('-', '_')}" for part in parts}
     missing = [v for v in volumes.values() if features.engine_output(["volume", "inspect", "--format", "{{.Name}}", v]) is None]
     if missing:
-        raise CLIError(f"fork {source} has no volume {missing[0]}, it never started, 'arena fork new {source}' starts it")
+        raise CLIError(f"fork {fork} has no volume {missing[0]}, it never started, 'arena fork new {fork}' starts it")
     dev = features.containers("arena")
     if not dev:
-        raise CLIError("no running dev container to snapshot from, run 'arena fork new' in the dev container")
-    code = "import contextlib, sys; from arena_cli import fork\nwith contextlib.redirect_stdout(sys.stderr): r = fork._snapshot_source(sys.argv[1], sys.argv[2])\nprint(r)"
-    argv = ["run", "--rm", "--name", f"{_env('ARENA_IMAGE_TAG')}-{fork}-snapshot", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}", "--volumes-from", dev[0]]
+        raise CLIError("no running dev container to read a fork from, run 'arena fork' in the dev container")
+    argv = ["run", "--rm", *(["--name", name] if name else []), "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}", "--volumes-from", dev[0]]
     argv += [a for part, v in volumes.items() for a in ("-v", f"{v}:{_SOURCE_DIR}/{part}:ro,nocopy")]
     argv += ["-v", f"{_env('HOST_ARENA_WS_DIR')}/src:{_DEV_SRC}:ro", "-e", f"ARENA_FORKS_DIR={_root()}", "-e", f"PYTHONPATH={os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}"]
-    argv += ["--entrypoint", sys.executable, _env("ARENA_IMAGE"), "-c", code, source, base]
+    return [*argv, "--entrypoint", sys.executable, _env("ARENA_IMAGE"), "-c", code, *args]
+
+
+def _snapshot_fork(source: str, base: str, fork: str) -> str:
+    """Freeze fork source as it stands into a release in a helper container that mounts its volumes read-only, returning its id."""
+    code = "import contextlib, sys; from arena_cli import fork\nwith contextlib.redirect_stdout(sys.stderr): r = fork._snapshot_source(sys.argv[1], sys.argv[2])\nprint(r)"
+    argv = _in_helper(source, _OVERLAYS, code, [source, base], name=f"{_env('ARENA_IMAGE_TAG')}-{fork}-snapshot")
     print(f"release: snapshot of fork {source} on release {base}", flush=True)
     out = subprocess.run(["bash", "-c", 'arena_docker "$@"', "arena_docker", *argv], stdout=subprocess.PIPE, text=True, check=False)
     if out.returncode or not out.stdout.strip():
@@ -1101,19 +1107,143 @@ def _run_lanes(locks: dict[str, int], args: list[str], run_id: str, data_root: s
     sys.exit(max(rcs.values()))
 
 
-def down(argv: list[str]) -> None:
+def _git(root: str, *args: str) -> str:
+    return subprocess.run(["git", "--no-optional-locks", "-C", root, *args], stdout=subprocess.PIPE, text=True, check=True).stdout
+
+
+def _same_file(a: str, b: str) -> bool:
+    if not os.path.lexists(a) or not os.path.lexists(b):
+        return os.path.lexists(a) == os.path.lexists(b)
+    if os.path.islink(a) or os.path.islink(b):
+        return os.path.islink(a) and os.path.islink(b) and os.readlink(a) == os.readlink(b)
+    return os.path.isfile(a) and os.path.isfile(b) and filecmp.cmp(a, b, shallow=False)
+
+
+def _only_in(src: str, dev: str) -> tuple[int, int]:
+    """Uncommitted files of the repos under src that the dev tree lacks or has otherwise, and commits on no remote and not in the dev tree."""
+    files = commits = 0
+    for rel, _ in _walk_repos(src):
+        repo, other = os.path.join(src, rel), os.path.join(dev, rel)
+        changed = _git(repo, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all").split("\0")
+        files += sum(not _same_file(os.path.join(repo, line[3:]), os.path.join(other, line[3:])) for line in changed if line and not line.endswith("/"))
+        known = _git(other, "for-each-ref", "--format=^%(objectname)").split() + [f"^{_git(other, 'rev-parse', 'HEAD').strip()}"] if os.path.exists(os.path.join(other, ".git")) else []
+        commits += int(_git(repo, "rev-list", "--count", "--ignore-missing", *known, "--all", "HEAD", "--not", "--remotes"))
+    return files, commits
+
+
+def _only_there(fork: str) -> str:
+    """The work deleting the fork loses, as the table of `down --all` shows it."""
+    code = "import sys; from arena_cli import fork; print(*fork._only_in(sys.argv[1], sys.argv[2]))"
+    try:
+        out = features.engine_output(_in_helper(fork, ("src",), code, [os.path.join(_SOURCE_DIR, "src"), _DEV_SRC]))
+    except CLIError:
+        out = None
+    if not out:
+        return "unknown"
+    files, commits = map(int, out.split())
+    return ", ".join(f"{n} {what}{'s' * (n != 1)}" for n, what in ((files, "file"), (commits, "commit")) if n) or "-"
+
+
+def _busy(ps: str) -> list[str]:
+    """Names of the processes in `ps -eo stat,args` output that are neither an idle shell nor the ps itself."""
+    names: list[str] = []
+    for line in ps.splitlines()[1:]:
+        state, *argv = line.split()
+        if state.startswith("Z") or not argv or argv[:2] == ["ps", "-eo"]:
+            continue
+        name = os.path.basename(argv[0].lstrip("-"))
+        rest = [a for a in argv[1:] if not a.startswith("-") and a != _RCFILE]
+        if name in ("bash", "sh") and not rest and "-c" not in argv:
+            continue
+        script = next(iter(rest), None) if name.startswith("python") and "-c" not in argv else None
+        names.append(os.path.basename(script) if script else name)
+    return names
+
+
+def _processes(fork: str) -> str:
+    container = _containers().get(fork)
+    if container is None or container["state"] != "running":
+        return "-"
+    out = features.engine_output(["exec", container["id"], "ps", "-eo", "stat,args", "-ww"])
+    if out is None:
+        return "unknown"
+    names = _busy(out)
+    shown = list(dict.fromkeys(names))
+    return f"{len(names)}: {' '.join(shown[:3])}{' ...' if len(shown) > 3 else ''}" if names else "-"
+
+
+def _age(fork: str) -> str:
+    minutes = int(time.time() - os.path.getmtime(os.path.join(_root(), fork, "domain"))) // 60
+    return f"{minutes} min" if minutes < 120 else f"{minutes // 60} h" if minutes < 2880 else f"{minutes // 1440} d"
+
+
+def _down_all(force: bool) -> int:
+    """Show every fork with what its deletion loses, then delete them all on a yes, returning the exit code."""
+    forks = _forks()
+    if not forks:
+        print("no forks")
+        return 0
+    if not force and not sys.stdin.isatty():
+        raise CLIError("nothing deleted, there is no terminal to ask in: 'arena fork down --all --force' deletes every fork without asking")
+    with ThreadPoolExecutor(4) as pool:
+        processes, work = pool.map(_processes, forks), pool.map(_only_there, forks)
+        rows = [("FORK", "KIND", "AGE", "STATE", "PROCESSES", "ONLY THERE")]
+        rows += [(name, fork["kind"], _age(name), fork["state"], busy, only) for (name, fork), busy, only in zip(forks.items(), processes, work, strict=True)]
+    widths = [max(map(len, column)) + 2 for column in zip(*rows, strict=True)]
+    for row in rows:
+        print("".join(f"{cell:<{w}}" for cell, w in zip(row, widths, strict=True)).rstrip())
+    if not force:
+        try:
+            answer = input(f"Delete {'this fork' if len(forks) == 1 else f'all {len(forks)} forks'}, container and edits? [y/N] ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("nothing deleted")
+            return 1
+    now = _forks()
+    failed: list[str] = []
+    for fork in forks:
+        if fork not in now:
+            continue
+        try:
+            _delete(fork, now)
+        except (CLIError, OSError) as e:
+            print(f"{fork}: {e}", file=sys.stderr, flush=True)
+            failed.append(fork)
+    if failed:
+        raise CLIError(f"not deleted: {', '.join(failed)}")
+    return 0
+
+
+def down(argv: list[str]) -> int | None:
     """Delete the named forks. With no name, delete the pool forks of --lanes runs.
 
     `arena fork down [<fork>...]` deletes the named forks, container and edits
     both. Bare it deletes the pool forks p1, p2, ... that `arena evaluation
-    benchmark --lanes N` made, kept forks go only when named.
+    benchmark --lanes N` made, kept forks go only when named or with --all.
+
+    `arena fork down --all` deletes every fork of this workspace, kept and pool.
+    It first lists them with their age, state, running processes and the work
+    that exists only there: uncommitted files the dev tree does not have, and
+    commits on no remote and not in the dev tree. Then it asks, and only a yes
+    deletes. Without a terminal it refuses.
+
+    `arena fork down --all --force` (or -f) deletes without asking.
     """
     _require_dev()
-    forks = _forks()
-    names = list(argv)
-    bad = [a for a in names if a.startswith("-")]
+    names = [a for a in argv if not a.startswith("-")]
+    flags = [a for a in argv if a.startswith("-")]
+    bad = [a for a in flags if a not in ("--all", "--force", "-f")]
     if bad:
-        raise CLIError(f"unexpected argument {bad[0]}, usage: arena fork down [<fork>...]")
+        raise CLIError(f"unexpected argument {bad[0]}, usage: arena fork down [<fork>... | --all [--force]]")
+    if "--all" in flags:
+        if names:
+            raise CLIError(f"--all deletes every fork, drop it to delete only {' '.join(names)}")
+        return _down_all(force="--force" in flags or "-f" in flags)
+    if flags:
+        raise CLIError(f"{flags[0]} goes with --all, usage: arena fork down [<fork>... | --all [--force]]")
+    forks = _forks()
     targets = names or [name for name, fork in forks.items() if fork["kind"] == "pool"]
     if not targets:
         kept = [name for name, fork in forks.items() if fork["kind"] == "kept"]
@@ -1133,6 +1263,6 @@ COMMANDS: dict[str, Verb] = {
         make_verb("ls", ls),
         make_verb("domains", domains),
         make_verb("exec", exec_, passthrough=True),
-        make_verb("down", down, title="Delete Fork"),
+        make_verb("down", down, title="Delete Fork", complete=Flags({"--all": "every fork of this workspace, after a question", "--force": "with --all, without the question"})),
     ]
 }

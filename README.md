@@ -174,6 +174,7 @@ source arena --fork <name> --code          # open it in VS Code instead
 arena fork ls                              # list forks
 arena fork domains                         # ROS domains in use or held on the host's network, and what holds each
 arena fork down <name>                     # delete a fork and its edits
+arena fork down --all                      # list every fork with the work only it has, then delete them all on a yes (-f: without asking)
 arena evaluation benchmark ... --lanes 4   # one benchmark run across 4 lanes, each in a pool fork
 ```
 

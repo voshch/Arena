@@ -601,10 +601,61 @@ def test_new_rejects_bad_fork_names(ws: pathlib.Path, name: str) -> None:
 
 def test_down_rejects_flags_and_unknown_forks(ws: pathlib.Path) -> None:
     add_fork(ws, "kept1", "r1", 20)
-    with pytest.raises(CLIError, match="unexpected argument --all"):
-        fork.down(["--all"])
+    with pytest.raises(CLIError, match="unexpected argument --every"):
+        fork.down(["--every"])
+    with pytest.raises(CLIError, match="unexpected argument --every"):
+        fork.down(["--all", "--every"])
     with pytest.raises(CLIError, match="no fork nope, forks: kept1"):
         fork.down(["nope"])
+    with pytest.raises(CLIError, match="--all deletes every fork, drop it to delete only kept1"):
+        fork.down(["--all", "--force", "kept1"])
+    for flag in ("--force", "-f"):
+        with pytest.raises(CLIError, match=f"{flag} goes with --all"):
+            fork.down([flag, "kept1"])
+    assert list(fork._forks()) == ["kept1"]
+
+
+def test_down_all_refuses_without_a_terminal(ws: pathlib.Path) -> None:
+    add_fork(ws, "kept1", "r1", 20)
+    code = "from arena_cli import fork; fork.down(['--all'])"
+    meta = pathlib.Path(fork.__file__).parents[1]
+    done = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(meta)}, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+    assert done.returncode != 0
+    assert "nothing deleted, there is no terminal to ask in: 'arena fork down --all --force'" in done.stderr
+    assert list(fork._forks()) == ["kept1"]
+
+
+def test_only_in_counts_work_the_dev_tree_and_the_remotes_lack(ws: pathlib.Path, tmp_path: pathlib.Path) -> None:
+    dev, src = ws / "src", tmp_path / "fork-src"
+    shutil.copytree(dev, src)
+    assert fork._only_in(str(src), str(dev)) == (0, 0)
+    repo = src / "Arena"
+    write(repo / "pkg" / "a.py", "a = 2\n")
+    write(repo / "pkg" / "new.py", "n = 1\n")
+    (repo / "pkg" / "b.py").unlink()
+    assert fork._only_in(str(src), str(dev)) == (3, 0)
+    write(dev / "Arena" / "pkg" / "new.py", "n = 1\n")
+    assert fork._only_in(str(src), str(dev)) == (2, 0)
+    git(repo, "add", "pkg")
+    git(repo, "commit", "-q", "-m", "edit")
+    assert fork._only_in(str(src), str(dev)) == (0, 1)
+    git(repo, "update-ref", "refs/remotes/origin/jazzy", "HEAD")
+    assert fork._only_in(str(src), str(dev)) == (0, 0)
+
+
+def test_busy_names_everything_but_idle_shells() -> None:
+    ps = f"""STAT COMMAND
+Ss+  bash
+S    bash --rcfile {fork._RCFILE} -i
+Z    [ros2] <defunct>
+Rs   ps -eo stat,args -ww
+S    bash --norc -c sleep 9
+Sl   /opt/venv/bin/python3 -m arena_cli build
+Sl   /opt/venv/bin/python3 -c from x import main;main(16)
+S    python3 /opt/arena_ws/run.py --fast
+S    /usr/bin/gz sim
+"""
+    assert fork._busy(ps) == ["bash", "arena_cli", "python3", "run.py", "gz"]
 
 
 @pytest.mark.parametrize(
