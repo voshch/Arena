@@ -258,6 +258,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         self._pose_profiles: dict[str, PoseProfile] = {}
         self._devices: dict[str, DeviceSpec | None] = {}
         self._held_bodies = HeldBodies(self._logger.warning)
+        self._push_arms: dict[int, dict[str, float]] = {}
         self._driven = DrivenJoints()
         self._stances: dict[str, CompiledStance] = {}
         self._drivers: dict[str, Drivers] = {}
@@ -398,6 +399,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             self._seat_plans.pop(stale, None)
             self._rests.pop(stale, None)
             self._free_poses.pop(stale, None)
+            self._push_arms.pop(stale, None)
             del self._gait_prev_stamp[stale]
         for stale in sorted(self._driven.known() - kept):
             self._driven.forget(stale)
@@ -411,6 +413,8 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         possessed = self._possession.possessed(now_sec)
         for ped in peds:
             ped.model_uri = self._ped_model_uris.get(ped.name, "")
+        chairs = {ped.interaction_id: ped.model_uri for ped in peds if self._interaction(ped) == "PUSH_WHEELCHAIR" and self._drivers_for(ped.model_uri).rollers}
+        for ped in peds:
             if ped.joint_state.name:
                 continue
             dt = self._gait_dt(ped.id, pose_sec)
@@ -426,6 +430,7 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             phase = float(ped.gait_phase) if ped.gait_phase != 0.0 and ped.name not in possessed else None
             profile = self._pose_profile_for(ped.agent_type).while_in(self._interaction(ped))
             angles = self._gait.compute(ped.id, ped.animation_state, speed, dt, gesture=gesture, phase=phase, profile=profile)
+            angles = self._reach_handles(ped, angles, profile, chairs.get(ped.interaction_id, ""))
             state = self._gait.joint_state(angles, stamp=stamp)
             if state is not None:
                 hands = self._hands(ped.id, pose_sec, profile.hold)
@@ -511,6 +516,19 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
                 ),
             )
         return state
+
+    def _reach_handles(self, ped: Pedestrian, angles: dict[str, float], profile: PoseProfile, chair: str) -> dict[str, float]:
+        """The angles with the arms of a ped pushing `chair` moved onto its handles, eased in and out with its pose profile."""
+        pushing = bool(chair and ped.model_uri and len(profile.hold) == 2)
+        if pushing:
+            self._push_arms[ped.id] = self._held_bodies.push_arms(ped.model_uri, chair, {name: joint.signal.mean for name, joint in profile.walk.joints.items()}, profile.hold)
+        fade = self._gait.profile_fade(ped.id)
+        new = fade[1] if fade is not None else 1.0
+        weight = new if pushing else 1.0 - new
+        if weight <= 0.0:
+            self._push_arms.pop(ped.id, None)
+        arms = self._push_arms.get(ped.id, {})
+        return {name: angle + weight * arms.get(name, 0.0) for name, angle in angles.items()} if arms else angles
 
     def _hands(self, agent_id: int, now: float, hold: Mapping[str, Grip] | None = None) -> dict[str, float]:
         """Digit DOFs of a generated ped's playing body clips over the grasp of each hand holding a prop ({side: Grip}), empty leaves its hands in their neutral stance."""

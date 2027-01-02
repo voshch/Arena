@@ -24,6 +24,7 @@ CANE = {"kind": "cane", "bone": "cane"}
 FRAME = {"kind": "walking_frame", "model": "Common/Object/WalkerFitted"}
 HUMANSIM_TYPES = Path(__file__).resolve().parents[3] / "humansim" / "arena_humansim" / "config" / "agent_types"
 CANE_BUNDLE = "Common/Human/casual_female_caucasian_middleage_whitecane"
+WHEELCHAIR_BUNDLE = "Common/Human/casual_male_asian_middleage_wheelchair"
 
 
 @pytest.mark.parametrize("raw", [{"kind": "umbrella", "bone": "x"}, {"kind": "cane"}, {**CANE, "model": "Common/Object/WhiteCane"}, {**CANE, "radius": 0.01}, "cane"])
@@ -139,6 +140,28 @@ def test_a_cane_follows_the_arm_of_the_drawn_character() -> None:
     assert len(body.footprint({"r_p_shoulder": math.nan}, {})) == 0
     with pytest.raises(ValueError, match="no prop bone"):
         HeldBody(bundle, DeviceSpec("cane", bone="umbrella"))
+
+
+@pytest.mark.parametrize("pusher", ["Hospital/Human/nurse_male_african_young", "Hospital/Human/nurse_female_caucasian_young"])
+def test_the_hands_of_a_pusher_lie_on_the_handles(pusher: str) -> None:
+    from arena_runtime.humans.devices import PUSH_AHEAD, push_arms, push_handles
+    from arena_runtime.humans.hands import palm_frame
+    from arena_runtime.humans.profile import resolve_pose_profile
+    from arena_simulation_setup.shared.actor_pose import ActorPose
+    from arena_simulation_setup.tree.assets.Human import HumanIdentifier
+
+    try:
+        bundle, chair = (Path(asyncio.run(HumanIdentifier.parse(name).resolve_path())) for name in (pusher, WHEELCHAIR_BUNDLE))
+    except FileNotFoundError:
+        pytest.skip(f"{pusher} or {WHEELCHAIR_BUNDLE} is not available here")
+    profile = resolve_pose_profile({"walk": {"base": "walk_pushwheelchair"}, "hold": dict.fromkeys("lr", {"radius": 0.014, "angle": -35.0})})
+    pose = {name: joint.signal.mean for name, joint in profile.walk.joints.items()}
+    arms = push_arms(bundle, chair, pose, profile.hold)
+    points = ActorPose(bundle).positions({name: angle + arms.get(name, 0.0) for name, angle in pose.items()})
+    x, half, height = push_handles(chair)
+    for side, grip in profile.hold.items():
+        handle = (PUSH_AHEAD + x, half if side == "l" else -half, height)
+        assert palm_frame(points, side).grip(grip.radius, grip.angle) == pytest.approx(handle, abs=0.02)
 
 
 def test_the_published_roster_carries_each_holders_device(rclpy_context, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

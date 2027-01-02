@@ -104,27 +104,76 @@ class HeldBody:
         return np.array([(mx + ahead + u * length / 2, my + left + v * width / 2) for u, v in ((1, 1), (1, -1), (-1, -1), (-1, 1))])
 
 
+PUSH_AHEAD = 0.715  # m, humansim's PushFormation.handle_offset
+_ARM = ("y_collar", "p_collar", "y_shoulder", "p_shoulder", "r_shoulder", "elbow", "r_wrist", "wrist", "d_wrist")
+
+
+def push_handles(chair: Path) -> tuple[float, float, float]:
+    """Middle of a wheelchair bundle's push handles: x in the rider's frame, distance from the middle line, height over the ground."""
+    from arena_simulation_setup.shared.actor_pose import ActorPose
+
+    from arena_assets.utils.human import read_skin
+
+    actor = ActorPose(chair)
+    skin = read_skin(actor.skin)
+    points = np.array(skin.points)
+    wheels = points[np.isin(skin.dominant, [driver.bone for driver in actor.rig.drivers])]
+    above = points[points[:, 2] > wheels[:, 2].max()]
+    handles = above[above[:, 0] < above[:, 0].min() + 0.09]
+    x, y, z = (handles.min(axis=0) + handles.max(axis=0)) / 2
+    return float(x), float(np.abs(handles[:, 1]).mean()), float(z - wheels[:, 2].min())
+
+
+def push_arms(pusher: Path, chair: Path, pose: Mapping[str, float], hold: Mapping[str, Grip]) -> dict[str, float]:
+    """What to add to the arm angles of `pose` so that this character's hands lie on this chair's push handles."""
+    from arena_simulation_setup.shared.actor_pose import ActorPose
+    from scipy.optimize import least_squares
+
+    actor = ActorPose(pusher)
+    x, half, height = push_handles(chair)
+    shift: dict[str, float] = {}
+    for side, grip in hold.items():
+        names = [f"{side}_{dof}" for dof in _ARM]
+        target = np.array([PUSH_AHEAD + x, half if side == "l" else -half, height])
+        low = [0.2 - pose[name] if name.endswith("elbow") else -0.3 if name.endswith("collar") else -1.2 for name in names]
+        axis = palm_frame(actor.positions(pose), side).axis(grip.angle)
+
+        def miss(delta: np.ndarray, side: str = side, grip: Grip = grip, names: list[str] = names, target: np.ndarray = target, axis: np.ndarray = axis) -> np.ndarray:
+            palm = palm_frame(actor.positions({**pose, **{name: pose.get(name, 0.0) + d for name, d in zip(names, delta, strict=True)}}), side)
+            return np.concatenate([20.0 * (palm.grip(grip.radius, grip.angle) - target), 0.5 * (palm.axis(grip.angle) - axis), 0.1 * delta])
+
+        shift.update(zip(names, least_squares(miss, np.zeros(len(names)), bounds=(low, 1.2)).x.tolist(), strict=True))
+    return shift
+
+
 class HeldBodies:
-    """HeldBody per (bundle, device), loaded off the publish path: a pedestrian holds no device until its body is loaded."""
+    """HeldBody per (bundle, device) and push_arms per (pusher, chair), loaded off the publish path: a pedestrian holds no device and keeps its plain arms until they are loaded."""
 
     def __init__(self, warn: Callable[[str], object]) -> None:
-        self._bodies: dict[tuple[str, DeviceSpec], Future[HeldBody]] = {}
+        self._loads: dict[tuple, Future] = {}
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="held_bodies")
         self._warn = warn
-        self._warned: set[tuple[str, DeviceSpec]] = set()
+        self._warned: set[tuple] = set()
 
     def get(self, model_uri: str, spec: DeviceSpec) -> HeldBody | None:
-        key = (str(bundle_of(model_uri)), spec)
-        future = self._bodies.get(key)
+        bundle = bundle_of(model_uri)
+        return self._loaded((str(bundle), spec), f"{bundle.name}: {spec.kind} rejected (%s), it holds none", HeldBody, bundle, spec)
+
+    def push_arms(self, pusher_uri: str, chair_uri: str, pose: Mapping[str, float], hold: Mapping[str, Grip]) -> dict[str, float]:
+        pusher, chair = bundle_of(pusher_uri), bundle_of(chair_uri)
+        return self._loaded((str(pusher), str(chair)), f"{pusher.name}: hands stay off the handles of {chair.name} (%s)", push_arms, pusher, chair, pose, hold) or {}
+
+    def _loaded[T](self, key: tuple, rejected: str, load: Callable[..., T], *args: object) -> T | None:
+        future = self._loads.get(key)
         if future is None:
-            self._bodies[key] = self._pool.submit(HeldBody, Path(key[0]), spec)
+            self._loads[key] = self._pool.submit(load, *args)
             return None
         if not future.done():
             return None
         if (error := future.exception()) is not None:
             if key not in self._warned:
                 self._warned.add(key)
-                self._warn(f"{Path(key[0]).name}: {spec.kind} rejected ({error}), it holds none")
+                self._warn(rejected % error)
             return None
         return future.result()
 
