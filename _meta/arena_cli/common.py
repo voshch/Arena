@@ -147,6 +147,7 @@ def _resourced(cmd: str) -> int:
 
 
 BUILTIN_FEATURES = ("planners", "robots")
+UNBUILT = 3  # exit code of arena build, a feature update and arena update when only packages did not build
 
 
 def _reg_file(suffix: str = "") -> list[str]:

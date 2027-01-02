@@ -6,9 +6,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
-from arena_cli import depcheck, upstream
+from arena_cli import depcheck, features, upstream
 from arena_cli.common import CLIError, _cli, _env, _row
 
 CORE_SUBMODULES = ("arena_assets", "arena_evaluation", "arena_planners", "arena_robots", "humansim", "utils/arena_rclpy_mixins")
@@ -328,9 +329,8 @@ def restarted_skips() -> list[str] | None:
 
 
 def pull_main(argv: list[str]) -> int:
-    """Pull Arena repos/submodules/features, apply patches and refresh rosdep and python deps, 2 when a step was skipped. Chdirs to ARENA_DIR for the duration."""
-    from arena_cli import features
-    from arena_cli.common import _git_ssh_command, _reg_list, _reg_pull
+    """Pull Arena repos/submodules/features, apply patches and refresh rosdep and python deps, 2 when a step was skipped, 3 when only packages did not build. Chdirs to ARENA_DIR for the duration."""
+    from arena_cli.common import UNBUILT, _git_ssh_command, _reg_pull
     from arena_cli.features import robots
 
     do_commit = parse_args(argv)
@@ -348,6 +348,8 @@ def pull_main(argv: list[str]) -> int:
     env["ROSDEP_EXCLUDES"] = depcheck.skip_keys()
 
     skipped: list[str] = carried or []
+    unbuilt = False
+    fetched: dict[str, features.Steps] = {}
     packages_before = depcheck.dpkg_packages()
     prev_cwd = os.getcwd()
     os.chdir(arena_dir)
@@ -417,14 +419,12 @@ def pull_main(argv: list[str]) -> int:
             if do_python and sync_python(arena_dir, env):
                 print("python deps are not up to date for the feature updates, continuing", file=sys.stderr)
 
-            for name in _reg_list():
-                if features.load(name) is None:
-                    continue
+            steps = feature_steps()
+            for name in steps:
                 if _reg_pull(name):
                     skipped.append(f"{name}.repos")
-                if _cli("feature", name, "update"):
-                    print(f"failed to update feature {name}, ignoring", file=sys.stderr)
-                    skipped.append(f"feature {name}")
+            fetched = {name: step for name, step in steps.items() if run_step(name, step.fetch) == 0}
+            skipped.extend(f"feature {name}" for name in steps if name not in fetched)
 
         missing = "not checked (ROSDEP=0)"
         if do_rosdep and not rosdep_ok:
@@ -456,6 +456,10 @@ def pull_main(argv: list[str]) -> int:
         if rc:
             return rc
 
+        if do_git:
+            failed, unbuilt = build_features(fetched)
+            skipped.extend(failed)
+
         installed = sorted(depcheck.dpkg_packages() - packages_before)
         image = persist(installed, commit=do_commit)
         if image.startswith("failed"):
@@ -474,10 +478,62 @@ def pull_main(argv: list[str]) -> int:
         _row("overlays", overlays)
         _row("image", image)
         _row("skipped", ", ".join(skipped) or "none")
-        _row("next", "arena build")
-        return INCOMPLETE if skipped else 0
+        if unbuilt or not do_git:
+            _row("next", "arena build")
+        return INCOMPLETE if skipped else UNBUILT if unbuilt else 0
     finally:
         os.chdir(prev_cwd)
+
+
+def run_step(name: str, step: Callable[[], int]) -> int:
+    """One step of a feature's update, 1 when it raises."""
+    from arena_cli.common import UNBUILT, _reg_lock
+
+    try:
+        with _reg_lock(name):
+            rc = step()
+    except (CLIError, OSError, subprocess.SubprocessError) as exc:
+        print(f"{name}: {exc}", file=sys.stderr)
+        rc = 1
+    if rc not in (0, UNBUILT):
+        print(f"failed to update feature {name}, ignoring", file=sys.stderr)
+    return rc
+
+
+def feature_steps() -> dict[str, features.Steps]:
+    """The update steps of every installed feature and of those they require, which get registered here."""
+    from arena_cli.common import _reg_add, _reg_begin, _reg_has, _reg_list
+
+    names = _reg_list()
+    steps = {}
+    for name in names:
+        module = features.load(name)
+        if module is None or name == "docker":
+            continue
+        steps[name] = module.STEPS
+        for needed in module.STEPS.requires:
+            if not _reg_has(needed):
+                _reg_begin(needed)
+                _reg_add(needed)
+                names.append(needed)
+    return steps
+
+
+def build_features(steps: dict[str, features.Steps]) -> tuple[list[str], bool]:
+    """Build what the features compile themselves around one build of the workspace, returning the steps that failed and whether packages are left unbuilt."""
+    from arena_cli.common import UNBUILT, _reg_finish
+    from arena_cli.features import planners
+
+    codes = {name: run_step(name, step.prepare) for name, step in steps.items() if step.prepare}
+    whole = planners.build_workspace()
+    for name, step in steps.items():
+        if step.finish and codes.get(name, 0) in (0, UNBUILT):
+            codes[name] = run_step(name, step.finish) or codes.get(name, 0)
+    failed = [name for name, code in codes.items() if code not in (0, UNBUILT)]
+    for name in steps:
+        if name not in failed:
+            _reg_finish(name)
+    return [f"feature {name}" for name in failed] + (["arena build"] if whole not in (0, UNBUILT) else []), UNBUILT in (whole, *codes.values())
 
 
 def sync_python(arena_dir: str, env: dict[str, str]) -> int:

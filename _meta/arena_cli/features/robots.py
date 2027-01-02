@@ -12,7 +12,7 @@ from pathlib import Path
 from arena_cli import common, complete
 from arena_cli.common import Verb, make_verb
 from arena_cli.complete import Flags, LaunchArgs, Static, Union
-from arena_cli.features import Health
+from arena_cli.features import Health, Steps
 
 _NAME = "robots"
 
@@ -509,13 +509,19 @@ def add(argv: list[str]) -> None:
     sys.exit(_deps_build() or rc)
 
 
+def _fetch() -> int:
+    os.environ.setdefault("GIT_SSH_COMMAND", common._git_ssh_command())
+    rc = cmd_update(Path(common._env("ARENA_DIR")), argparse.Namespace())
+    complete.invalidate(common._env("ARENA_WS_DIR"))
+    return rc
+
+
 def update(argv: list[str]) -> None:
     ap = argparse.ArgumentParser(prog="robots update")
-    args = ap.parse_args(argv)
-    os.environ.setdefault("GIT_SSH_COMMAND", common._git_ssh_command())
-    rc = cmd_update(Path(common._env("ARENA_DIR")), args)
-    complete.invalidate(common._env("ARENA_WS_DIR"))
-    sys.exit(_deps_build() or rc)
+    ap.parse_args(argv)
+    rc = _fetch()
+    built = _deps_build()
+    sys.exit(rc or built)
 
 
 def rm(argv: list[str]) -> None:
@@ -605,6 +611,8 @@ def health() -> Health:
         return False, "robot definitions do not resolve, see 'arena feature robots check'"
     return True, "ok"
 
+
+STEPS = Steps(_fetch)
 
 COMMANDS: dict[str, Verb] = {
     v.name: v

@@ -26,6 +26,7 @@ HOST_VERBS: tuple[HostVerb, ...] = (
 )
 
 HELPER_ENV = "ARENA_HOST_HELPER"
+FOLLOWED_ENV = "ARENA_FOLLOWED"
 STATE_DIR = ".arena-host"
 REENTER = "reenter"
 LOG = "last.log"
@@ -192,7 +193,7 @@ def mark_reenter() -> None:
 
 def inside(*command: str) -> int:
     """Run a command in the dev container's arena environment."""
-    return features.compose(["exec", "-T", "arena", "/entrypoint.sh", "bash", "--norc", "-c", 'source /opt/arena_ws/source > /dev/null; "$@"', "bash", *command])
+    return features.compose(["exec", "-T", "-e", f"{FOLLOWED_ENV}=1", "arena", "/entrypoint.sh", "bash", "--norc", "-c", 'source /opt/arena_ws/source > /dev/null; "$@"', "bash", *command])
 
 
 BOOT_LOCK = "/tmp/arena-first-boot.lock"

@@ -10,6 +10,7 @@ from pathlib import Path
 from arena_cli import common, complete
 from arena_cli.common import Verb, make_verb
 from arena_cli.complete import Flags, Static, Union
+from arena_cli.features import Steps, sync_python
 
 LAYERS_DIR = "task_layers"
 BUILTIN = "task_generator"
@@ -129,21 +130,7 @@ def cmd_check(arena: Path, names: list[str]) -> int:
 
 def _deps_build() -> int:
     """Install the layers' system and python deps, then rebuild."""
-    arena = common._env("ARENA_DIR")
-    rc = common._resourced("arena deps")
-    if rc:
-        return rc
-    rc = subprocess.run([sys.executable, os.path.join(arena, "_meta", "tools", "uv_workspace.py"), "compose"], check=False).returncode
-    if rc:
-        return rc
-    rc = subprocess.run(
-        ["uv", "sync", "--inexact", "--all-packages", "--project", os.path.join(arena, ".uv-workspace")],
-        env={**os.environ, "UV_PROJECT_ENVIRONMENT": common._env("ARENA_VENV_DIR")},
-        check=False,
-    ).returncode
-    if rc:
-        return rc
-    return common._resourced("arena build")
+    return common._resourced("arena deps") or sync_python() or common._resourced("arena build")
 
 
 def _arena() -> Path:
@@ -203,6 +190,8 @@ def update(argv: list[str]) -> None:
 
 
 _SELECT = Union(Static(_names), Flags({"--all": "every task layer"}))
+
+STEPS = Steps(lambda: cmd_update(_arena()))
 
 COMMANDS: dict[str, Verb] = {
     v.name: v

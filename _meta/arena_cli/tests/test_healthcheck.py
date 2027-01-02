@@ -2,6 +2,7 @@
 
 import io
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -67,17 +68,22 @@ def test_venv_unprovisioned_names_arena_repair(tmp_path: Path) -> None:
 
 
 def test_build_passes_with_nothing_stale() -> None:
-    assert build([]) == (True, "ok, nothing stale")
+    assert build([], [], []) == (True, "ok, nothing stale")
 
 
 def test_build_lists_stale_packages_and_names_arena_build() -> None:
-    assert build(["a", "b"]) == (False, "2 stale package(s): a b, run 'arena build'")
+    assert build(["a", "b"], ["a", "b"], []) == (False, "2 stale package(s): a b, run 'arena build'")
 
 
 def test_build_truncates_a_long_stale_list() -> None:
-    ok, detail = build([f"p{i}" for i in range(11)])
+    ok, detail = build([f"p{i}" for i in range(11)], [f"p{i}" for i in range(11)], [])
     assert not ok
     assert detail == "11 stale package(s): p0 p1 p2 p3 p4 p5 p6 p7 and 3 more, run 'arena build'"
+
+
+def test_build_passes_strays_and_names_those_that_keep_arenas_own_package_from_being_built() -> None:
+    assert build(["stray"], [], []) == (True, "not built: stray")
+    assert build(["stray", "other", "arena_runtime"], ["arena_runtime"], ["stray"]) == (False, "1 stale package(s): arena_runtime, kept from being built by stray, run 'arena build'")
 
 
 def test_parse_splits_the_launch_flag_from_launch_arguments() -> None:
@@ -107,8 +113,17 @@ def test_step_off_a_terminal_prints_only_the_plain_final_row() -> None:
     out = io.StringIO()
     assert step("venv", lambda: (True, "ok"), "checking", out)
     assert out.getvalue() == row("venv", "OK") + "\n"
+    assert step("build", lambda: (True, "not built: stray"), "", out)
+    assert out.getvalue().splitlines()[-1] == "build            [OK] not built: stray"
     assert not step("build", lambda: (False, "2 stale package(s)"), "", out)
     assert out.getvalue().splitlines()[-1] == "build            [FAIL] 2 stale package(s)"
+
+
+def test_step_in_an_upgrade_rewrites_one_row_of_whole_lines(monkeypatch: pytest.MonkeyPatch) -> None:
+    out = io.StringIO()
+    monkeypatch.setenv("ARENA_FOLLOWED", "1")
+    assert step("launch isaac", lambda: (time.sleep(0.2), (True, "ok"))[1], lambda: "starting (0s)", out)
+    assert out.getvalue() == f"launch isaac     [{SPINNER[0]}] starting (0s)\n\033[1A\033[Klaunch isaac     [OK]\n"
 
 
 def test_step_on_a_terminal_spins_then_replaces_the_row(monkeypatch: pytest.MonkeyPatch) -> None:

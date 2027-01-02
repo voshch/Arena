@@ -60,8 +60,9 @@ def test_install_without_overlay_sources_installs_nothing(tmp_path: Path, monkey
 
 def test_overlays_build_in_a_freshly_sourced_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _workspace(tmp_path, monkeypatch, ["tools/gz-rendering", "tools/gz-sim"])
-    assert gazebo._build_gz_rendering() == 0
-    assert gazebo._build_gz_sim() == 0
+    monkeypatch.setenv("ARENA_CONTAINER", "1")
+    assert gazebo._prepare() == 0
+    assert gazebo._finish() == 0
     assert calls.read_text().splitlines() == [
         "arena build --cmake-args -DBUILD_TESTING=OFF sourced=1 base=src/tools/gz-rendering pkg=/opt/ros/lyrical/opt/gz_ogre_next_vendor/lib/pkgconfig",
         "arena build --cmake-args -DBUILD_TESTING=OFF -DSKIP_PYBIND11=ON sourced=1 base=src/tools/gz-sim pkg=",

@@ -1,5 +1,6 @@
 """Python feature groups, one module per feature."""
 
+import dataclasses
 import importlib
 import os
 import subprocess
@@ -7,7 +8,7 @@ import sys
 from collections.abc import Callable
 from types import ModuleType
 
-from arena_cli.common import CLIError, Verb, _env, _reg_add, _reg_begin, _reg_done, _reg_finish, _reg_has, _reg_lock, _reg_pull, _reg_remove, _reg_require, make_verb
+from arena_cli.common import UNBUILT, CLIError, Verb, _env, _reg_add, _reg_begin, _reg_done, _reg_finish, _reg_has, _reg_lock, _reg_pull, _reg_remove, _reg_require, make_verb
 
 HOST_FEATURES = (
     "auditory",
@@ -28,6 +29,45 @@ _VIRTUALGL_VERSION = "3.1.5"
 
 
 Health = tuple[bool, str]
+
+
+@dataclasses.dataclass(frozen=True)
+class Steps:
+    """What `arena update` runs of a feature around its one build of the workspace."""
+
+    fetch: Callable[[], int]
+    """Changes sources or the system beyond what rosdep and uv install for the whole workspace."""
+    prepare: Callable[[], int] | None = None
+    """Compiles what the workspace is built against, or what does not need it."""
+    finish: Callable[[], int] | None = None
+    """Compiles what needs the built workspace."""
+    requires: tuple[str, ...] = ()
+    """The features this one installs beside it."""
+
+
+def install_needs(path: str) -> int:
+    """Install the rosdep keys of the packages below path, relative to ARENA_DIR, and the python deps of the workspace."""
+    rc = subprocess.run(["sudo", "apt-get", "update"], check=False).returncode
+    if rc:
+        return rc
+    rc = subprocess.run(
+        ["rosdep", "install", "--ignore-src", "-r", "-y", "--rosdistro", _env("ARENA_ROS_DISTRO"), "--from-paths", os.path.join(_env("ARENA_DIR"), path)],
+        check=False,
+    ).returncode
+    return rc or sync_python()
+
+
+def sync_python() -> int:
+    """Compose the uv workspace of the checked-out packages and install it into the venv."""
+    arena_dir = _env("ARENA_DIR")
+    rc = subprocess.run([sys.executable, os.path.join(arena_dir, "_meta", "tools", "uv_workspace.py"), "compose"], check=False).returncode
+    if rc:
+        return rc
+    return subprocess.run(
+        ["uv", "sync", "--inexact", "--all-packages", "--project", os.path.join(arena_dir, ".uv-workspace")],
+        env={**os.environ, "UV_PROJECT_ENVIRONMENT": _env("ARENA_VENV_DIR")},
+        check=False,
+    ).returncode
 
 
 def _install_virtualgl() -> int:
@@ -199,7 +239,7 @@ def lifecycle_verbs(
         rc = update_fn()
         if rc == 0:
             _reg_finish(name)
-        sys.exit(also() if rc == 0 and also is not None else rc)
+        sys.exit(also() or rc if rc in (0, UNBUILT) and also is not None else rc)
 
     @_reg_lock(name)
     def uninstall(argv: list[str]) -> None:

@@ -768,7 +768,7 @@ def deps(args: list[str]) -> None:
 
 @verb("update", passthrough=True, complete=Flags({"--commit": "commit the container to its image when it gained system packages"}))
 def update(args: list[str]) -> None:
-    """Pull the Arena repos, apply pending patches, install the ROS system deps and refresh the python env, exit 2 when a step was skipped.
+    """Pull the Arena repos, apply pending patches, install the ROS system deps and refresh the python env, then build the workspace once, exit 2 when a step was skipped, 3 when only packages did not build.
 
     `arena update [--commit]`
     System packages land in this container's own layer, the venv and the tree are mounted from the host.

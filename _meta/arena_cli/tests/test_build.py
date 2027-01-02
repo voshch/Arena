@@ -8,9 +8,9 @@ import sys
 from pathlib import Path
 
 import pytest
-from arena_cli.build import SOURCE_STATE, Workspace, _changed_build_type, _list_packages, _remember_sources, _selects_packages, _source_state, _stale, prune_dangling_links, require_built_interfaces, stale_interfaces, stale_launch_interfaces, tree_workspace
+from arena_cli.build import SOURCE_STATE, Workspace, _changed_build_type, _list_packages, _remember_sources, _selects_packages, _source_state, _stale, build_main, prune_dangling_links, require_built_interfaces, stale_interfaces, stale_launch_interfaces, tree_workspace
 from arena_cli.cli import _select_args
-from arena_cli.common import CLIError
+from arena_cli.common import UNBUILT, CLIError
 
 
 def _touch_tree(root: Path, mtime: float) -> None:
@@ -486,3 +486,24 @@ def test_a_passed_check_is_repeated_once_a_file_it_read_changed(tmp_path: Path, 
     (other / "msg").mkdir()
     (other / "msg" / "Door.msg").write_text("bool open\n")
     assert not passes()
+
+
+def test_a_build_tells_a_package_that_failed_from_one_that_never_ran(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if shutil.which("colcon") is None:
+        pytest.skip("colcon is not installed")
+    for name, code in (("good", ""), ("broken", "import sys\nif '--dry-run' not in sys.argv:\n    sys.exit('no compiler')\n")):
+        src = tmp_path / "src" / "deps" / name
+        (src / name).mkdir(parents=True)
+        (src / name / "__init__.py").touch()
+        (src / "package.xml").write_text(f"<package format='3'><name>{name}</name><version>0.0.1</version><description>d</description><maintainer email='a@b.c'>m</maintainer><license>l</license><export><build_type>ament_python</build_type></export></package>")
+        (src / "setup.py").write_text(f"{code}from setuptools import setup\nsetup(name='{name}', version='0.0.1', packages=['{name}'])\n")
+        (src / "setup.cfg").write_text(f"[develop]\nscript_dir=$base/lib/{name}\n[install]\ninstall_scripts=$base/lib/{name}\n")
+    for key in ("BASE_PATHS", "PATHS", "BUILD_BASE", "INSTALL_BASE", "SKIP_OLD"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("ARENA_WS_DIR", str(tmp_path))
+    monkeypatch.setenv("ARENA_DIR", str(tmp_path / "src" / "Arena"))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src" / "Arena").mkdir()
+    assert build_main([]) == UNBUILT
+    assert (tmp_path / "build" / "good" / "colcon_build.rc").read_text().strip() == "0"
+    assert build_main(["--no-such-flag"]) not in (0, UNBUILT)

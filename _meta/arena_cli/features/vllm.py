@@ -28,13 +28,16 @@ def _config_env() -> dict[str, str]:
     return env
 
 
+def _fetch() -> int:
+    return features.compose(["--profile", "vllm", "pull", *_SERVICES], env=_config_env())
+
+
+def _start() -> int:
+    return features.compose(["--profile", "vllm", "up", "-d", *_SERVICES], env=_config_env()) or features.wait_healthy(*_SERVICES)
+
+
 def _update() -> int:
-    env = _config_env()
-    for args in (["pull", *_SERVICES], ["up", "-d", *_SERVICES]):
-        rc = features.compose(["--profile", "vllm", *args], env=env)
-        if rc:
-            return rc
-    return features.wait_healthy(*_SERVICES)
+    return _fetch() or _start()
 
 
 @common._reg_lock(NAME)
@@ -86,6 +89,8 @@ def health() -> features.Health:
         return False, f"{', '.join(down)} not running, run 'arena feature vllm update'"
     return True, "ok"
 
+
+STEPS = features.Steps(_fetch, prepare=_start)
 
 COMMANDS: dict[str, Verb] = {
     v.name: v

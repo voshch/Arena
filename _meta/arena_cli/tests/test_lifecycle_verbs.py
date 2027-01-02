@@ -19,7 +19,7 @@ verbs["update"].run([])
 """
 
 
-@pytest.mark.parametrize(("update_rc", "also_runs"), [(0, True), (3, False)])
+@pytest.mark.parametrize(("update_rc", "also_runs"), [(0, True), (3, True), (1, False)])
 def test_update_installs_the_companion_after_a_good_update(tmp_path: Path, update_rc: int, also_runs: bool) -> None:
     registry = tmp_path / "installed"
     registry.write_text("demo\n")

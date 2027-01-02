@@ -66,9 +66,11 @@ def _build_gz_sim() -> int:
     if not os.path.isdir(os.path.join(common._env("ARENA_WS_DIR"), _GZ_SIM_SOURCE)):
         print(f"gz-sim source missing at {_GZ_SIM_SOURCE}, `arena feature gazebo install` pulls it", file=sys.stderr)
         return 1
-    rc = common._resourced(f"SKIP_OLD=$([ build/gz-sim/colcon_build.rc -nt build/gz-rendering/colcon_build.rc ] && echo 1 || echo 0) BASE_PATHS={_GZ_SIM_SOURCE} arena build --cmake-args -DBUILD_TESTING=OFF -DSKIP_PYBIND11=ON")
-    if rc:
-        return rc
+    return common._resourced(f"SKIP_OLD=$([ build/gz-sim/colcon_build.rc -nt build/gz-rendering/colcon_build.rc ] && echo 1 || echo 0) BASE_PATHS={_GZ_SIM_SOURCE} arena build --cmake-args -DBUILD_TESTING=OFF -DSKIP_PYBIND11=ON")
+
+
+def _rebuild_plugins() -> int:
+    """Build arena_gz_plugins, anew when an overlay was built after it was configured."""
     configured = "find build/arena_gz_plugins/CMakeFiles -name CMakeCXXCompiler.cmake -newer build/gz-sim/colcon_build.rc -newer build/gz-rendering/colcon_build.rc 2>/dev/null"
     return common._resourced(f'if [ -n "$({configured})" ]; then BASE_PATHS=src/gazebo arena build; else arena rebuild arena_gz_plugins; fi')
 
@@ -87,16 +89,28 @@ def _install_system_packages() -> int:
     return subprocess.run(["rosdep", "install", "--ignore-src", "-r", "-y", "--rosdistro", common._env("ARENA_ROS_DISTRO"), "--from-paths", *sources], cwd=ws_dir, check=False).returncode
 
 
+def _fetch() -> int:
+    """Install VirtualGL and in the container the overlays' system packages, some of which the workspace's own rosdep run skips."""
+    return _install_virtualgl() or (_install_system_packages() if features.in_container() else 0)
+
+
+def _prepare() -> int:
+    """Build the gz-rendering and gz-sim overlays in the container, install ros_gz and build OpenUSD and gz-usd on the host."""
+    return _build_gz_rendering() or _build_gz_sim() if features.in_container() else _install_on_host()
+
+
+def _finish() -> int:
+    """Build the gazebo plugins against what _prepare built."""
+    return _rebuild_plugins() if features.in_container() else common._cli("build", env={**_source_env(), "BASE_PATHS": "src/gazebo"})
+
+
 def _update() -> int:
     """Install VirtualGL, the overlays' system packages and the gz-rendering and gz-sim overlays in the container, ros_gz and OpenUSD on the host."""
+    return _fetch() or _prepare() or _finish()
+
+
+def _install_on_host() -> int:
     import subprocess
-
-    rc = _install_virtualgl()
-    if rc:
-        return rc
-
-    if features.in_container():
-        return _install_system_packages() or _build_gz_rendering() or _build_gz_sim()
 
     env = _source_env()
     ws_dir = common._env("ARENA_WS_DIR")
@@ -193,7 +207,7 @@ def _update() -> int:
             return rc
         print("Successfully installed gz-usd")
 
-    return common._cli("build", env={**env, "BASE_PATHS": "src/gazebo"})
+    return 0
 
 
 def launch(argv: list[str]) -> None:
@@ -205,6 +219,8 @@ def launch(argv: list[str]) -> None:
 def health() -> features.Health:
     return features.fetched(NAME)
 
+
+STEPS = features.Steps(_fetch, _prepare, _finish, requires=("mujoco",))
 
 COMMANDS: dict[str, Verb] = {
     v.name: v

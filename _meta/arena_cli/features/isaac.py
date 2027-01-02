@@ -124,21 +124,25 @@ def _update_host() -> int:
     return 0
 
 
-def _update_container() -> int:
-    """Pull arena_isaac and build the isaac compose service."""
+def _fetch() -> int:
+    """Pull arena_isaac."""
     import subprocess
 
     print(f"Updating {NAME}...")
+    return subprocess.run(["git", "submodule", "update", "--init", "--rebase", "arena_isaac"], cwd=common._env("ARENA_DIR"), check=False).returncode
+
+
+def _build_service() -> int:
+    """Build the isaac compose service."""
     if fork := os.environ.get("ARENA_FORK"):
         os.environ["ARENA_ISAAC_TAG"] = f"{common._env('ARENA_IMAGE_TAG')}-{fork}"
         print(f"{NAME}: fork {fork} builds its own image arena_isaac:{os.environ['ARENA_ISAAC_TAG']}, arena_isaac:{common._env('ARENA_IMAGE_TAG')} stays as it is")
-    rc = subprocess.run(["git", "submodule", "update", "--init", "--rebase", "arena_isaac"], cwd=common._env("ARENA_DIR"), check=False).returncode
-    if rc:
-        return rc
-    rc = features.build(["isaac"])
-    if rc:
-        return rc
-    return features.compose(["up", "-d", "--no-start", "isaac"])
+    return features.build(["isaac"]) or features.compose(["up", "-d", "--no-start", "isaac"])
+
+
+def _update_container() -> int:
+    """Pull arena_isaac and build the isaac compose service."""
+    return _fetch() or _build_service()
 
 
 def _install_mujoco_and_build() -> int:
@@ -314,6 +318,7 @@ def health() -> features.Health:
 
 
 if features.in_container():
+    STEPS = features.Steps(_fetch, _build_service, _build_bridge, requires=("mujoco",))
     COMMANDS: dict[str, Verb] = {
         v.name: v
         for v in [
@@ -325,6 +330,7 @@ if features.in_container():
         ]
     }
 else:
+    STEPS = features.Steps(_update_host, requires=("mujoco",))
     COMMANDS = {
         v.name: v
         for v in [

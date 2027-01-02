@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 from arena_cli import common, complete
 from arena_cli.common import Verb, make_verb
 from arena_cli.complete import Flags, LaunchArgs, Static, Union
-from arena_cli.features import Health
+from arena_cli.features import Health, Steps
 
 _NAME = "planners"
 _SDK_SUBDIR = "arena_planners"
@@ -103,11 +103,19 @@ def _packages(arena: Path) -> list[str]:
     return sorted(ElementTree.parse(manifest).findtext("name", "").strip() for manifest in (arena / _SDK_SUBDIR / "planners").glob("*/package.xml"))
 
 
-def _deps_build() -> int:
-    """Install dependencies and build the workspace, the planner packages last and one at a time."""
+def _build_command() -> str:
+    """Build the workspace, the planner packages last and one at a time."""
     packages = _packages(_arena())
-    build = f"{{ arena build --packages-skip {' '.join(packages)}; arena build --executor sequential; }}" if packages else "arena build"
-    return common._resourced(f"arena deps && {build}")
+    return f"{{ arena build --packages-skip {' '.join(packages)}; arena build --executor sequential; }}" if packages else "arena build"
+
+
+def build_workspace() -> int:
+    return common._resourced(_build_command())
+
+
+def _deps_build() -> int:
+    """Install dependencies and build the workspace."""
+    return common._resourced(f"arena deps && {_build_command()}")
 
 
 def _set_git_ssh() -> None:
@@ -416,7 +424,8 @@ def add(argv: list[str]) -> None:
 
 def update(argv: list[str]) -> None:
     rc = _run_update(argv)
-    sys.exit(_deps_build() or rc)
+    built = _deps_build()
+    sys.exit(rc or built)
 
 
 def rm(argv: list[str]) -> None:
@@ -492,6 +501,8 @@ def health() -> Health:
         return False, f"partly initialized: {', '.join(partial)}, run 'arena planners add {' '.join(partial)}'"
     return True, "ok"
 
+
+STEPS = Steps(lambda: _run_update([]))
 
 COMMANDS: dict[str, Verb] = {
     v.name: v

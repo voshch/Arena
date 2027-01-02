@@ -1,14 +1,13 @@
 """training feature: arena_training + rosnav_rl for DRL navigation."""
 
 import os
-import sys
 from pathlib import Path
 
 from arena_cli import common
 from arena_cli.build import require_built_interfaces
 from arena_cli.common import Verb, make_verb
 from arena_cli.complete import Files, LaunchArgs
-from arena_cli.features import Health, fetched, lifecycle_verbs
+from arena_cli.features import Health, Steps, fetched, lifecycle_verbs, sync_python
 
 NAME = "training"
 
@@ -26,8 +25,8 @@ def _link_rosnav_rl() -> None:
             link.symlink_to(Path(common._env("ARENA_DIR"), "arena_training", "deps", "rosnav_rl", name))
 
 
-def _update() -> int:
-    """Pull arena_training and rosnav_rl submodules, sync python deps, and rebuild."""
+def _fetch() -> int:
+    """Pull the arena_training and rosnav_rl submodules."""
     import subprocess
 
     arena_dir = common._env("ARENA_DIR")
@@ -49,19 +48,13 @@ def _update() -> int:
     if rc:
         return rc
 
-    rc = subprocess.run([sys.executable, os.path.join(arena_dir, "_meta", "tools", "uv_workspace.py"), "compose"], check=False).returncode
-    if rc:
-        return rc
-    rc = subprocess.run(
-        ["uv", "sync", "--inexact", "--all-packages", "--project", os.path.join(arena_dir, ".uv-workspace")],
-        env={**os.environ, "UV_PROJECT_ENVIRONMENT": common._env("ARENA_VENV_DIR")},
-        check=False,
-    ).returncode
-    if rc:
-        return rc
-
     _link_rosnav_rl()
-    return common._resourced("arena build")
+    return 0
+
+
+def _update() -> int:
+    """Pull arena_training and rosnav_rl submodules, sync python deps, and rebuild."""
+    return _fetch() or sync_python() or common._resourced("arena build")
 
 
 def launch(argv: list[str]) -> None:
@@ -74,6 +67,8 @@ def launch(argv: list[str]) -> None:
 def health() -> Health:
     return fetched(NAME, "arena_training", "arena_training/deps/rosnav_rl")
 
+
+STEPS = Steps(_fetch)
 
 COMMANDS: dict[str, Verb] = {
     v.name: v

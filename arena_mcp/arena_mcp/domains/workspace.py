@@ -158,9 +158,9 @@ def update_summary(job: Job) -> dict[str, Any]:
 async def workspace_update(
     commit: Annotated[bool, Field(description="commit the container to its image when its layer gained system packages, so a recreated container keeps them (a no-op in a fork)")] = True,
 ) -> dict[str, Any]:
-    """Run `arena update` as a job: pull every Arena repo, apply pending patches, install the ROS system deps, refresh and check the python env.
+    """Run `arena update` as a job: pull every Arena repo, apply pending patches, install the ROS system deps, refresh and check the python env, build the workspace once.
 
-    The result carries the summary rows (system packages installed, rosdep check, Fast DDS release, python check, image, skipped steps), exit code 2 when a step was skipped or failed.
+    The result carries the summary rows (system packages installed, rosdep check, Fast DDS release, python check, image, skipped steps), exit code 2 when a step was skipped or failed, 3 when only packages did not build.
     """
     tokens = ["--commit"] if commit else []
     return (await cli.job("update", " ".join(["arena update", *tokens]), "update", *tokens, result=update_summary)).as_dict()

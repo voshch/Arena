@@ -16,9 +16,10 @@ from pathlib import Path
 from typing import TextIO
 
 from arena_cli import common, depcheck, evaluation, features, settings
-from arena_cli.build import stale_packages, workspace
+from arena_cli.build import blocking, own_packages, packages, stale_packages, workspace
 from arena_cli.common import CLIError, make_verb
 from arena_cli.complete import Flags, LaunchArgs, Union
+from arena_cli.host import FOLLOWED_ENV
 
 BUILT = Path("/.built")
 SHOWN_STALE = 8
@@ -27,6 +28,8 @@ WEAK_OR_WEDGED = 3
 ISAAC_START_S = 900
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 FRAME_S = 0.1
+FOLLOWED_FRAME_S = 5
+ROW_UP = "\033[1A\033[K"
 LABEL_WIDTH = 16
 GREEN = "\033[32m"
 RED = "\033[31m"
@@ -86,30 +89,39 @@ class Phase:
 
 
 def step(label: str, work: Callable[[], Step], text: str | Callable[[], str] = "", stream: TextIO | None = None) -> bool:
-    """Run `work` under a spinner row on a terminal and leave `[OK]` or `[FAIL] reason` in its place."""
+    """Run `work` under a spinner row on a terminal or in an upgrade and leave `[OK]` or `[FAIL] reason` in its place."""
     out = stream or sys.stdout
     live = out.isatty() and os.environ.get("TERM") != "dumb"
     color = live and not os.environ.get("NO_COLOR")
+    followed = callable(text) and os.environ.get(FOLLOWED_ENV) == "1"
+    up = ""
     done = threading.Event()
 
     def spin() -> None:
+        nonlocal up
         for frame in itertools.cycle(SPINNER):
-            out.write("\r\033[K" + row(label, frame, text() if callable(text) else text, YELLOW if color else ""))
+            now = text() if callable(text) else text
+            if live:
+                out.write("\r\033[K" + row(label, frame, now, YELLOW if color else ""))
+            else:
+                out.write(up + row(label, frame, now) + "\n")
+                up = ROW_UP
             out.flush()
-            if done.wait(FRAME_S):
+            if done.wait(FRAME_S if live else FOLLOWED_FRAME_S):
                 return
 
     spinner = threading.Thread(target=spin, daemon=True)
-    if live:
+    if live or followed:
         spinner.start()
     try:
         ok, detail = work()
     finally:
         done.set()
-        if live:
+        if spinner.is_alive():
             spinner.join()
+        if live:
             out.write("\r\033[K")
-    print(row(label, "OK", "", GREEN if color else "") if ok else row(label, "FAIL", detail, RED if color else ""), file=out, flush=True)
+    print(up + row(label, "OK", "" if detail.startswith("ok") else detail, GREEN if color else "") if ok else up + row(label, "FAIL", detail, RED if color else ""), file=out, flush=True)
     return ok
 
 
@@ -131,12 +143,21 @@ def venv(venv_dir: Path) -> Step:
     return False, f"{venv_dir} is not provisioned, run 'arena repair'"
 
 
-def build(stale: list[str]) -> Step:
+def build(stale: list[str], own: list[str], strays: list[str]) -> Step:
+    """Fails for the stale packages of Arena's own, naming the strays that keep them from being built, and only lists others."""
     if not stale:
         return True, "ok, nothing stale"
-    shown = " ".join(stale[:SHOWN_STALE])
-    more = f" and {len(stale) - SHOWN_STALE} more" if len(stale) > SHOWN_STALE else ""
-    return False, f"{len(stale)} stale package(s): {shown}{more}, run 'arena build'"
+    names = own or stale
+    shown = " ".join(names[:SHOWN_STALE]) + (f" and {len(names) - SHOWN_STALE} more" if len(names) > SHOWN_STALE else "")
+    if not own:
+        return True, f"not built: {shown}"
+    return False, f"{len(own)} stale package(s): {shown}{f', kept from being built by {" ".join(strays)}' if strays else ''}, run 'arena build'"
+
+
+def _build() -> Step:
+    stale, known = [package for package, _ in stale_packages(workspace())], packages()
+    own = own_packages(stale)
+    return build(stale, own, sorted({name for package in own for name in blocking(known, package, set(stale) - set(own))}))
 
 
 def sims(installed: list[str], tokens: list[str]) -> tuple[list[str], list[str]]:
@@ -175,7 +196,7 @@ def _launch(sim: str, tokens: list[str]) -> int:
     if sim == "isaac":
         suite["launch"]["env.bootstrap_timeout"] = ISAAC_START_S
         budget = ["--spawn-budget", str(ISAAC_START_S)]
-        loading = "starting, Isaac Sim compiles materials for minutes the first time"
+        loading = "starting, takes minutes the first time"
     argv = evaluation.benchmark_argv(["--suite", json.dumps(suite), "--contest", json.dumps([{"name": "default"}]), *planners.PREFLIGHT_VERDICT, *budget, f"sim:={sim}", *tokens])
     rc = 0
 
@@ -203,7 +224,7 @@ def run(argv: list[str]) -> None:
     boot (first boot finished), venv (the python venv is provisioned).
     Then the install checks, each run: python (the venv meets every requirement the tree declares and matches the locks),
     rosdep (every system package the tree's rosdep keys resolve to is installed), fastdds (Fast DDS is at least the release Arena needs),
-    build (no package is stale for `arena build`).
+    build (no package of Arena's own is stale for `arena build`, others are listed).
     Then one check per installed feature (its submodules, repos, containers or definitions), each naming the command that fixes it.
     Then, when the install checks pass, two episodes of map_empty's `preflight` scenario in every installed simulator
     through the benchmark runner, verdict wedged/weak/ok, each run logged under log/healthcheck/.
@@ -223,7 +244,7 @@ def run(argv: list[str]) -> None:
         ("python", lambda: depcheck.python(Path(common._env("ARENA_DIR")), Path(common._env("ARENA_VENV_DIR")))),
         ("rosdep", lambda: depcheck.rosdep(Path(common._env("ARENA_WS_DIR")))),
         (f"fastdds >= {depcheck.FASTDDS_FLOOR}", lambda: depcheck.fastdds(common._env("ARENA_ROS_DISTRO"))),
-        ("build", lambda: build([package for package, _ in stale_packages(workspace())])),
+        ("build", _build),
     ]
     ready = all([step(label, check) for label, check in installs])
     installed = common._reg_list()

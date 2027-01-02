@@ -1,54 +1,29 @@
 """flatsim feature: the flatsim 2D simulator behind sim:=flatsim."""
 
-import os
-import sys
-
 from arena_cli import common
 from arena_cli.common import Verb, make_verb
 from arena_cli.complete import LaunchArgs
-from arena_cli.features import Health, fetched, lifecycle_verbs
+from arena_cli.features import Health, Steps, fetched, install_needs, lifecycle_verbs
 
 NAME = "flatsim"
 
 DESCRIPTION = "flatsim, a 2D simulator on Box2D or Warp with no renderer.\n\nThis enables:\n\n\b\n- sim:=flatsim (one server for every env: odom, tf, laserscans, point clouds, IMU and contacts from geometry, no camera images)\n- sim.flatsim.dynamics:=rigid|kinematic\n- sim.flatsim.physics:=auto|box2d|warp|batch"
 
 
-def _update() -> int:
-    """Pull the flatsim submodule, install its rosdep and python deps, and rebuild."""
+def _fetch() -> int:
+    """Pull the flatsim submodule."""
     import subprocess
 
-    arena_dir = common._env("ARENA_DIR")
-
-    rc = subprocess.run(
+    return subprocess.run(
         ["git", "submodule", "update", "--init", "--rebase", "--depth", "1", "flatsim"],
-        cwd=arena_dir,
+        cwd=common._env("ARENA_DIR"),
         check=False,
     ).returncode
-    if rc:
-        return rc
 
-    rc = subprocess.run(["sudo", "apt-get", "update"], check=False).returncode
-    if rc:
-        return rc
-    rc = subprocess.run(
-        ["rosdep", "install", "--ignore-src", "-r", "-y", "--rosdistro", common._env("ARENA_ROS_DISTRO"), "--from-paths", os.path.join(arena_dir, "flatsim")],
-        check=False,
-    ).returncode
-    if rc:
-        return rc
 
-    rc = subprocess.run([sys.executable, os.path.join(arena_dir, "_meta", "tools", "uv_workspace.py"), "compose"], check=False).returncode
-    if rc:
-        return rc
-    rc = subprocess.run(
-        ["uv", "sync", "--inexact", "--all-packages", "--project", os.path.join(arena_dir, ".uv-workspace")],
-        env={**os.environ, "UV_PROJECT_ENVIRONMENT": common._env("ARENA_VENV_DIR")},
-        check=False,
-    ).returncode
-    if rc:
-        return rc
-
-    return common._resourced("arena build")
+def _update() -> int:
+    """Pull the flatsim submodule, install its rosdep and python deps, and rebuild."""
+    return _fetch() or install_needs("flatsim") or common._resourced("arena build")
 
 
 def launch(argv: list[str]) -> None:
@@ -60,6 +35,8 @@ def launch(argv: list[str]) -> None:
 def health() -> Health:
     return fetched(NAME, "flatsim")
 
+
+STEPS = Steps(_fetch)
 
 COMMANDS: dict[str, Verb] = {
     v.name: v

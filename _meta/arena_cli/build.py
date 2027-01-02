@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 SOURCE_STATE = "arena_source_state"
+UNREACHED = "the build did not get to it"
 
 
 class Workspace(NamedTuple):
@@ -446,13 +447,90 @@ def overlay_metas(arena_dir: str, ws_src: str, build_base: str) -> list[str]:
     return ["--metas", *(["./colcon.meta"] if os.path.isfile("colcon.meta") else []), meta]
 
 
+def packages() -> dict[str, tuple[str, set[str]]]:
+    """Every package below src by name: its folder and the packages its manifest depends on."""
+    found: dict[str, tuple[str, set[str]]] = {}
+    for folder, dirs, files in os.walk(os.path.join(os.environ["ARENA_WS_DIR"], "src")):
+        dirs[:] = [] if "COLCON_IGNORE" in files or "package.xml" in files else [name for name in dirs if not name.startswith(".")]
+        if "COLCON_IGNORE" in files or "package.xml" not in files:
+            continue
+        try:
+            manifest = ET.parse(os.path.join(folder, "package.xml")).getroot()
+        except ET.ParseError:
+            continue
+        found[(manifest.findtext("name") or "").strip()] = (folder, {(node.text or "").strip() for node in manifest if node.tag.endswith("depend")})
+    return found
+
+
+def _first_error(package: str) -> str:
+    """The first line of a package's build that names an error, with the line after it when it ends in a colon."""
+    try:
+        with open(os.path.join(os.environ["ARENA_WS_DIR"], "log", "latest_build", package, "stderr.log"), errors="replace") as f:
+            lines = [line.strip() for line in f if line.strip() and "***" not in line]
+    except OSError:
+        return "no build log"
+    at = next((i for i, line in enumerate(lines) if "error" in line.lower()), None)
+    if at is None:
+        return lines[-1][:200] if lines else "no error line"
+    return " ".join(lines[at : at + 2] if lines[at].endswith(":") else lines[at : at + 1])[:200]
+
+
+def blocking(known: Mapping[str, tuple[str, set[str]]], package: str, failed: set[str]) -> list[str]:
+    """The packages of failed that package needs, directly or through others."""
+    needs: set[str] = set()
+    queue = [package]
+    while queue:
+        new = known[queue.pop()][1] & set(known) - needs
+        needs |= new
+        queue += new
+    return sorted(needs & failed)
+
+
+def own_packages(names: Iterable[str]) -> list[str]:
+    """The packages among names that are Arena's own code or its gazebo plugins, not a dependency or a planner in its tree."""
+    known, src = packages(), os.path.join(os.environ["ARENA_WS_DIR"], "src")
+    places = {name: os.path.relpath(known[name][0], src).split(os.sep) for name in names if name in known}
+    return [name for name, place in places.items() if place[0] in ("Arena", "gazebo") and not {"deps", "planners"} & set(place)]
+
+
+def unbuilt_packages(since: float) -> dict[str, str] | None:
+    """Every package that is not built with its first error or the failed packages it waits for, None when a build begun at `since` tried none of them."""
+    known = packages()
+    left: dict[str, str] = {}
+    waiting: list[str] = []
+    for package in known:
+        result = os.path.join(os.environ["ARENA_WS_DIR"], "build", package, "colcon_build.rc")
+        try:
+            fresh = os.path.getmtime(result) >= since
+            with open(result) as f:
+                built = f.read().strip() == "0"
+        except OSError:
+            fresh, built = False, False
+        if not built and fresh:
+            left[package] = _first_error(package)
+        elif not built:
+            waiting.append(package)
+    if not left:
+        return None
+    failed = set(left)
+    for package in waiting:
+        needs = blocking(known, package, failed)
+        left[package] = f"it needs {', '.join(needs)}" if needs else UNREACHED
+    return left
+
+
+def unbuilt_lines(left: Mapping[str, str]) -> list[str]:
+    """One line per reason with the packages it keeps from being built."""
+    return [f"not built: {', '.join(package for package in left if left[package] == why)}: {why}" for why in dict.fromkeys(left.values())]
+
+
 def build_main(argv: list[str]) -> int:
-    """Run colcon build with the workspace package-skip and cmake-args logic, then collect the venv store. Assumes cwd is ARENA_WS_DIR."""
+    """Run colcon build with the workspace package-skip and cmake-args logic, then collect the venv store, 3 when packages did not build. Assumes cwd is ARENA_WS_DIR."""
     import subprocess
     from pathlib import Path
 
     from arena_cli import venv_store
-    from arena_cli.common import _env
+    from arena_cli.common import UNBUILT, _env
 
     args = list(argv)
 
@@ -518,7 +596,12 @@ def build_main(argv: list[str]) -> int:
     _remember_sources(ws, states, started)
     for name in venv_store.gc(Path(_env("ARENA_WS_DIR"))):
         print(f"venv store: {name[:12]} deleted, no build uses it", flush=True)
-    return result.returncode
+    left = unbuilt_packages(started / 1e9) if result.returncode > 0 else None
+    if left is None:
+        return result.returncode
+    for line in unbuilt_lines({package: why for package, why in left.items() if why != UNREACHED}):
+        print(line, file=sys.stderr)
+    return UNBUILT
 
 
 if __name__ == "__main__":

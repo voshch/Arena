@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from arena_cli import host, settings, upgrade
+from arena_cli.build import own_packages, unbuilt_packages
 from arena_cli.common import CLIError
 
 META = Path(__file__).resolve().parents[2]
@@ -545,55 +546,69 @@ def planners(workspace: Path) -> Path:
     return workspace
 
 
-def test_a_planner_that_did_not_build_is_named_with_its_packages_and_their_errors(planners: Path) -> None:
-    assert upgrade.unbuilt_planners(BUILD_BEGAN) == {"slow slow-edge": ["slow_msgs: CMake Error at FindG2O.cmake:76 (message): Could not find libg2o!", "slow_planner: not built after that"]}
-
-
-@pytest.mark.parametrize(
-    ("folder", "name", "needs", "rc"),
-    [
-        ("Arena/other", "other", (), 2),
-        ("Arena/other", "other", (), None),
-        ("Arena/arena_planners/sdk", "sdk", (), 2),
-        ("Arena/user", "user", ("slow_msgs",), 0),
-        ("Arena/arena_planners/planners/third", "third_planner", ("slow_msgs",), 0),
-        ("Arena/arena_planners/planners/fine/more", "fine_more", (), None),
-    ],
-)
-def test_a_failed_build_is_no_planners_own_when_another_package_is_unbuilt_or_one_outside_the_planner_needs_it(planners: Path, folder: str, name: str, needs: tuple[str, ...], rc: int | None) -> None:
-    if folder.startswith("Arena/arena_planners/planners/fine"):
-        (planners / "src" / "Arena" / "arena_planners" / "planners" / "fine" / "package.xml").unlink()
-    _package(planners, folder, name, *needs, rc=rc)
-    assert upgrade.unbuilt_planners(BUILD_BEGAN) is None
+def test_every_unbuilt_package_is_named_with_its_error_and_only_arenas_own_count(planners: Path) -> None:
+    _package(planners, "deps/old_clone", "old_clone", rc=1, log="old.cpp:3: error: no such type\n")
+    _package(planners, "Arena/arena_robots/deps/arm", "arm", rc=1)
+    left = unbuilt_packages(BUILD_BEGAN)
+    assert left == {"slow_msgs": "CMake Error at FindG2O.cmake:76 (message): Could not find libg2o!", "slow_planner": "it needs slow_msgs", "old_clone": "old.cpp:3: error: no such type", "arm": "no build log"}
+    assert own_packages(left) == []
+    _package(planners, "Arena/arena_runtime", "arena_runtime", "old_clone")
+    _package(planners, "Arena/arena_bringup", "arena_bringup", "arena_runtime")
+    left = unbuilt_packages(BUILD_BEGAN)
+    assert left is not None and sorted(own_packages(left)) == ["arena_bringup", "arena_runtime"]
+    assert left["arena_runtime"] == left["arena_bringup"] == "it needs old_clone"
 
 
 def test_a_failure_of_the_attempt_before_is_no_result_of_a_build_that_never_ran(planners: Path) -> None:
     os.utime(planners / "build" / "slow_msgs" / "colcon_build.rc", (BUILD_BEGAN - 60, BUILD_BEGAN - 60))
-    assert upgrade.unbuilt_planners(BUILD_BEGAN) is None
+    assert unbuilt_packages(BUILD_BEGAN) is None
 
 
-def test_a_workspace_where_every_package_built_has_no_unbuilt_planner(planners: Path) -> None:
-    (planners / "build" / "slow_msgs" / "colcon_build.rc").write_text("0\n")
-    (planners / "build" / "slow_planner").mkdir()
-    (planners / "build" / "slow_planner" / "colcon_build.rc").write_text("0\n")
-    assert upgrade.unbuilt_planners(BUILD_BEGAN) is None
-
-
-def test_an_upgrade_without_a_planner_ends_done_and_names_it_with_the_way_out(workspace: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    path = _seed_state(workspace, stage="aside", kept_image="arena:arena-ws-old", aside="old-20260101-000000", trees=[], unbuilt={"slow slow-edge": ["slow_msgs: error: no wheel"]})
+def test_an_upgrade_without_a_package_ends_done_and_names_it_with_the_way_out(workspace: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = _seed_state(workspace, stage="aside", kept_image="arena:arena-ws-old", aside="old-20260101-000000", trees=[], unbuilt={"old_clone": "error: no wheel", "arm": "it needs old_clone", "hand": "it needs old_clone"})
     (workspace / host.STATE_DIR / "old-20260101-000000").mkdir()
     assert upgrade.close(str(path), json.loads(path.read_text()), []) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == "arena upgrade: old to new: done without the planner(s) slow slow-edge, which did not build, every healthcheck passed"
-    assert out[1:3] == ["  planner slow slow-edge is not built, slow_msgs: error: no wheel", "  everything else is built. To build them again: arena build, to remove them: arena planners rm slow slow-edge"]
+    assert out[:4] == [
+        "arena upgrade: old to new: done without old_clone, arm, hand, every healthcheck passed",
+        "  not built: old_clone: error: no wheel",
+        "  not built: arm, hand: it needs old_clone",
+        "  to build them again: arena build, to remove a planner: arena planners rm <planner>",
+    ]
     assert json.loads(path.read_text())["stage"] == "done"
+
+
+@pytest.mark.parametrize(
+    ("package", "update", "healthy", "failed"),
+    [
+        ("deps/old_clone", 3, 0, []),
+        ("deps/old_clone", 2, 0, ["arena update"]),
+        ("deps/old_clone", 3, 1, ["arena healthcheck"]),
+        ("Arena/arena_runtime", 3, 0, ["arena build"]),
+    ],
+)
+def test_the_healthcheck_decides_and_an_unbuilt_dependency_does_not(store: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch, package: str, update: int, healthy: int, failed: list[str]) -> None:
+    monkeypatch.setenv("CONTAINERS", "c0ffee")
+    for name in ("arena_container_rm", "arena_compose_build"):
+        monkeypatch.setenv(f"BASH_FUNC_{name}%%", "() { return 0; }")
+    monkeypatch.setattr(host, "recreate", lambda force=False: 0)
+    name = package.rpartition("/")[2]
+    _package(workspace, package, name)
+    monkeypatch.setenv(
+        "BASH_FUNC_arena_docker_compose%%",
+        f"""() {{ shift 11; echo "$*" >> "$ENGINE_DIR/inside"; case "$*" in "arena update") return {update};; *"arena build") mkdir -p "$ARENA_WS_DIR/build/{name}"; echo 1 > "$ARENA_WS_DIR/build/{name}/colcon_build.rc"; return 3;; *healthcheck*) return {healthy};; esac; }}""",
+    )
+    path = _seed_state(workspace, stage="departed")
+    assert upgrade.arrive(str(path)) == (1 if failed else 0)
+    state = json.loads(path.read_text())
+    assert (state["stage"], state["failed"], state["unbuilt"]) == ("failed" if failed else "done", failed, {name: "no build log"})
 
 
 @pytest.mark.parametrize(("healthy", "stage", "failed"), [(0, "done", []), (1, "failed", ["arena healthcheck"])])
 def test_a_resume_after_a_complete_build_runs_only_the_healthcheck_that_failed(store: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], healthy: int, stage: str, failed: list[str]) -> None:
     monkeypatch.setenv("CONTAINERS", "c0ffee")
     monkeypatch.setenv("HEALTHY", str(healthy))
-    monkeypatch.setenv("BASH_FUNC_arena_docker_compose%%", '() { shift 9; echo "$*" >> "$ENGINE_DIR/inside"; return "$HEALTHY"; }')
+    monkeypatch.setenv("BASH_FUNC_arena_docker_compose%%", '() { shift 11; echo "$*" >> "$ENGINE_DIR/inside"; return "$HEALTHY"; }')
     for name in ("build", "install"):
         (workspace / name).mkdir()
         (workspace / name / "marker").write_text("this attempt")
