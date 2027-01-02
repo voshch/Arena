@@ -29,11 +29,18 @@ def _play(*args: str) -> subprocess.CompletedProcess[str]:
 def test_with_no_run_each_frame_steps_the_sim_once_and_captures_nothing() -> None:
     with Runtime() as runtime:
         done = _play("hold", "duration=1", "--lockstep", "--fps", str(FPS))
+        assert done.returncode == 0, done.stderr
         assert runtime.wait(lambda: len(runtime.keyframes) >= 8, timeout=30.0)
-    assert done.returncode == 0, done.stderr
     assert runtime.steps == 10
     assert runtime.captures == []
     assert len(runtime.holds) == 2
+
+
+def test_a_hold_service_that_comes_up_late_is_waited_for() -> None:
+    with Runtime(hold_after_s=6.0) as runtime:
+        done = _play("hold", "duration=0.3", "--lockstep", "--fps", str(FPS))
+    assert done.returncode == 0, done.stderr
+    assert runtime.steps == 3
 
 
 def test_a_run_gates_each_frame_on_the_cams_beat() -> None:
@@ -127,8 +134,8 @@ def test_params_reach_a_camera_file(tmp_path: Path) -> None:
 def test_without_lockstep_playback_stays_on_the_wall_clock() -> None:
     with Runtime() as runtime:
         done = _play("hold", "duration=0.5")
+        assert done.returncode == 0, done.stderr
         assert runtime.wait(lambda: len(runtime.keyframes) >= 1, timeout=30.0)
-    assert done.returncode == 0, done.stderr
     assert runtime.steps == 0
     assert runtime.holds == []
 

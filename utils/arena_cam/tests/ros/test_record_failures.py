@@ -20,7 +20,7 @@ WIDTH, HEIGHT = 32, 24
 FPS = 10
 FRAMES = 10
 CLI = [sys.executable, "-m", "arena_cam.cli"]
-SHORT_HOLD = [sys.executable, "-c", "import sys; from arena_cam import cli, client; client.HOLD_TIMEOUT = 1.0; cli.main(sys.argv[1:])"]
+SHORT_WAIT = [sys.executable, "-c", "import sys; from arena_cam import cli, client; client.SERVICE_TIMEOUT = 2.0; cli.main(sys.argv[1:])"]
 
 
 class Viewport:
@@ -150,8 +150,8 @@ def test_a_capture_that_keeps_failing_stops_the_take_and_exits_nonzero(tmp_path:
     assert viewport.frames == 3
 
 
-def test_a_hold_that_times_out_exits_nonzero(tmp_path: Path) -> None:
-    done, frames = _take(tmp_path, Viewport({}, hold=False), SHORT_HOLD)
+def test_a_missing_hold_service_is_named_and_exits_nonzero(tmp_path: Path) -> None:
+    done, frames = _take(tmp_path, Viewport({}, hold=False), SHORT_WAIT)
     assert done.returncode == 1
-    assert "sim hold timed out" in done.stderr
+    assert "no /arena/sim_lifecycle/hold service" in done.stderr
     assert frames == 0

@@ -407,7 +407,7 @@ class Driver:
     def grab_still(self) -> None:
         """Capture the current view to a PPM in the screenshots dir."""
         surface = self._surfaces[self.namespaces[0]] if self._surfaces else None
-        if surface is None or not surface.capture.service_is_ready():
+        if surface is None or not (surface.capture.service_is_ready() and surface.set_reference.service_is_ready()):
             self.status = "capture service unavailable"
             return
         pos, quat, fov = self.fly.pose()

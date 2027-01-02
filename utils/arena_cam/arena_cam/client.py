@@ -97,6 +97,8 @@ CAPTURE_ATTEMPTS = 3
 
 HOLD_TIMEOUT = 60.0
 
+SERVICE_TIMEOUT = 10.0
+
 _BEAT_MATCH_TIMEOUT = 5.0
 
 # A fresh node discovers the GUI processes one by one, measured up to 1.5 s apart,
@@ -445,7 +447,7 @@ class CamNode(ArenaMixinNode):
         reachable: list[_Endpoint] = []
         for ns, offset in found:
             endpoint = known.get(ns) or _Endpoint(self, ns, offset)
-            if await endpoint.set_view.ensure(timeout_sec=10.0):
+            if await endpoint.set_view.ensure(timeout_sec=SERVICE_TIMEOUT):
                 reachable.append(endpoint)
             else:
                 self.get_logger().warning(f"{endpoint.ns}/viewport did not answer, skipping")
@@ -541,7 +543,7 @@ class CamNode(ArenaMixinNode):
             self.get_logger().error(str(e))
             return False
         for endpoint in {endpoint.ns: endpoint for _take, endpoint in pairs}.values():
-            if not await endpoint.capture.ensure(timeout_sec=10.0):
+            if not await endpoint.capture.ensure(timeout_sec=SERVICE_TIMEOUT):
                 self.get_logger().error(f"no {endpoint.ns}/viewport/capture service, rebuild the plugin for record mode")
                 return False
         self._record.parent.mkdir(parents=True, exist_ok=True)
@@ -637,6 +639,10 @@ class CamNode(ArenaMixinNode):
         req.action = LifecycleHold.Request.ACQUIRE
         req.caller_id = self.get_fully_qualified_name()
         req.reason = "record"
+        for client in (self._hold_client, self._step_client):
+            if not await client.ensure(timeout_sec=SERVICE_TIMEOUT):
+                self.fail(f"no {client.client.srv_name} service, nothing recorded")
+                return
         try:
             if await self._hold_client.call_timeout(req) is None:
                 self.fail("sim hold timed out, nothing recorded")
@@ -933,13 +939,16 @@ class CamNode(ArenaMixinNode):
         return ok
 
     async def call(self, client: ClientWrapper, req: object) -> bool:
+        if not await client.ensure(timeout_sec=SERVICE_TIMEOUT):
+            self.get_logger().warning(f"no {client.client.srv_name} service")
+            return False
         try:
             res = await client.call_timeout(req)
         except Exception as e:
             self.get_logger().warning(f"viewport call failed: {e}")
             return False
         if res is None:
-            self.get_logger().warning("viewport service timed out")
+            self.get_logger().warning(f"{client.client.srv_name} timed out")
             return False
         if not res.success:
             self.get_logger().warning(f"viewport call rejected: {res.message}")

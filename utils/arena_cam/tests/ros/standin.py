@@ -27,9 +27,9 @@ class Capture:
 
 
 class Runtime:
-    """The /arena surface of a sim. With `run_period_ns` a lockstep run is active and the clock moves one period per cam beat."""
+    """The /arena surface of a sim. With `run_period_ns` a lockstep run is active and the clock moves one period per cam beat. `hold_after_s` brings the hold service up late."""
 
-    def __init__(self, run_period_ns: int = 0, cutaway: bool = True) -> None:
+    def __init__(self, run_period_ns: int = 0, cutaway: bool = True, hold_after_s: float = 0.0) -> None:
         from arena_rclpy_mixins.qos import latched
         from arena_people_msgs.msg import PedestrianFrame
         from arena_runtime_msgs.msg import EnvRecord, EnvRegistry, LockstepStatus
@@ -61,7 +61,10 @@ class Runtime:
         if cutaway:
             self.node.create_service(ViewportSetCutaway, "/arena/viewport/set_cutaway", self._set_cutaway)
         self.node.create_service(ViewportCapture, "/arena/viewport/capture", self._capture, callback_group=rclpy.callback_groups.MutuallyExclusiveCallbackGroup())
-        self.node.create_service(LifecycleHold, "/arena/sim_lifecycle/hold", self._hold)
+        if hold_after_s:
+            late = self.node.create_timer(hold_after_s, lambda: (late.cancel(), self.node.create_service(LifecycleHold, "/arena/sim_lifecycle/hold", self._hold)))
+        else:
+            self.node.create_service(LifecycleHold, "/arena/sim_lifecycle/hold", self._hold)
         self.node.create_service(LifecycleStep, "/arena/sim_lifecycle/step", self._step)
         self.node.create_service(LockstepRegister, "/arena/sim_lifecycle/lockstep/register", self._register)
         self.node.create_subscription(ViewportView, "/arena/viewport/cmd_view", self._on_view, STREAM_QOS)
