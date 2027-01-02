@@ -316,8 +316,8 @@ _greeted(){
 do_run(){
     local waited=0
     _foreign_workspace && return 1
-    _host_verb_follow ""
-    local running_rc=$?
+    local running_rc=0
+    _host_verb_follow "" || running_rc=$?
     [ "$running_rc" -le 1 ] || return "$running_rc"
     if _teardown_in_flight; then
         echo "waiting for teardown to finish..."
@@ -407,8 +407,8 @@ do_run(){
         local shell_rc=$? follow_rc=1
         arena_greeted="${arena_greeted:-} $started"
         if [ -f "$_host_state/reenter" ] || [ "$shell_rc" -eq 137 ] || [ "$(arena_docker inspect --format '{{.State.Running}}' "$ID" 2>/dev/null)" != true ]; then
-            _host_verb_follow "$entered"
-            follow_rc=$?
+            follow_rc=0
+            _host_verb_follow "$entered" || follow_rc=$?
         fi
         case "$follow_rc" in
             0) source "$ARENA_DIR/_meta/docker/source" "$@" ; return $? ;;

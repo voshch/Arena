@@ -9,7 +9,7 @@ if [ $# -ne 1 ] || [ ! -f "$1" ]; then
   exit 2
 fi
 status=0
-log=$(tr -d '\r' < "$1" | sed 's/\x1b\[[0-9;]*m//g')
+log=$(tr -d '\r' < "$1" | sed 's/\x1b\[[0-9;]*[A-Za-z]//g')
 skipped=$(grep -a '^skipped:' <<< "$log" | tail -n 1 | sed 's/^skipped: *//')
 if [ "$skipped" = none ]; then
   echo "first update skipped nothing"
