@@ -236,7 +236,7 @@ arena_containers(){
 }
 
 arena_container_state(){
-    arena_docker inspect -f '{{if .State.Health}}{{with .State.Health.Status}}{{.}}{{else}}none{{end}}{{else}}none{{end}} {{.State.Status}}' "$1"
+    arena_docker inspect -f '{{if .State.Health}}{{with .State.Health.Status}}{{.}}{{else}}none{{end}}{{else}}none{{end}} {{.State.Status}} {{.State.StartedAt}}' "$1"
 }
 
 arena_container_health(){
@@ -266,7 +266,7 @@ arena_container_wait(){
                 sleep 1
                 continue
             fi
-            read -r health run <<< "$(arena_container_state "$id" 2>/dev/null)"
+            read -r health run _ <<< "$(arena_container_state "$id" 2>/dev/null)"
             if [ "$run" = running ] && { [ "$health" = healthy ] || [ "$health" = none ]; }; then
                 break
             fi

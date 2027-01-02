@@ -16,10 +16,16 @@ export shell
 _arena_greet(){
     case $- in *i*) ;; *) return 0 ;; esac
     [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || return 0
-    [ -z "${ARENA_SOURCED:-}${ARENA_GREETED:-}${BASH_EXECUTION_STRING:-}${ZSH_EXECUTION_STRING:-}${CI:-}${VSCODE_RESOLVING_ENVIRONMENT:-}${AI_AGENT:-}" ] || return 0
+    [ -z "${arena_quiet:-}${BASH_EXECUTION_STRING:-}${ZSH_EXECUTION_STRING:-}${CI:-}${VSCODE_RESOLVING_ENVIRONMENT:-}${AI_AGENT:-}" ] || return 0
+    local home='~' theme
+    case "${ARENA_GREETED:-}" in
+        "") [ -z "${ARENA_SOURCED:-}" ] || return 0 ;;
+        1) [ -z "${ARENA_CONTAINER:-}" ] || return 0 ; arena_line=${1/#"$HOME"/$home} ;;
+        *) arena_line=$ARENA_GREETED ;;
+    esac
     export ARENA_GREETED=1
-    ARENA_TERMINAL_THEME=$(ARENA_WS_DIR="$1" ARENA_DIR="$1/src/Arena" INSTALLED="$1/src/Arena/.installed" python3 -S "$1/src/Arena/_meta/tools/greet") || true
-    export ARENA_TERMINAL_THEME
+    theme=$(ARENA_WS_DIR="$1" ARENA_DIR="$1/src/Arena" INSTALLED="$1/src/Arena/.installed" python3 -S "$1/src/Arena/_meta/tools/greet" "${arena_line:-}") || true
+    [ -n "$arena_line" ] || export ARENA_TERMINAL_THEME="$theme"
 }
 
 if [ -z "${ARENA_WS_DIR:-}" ]; then
@@ -38,6 +44,7 @@ fi
 
 export ARENA_WS_DIR
 export ARENA_DIR="$ARENA_WS_DIR/src/Arena"
+arena_line=""
 _arena_greet "$ARENA_WS_DIR"
 unset -f _arena_greet
 
@@ -171,7 +178,7 @@ if [ -z ${ARENA_SOURCED+x} ] || ! typeset -f arena > /dev/null 2>&1 ; then
     r2st(){ ros2 service call "$1" "$(ros2 service type "$1")";}
 
     arena(){
-        local verb="$1"
+        local verb="$1" arena_quiet=1
         if [ -n "$verb" ] ; then
             shift
         fi
@@ -245,7 +252,7 @@ if [ -z ${ARENA_SOURCED+x} ] || ! typeset -f arena > /dev/null 2>&1 ; then
     export PS1_BACKUP
     export PS1="(Arena) $PS1_BACKUP"
     export PROMPT="(Arena) $PROMPT"
-    echo 'sourced Arena environment'
+    [ -n "$arena_line" ] || echo 'sourced Arena environment'
 fi
 
 if [ "$shell" = 'zsh' ]; then

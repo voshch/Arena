@@ -254,7 +254,7 @@ if [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ] && PYTHONPATH="$ARENA_DIR/_meta" python
     return "$host_rc" 2>/dev/null || exit "$host_rc"
 fi
 
-xhost +local:docker || true
+[ -z "${DISPLAY:-}" ] || xhost +local:docker > /dev/null || true
 
 _host_verb_follow(){
     local helper
@@ -281,6 +281,17 @@ _foreign_workspace(){
     echo "arena: container $ARENA_PROJECT_NAME-$arena_service-1 belongs to the workspace $ws. Containers are named after the workspace folder, so rename $HOST_ARENA_WS_DIR, or remove that container if its workspace is gone" >&2
 }
 
+# prints how the shell in a container started at $1 greets: nothing for the logo, 1 for silence, the workspace for the line
+_greeted(){
+    local home='~'
+    if [ -n "${CI:-}${AI_AGENT:-}${VSCODE_RESOLVING_ENVIRONMENT:-}" ]; then
+        echo 1
+        return
+    fi
+    [ -n "$1" ] || return 0
+    case "${arena_greeted:-}" in *"$1"*) echo "${HOST_ARENA_WS_DIR/#"$HOME"/$home}" ;; esac
+}
+
 do_run(){
     local waited=0
     _foreign_workspace && return 1
@@ -297,7 +308,8 @@ do_run(){
         | awk -v p="$ARENA_PROJECT_NAME-" 'index($2, p) == 1 && $2 ~ /-[0-9]+$/ { print $1 }' \
         | xargs -r ${arena_compose_sudo} docker rm -f > /dev/null; } || true
 
-    local nobuild=""
+    local nobuild="" quiet=()
+    [ -n "${arena_greeted:-}" ] && quiet=(--progress quiet)
     if arena_podman; then
         nobuild=--no-build
         arena_docker image inspect "$ARENA_IMAGE" >/dev/null 2>&1 \
@@ -305,7 +317,7 @@ do_run(){
     fi
     (
         flock -n 9 || { echo "arena: another shell is starting the container, waiting for it..." ; flock 9 ; }
-        arena_docker_compose up -d --timeout 0 $nobuild "$arena_service" 9<&-
+        arena_docker_compose "${quiet[@]}" up -d --timeout 0 $nobuild "$arena_service" 9<&-
     ) 9<"$ARENA_WS_DIR"
     local kept=""
     [ "$(arena_network)" = host ] && ! grep -qE '^[[:space:]]*ARENA_NET=.' "$ARENA_ENV_FILE" 2>/dev/null && [ -z "${ARENA_NET:-}" ] && kept="shares the host's network, so other users see its ROS traffic"
@@ -319,7 +331,9 @@ do_run(){
         return 1
     fi
 
-    case "$(arena_container_health "$arena_service")" in
+    local health started
+    read -r health _ started <<< "$(arena_container_state "$ID")"
+    case "$health" in
         healthy|none) ;;
         *)
             (
@@ -334,14 +348,13 @@ do_run(){
 
     local agent
     agent=$(arena_ssh_agent) || agent=""
-    local greeted=${arena_greeted:-}${CI:-}${AI_AGENT:-}${VSCODE_RESOLVING_ENVIRONMENT:-}
 
     if [ -n "$arena_fork" ]; then
         local fork
         fork=$(arena_docker_compose exec -T "$arena_service" /entrypoint.sh bash --norc -c '
             set -o pipefail
             source /opt/arena_ws/source >/dev/null || exit 1
-            out=$(arena fork new ${1:+"$1"} | tee /dev/stderr) || exit $?
+            out=$(arena fork new ${1:+"$1"} | tee >(grep -v ": up on release " >&2)) || exit $?
             out=${out##*$'"'"'\n'"'"'}
             printf "%s\n" "${out%%:*}"
         ' bash "$arena_fork_id" </dev/null) || return $?
@@ -354,18 +367,19 @@ do_run(){
         fi
         local fork_script='source /opt/arena_ws/source >/dev/null || exit 1; fork=$1; shift; arena fork exec "$fork" ${1:+bash} "$@"'
         if [ -t 0 ] && [ -t 1 ] && [ "$#" -eq 0 ]; then
-            arena_docker_compose exec ${greeted:+-e ARENA_GREETED=1} "$arena_service" /entrypoint.sh bash --norc -c "$fork_script" bash "$fork"
+            read -r _ _ started <<< "$(arena_container_state "$ARENA_IMAGE_TAG-$fork-$arena_service-1")"
+            arena_docker_compose exec -e "ARENA_GREETED=$(_greeted "$started")" "$arena_service" /entrypoint.sh bash --norc -c "$fork_script" bash "$fork"
             local fork_rc=$?
-            arena_greeted=1
+            arena_greeted="${arena_greeted:-} $started"
             return $fork_rc
         else
             arena_docker_compose exec -T "$arena_service" /entrypoint.sh bash --norc -c "$fork_script" bash "$fork" "$@"
         fi
     elif [ -t 0 ] && [ -t 1 ]; then
-        arena_docker_compose exec ${agent:+-e "SSH_AUTH_SOCK=$agent"} ${ARENA_ASSETS_TOKEN:+-e ARENA_ASSETS_TOKEN} ${greeted:+-e ARENA_GREETED=1} "$arena_service" /entrypoint.sh \
+        arena_docker_compose exec ${agent:+-e "SSH_AUTH_SOCK=$agent"} ${ARENA_ASSETS_TOKEN:+-e ARENA_ASSETS_TOKEN} -e "ARENA_GREETED=$(_greeted "$started")" "$arena_service" /entrypoint.sh \
             bash --rcfile /opt/arena_ws/src/Arena/_meta/docker/features/docker/rcfile -i
         local shell_rc=$?
-        arena_greeted=1
+        arena_greeted="${arena_greeted:-} $started"
         if _host_verb_follow; then
             source "$ARENA_DIR/_meta/docker/source" "$@"
             return $?

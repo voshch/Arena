@@ -470,7 +470,7 @@ Every line of every part is in `$ARENA_DATA_DIR/launch_logs/<date>-<time>-domain
 
 | Place | `anon:=false` | `anon:=true` |
 |---|---|---|
-| `source arena` | Logo with branch, commit, dev container or fork, GPU, ROS domain and network, once per terminal window, never in scripts or CI. A picture in terminals that draw the kitty graphics protocol, else three bars | None |
+| `source arena` | Logo with branch, commit, dev container or fork, GPU, ROS domain and network, once per terminal window and again after the container was restarted or replaced, else one line with branch, commit, fork and workspace, never in scripts or CI. A picture in terminals that draw the kitty graphics protocol, else three bars | None |
 | Terminal of `arena launch` | One line with version, simulator, world and robot, only on a real terminal and never in CI | None |
 | Gazebo window | Title `Arena - Gazebo`, dark or light style unless your layout under `~/.gz` has colors of its own | Title `Gazebo Sim`, stock style |
 | MuJoCo window | Title `MuJoCo : Arena` | Title `MuJoCo : MuJoCo Model` |

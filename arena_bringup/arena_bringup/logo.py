@@ -178,6 +178,12 @@ def theme(given: str = "") -> str:
     return asked.ground or os.environ.get("ARENA_TERMINAL_THEME") or "dark"
 
 
+def at_return(where: str, news: bool) -> None:
+    """Write `line` with the fork and the workspace, for a terminal that saw `greeting` already."""
+    fork = os.environ.get("ARENA_FORK", "")
+    _write(line([*([f"fork {fork}"] if fork else []), where, *([_styled(NEWS, "update available")] if news else [])]))
+
+
 def at_source(news: bool) -> str:
     """Write `greeting`, with a word on news when the upstream has any, and return the ground of the terminal."""
     term = terminal() if _color() and os.get_terminal_size(2).columns >= MIN_COLUMNS else Terminal()

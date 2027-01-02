@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the logo `source arena` shows once per terminal window, prints whether the terminal is dark or light, and looks for updates in the background."""
+"""Writes what `source arena` shows, the logo or with a workspace as argument one line, prints whether the terminal is dark or light, and looks for updates in the background."""
 
 import os
 import sys
@@ -18,7 +18,10 @@ def main() -> None:
     root = os.environ["ARENA_DIR"]
     branch, _ = branding.head()
     news, remote, ref = upstream.available(root, branch) if branch else (False, "", "")
-    print(logo.at_source(news))
+    if where := sys.argv[1]:
+        logo.at_return(where, news)
+    else:
+        print(logo.at_source(news))
     if not os.environ.get("ARENA_FORK"):
         upstream.refresh(root, remote, ref)
 

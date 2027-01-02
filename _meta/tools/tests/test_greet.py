@@ -91,7 +91,7 @@ def test_the_network_of_the_container_wins_over_the_setting(workspace: Path, ext
     assert network in _shell(workspace, BASH, SOURCE, **extra)
 
 
-@pytest.mark.parametrize("extra", [{"CI": "true"}, {"VSCODE_RESOLVING_ENVIRONMENT": "1"}, {"AI_AGENT": "x"}, {"ARENA_GREETED": "1"}])
+@pytest.mark.parametrize("extra", [{"CI": "true"}, {"VSCODE_RESOLVING_ENVIRONMENT": "1"}, {"AI_AGENT": "x"}, {"ARENA_GREETED": "1", "ARENA_CONTAINER": "1"}])
 def test_nothing_where_nobody_looks(workspace: Path, extra: dict[str, str]) -> None:
     out = _shell(workspace, BASH, SOURCE, **extra)
     assert SOURCED in out
