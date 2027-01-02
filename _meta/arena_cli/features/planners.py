@@ -9,7 +9,7 @@ from pathlib import Path
 from types import ModuleType
 from xml.etree import ElementTree
 
-from arena_cli import common, complete
+from arena_cli import common, complete, venv_store
 from arena_cli.common import Verb, make_verb
 from arena_cli.complete import Flags, LaunchArgs, Static, Union
 from arena_cli.features import Health, Steps
@@ -20,11 +20,11 @@ _SDK_SUBDIR = "arena_planners"
 DESCRIPTION = (
     "Per-planner submodule management.\n\n"
     "\b\n"
-    "  add <name...>        clone planner's submodules (alias: install)\n"
+    "  add <name...>        clone planner's submodules, fetch its weights and run its setup (alias: install)\n"
     "  rm <name...|--all>   deinit planner's submodules (alias: uninstall <name...>)\n"
     "  ls                   list planners, [x] ready, [ ] pending\n"
     "  check [--all]        verify planner submodules are initialized\n"
-    "  update               refresh initialized planner submodules and relink their weights\n"
+    "  update               refresh initialized planner submodules, their weights and their setup\n"
     "  uninstall            deinit all planner submodules\n"
     "  test [--preflight] [--lanes N] <name...|--all>  lockstep soak, or a short start-and-drive check, via the benchmark runner, over N lanes with --lanes, each in its own fork"
 )
@@ -127,10 +127,10 @@ def _git(args: list[str], arena: Path, *, check: bool = True) -> int:
 
 
 def _fetch_weights(arena: Path, planner: str) -> int:
-    """Fetch a planner's declared weights, naming the planner when one is missing."""
+    """Fetch a planner's declared weights and run its setup, naming the planner when either is incomplete."""
     rc = subprocess.run([sys.executable, "-m", "arena_planners", "fetch", planner], cwd=arena, check=False).returncode
     if rc:
-        print(f"planners: {planner} is installed but its weights are incomplete, so it will not start: fix what is named above, then run `python3 -m arena_planners fetch {planner}`", file=sys.stderr)
+        print(f"planners: {planner} is installed but its weights or its setup are incomplete, so it will not start: fix what is named above, then run `python3 -m arena_planners fetch {planner}`", file=sys.stderr)
     return rc
 
 
@@ -202,6 +202,19 @@ def cmd_add(arena: Path, args: argparse.Namespace) -> int:
     return rc
 
 
+def _sweep_setup() -> None:
+    """Delete the setup results that no planner of this workspace links and no other workspace uses."""
+    from arena_planners import setup_steps
+
+    if os.environ.get("ARENA_FORK"):
+        return
+    removed, kept = setup_steps.sweep(venv_store.setup_references(Path(common._env("ARENA_WS_DIR"))))
+    for name in removed:
+        print(f"planners: setup result {name[:12]} deleted, no planner uses it")
+    for name in kept:
+        print(f"planners: setup result {name[:12]} kept in {setup_steps.results_root()}, another workspace may use it")
+
+
 def cmd_rm(arena: Path, args: argparse.Namespace) -> int:
     reg = _registry()
     subs = reg.submodule_paths(arena)
@@ -260,6 +273,7 @@ def cmd_rm(arena: Path, args: argparse.Namespace) -> int:
             sub_path = Path(p).relative_to(_SDK_SUBDIR).as_posix()
             _git(["submodule", "deinit", "-f", sub_path], sdk, check=False)
             done.add(p)
+    _sweep_setup()
     return rc
 
 
@@ -288,6 +302,7 @@ def cmd_uninstall(arena: Path, _args: argparse.Namespace) -> int:
         if status.get(p) == "init":
             sub_path = Path(p).relative_to(_SDK_SUBDIR).as_posix()
             _git(["submodule", "deinit", "-f", sub_path], sdk, check=False)
+    _sweep_setup()
     return 0
 
 

@@ -96,3 +96,13 @@ def test_gc_does_nothing_inside_a_fork(tmp_path: Path) -> None:
     finally:
         del os.environ["ARENA_FORK"]
     assert not (tmp_path / ".uv" / "venvs" / ".gc").exists()
+
+
+def test_a_planners_setup_links_count_as_references(tmp_path: Path) -> None:
+    trees = (tmp_path, tmp_path / "build" / ".forks" / "releases" / "r", tmp_path / "build" / ".forks" / "casper" / "upper")
+    for name, tree in zip(("a", "b", "c"), trees, strict=True):
+        links = tree / "src" / "Arena" / "arena_planners" / "planners" / "toy" / "setup"
+        links.mkdir(parents=True)
+        (links / "server").symlink_to(f"/opt/arena_ws/.venvs/{name}")
+    assert venv_store.setup_references(tmp_path) == {"a", "b", "c"}
+    assert venv_store.references(tmp_path) == {"a", "b", "c"}

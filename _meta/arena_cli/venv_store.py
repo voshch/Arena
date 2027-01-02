@@ -14,22 +14,26 @@ def _dirs(path: Path) -> Iterator[Path]:
         yield from (Path(e.path) for e in os.scandir(path) if e.is_dir(follow_symlinks=False))
 
 
-def _builds(ws: Path) -> Iterator[Path]:
-    build = ws / "build"
-    yield build
-    forks = build / ".forks"
-    for release in _dirs(forks / "releases"):
-        yield release / "build"
+def _trees(ws: Path) -> Iterator[Path]:
+    yield ws
+    forks = ws / "build" / ".forks"
+    yield from _dirs(forks / "releases")
     for fork in _dirs(forks):
         if fork.name != "releases":
-            yield fork / "upper" / "build"
+            yield fork / "upper"
+
+
+def setup_references(ws: Path) -> set[str]:
+    """Names of the setup results linked by a planner in the dev tree, a release or a fork's upper layer."""
+    links = (link for tree in _trees(ws) for link in tree.glob("src/Arena/arena_planners/planners/*/setup/*"))
+    return {os.path.basename(os.readlink(link)) for link in links if link.is_symlink()}
 
 
 def references(ws: Path) -> set[str]:
-    """Store entries named by a venv symlink in the dev build, a release or a fork's upper layer."""
-    refs: set[str] = set()
-    for build in _builds(ws):
-        for pkg in _dirs(build):
+    """Store entries named by a planner's setup link or a venv symlink in the dev build, a release or a fork's upper layer."""
+    refs = setup_references(ws)
+    for tree in _trees(ws):
+        for pkg in _dirs(tree / "build"):
             venv = pkg / "venv"
             if venv.is_symlink():
                 refs.add(os.path.basename(os.readlink(venv)))
