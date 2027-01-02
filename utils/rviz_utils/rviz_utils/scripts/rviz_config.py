@@ -176,7 +176,7 @@ class ConfigFileGenerator(ArenaMixinNode):
                         name="rviz2",
                         namespace=self._TASKGEN_NODE,
                         arguments=['-d', config_file, '-t', title, *(self._look.window_arguments() if self._look else ())],
-                        additional_env=self._look.window_environment() if self._look else {},
+                        additional_env={**(self._look.window_environment() if self._look else {}), "QT_SCALE_FACTOR_ROUNDING_POLICY": os.environ.get("QT_SCALE_FACTOR_ROUNDING_POLICY", "Round")},
                         parameters=rviz_parameters,
                         remappings=[('/tf', viewer_tf), ('/tf_static', self._tf_namespace + '/tf_static')],
                         output="screen",
