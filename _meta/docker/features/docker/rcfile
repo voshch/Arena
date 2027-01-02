@@ -9,3 +9,4 @@ HISTFILE="$ARENA_DATA_DIR/.bash_history"
 cp -n ~/.bash_history "$HISTFILE" 2>/dev/null
 shopt -s histappend
 PS0='${ history -a; }'"${PS0:-}"
+PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND; }trap 'exit 0' EXIT"
