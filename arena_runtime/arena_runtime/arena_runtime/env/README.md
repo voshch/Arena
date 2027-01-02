@@ -333,7 +333,9 @@ over a loop ends `dropped`.
 
 `runtime/spawn_static` and `runtime/spawn_dynamic` spawn one obstacle into a running
 episode, `runtime/spawn_robot` queues or spawns one robot. Without a pose,
-[`placement.py`](placement.py) picks a free one. Each adds a reason to
+[`placement.py`](placement.py) picks a free one. A pose, here and in `runtime/move`,
+is in the shared `map` frame or in the env's own `<prefix>/map`, any other frame
+is refused. Each adds a reason to
 `EpisodeRecord.integrity`, `spawn_robot` and `despawn_robot` only while an
 episode is running.
 

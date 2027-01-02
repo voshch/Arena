@@ -86,7 +86,7 @@ from arena_runtime.env.task_markers import task_markers
 from arena_runtime.lockstep import UNCONFIRMED_CHANNEL_PREFIX, unconfirmed_channels
 from arena_runtime.node_params import TASK_LAYER
 from arena_runtime.registry import _SLOT_IDS
-from arena_runtime.shared import DynamicObstacle, Obstacle, Orientation, Pose, Position, Robot, env_limits, footprint_radius
+from arena_runtime.shared import DynamicObstacle, FrameNamespace, Obstacle, Pose, Position, Robot, env_limits, footprint_radius
 
 if typing.TYPE_CHECKING:
     from arena_runtime.env.robot_manager import RobotManager
@@ -137,11 +137,6 @@ def stamp_task_event(event: TaskEvent, t: float) -> dict[str, object]:
 
 def task_event_msg(event: TaskEvent, t: float) -> arena_runtime_msgs.msg.TaskEvent:
     return arena_runtime_msgs.msg.TaskEvent(task=event.task, kind=event.kind, robot=event.robot, t=t, detail=json.dumps(dict(event.detail)))
-
-
-def _is_map_frame(frame_id: str) -> bool:
-    """Empty, map, or an env's namespaced map frame (env_0/map), all carrying realized map coordinates."""
-    return frame_id in ("", "map") or frame_id.endswith("/map")
 
 
 def _extension_name(model: str) -> str:
@@ -1320,12 +1315,21 @@ class EpisodeNode(EnvNode):
         response.namespaces = encode_namespaces(self._task_layer.mode_namespaces())
         return response
 
+    def _local_pose(self, stamped: geometry_msgs.msg.PoseStamped) -> Pose:
+        """A request pose in the env's own frame, given in the shared map frame or in the env's `<prefix>/map`."""
+        pose = Pose.from_msg(stamped.pose)
+        frame = stamped.header.frame_id
+        if frame in ("", "map"):
+            return self._realizer.ezilear(pose)
+        own = FrameNamespace(self._realizer.get_config().prefix).tf("map").strip("/")
+        if frame != own:
+            raise ValueError(f"pose must be in the map frame, 'map' or this env's {own!r}, got {frame!r}")
+        return pose
+
     def _pose_from_request(self, stamped: geometry_msgs.msg.PoseStamped) -> Pose:
-        """A map-frame request pose, shifted back into the world frame the task modes place entities in."""
-        if not _is_map_frame(stamped.header.frame_id):
-            raise ValueError(f"pose must be in the map frame, got {stamped.header.frame_id!r}")
-        p = stamped.pose.position
-        return self._realizer.ezilear(Pose(Position(p.x, p.y), orientation=Orientation.from_msg(stamped.pose.orientation)))
+        """The planar part of a request pose in the env's own frame, where the task modes place entities."""
+        local = self._local_pose(stamped)
+        return Pose(Position(local.position.x, local.position.y), local.orientation)
 
     async def _cb_spawn_static(
         self,
@@ -1444,19 +1448,15 @@ class EpisodeNode(EnvNode):
             response.success = False
             response.error_msg = "task generator not initialized"
             return response
-        if not _is_map_frame(request.pose.header.frame_id):
-            response.success = False
-            response.error_msg = f"pose must be in the map frame, got {request.pose.header.frame_id!r}"
-            return response
         try:
+            local = self._local_pose(request.pose)
             manager = self._robots_manager.managers.get(request.entity)
             if manager is not None:
-                local = self._realizer.ezilear(Pose.from_msg(request.pose.pose))
                 async with self._reset_lock:
                     await manager.move(local)
             else:
                 try:
-                    await self.markers.move(request.entity, request.pose.pose)
+                    await self.markers.move(request.entity, self._realizer.realize(local).to_msg())
                 except KeyError:
                     response.success = False
                     response.error_msg = f"unknown entity {request.entity!r}"
