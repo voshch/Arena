@@ -1,11 +1,12 @@
 """Host verbs: commands that run outside the dev container, in a helper container on the host's engine."""
 
 import dataclasses
+import hashlib
 import json
 import os
 import sys
 
-from arena_cli import features
+from arena_cli import features, hostlog
 from arena_cli.common import CLIError, _env
 
 
@@ -22,6 +23,7 @@ class HostVerb:
 HOST_VERBS: tuple[HostVerb, ...] = (HostVerb(("upgrade",), "move the workspace to another distro branch: new image, fresh builds, features back, healthcheck"),)
 
 HELPER_ENV = "ARENA_HOST_HELPER"
+HALF_ENV = "ARENA_HOST_HALF"
 STATE_DIR = ".arena-host"
 REENTER = "reenter"
 LOG = "last.log"
@@ -134,6 +136,36 @@ def helper_command(argv: list[str], origin: dict[str, str], image: str, gpu: boo
     ]
 
 
+CANNOT_FOLLOW = "This terminal cannot follow it: the log stops here when the container is replaced. To see it to the end: 'exit', 'source arena', then the same command again."
+
+
+def terminal_follows() -> bool:
+    """Whether the terminal this process runs in shows a host verb past the end of the container: always on the host, in the container only under a `source arena` that names its version."""
+    return outside() or bool(os.environ.get(HALF_ENV))
+
+
+def outdated_half() -> bool:
+    """Whether the `source arena` that opened this shell was read from other files than the checkout holds now."""
+    if outside() or os.environ.get("ARENA_FORK") or os.environ.get(hostlog.RUN_ENV):
+        return False
+    half = hashlib.sha1(usedforsecurity=False)
+    for name in ("source", "lib"):
+        with open(os.path.join(_env("ARENA_DIR"), "_meta", "docker", name), "rb") as f:
+            half.update(f.read())
+    return os.environ.get(HALF_ENV) != half.hexdigest()
+
+
+def _finished() -> bool:
+    """Whether the last host verb got to its closing line."""
+    last, started = (os.path.join(state_dir(), name) for name in ("last", "started"))
+    return os.path.exists(last) and os.path.exists(started) and os.path.getmtime(last) >= os.path.getmtime(started)
+
+
+def shown_by() -> str:
+    """Which command shows the running host verb, from where this process runs."""
+    return f"'docker logs -f {helper_name()}' shows it again" if features.in_container() else "'source arena' shows it again"
+
+
 def escape(argv: list[str]) -> int:
     """Run argv in the helper container and follow its output, the helper outlives this process and the dev container. An upgrade asks here first, the helper has no terminal."""
     if argv[0] == "upgrade" and not {"--yes", "--clean"} & set(argv):
@@ -143,7 +175,7 @@ def escape(argv: list[str]) -> int:
     name = helper_name()
     running = features.engine_output(["inspect", "--format", "{{.State.Running}}", name])
     if running is not None and running.strip() == "true":
-        raise CLIError(f"a host verb is already running in {name}, follow it with 'docker logs -f {name}'")
+        raise CLIError(f"a host verb is already running in {name}. {shown_by()}")
     if running is not None:
         features.engine_output(["rm", name])
     ids = features.containers("arena", all_states=True)
@@ -161,12 +193,18 @@ def escape(argv: list[str]) -> int:
         raise CLIError(f"could not start the helper container {name}")
     log = os.path.join(workspace(), STATE_DIR, LOG)
     print(f"arena: running outside the container in {name}, log {log}", flush=True)
+    if not terminal_follows():
+        print(f"arena: {CANNOT_FOLLOW}", flush=True)
     try:
         features.engine(["logs", "-f", name])
         code = (features.engine_output(["wait", name]) or "1").strip()
     except KeyboardInterrupt:
-        print(f"\narena: {name} keeps running, follow it with 'docker logs -f {name}'")
+        print(f"\narena: stopped following, {name} goes on. {shown_by()}, the whole log is {log}")
         return 130
+    if code == "0" and not inner:
+        print("arena: 'source arena' enters the container")
+    if code != "0" and not inner and not _finished():
+        print(f"arena: {name} was stopped before it finished, the same command again goes on from there, the log is {log}")
     return int(code) if code.isdigit() else 1
 
 

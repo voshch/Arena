@@ -191,6 +191,23 @@ def test_only_a_yes_starts_the_upgrade(workspace: Path, monkeypatch: pytest.Monk
     assert not (workspace / host.STATE_DIR).exists()
 
 
+@pytest.mark.parametrize(("answer", "started"), [("anyway", True), ("y", False), ("", False)])
+def test_a_terminal_that_cannot_follow_starts_the_upgrade_only_on_a_typed_anyway(workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], answer: str, started: bool) -> None:
+    monkeypatch.setenv("ARENA_CONTAINER", "1")
+    monkeypatch.delenv(host.HALF_ENV, raising=False)
+    terminal, typed = pty.openpty()
+    os.write(terminal, f"{answer}\n".encode())
+    monkeypatch.setattr(sys, "stdin", os.fdopen(typed))
+    if started:
+        with pytest.raises(CLIError, match="no arena image to run the host verb from"):
+            upgrade.ask("old", "new")
+    else:
+        assert upgrade.ask("old", "new") == 1
+    out = capsys.readouterr().out
+    assert host.CANNOT_FOLLOW in out and "Type 'anyway' to start it without the log, Enter stops" in out
+    assert out.endswith("nothing was changed\n") != started
+
+
 def test_a_dry_run_names_the_steps_and_how_to_run_them(workspace: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert upgrade.run(["new", "--dry-run"]) == 0
     out = capsys.readouterr().out

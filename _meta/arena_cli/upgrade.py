@@ -197,15 +197,17 @@ def ask(old: str, branch: str) -> int:
   - move the old build aside
   - build the new image, then all packages
   - reinstall your features and run the health check""")
+    if not host.terminal_follows():
+        print(host.CANNOT_FOLLOW)
     if not sys.stdin.isatty():
         print(f"nothing was changed, there is no terminal to ask in: 'arena upgrade {branch} --yes' starts it")
         return 1
     try:
-        answer = input("Continue? [y/N] ")
+        answer = input("Continue? [y/N] " if host.terminal_follows() else "Type 'anyway' to start it without the log, Enter stops: ")
     except (EOFError, KeyboardInterrupt):
         print()
         answer = ""
-    if answer.strip().lower() not in ("y", "yes"):
+    if answer.strip().lower() not in (("y", "yes") if host.terminal_follows() else ("anyway",)):
         print("nothing was changed")
         return 1
     return host.escape(["upgrade", branch, "--yes"])
