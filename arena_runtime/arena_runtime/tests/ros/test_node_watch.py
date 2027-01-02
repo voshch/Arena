@@ -202,14 +202,15 @@ def test_a_frozen_process_is_named(rclpy_context: object) -> None:
 def test_a_removed_robots_frozen_node_is_neither_pinged_nor_named(rclpy_context: object) -> None:
     async def scenario(pinger: typing.Any, children: dict[str, subprocess.Popen]) -> None:
         robot = subprocess.Popen([sys.executable, "-c", _CHILD, "move_group", f"{NS}/fr3_0"])
+        frozen = f"{NS}/fr3_0/move_group/get_parameters"
         try:
             await _until_all_answer(pinger, 5)
+            assert frozen in pinger._clients
             os.kill(robot.pid, signal.SIGSTOP)
             pinger.forget_under(f"{NS}/fr3_0")
             for _ in range(3):
-                started = time.monotonic()
                 assert await _ping(pinger) is None
-                assert time.monotonic() - started < TIMEOUT
+                assert frozen not in pinger._clients
         finally:
             robot.kill()
             robot.wait()
