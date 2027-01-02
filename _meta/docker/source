@@ -40,6 +40,7 @@ export HOST_GID
 
 export arena_compose_sudo="${ARENA_HOST_HELPER:+sudo -E}"
 source "$ARENA_DIR/_meta/docker/lib"
+_arena_host_half=$(cat "$ARENA_DIR/_meta/docker/source" "$ARENA_DIR/_meta/docker/lib" | sha1sum | cut -c1-40)
 
 arena_service="arena"
 
@@ -232,18 +233,24 @@ if [ -n "${ARENA_HOST_HELPER:-}" ]; then
     export INSTALLED="$ARENA_DIR/.installed" PYTHONUNBUFFERED=1
     cd "$ARENA_WS_DIR" || exit 1
     if [ -n "${ARENA_HOST_LOGGED:-}" ]; then
-        PYTHONPATH="$ARENA_DIR/_meta" python3 -m arena_cli "$@"
-        exit $?
+        [ -n "${ARENA_HOST_CLEAN:-}" ] && PYTHONPATH="$ARENA_DIR/_meta" exec python3 -m arena_cli "$@"
+        cp "$_host_state/last.log" "$_host_state/last.log.new" && mv "$_host_state/last.log.new" "$_host_state/last.log"
+        PYTHONPATH="$ARENA_DIR/_meta" python3 -m arena_cli "$@" 2>&1 | PYTHONPATH="$ARENA_DIR/_meta" python3 -m arena_cli.hostlog "$_host_state/last.log"
+        exit "${PIPESTATUS[0]}"
     fi
     mkdir -p "$_host_state"
-    export ARENA_HOST_LOGGED=1
+    rm -f "$_host_state/last.log"
+    date +%s > "$_host_state/started"
+    export ARENA_HOST_LOGGED=1 ARENA_HOST_CLEAN=1
     {
         PYTHONPATH="$ARENA_DIR/_meta" python3 -m arena_cli "$@"
         host_rc=$?
         rm -f "$_host_state/reenter"
-        printf 'arena %s: %s, %s\n' "$*" "$([ "$host_rc" -eq 0 ] && echo ok || echo "failed ($host_rc)")" "$(date '+%Y-%m-%d %H:%M:%S')" | tee "$_host_state/last"
+        printf 'arena %s: %s, %s\n' "$*" "$([ "$host_rc" -eq 0 ] && echo ok || echo "failed ($host_rc)")" "$(date '+%Y-%m-%d %H:%M:%S %Z')" | tee "$_host_state/last"
+        [ "$host_rc" -eq 0 ] || echo "arena: 'source arena $*' in $ARENA_WS_DIR runs it again, the whole log is $_host_state/last.log"
+        [ "$ARENA_WS_DIR/build/.update-skipped" -nt "$_host_state/started" ] && echo "update incomplete, skipped: $(cat "$ARENA_WS_DIR/build/.update-skipped")"
         exit "$host_rc"
-    } 2>&1 | tee "$_host_state/last.log"
+    } 2>&1 | PYTHONPATH="$ARENA_DIR/_meta" python3 -m arena_cli.hostlog "$_host_state/last.log"
     exit "${PIPESTATUS[0]}"
 fi
 
@@ -256,14 +263,28 @@ fi
 
 [ -z "${DISPLAY:-}" ] || xhost +local:docker > /dev/null || true
 
+_host_verb_running(){
+    [ -n "$(arena_docker ps -q --filter "name=^$ARENA_PROJECT_NAME-host\$" 2>/dev/null)" ]
+}
+
+# shows the host verb that runs, or that started since epoch second $1, to its end: 1 when there is none, 2 when it failed, 130 when Ctrl-C stopped the showing
 _host_verb_follow(){
-    local helper
-    [ -f "$_host_state/reenter" ] || return 1
-    helper=$(head -n1 "$_host_state/reenter")
-    echo "arena: the container was recreated by a host verb, following $helper..."
-    arena_docker logs -f --tail 5 "$helper" 2> /dev/null || true
-    rm -f "$_host_state/reenter"
-    return 0
+    local helper="$ARENA_PROJECT_NAME-host" begun
+    begun=$(cat "$_host_state/started" 2>/dev/null)
+    _host_verb_running || { [ -n "$1" ] && [ "${begun:-0}" -ge "$1" ]; } || return 1
+    printf '%s\n\n' "arena: a host verb runs in $helper, following it (Ctrl-C stops only the following)..."
+    while true; do
+        ( trap 'kill $! ; exit 130' INT ; ${arena_compose_sudo} docker logs -f --tail 5 "$helper" 2> /dev/null & wait $! )
+        if [ $? -eq 130 ]; then
+            printf '\n%s\n' "arena: stopped following, $helper goes on. 'source arena' shows it again, the whole log is $_host_state/last.log"
+            return 130
+        fi
+        _host_verb_running || break
+        sleep 1
+    done
+    [ "$(arena_docker wait "$helper" 2>/dev/null)" = 0 ] && return 0
+    [ "$_host_state/last" -nt "$_host_state/started" ] || echo "arena: $helper was stopped before it finished, the same command again goes on from there, the log is $_host_state/last.log"
+    return 2
 }
 
 _teardown_in_flight(){
@@ -295,10 +316,9 @@ _greeted(){
 do_run(){
     local waited=0
     _foreign_workspace && return 1
-    if [ -n "$(arena_docker ps -q --filter "name=^$ARENA_PROJECT_NAME-host\$" 2>/dev/null)" ]; then
-        echo "arena: a host verb is running in $ARENA_PROJECT_NAME-host, following it..."
-        arena_docker logs -f --tail 5 "$ARENA_PROJECT_NAME-host" 2> /dev/null && arena_docker wait "$ARENA_PROJECT_NAME-host" > /dev/null || return 130
-    fi
+    _host_verb_follow ""
+    local running_rc=$?
+    [ "$running_rc" -le 1 ] || return "$running_rc"
     if _teardown_in_flight; then
         echo "waiting for teardown to finish..."
         while _teardown_in_flight; do
@@ -380,15 +400,21 @@ do_run(){
             arena_docker_compose exec -T "$arena_service" /entrypoint.sh bash --norc -c "$fork_script" bash "$fork" "$@"
         fi
     elif [ -t 0 ] && [ -t 1 ]; then
-        arena_docker_compose exec ${agent:+-e "SSH_AUTH_SOCK=$agent"} ${ARENA_ASSETS_TOKEN:+-e ARENA_ASSETS_TOKEN} -e "ARENA_GREETED=$(_greeted "$started")" "$arena_service" /entrypoint.sh \
+        local entered
+        entered=$(date +%s)
+        arena_docker_compose exec -e "ARENA_HOST_HALF=$_arena_host_half" ${agent:+-e "SSH_AUTH_SOCK=$agent"} ${ARENA_ASSETS_TOKEN:+-e ARENA_ASSETS_TOKEN} -e "ARENA_GREETED=$(_greeted "$started")" "$arena_service" /entrypoint.sh \
             bash --rcfile /opt/arena_ws/src/Arena/_meta/docker/features/docker/rcfile -i
-        local shell_rc=$?
+        local shell_rc=$? follow_rc=1
         arena_greeted="${arena_greeted:-} $started"
-        if _host_verb_follow; then
-            source "$ARENA_DIR/_meta/docker/source" "$@"
-            return $?
+        if [ -f "$_host_state/reenter" ] || [ "$shell_rc" -eq 137 ] || [ "$(arena_docker inspect --format '{{.State.Running}}' "$ID" 2>/dev/null)" != true ]; then
+            _host_verb_follow "$entered"
+            follow_rc=$?
         fi
-        return $shell_rc
+        case "$follow_rc" in
+            0) source "$ARENA_DIR/_meta/docker/source" "$@" ; return $? ;;
+            1) return $shell_rc ;;
+            *) return $follow_rc ;;
+        esac
     else
         # non-tty
         arena_docker_compose exec -T ${agent:+-e "SSH_AUTH_SOCK=$agent"} ${ARENA_ASSETS_TOKEN:+-e ARENA_ASSETS_TOKEN} "$arena_service" /entrypoint.sh bash --norc -c '

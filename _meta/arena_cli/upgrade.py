@@ -235,15 +235,17 @@ def ask(old: str, branch: str) -> int:
   - move the old build aside
   - build the new image, then all packages
   - reinstall your features and run the health check""")
+    if not host.terminal_follows():
+        print(host.CANNOT_FOLLOW)
     if not sys.stdin.isatty():
         print(f"nothing was changed, there is no terminal to ask in: 'arena upgrade {branch} --yes' starts it")
         return 1
     try:
-        answer = input("Continue? [y/N] ")
+        answer = input("Continue? [y/N] " if host.terminal_follows() else "Type 'anyway' to start it without the log, Enter stops: ")
     except (EOFError, KeyboardInterrupt):
         print()
         answer = ""
-    if answer.strip().lower() not in ("y", "yes"):
+    if answer.strip().lower() not in (("y", "yes") if host.terminal_follows() else ("anyway",)):
         print("nothing was changed")
         return 1
     return host.escape(["upgrade", branch, "--yes"])
@@ -493,6 +495,8 @@ def arrive(path: str) -> int:
     if past_build(state):
         print(f"arena upgrade: the attempt before built everything and failed in {', '.join(state['failed'])}, going on from there")
         return close(path, state, finish(state))
+    if features.containers("arena"):
+        host.replacing()
     if features.containers("arena", all_states=True) and features.remove("arena"):
         raise CLIError("could not remove the arena container")
     if "aside" not in state:
@@ -509,7 +513,11 @@ def arrive(path: str) -> int:
             write_state(path, state)
             print(f"arena upgrade: moved what the attempt before built ({', '.join(built)}) to {os.path.join(host.workspace(), host.STATE_DIR, attempt)}, 'arena upgrade {CLEAN}' removes it later")
     failed = []
-    if features.build(["arena"]):
+    print(f"arena upgrade: building the image of {state['to']}, this downloads several GB", flush=True)
+    built = features.build(["arena"])
+    if not built:
+        print("arena upgrade: starting the new container, its first boot updates the repos and compiles the workspace, this is the longest step", flush=True)
+    if built:
         failed.append(f"the image of {state['to']}")
     elif host.recreate(force=True):
         failed.append("the first boot of the new container")

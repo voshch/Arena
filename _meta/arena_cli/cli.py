@@ -783,6 +783,8 @@ def update(args: list[str]) -> None:
     probe = subprocess.run(["python", "-c", "import pip.__main__"], capture_output=True, check=False)
     if probe.returncode:
         subprocess.run(["python", "-m", "ensurepip", "--upgrade"], stdout=subprocess.DEVNULL, check=False)
+    if sys.stdout.isatty() and _host.outdated_half():
+        print("The host side of this terminal is older than the checkout now: 'exit' and 'source arena' again, before the next 'arena upgrade' at the latest.")
     sys.exit(rc)
 
 

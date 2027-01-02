@@ -524,6 +524,18 @@ def unbuilt_lines(left: Mapping[str, str]) -> list[str]:
     return [f"not built: {', '.join(package for package in left if left[package] == why)}: {why}" for why in dict.fromkeys(left.values())]
 
 
+LONG_PACKAGES = {"gz-rendering": "Gazebo's rendering", "gz-sim": "Gazebo"}
+MANY_PACKAGES = 20
+
+
+def long_build(packages: list[str]) -> str:
+    """What to say before a build that takes long, empty for a short one."""
+    named = [f"{title} ({package})" for package, title in LONG_PACKAGES.items() if package in packages]
+    if named:
+        return f"compiling {' and '.join(named)} from source"
+    return f"compiling {len(packages)} packages" if len(packages) >= MANY_PACKAGES else ""
+
+
 def build_main(argv: list[str]) -> int:
     """Run colcon build with the workspace package-skip and cmake-args logic, then collect the venv store, 3 when packages did not build. Assumes cwd is ARENA_WS_DIR."""
     import subprocess
@@ -589,6 +601,8 @@ def build_main(argv: list[str]) -> int:
         return 0
 
     print(f"BUILDING: colcon build {' '.join(display_args)} {' '.join(args)}")
+    if long := long_build(build_packages if skip_old == "1" else [package for package, _, _ in _rows(listing) if package]):
+        print(f"{long}, this takes a while and uses all cores", flush=True)
 
     states = {package: _source_state(src_path) for package, src_path, _ in _rows(listing) if package}
     started = time.time_ns()

@@ -154,6 +154,13 @@ def engine_output(args: list[str]) -> str | None:
     return None if p.returncode else p.stdout
 
 
+def engine_log(container: str, since: str = "") -> list[tuple[str, str]]:
+    """The time and text of every whole line a container printed, from the time `since` on, that one included."""
+    command = ["bash", "-c", 'arena_docker logs --timestamps "$@"', "arena_docker", *(["--since", since] if since else []), container]
+    done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    return [(line.partition(" ")[0], line.partition(" ")[2]) for line in done.stdout.decode("utf-8", "replace").split("\n")[:-1]]
+
+
 def containers(service: str, all_states: bool = False) -> list[str]:
     """Container ids of a compose service, running only unless all_states."""
     flags = ["-a"] if all_states else []

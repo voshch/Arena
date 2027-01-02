@@ -1,11 +1,13 @@
 """Host verbs: commands that run outside the dev container, in a helper container on the host's engine."""
 
 import dataclasses
+import hashlib
 import json
 import os
 import sys
+import time
 
-from arena_cli import features
+from arena_cli import features, hostlog
 from arena_cli.common import CLIError, _env
 
 
@@ -27,6 +29,7 @@ HOST_VERBS: tuple[HostVerb, ...] = (
 
 HELPER_ENV = "ARENA_HOST_HELPER"
 FOLLOWED_ENV = "ARENA_FOLLOWED"
+HALF_ENV = "ARENA_HOST_HALF"
 STATE_DIR = ".arena-host"
 REENTER = "reenter"
 LOG = "last.log"
@@ -138,6 +141,36 @@ def helper_command(argv: list[str], origin: dict[str, str], image: str, gpu: boo
     ]
 
 
+CANNOT_FOLLOW = "This terminal cannot follow it: the log stops here when the container is replaced. To see it to the end: 'exit', 'source arena', then the same command again."
+
+
+def terminal_follows() -> bool:
+    """Whether the terminal this process runs in shows a host verb past the end of the container: always on the host, in the container only under a `source arena` that names its version."""
+    return outside() or bool(os.environ.get(HALF_ENV))
+
+
+def outdated_half() -> bool:
+    """Whether the `source arena` that opened this shell was read from other files than the checkout holds now."""
+    if outside() or os.environ.get("ARENA_FORK") or os.environ.get(hostlog.RUN_ENV):
+        return False
+    half = hashlib.sha1(usedforsecurity=False)
+    for name in ("source", "lib"):
+        with open(os.path.join(_env("ARENA_DIR"), "_meta", "docker", name), "rb") as f:
+            half.update(f.read())
+    return os.environ.get(HALF_ENV) != half.hexdigest()
+
+
+def _finished() -> bool:
+    """Whether the last host verb got to its closing line."""
+    last, started = (os.path.join(state_dir(), name) for name in ("last", "started"))
+    return os.path.exists(last) and os.path.exists(started) and os.path.getmtime(last) >= os.path.getmtime(started)
+
+
+def shown_by() -> str:
+    """Which command shows the running host verb, from where this process runs."""
+    return f"'docker logs -f {helper_name()}' shows it again" if features.in_container() else "'source arena' shows it again"
+
+
 def escape(argv: list[str]) -> int:
     """Run argv in the helper container and follow its output, the helper outlives this process and the dev container. An upgrade asks here first, the helper has no terminal."""
     if argv[0] == "upgrade" and not {"--yes", "--clean"} & set(argv):
@@ -147,7 +180,7 @@ def escape(argv: list[str]) -> int:
     name = helper_name()
     running = features.engine_output(["inspect", "--format", "{{.State.Running}}", name])
     if running is not None and running.strip() == "true":
-        raise CLIError(f"a host verb is already running in {name}, follow it with 'docker logs -f {name}'")
+        raise CLIError(f"a host verb is already running in {name}. {shown_by()}")
     if running is not None:
         features.engine_output(["rm", name])
     ids = features.containers("arena", all_states=True)
@@ -165,12 +198,18 @@ def escape(argv: list[str]) -> int:
         raise CLIError(f"could not start the helper container {name}")
     log = os.path.join(workspace(), STATE_DIR, LOG)
     print(f"arena: running outside the container in {name}, log {log}", flush=True)
+    if not terminal_follows():
+        print(f"arena: {CANNOT_FOLLOW}", flush=True)
     try:
         features.engine(["logs", "-f", name])
         code = (features.engine_output(["wait", name]) or "1").strip()
     except KeyboardInterrupt:
-        print(f"\narena: {name} keeps running, follow it with 'docker logs -f {name}'")
+        print(f"\narena: stopped following, {name} goes on. {shown_by()}, the whole log is {log}")
         return 130
+    if code == "0" and not inner:
+        print("arena: 'source arena' enters the container")
+    if code != "0" and not inner and not _finished():
+        print(f"arena: {name} was stopped before it finished, the same command again goes on from there, the log is {log}")
     return int(code) if code.isdigit() else 1
 
 
@@ -185,6 +224,12 @@ def intercept(argv: list[str]) -> int | None:
     return escape(argv)
 
 
+def replacing() -> None:
+    """Say what becomes of the shells in the dev container before it is replaced, with time for the line to reach them."""
+    print("arena: the dev container is replaced now and the shells in it end. This goes on, 'source arena' on the host shows it again", flush=True)
+    time.sleep(1)
+
+
 def mark_reenter() -> None:
     """Tell the `source arena` whose shell is about to end to follow this helper and enter the new container."""
     with open(os.path.join(state_dir(), REENTER), "w") as f:
@@ -192,8 +237,9 @@ def mark_reenter() -> None:
 
 
 def inside(*command: str) -> int:
-    """Run a command in the dev container's arena environment."""
-    return features.compose(["exec", "-T", "-e", f"{FOLLOWED_ENV}=1", "arena", "/entrypoint.sh", "bash", "--norc", "-c", 'source /opt/arena_ws/source > /dev/null; "$@"', "bash", *command])
+    """Run a command in the dev container's arena environment, on a terminal of its own unless it draws its rows for a follower itself."""
+    script = '"$@"' if command == ("arena", "healthcheck") else 'PYTHONPATH="$ARENA_DIR/_meta${PYTHONPATH:+:$PYTHONPATH}" python3 -m arena_cli.hostlog --run bash -c \'"$@"\' bash "$@"'
+    return features.compose(["exec", "-T", "-e", f"{FOLLOWED_ENV}=1", "arena", "/entrypoint.sh", "bash", "--norc", "-c", f"source /opt/arena_ws/source > /dev/null; {script}", "bash", *command])
 
 
 BOOT_LOCK = "/tmp/arena-first-boot.lock"
@@ -204,18 +250,35 @@ def _setup_ended(container: str) -> bool:
     return features.engine(["exec", container, "sh", "-c", f"test -e {BOOT_LOCK} && ! test -e /.built && flock -n {BOOT_LOCK} true"]) == 0
 
 
-def _wait_first_boot(container: str, limit: float) -> int:
-    """Print the container's output as it grows until it is healthy, 1 when it exits, its setup ends without finishing, or the limit passes."""
-    import time
+class _Printed:
+    """Prints what a container printed since the last call. Podman refuses to follow a journald log through its socket, so the log is read from the last time on."""
 
-    shown, ended, deadline = 0, 0, time.monotonic() + limit
-    lines: list[str] = []
+    def __init__(self, container: str) -> None:
+        self.container = container
+        self.last = ""
+        self.shown = 0
+
+    def __call__(self) -> None:
+        skip = self.shown
+        for when, text in features.engine_log(self.container, self.last):
+            if when == self.last and skip:
+                skip -= 1
+                continue
+            self.shown = self.shown + 1 if when == self.last else 1
+            self.last = when
+            print(text, flush=True)
+
+
+STATE_EVERY = 5
+
+
+def _wait_first_boot(container: str, limit: float) -> int:
+    """Print what the container prints until it is healthy, 1 when it exits, its setup ends without finishing, or the limit passes."""
+    ended, deadline = 0, time.monotonic() + limit
+    printed = _Printed(container)
     while True:
-        lines = (features.engine_output(["logs", container]) or "").splitlines()
-        if lines[shown:]:
-            print("\n".join(lines[shown:]), flush=True)
-            shown = len(lines)
         state = (features.engine_output(["inspect", "--format", "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.Status}}", container]) or "").split()
+        printed()
         if len(state) != 2 or state[1] not in ("running", "restarting", "created"):
             print(f"arena: the container stopped during its first boot ({' '.join(state) or 'gone'}), see 'docker logs {container}'", flush=True)
             return 1
@@ -224,19 +287,23 @@ def _wait_first_boot(container: str, limit: float) -> int:
         ended = ended + 1 if _setup_ended(container) else 0
         if ended >= 2:
             print("arena: the first boot ended without finishing (its update failed), the last lines of the container:", flush=True)
-            print("\n".join(f"  {line}" for line in lines[-25:]), flush=True)
+            print("\n".join(f"  {line}" for line in (features.engine_output(["logs", "--tail", "25", container]) or "").splitlines()), flush=True)
             print(f"arena: see 'docker logs {container}', then enter it with 'source arena' and run 'arena update' and 'arena build' by hand", flush=True)
             return 1
         if time.monotonic() > deadline:
             print(f"arena: the first boot is not done after {limit / 60:.0f} min ({FIRST_BOOT_ENV} sets the limit in seconds), the container keeps running", flush=True)
             print(f"arena: see 'docker logs {container}', then enter it with 'source arena' and run 'arena update' and 'arena build' by hand", flush=True)
             return 1
-        time.sleep(5)
+        for _ in range(STATE_EVERY):
+            time.sleep(1)
+            printed()
 
 
 def recreate(force: bool = False) -> int:
     """Bring the dev container up from the current compose state and show its first boot, 0 once it is healthy."""
     mark_reenter()
+    if features.containers("arena"):
+        replacing()
     rc = features.compose(["up", "-d", "--timeout", "0", *(["--force-recreate"] if force else []), "arena"])
     if rc:
         return rc

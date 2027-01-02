@@ -490,6 +490,7 @@ def pull_main(argv: list[str]) -> int:
         if image.startswith("failed"):
             skipped.append("image commit")
 
+        note_skipped(Path(arena_ws_dir), skipped)
         if skipped:
             print("\033[0;33m")
             print("update incomplete, skipped: " + ", ".join(skipped))
@@ -508,6 +509,16 @@ def pull_main(argv: list[str]) -> int:
         return INCOMPLETE if skipped else UNBUILT if unbuilt else 0
     finally:
         os.chdir(prev_cwd)
+
+
+def note_skipped(ws_dir: Path, skipped: list[str]) -> None:
+    """Leave what this update skipped for the host verb it ran in, which ends with it."""
+    note = ws_dir / "build" / ".update-skipped"
+    if skipped:
+        note.parent.mkdir(exist_ok=True)
+        note.write_text(", ".join(skipped) + "\n")
+    else:
+        note.unlink(missing_ok=True)
 
 
 def run_step(name: str, step: Callable[[], int]) -> int:
