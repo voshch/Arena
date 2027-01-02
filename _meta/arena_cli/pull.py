@@ -12,7 +12,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
-from arena_cli import depcheck, features, upstream
+from arena_cli import depcheck, features, rewritten, upstream
 from arena_cli.common import CLIError, _cli, _env, _row
 
 CORE_SUBMODULES = ("arena_assets", "arena_evaluation", "arena_planners", "arena_robots", "humansim", "utils/arena_rclpy_mixins")
@@ -44,9 +44,28 @@ def clear_generated_leftovers(root: str, paths: tuple[str, ...]) -> list[str]:
 
 
 def pull_checkout(root: str, env: dict[str, str]) -> bool:
-    """Fast-forward root to its upstream, fetching no submodule."""
+    """Fast-forward root to its upstream, or follow it when it was rewritten and no commit here is the user's own, fetching no submodule."""
+    git = rewritten.git_in(root, env)
     with upstream.fetching(root):
-        return subprocess.run(["git", "pull", "--ff-only", "--autostash", "--recurse-submodules=no"], cwd=root, env=env, check=False).returncode == 0
+        if subprocess.run(["git", "fetch", "--recurse-submodules=no"], cwd=root, env=env, check=False).returncode:
+            return False
+        branch = git("branch", "--show-current").stdout.strip()
+        tracking = git("rev-parse", "--symbolic-full-name", "@{u}").stdout.strip()
+        name = tracking.removeprefix("refs/remotes/")
+        lost, own = rewritten.dropped(git, branch, tracking, tracking)
+        if lost and not own:
+            note, ok = rewritten.follow(git, root, branch, tracking, tracking, len(lost))
+            print(note, file=sys.stdout if ok else sys.stderr)
+        elif len(own) < len(lost):
+            print(f"{name} was rewritten, and {len(own)} commits of {branch} were never seen on it, nothing was changed. If they are yours, rebase them onto {name}:\n{rewritten.names(git, own)}", file=sys.stderr)
+            return False
+        else:
+            ok = subprocess.run(["git", "merge", "--ff-only", "--autostash", tracking], cwd=root, env=env, check=False).returncode == 0
+            if not ok and own:
+                print(f"{len(own)} commits of {branch} were never seen on {name}, nothing was changed. If they are yours, rebase them onto {name}:\n{rewritten.names(git, own)}", file=sys.stderr)
+        if ok:
+            rewritten.record(git, branch, tracking)
+        return ok
 
 
 def update_submodules(root: str, env: dict[str, str]) -> list[str]:
@@ -78,11 +97,13 @@ def restore_branches(root: str, env: dict[str, str]) -> bool:
 def attach_branch(repo: str, branch: str, env: dict[str, str]) -> tuple[str, bool]:
     """Move branch onto the checked-out pin, or switch to it when it holds unpushed commits the pin lacks."""
 
-    def git(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["git", "-C", repo, *args], env=env, capture_output=True, text=True, check=False)
-
+    git = rewritten.git_in(repo, env)
+    tracking = f"refs/remotes/origin/{branch}"
     if git("rev-parse", "-q", "--verify", f"refs/heads/{branch}").returncode == 0:
-        unpushed = int(git("rev-list", "--count", f"refs/heads/{branch}", "--not", "HEAD", "--remotes").stdout)
+        lost, own = rewritten.dropped(git, branch, tracking, "HEAD", "--remotes")
+        if lost and not own:
+            return rewritten.follow(git, repo, branch, tracking, "HEAD", len(lost))
+        unpushed = len(own)
         if unpushed:
             if git("merge-base", "--is-ancestor", "HEAD", f"refs/heads/{branch}").returncode:
                 pin = git("rev-parse", "--short", "HEAD").stdout.strip()
@@ -94,6 +115,7 @@ def attach_branch(repo: str, branch: str, env: dict[str, str]) -> tuple[str, boo
     reset = git("switch", "-C", branch, "HEAD")
     if reset.returncode:
         return f"could not reset branch {branch}: {reset.stderr.strip()}", False
+    rewritten.record(git, branch, tracking)
     return "", True
 
 
