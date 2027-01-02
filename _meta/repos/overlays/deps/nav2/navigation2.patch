@@ -179,10 +179,26 @@ index 586f39a02..eb5e41da3 100644
  
  set(library_name ${PROJECT_NAME}_core)
 diff --git a/nav2_lifecycle_manager/include/nav2_lifecycle_manager/lifecycle_manager.hpp b/nav2_lifecycle_manager/include/nav2_lifecycle_manager/lifecycle_manager.hpp
-index 6a01aedc6..50968cbe3 100644
+index 6a01aedc6..14631d1c2 100644
 --- a/nav2_lifecycle_manager/include/nav2_lifecycle_manager/lifecycle_manager.hpp
 +++ b/nav2_lifecycle_manager/include/nav2_lifecycle_manager/lifecycle_manager.hpp
-@@ -226,6 +226,13 @@ protected:
+@@ -16,6 +16,7 @@
+ #ifndef NAV2_LIFECYCLE_MANAGER__LIFECYCLE_MANAGER_HPP_
+ #define NAV2_LIFECYCLE_MANAGER__LIFECYCLE_MANAGER_HPP_
+ 
++#include <atomic>
+ #include <map>
+ #include <memory>
+ #include <string>
+@@ -81,6 +82,7 @@ protected:
+   // Callback group used by services and timers
+   rclcpp::CallbackGroup::SharedPtr callback_group_;
+   std::unique_ptr<nav2::NodeThread> service_thread_;
++  std::atomic<bool> stopping_{false};
+ 
+   // The services provided by this node
+   nav2::ServiceServer<ManageLifecycleNodes>::SharedPtr manager_srv_;
+@@ -226,6 +228,13 @@ protected:
      const std::string & node_name,
      std::uint8_t transition);
  
@@ -197,10 +213,84 @@ index 6a01aedc6..50968cbe3 100644
     * @brief For each node in the map, transition to the new target state
     */
 diff --git a/nav2_lifecycle_manager/src/lifecycle_manager.cpp b/nav2_lifecycle_manager/src/lifecycle_manager.cpp
-index 0a5f6f418..23fc542a7 100644
+index 0a5f6f418..3d8c85677 100644
 --- a/nav2_lifecycle_manager/src/lifecycle_manager.cpp
 +++ b/nav2_lifecycle_manager/src/lifecycle_manager.cpp
-@@ -82,8 +82,7 @@ LifecycleManager::LifecycleManager(const rclcpp::NodeOptions & options)
+@@ -15,8 +15,10 @@
+ 
+ #include "nav2_lifecycle_manager/lifecycle_manager.hpp"
+ 
++#include <algorithm>
+ #include <chrono>
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+@@ -30,6 +32,7 @@
+ #include "rclcpp/time.hpp"
+ #include "rclcpp/utilities.hpp"
+ #include "nav2_ros_common/interface_factories.hpp"
++#include "rosgraph_msgs/msg/clock.hpp"
+ 
+ using namespace std::chrono_literals;
+ using namespace std::placeholders;
+@@ -41,6 +44,54 @@ using nav2_util::LifecycleServiceClient;
+ namespace nav2_lifecycle_manager
+ {
+ 
++namespace
++{
++
++/// How far the simulator clock ran while it was looked at, read from /clock by hand.
++class SimClock
++{
++public:
++  explicit SimClock(rclcpp::Node & node)
++  : group_(node.create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false)),
++    moved_(std::chrono::steady_clock::now())
++  {
++    rclcpp::SubscriptionOptions options;
++    options.callback_group = group_;
++    options.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
++    clock_ = node.create_subscription<rosgraph_msgs::msg::Clock>(
++      "/clock", rclcpp::ClockQoS(), [](rosgraph_msgs::msg::Clock::ConstSharedPtr) {}, options);
++  }
++
++  void look()
++  {
++    rosgraph_msgs::msg::Clock message;
++    rclcpp::MessageInfo info;
++    while (clock_->take(message, info)) {
++      const auto stamp = std::chrono::nanoseconds(rclcpp::Time(message.clock).nanoseconds());
++      if (!latest_) {
++        latest_ = stamp;
++      } else if (stamp > *latest_) {
++        ran_ += stamp - *latest_;
++        latest_ = stamp;
++        moved_ = std::chrono::steady_clock::now();
++      }
++    }
++  }
++
++  bool published() const {return clock_->get_publisher_count() > 0;}
++  std::chrono::nanoseconds ran() const {return ran_;}
++  std::chrono::nanoseconds still() const {return std::chrono::steady_clock::now() - moved_;}
++
++private:
++  rclcpp::CallbackGroup::SharedPtr group_;
++  rclcpp::Subscription<rosgraph_msgs::msg::Clock>::SharedPtr clock_;
++  std::optional<std::chrono::nanoseconds> latest_;
++  std::chrono::nanoseconds ran_{0};
++  std::chrono::steady_clock::time_point moved_;
++};
++
++}  // namespace
++
+ LifecycleManager::LifecycleManager(const rclcpp::NodeOptions & options)
+ : Node("lifecycle_manager", options), diagnostics_updater_(this)
+ {
+@@ -82,8 +133,7 @@ LifecycleManager::LifecycleManager(const rclcpp::NodeOptions & options)
    transition_label_map_[Transition::TRANSITION_UNCONFIGURED_SHUTDOWN] =
      std::string("Shutting down ");
  
@@ -210,7 +300,7 @@ index 0a5f6f418..23fc542a7 100644
      0s,
      [this]() -> void {
        init_timer_->cancel();
-@@ -91,8 +90,7 @@ LifecycleManager::LifecycleManager(const rclcpp::NodeOptions & options)
+@@ -91,8 +141,7 @@ LifecycleManager::LifecycleManager(const rclcpp::NodeOptions & options)
        createLifecycleServiceClients();
        createLifecycleServiceServers();
        if (autostart_) {
@@ -220,7 +310,15 @@ index 0a5f6f418..23fc542a7 100644
            0s,
            [this]() -> void {
              init_timer_->cancel();
-@@ -312,11 +310,28 @@ LifecycleManager::changeStateForNode(const std::string & node_name, std::uint8_t
+@@ -111,6 +160,7 @@ LifecycleManager::LifecycleManager(const rclcpp::NodeOptions & options)
+ LifecycleManager::~LifecycleManager()
+ {
+   RCLCPP_INFO(get_logger(), "Destroying %s", get_name());
++  stopping_ = true;
+   service_thread_.reset();
+ 
+   if (rcl_preshutdown_cb_handle_) {
+@@ -312,11 +362,28 @@ LifecycleManager::changeStateForNode(const std::string & node_name, std::uint8_t
  {
    message(transition_label_map_[transition] + node_name);
  
@@ -254,16 +352,19 @@ index 0a5f6f418..23fc542a7 100644
      RCLCPP_ERROR(get_logger(), "Failed to change state for node: %s", node_name.c_str());
      return false;
    }
-@@ -330,6 +345,32 @@ LifecycleManager::changeStateForNode(const std::string & node_name, std::uint8_t
+@@ -330,6 +397,52 @@ LifecycleManager::changeStateForNode(const std::string & node_name, std::uint8_t
    return true;
  }
  
 +bool
 +LifecycleManager::waitForState(const std::string & node_name, std::uint8_t state, bool settled)
 +{
-+  const auto deadline = std::chrono::steady_clock::now() + 24 * service_timeout_;
++  const std::chrono::nanoseconds limit = 24 * service_timeout_;
++  const auto begin = std::chrono::steady_clock::now();
++  std::optional<SimClock> clock;
 +  bool started = settled;
-+  while (rclcpp::ok() && std::chrono::steady_clock::now() < deadline) {
++  bool told = false;
++  while (rclcpp::ok() && !stopping_) {
 +    try {
 +      const std::uint8_t current = node_map_[node_name]->get_state(service_timeout_);
 +      if (current == state) {
@@ -279,6 +380,23 @@ index 0a5f6f418..23fc542a7 100644
 +        return false;
 +      }
 +    }
++    if (!clock) {
++      clock.emplace(*this);
++    }
++    clock->look();
++    const auto waited = std::chrono::steady_clock::now() - begin;
++    const bool simulated = clock->published();
++    if (waited >= std::max<std::chrono::nanoseconds>(limit, 15min) ||
++      (waited >= limit && (!simulated || clock->ran() >= limit)))
++    {
++      return false;
++    }
++    if (!told && simulated && clock->still() >= 30s) {
++      RCLCPP_WARN(
++        get_logger(), "Still waiting for node %s, the simulator clock stands still",
++        node_name.c_str());
++      told = true;
++    }
 +    std::this_thread::sleep_for(100ms);
 +  }
 +  return false;
@@ -287,8 +405,16 @@ index 0a5f6f418..23fc542a7 100644
  bool
  LifecycleManager::changeStateForAllNodes(std::uint8_t transition, bool hard_change)
  {
+@@ -528,6 +641,7 @@ LifecycleManager::onRclPreshutdown()
+    * Dropping the bond map is what we really need here, but we drop the others
+    * to prevent the bond map being used. Likewise, squash the service thread.
+    */
++  stopping_ = true;
+   service_thread_.reset();
+   node_names_.clear();
+   node_map_.clear();
 diff --git a/nav2_lifecycle_manager/test/CMakeLists.txt b/nav2_lifecycle_manager/test/CMakeLists.txt
-index 3bd20c76b..d246cc5b1 100644
+index 3bd20c76b..03bb82711 100644
 --- a/nav2_lifecycle_manager/test/CMakeLists.txt
 +++ b/nav2_lifecycle_manager/test/CMakeLists.txt
 @@ -34,3 +34,21 @@ nav2_add_test(test_bond
@@ -309,7 +435,7 @@ index 3bd20c76b..d246cc5b1 100644
 +  GENERATE_RESULT_FOR_RETURN_CODE_ZERO
 +  COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/launch_dropped_response_test.py"
 +  WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-+  TIMEOUT 40
++  TIMEOUT 80
 +  ENV
 +    TEST_EXECUTABLE=$<TARGET_FILE:test_dropped_response_gtest>
 +)
@@ -384,10 +510,10 @@ index 000000000..88866efdc
 +    sys.exit(main())
 diff --git a/nav2_lifecycle_manager/test/test_dropped_response.cpp b/nav2_lifecycle_manager/test/test_dropped_response.cpp
 new file mode 100644
-index 000000000..f90eca318
+index 000000000..6f2ccb46c
 --- /dev/null
 +++ b/nav2_lifecycle_manager/test/test_dropped_response.cpp
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,162 @@
 +// Copyright (c) 2026 Arena-Rosnav
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -413,6 +539,7 @@ index 000000000..f90eca318
 +#include "lifecycle_msgs/srv/change_state.hpp"
 +#include "lifecycle_msgs/srv/get_state.hpp"
 +#include "rclcpp/rclcpp.hpp"
++#include "rosgraph_msgs/msg/clock.hpp"
 +#include "nav2_lifecycle_manager/lifecycle_manager_client.hpp"
 +
 +using namespace std::chrono_literals;
@@ -424,18 +551,19 @@ index 000000000..f90eca318
 +class DroppedResponseNode : public rclcpp::Node
 +{
 +public:
-+  DroppedResponseNode()
++  explicit DroppedResponseNode(std::chrono::seconds late = 1s)
 +  : rclcpp::Node("dropped_response_node_test")
 +  {
 +    change_state_ = create_service<ChangeState>(
 +      "~/change_state",
-+      [this](std::shared_ptr<rmw_request_id_t> header, ChangeState::Request::SharedPtr request) {
++      [this, late](std::shared_ptr<rmw_request_id_t> header,
++      ChangeState::Request::SharedPtr request) {
 +        const auto transition = request->transition.id;
 +        drop_state_ = true;
 +        if (transition == Transition::TRANSITION_CONFIGURE) {
 +          late_ = std::thread(
-+            [this, transition]() {
-+              std::this_thread::sleep_for(1s);
++            [this, late, transition]() {
++              std::this_thread::sleep_for(late);
 +              state_ = target(transition);
 +            });
 +          return;
@@ -508,6 +636,37 @@ index 000000000..f90eca318
 +  executor.cancel();
 +  spinner.join();
 +}
++
++class ClockTest : public ::testing::TestWithParam<bool> {};
++
++TEST_P(ClockTest, OnlyARunningSimulatorClockEndsTheWait)
++{
++  const bool runs = GetParam();
++  auto managed = std::make_shared<DroppedResponseNode>(15s);
++  auto publisher = managed->create_publisher<rosgraph_msgs::msg::Clock>(
++    "/clock", rclcpp::ClockQoS());
++  rosgraph_msgs::msg::Clock message;
++  message.clock.sec = 100;
++  auto timer = managed->create_wall_timer(
++    100ms, [&]() {
++      if (runs) {
++        message.clock = rclcpp::Time(message.clock) + rclcpp::Duration(100ms);
++      }
++      publisher->publish(message);
++    });
++  rclcpp::executors::MultiThreadedExecutor executor;
++  executor.add_node(managed);
++  std::thread spinner([&executor]() {executor.spin();});
++
++  auto node = std::make_shared<rclcpp::Node>("dropped_response_test_client");
++  nav2_lifecycle_manager::LifecycleManagerClient client("lifecycle_manager_dropped_test", node);
++  EXPECT_EQ(!runs, client.startup(25s));
++
++  executor.cancel();
++  spinner.join();
++}
++
++INSTANTIATE_TEST_SUITE_P(Clock, ClockTest, ::testing::Bool());
 +
 +int main(int argc, char ** argv)
 +{
