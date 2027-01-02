@@ -9,6 +9,9 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 
 _NS = 1_000_000_000
 
+CLOCK_TOLERANCE_S = 1e-7
+"""Sim times this close are one instant, stamps and the clock are rounded to whole nanoseconds."""
+
 
 @dataclasses.dataclass(frozen=True)
 class ChannelSpec:
@@ -226,6 +229,10 @@ class GateLedger:
             added.append(channel)
         return removed, added
 
+    def _steps(self, seconds: float) -> int:
+        """Whole steps that reach `seconds` from now."""
+        return math.ceil((seconds - CLOCK_TOLERANCE_S) / self.dt)
+
     def next_delta(self) -> float:
         """Sim seconds to the next tick in whole steps, at least one: the earliest due channel's step, moved on to each later due while every channel it passes is still within its period past the fastest active period and not exact."""
         channels = sorted(self.active(), key=lambda ch: ch.next_due)
@@ -233,11 +240,11 @@ class GateLedger:
         steps = 0
         deadline = math.inf
         for ch in channels:
-            due = max(math.ceil(round((ch.next_due - self.now) / self.dt, 9)), 1)
+            due = max(self._steps(ch.next_due - self.now), 1)
             if steps and due > deadline:
                 break
             steps = due
-            slack = math.floor(round((ch.next_due + ch.period - fastest - self.now) / self.dt, 9))
+            slack = math.floor((ch.next_due + ch.period - fastest - self.now + CLOCK_TOLERANCE_S) / self.dt)
             deadline = min(deadline, due if ch.spec.exact else max(due, slack))
         return steps * self.dt
 
@@ -252,10 +259,10 @@ class GateLedger:
 
     def steps_to(self, target: float) -> int:
         """Whole steps from the tick to the absolute sim time `target`, none at or past it."""
-        return max(math.ceil(round((target - self.tick) / self.dt, 9)), 0)
+        return max(self._steps(target - self.tick), 0)
 
     def due(self) -> list[Channel]:
-        return [ch for ch in self.active() if ch.next_due <= self.now + 1e-9]
+        return [ch for ch in self.active() if ch.next_due <= self.now + CLOCK_TOLERANCE_S]
 
     def active(self) -> list[Channel]:
         return [ch for ch in self.channels.values() if not ch.skipped]
@@ -273,9 +280,11 @@ class GateLedger:
         return self.tick - self.clock_lag - channel.period
 
     def covers(self, channel: Channel) -> bool:
-        """Latest stamp within one period of the tick as the clock shows it, at clock resolution."""
+        """Latest stamp within one period of the tick as the clock shows it, at clock resolution, an exact channel's by more than the rounding of the clock."""
         if channel.latest_stamp is None:
             return False
+        if channel.spec.exact:
+            return channel.latest_stamp > self.now - self.clock_lag - channel.period + CLOCK_TOLERANCE_S
         return round(channel.latest_stamp * _NS) > round((self.now - self.clock_lag - channel.period) * _NS)
 
     def observe(self, channel: Channel, stamp: float) -> None:
@@ -294,7 +303,7 @@ class GateLedger:
         gated = False
         for ch in channels:
             if ch.hard and ch.latest_stamp is not None and ch.latest_stamp + ch.period > self.now:
-                late = self.now - ch.next_due >= self.dt - 1e-9
+                late = self.now - ch.next_due >= self.dt - CLOCK_TOLERANCE_S
                 ch.next_due = (min(ch.latest_stamp, ch.next_due) if late else ch.latest_stamp) + ch.period
             else:
                 ch.next_due += ch.period

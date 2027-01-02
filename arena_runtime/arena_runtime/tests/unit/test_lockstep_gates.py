@@ -666,6 +666,28 @@ def test_an_exact_channel_is_due_one_period_after_the_stamp_it_restarts_from() -
     assert channel.next_due == pytest.approx(15 * dt)
 
 
+@pytest.mark.parametrize("whole_ns_steps", [False, True])
+@pytest.mark.parametrize("period_steps", [1, 2, 4, 12])
+@pytest.mark.parametrize("base_steps", [0, 1, 361, 11402])
+@pytest.mark.parametrize("rate", [30, 60, 120])
+def test_an_exact_channel_gates_each_due_step_on_a_new_stamp(rate: int, base_steps: int, period_steps: int, whole_ns_steps: bool) -> None:
+    dt = 1.0 / rate
+    clock = (lambda step: step * int(dt * 1e9) * 1e-9) if whole_ns_steps else (lambda step: round(step * dt, 9))
+    ledger = GateLedger(dt=dt, base=clock(base_steps))
+    planner = ChannelSpec(name="planner", topic_template="/planner", type_name=HEARTBEAT, period_s=period_steps * dt, hard=True, exact=True)
+    ledger.refresh(_desired(planner))
+    channel = ledger.channels["/planner"]
+    for gate in range(1, 500):
+        assert ledger.next_delta() == pytest.approx(period_steps * dt)
+        ledger.advance(ledger.next_delta())
+        sim_now = clock(base_steps + gate * period_steps)
+        ledger.sync_clock(sim_now)
+        assert ledger.waiting(ledger.due()) == [channel]
+        ledger.observe(channel, sim_now)
+        assert ledger.waiting([channel]) == []
+        ledger.complete([channel])
+
+
 @pytest.mark.parametrize("exact", [False, True])
 @pytest.mark.parametrize("steps_later", [0, 1, 2, 3])
 def test_a_repeated_stamp_moves_no_gate(exact: bool, steps_later: int) -> None:

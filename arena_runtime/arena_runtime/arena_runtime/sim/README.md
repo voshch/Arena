@@ -474,7 +474,9 @@ due while no channel it passes would be left due for longer than its own
 period minus the fastest active period, so every channel due inside that
 span, across all envs, shares one tick. No step runs past a due tick of a channel
 registered `exact` (the learned planners' `planner/<robot>` and the replan beat `plan`), and its next tick
-falls one period after its latest stamp. The launch arg
+falls one period after its latest stamp. An exact channel needs a stamp newer than one period by
+more than the rounding of the clock (0.1 us), so its producer answers every due tick and takes a
+period as over up to 1 us early. The launch arg
 `lockstep.exact.ticks:=false` registers exact channels like the others. A covered hard channel's next check
 falls at its latest stamp plus `period_s`, so one beat never covers more
 than one period past its stamp, even when physics steps overshoot the due
