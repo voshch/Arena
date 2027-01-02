@@ -91,7 +91,7 @@ def test_docker_down_removes_only_the_containers_compose_started(tmp_path: Path)
     result = subprocess.run(["bash", "-c", script, str(LIB), sys.executable], env=_env(tmp_path), capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
     run = (tmp_path / "engine.run").read_text().splitlines()
-    assert run[-1].startswith("docker rm --force a1 c3;")
+    assert "for id in c3 a1; do docker rm --force $id" in run[-1]
     assert "b2" not in run[-1]
 
 

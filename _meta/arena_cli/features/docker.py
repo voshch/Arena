@@ -52,9 +52,9 @@ def _teardown(remove: bool) -> int:
     if not own:
         print(f"no containers of {project} to {'remove' if remove else 'stop'}")
         return 0
-    ids = " ".join(own)
+    ids = " ".join(sorted(own, key=[*features.containers("vllm", all_states=True), *features.containers("arena", all_states=True)].__contains__))
     if remove:
-        script = f"docker rm --force {ids}; rc=$?; docker network ls -q --filter label=com.docker.compose.project={project} | xargs -r docker network rm > /dev/null 2>&1; exit $rc"
+        script = f"rc=0; for id in {ids}; do docker rm --force $id || rc=1; done; docker network ls -q --filter label=com.docker.compose.project={project} | xargs -r docker network rm > /dev/null 2>&1; exit $rc"
     else:
         script = f"docker stop --time 0 {ids}"
     return features.engine(["run", "--rm", "--label", f"arena.down={project}", "-v", f"{sock}:/var/run/docker.sock", "docker.io/library/docker:cli", "sh", "-c", script])

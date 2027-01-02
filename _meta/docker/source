@@ -169,7 +169,7 @@ do_uninstall(){
     fi
 
     if [ -n "$container_ids" ]; then
-        printf '%s\n' "$container_ids" | xargs -r docker rm -f > /dev/null 2>&1
+        printf '%s\n%s\n' "$container_ids" "$container_ids" | xargs -rn1 docker rm -f > /dev/null 2>&1
     fi
     { docker network ls -q --filter "$project_filter" ; docker network ls -q --filter "name=^$ARENA_NETWORK\$" ; } 2>/dev/null | xargs -r docker network rm > /dev/null 2>&1
 

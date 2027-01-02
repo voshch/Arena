@@ -287,6 +287,7 @@ arena_container_follow(){
 }
 
 arena_container_rm(){
+    [ "$1" = arena ] && arena_container_rm isaac
     arena_containers -a "$1" | xargs -r ${arena_compose_sudo} docker rm -f
 }
 export -f _arena_compose_file arena_network arena_project_containers arena_shared_in_ram arena_free_replaced arena_docker_compose arena_compose_build arena_gpu arena_ssh_agent arena_podman arena_docker arena_containers arena_container_state arena_container_health arena_container_follow arena_vllm_host arena_container_wait arena_container_rm 2>/dev/null || true
