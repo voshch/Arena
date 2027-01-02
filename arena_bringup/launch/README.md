@@ -55,7 +55,7 @@ Old flat names (`tm_robots`, `mobile`, `env_n`, ...) still work with a warning, 
 | `task.robots` | string | task runtime's (`explore`) | Robot task mode (legacy single-kind shorthand) |
 | `task.config` | string | `` (empty) | Path to a [TaskModeSpec YAML](../configs/tasks/README.md); empty -> synthesize from `task.robots` (wins if both set) |
 | `task.obstacles` | string | task runtime's (`random`) | Obstacle task mode |
-| `task.modules` | string | task runtime's (`clear_forbidden_zones`, `rviz_ui`, plus `sounds` with acoustics) | Comma-separated task modules to load, the always-on ones added |
+| `task.modules` | string | task runtime's (`callers`, `clear_forbidden_zones`, `rviz_ui`, plus `sounds` with acoustics) | Comma-separated task modules to load, the always-on ones added |
 | `task.scenario.file` | string | `` (empty) | Scenario for the `scenario` task modes (empty = the task layer default) |
 | `task.scenario.linger_after_completion` | bool string | `false` | Keep a completed scenario robot task alive until timeout or external cancellation. |
 | `task.scenario.sees.occluder_height` | float string | `-1.0` | Minimum object top height in metres that blocks sight for `sees`; negative means walls only. Objects above passage clearance are ignored. |

@@ -14,11 +14,16 @@ class TM_Module(TaskMode):
     def before_reset(self): ...
     def on_reset_plan(self, plan: ResetPlan) -> None: ...
     def after_reset(self): ...
+    def episode_sounds(self) -> Sequence[Sound]: ...
+    async def tick(self) -> None: ...
 ```
 
 Every hook defaults to a no-op. Subclasses override only the ones they need.
 `on_reset_plan` runs after the robot mode's reset and before the env applies the
-plan, so a module can read or change any field of it.
+plan, so a module can read or change any field of it. `episode_sounds` returns
+the sounds a module adds to the episode, which the `sounds` module renders.
+`after_reset` runs in name order, so only modules sorted before `sounds` can add
+any. `tick` runs on every tick of the env after the robot mode's.
 `_task` is the live `Task` instance. The `TaskContext` in `_ctx` gives modules
 access to `world_manager`, `robots_manager`, `episode` and `interactive`.
 
@@ -40,10 +45,33 @@ Parameters live under `task.<mode>.<leaf>`.
 
 | Enum value | Class | File | `before_reset` | `after_reset` |
 | --- | --- | --- | --- | --- |
+| `callers` | `Mod_Callers` | [`callers/`](callers/) | drops the last episode's callers | attaches the `caller` entities and adds one call-out sound per robot |
 | `clear_forbidden_zones` | `Mod_ClearForbiddenZones` | [`clear_forbidden_zones/`](clear_forbidden_zones/) | calls `world_manager.forbid_clear()` | - |
 | `sounds` | `Mod_Sounds` | [`sounds/`](sounds/) | - | renders world-, scenario- and launch-declared `sound` semantic entities |
 | `rviz_ui` | `Mod_OverrideRobot` | [`rviz_ui/`](rviz_ui/) | - | puts the robot and goal handles |
 | `zone_edit` | `Mod_ZoneEdit` | [`zone_edit/`](zone_edit/) | - | puts one drag handle per zone polygon point |
+
+### `Mod_Callers`
+
+[`callers/impl.py`](callers/impl.py)
+
+Always on, and idle unless the scenario lists
+[`callers:`](../../../../arena_simulation_setup/AUTHORING.md#callers). It
+switches the callers' sounds: their own calls, and an answer to every call-out
+the acoustics report as heard, after the caller's delay. A found person falls
+silent. Setting `sounding` of `callout_<robot>` plays one call-out of
+`callout_s`, and the module switches it off again.
+
+| Param | Default | Meaning |
+| --- | --- | --- |
+| `task.callers.callout_asset` | `greeting` | sound asset of a call-out |
+| `task.callers.callout_db` | `70.0` | level in dB at 1 m |
+| `task.callers.callout_s` | `2.0` | seconds a call-out sounds |
+| `task.callers.callout_every_s` | `0.0` | seconds between two fixed call-outs, more than `callout_s`, the robots taking turns, 0 = only when something switches one on |
+
+The robots' microphones hear the call-outs too, and a front-end that detects calls
+also detects them, the more so as both default to the `greeting` asset. The
+recorded `sounding` of `callout_<robot>` tells when.
 
 ### `Mod_ClearForbiddenZones`
 
@@ -124,6 +152,6 @@ mtimes. A world resolved from a download cache is saved into that cache.
 
 1. Create `tasks/modules/<name>/` as a package.
 2. In `__init__.py`: declare `_NS = _REGISTRY_NAMESPACE("<name>")`, define a `ParamGroup` subclass if the module has tunable parameters (see [tasks/README.md](../README.md#tm-package-structure)), then register the loader with `@MODULE_MODES.register(Modes.TM_Module.<NAME>, namespace=_NS, schema=<Group>)`.
-3. In `impl.py`: define the class extending `TM_Module`; override `before_reset` and/or `after_reset`.
+3. In `impl.py`: define the class extending `TM_Module`; override the hooks it needs.
 4. Add `<NAME> = "<name>"` to `Modes.TM_Module` in [`modes.py`](../../modes.py).
 5. `declare_mode_schemas(layer, node)` picks up your schema automatically at node init.

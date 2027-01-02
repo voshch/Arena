@@ -27,7 +27,7 @@ _REGISTRIES: dict[str, tuple[type[enum.Enum], TaskModeRegistry]] = {
     "obstacles": (Modes.TM_Obstacles, OBSTACLES_MODES),
     "modules": (Modes.TM_Module, MODULE_MODES),
 }
-_ALWAYS_ON = (Modes.TM_Module.CLEAR_FORBIDDEN_ZONES, Modes.TM_Module.RVIZ_UI)
+_ALWAYS_ON = (Modes.TM_Module.CALLERS, Modes.TM_Module.CLEAR_FORBIDDEN_ZONES, Modes.TM_Module.RVIZ_UI)
 _VOCABULARY = {
     "robots": [mode.value for mode in Modes.TM_Robots],
     "obstacles": [mode.value for mode in Modes.TM_Obstacles],

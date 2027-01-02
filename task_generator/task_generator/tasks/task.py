@@ -24,6 +24,8 @@ from .robots import TM_Robots, submit_supported
 
 if typing.TYPE_CHECKING:
     from arena_rclpy_mixins import ArenaMixinNode
+    from arena_simulation_setup.shared import Sound
+    from arena_simulation_setup.tree.World.Scenario import Scenario
 
     from task_generator.tasks.layer import TaskModeParams
     from task_generator.tasks.modules import TM_Module
@@ -221,6 +223,20 @@ class Task(NodeInterface["ArenaMixinNode"]):
 
     async def tick(self, ended: Mapping[str, PhaseState], assigned: Collection[str]) -> None:
         await self.tm_robots.tick(ended, assigned)
+        for module in self.__modules:
+            await module.tick()
+
+    @property
+    def scenario(self) -> "Scenario | None":
+        """The scenario of the running episode, None under an obstacle mode without one."""
+        from task_generator.tasks.obstacles.scenario.impl import TM_Scenario
+
+        return self.tm_obstacles.scenario if isinstance(self.tm_obstacles, TM_Scenario) else None
+
+    @property
+    def module_sounds(self) -> "list[Sound]":
+        """The sounds the bound modules add to the episode."""
+        return [sound for module in self.__modules for sound in module.episode_sounds()]
 
     @property
     def tm_obstacles(self) -> TM_Obstacles:

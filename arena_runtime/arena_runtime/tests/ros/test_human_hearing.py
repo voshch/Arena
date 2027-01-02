@@ -184,3 +184,43 @@ def test_non_agent_listeners_are_ignored(rclpy_context):
         _heard_state("agent:3", "alarm", True),
     ]
     assert _stimuli("arena", _published(messages), 1) == [(3, "alarm", 1.0)]
+
+
+def test_a_listener_gets_every_report_per_source_until_it_stops_listening(rclpy_context):
+    heard: list[tuple[int, str, bool]] = []
+
+    async def drive(_node, human) -> None:
+        from arena_runtime.acoustics import PedestrianHearing
+
+        hearing = PedestrianHearing(human)
+        stop = hearing.listen(lambda *report: heard.append(report))
+        await hearing.on_heard(3, "speech", "environment:callout_rob", True)
+        await hearing.on_heard(3, "speech", "environment:call_ann", True)
+        await hearing.on_heard(3, "speech", "environment:callout_rob", False)
+        stop()
+        await hearing.on_heard(3, "speech", "environment:callout_rob", True)
+
+    _stimuli("noop", drive, 1)
+    assert heard == [(3, "environment:callout_rob", True), (3, "environment:call_ann", True), (3, "environment:callout_rob", False)]
+
+
+@pytest.mark.usefixtures("requires_auditory")
+def test_an_environment_sound_is_reported_under_its_entity_name(rclpy_context):
+    heard: list[tuple[int, str, bool]] = []
+    published = _published([_heard_state("agent:3", "speech", True, source_id="environment:env_0/callout_rob")])
+
+    async def drive(node, human) -> None:
+        human._hearing.listen(lambda *report: heard.append(report))
+        await published(node, human)
+
+    _stimuli("arena", drive, 1)
+    assert heard[0] == (3, "env_0/callout_rob", True)
+
+
+@pytest.mark.usefixtures("requires_auditory")
+def test_a_human_simulator_that_cannot_name_its_people_reports_no_hearing(rclpy_context):
+    async def drive(_node, human) -> None:
+        assert human._hearing is not None
+        assert human.on_person_heard(lambda person, source, audible: None) is None
+
+    _stimuli("arena", drive, 0)

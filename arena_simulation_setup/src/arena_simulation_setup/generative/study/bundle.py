@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import shutil
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import yaml
 
+from arena_simulation_setup.generative.core.axes import Scalar
 from arena_simulation_setup.generative.world.world_generator import save_generated
 from arena_simulation_setup.tree.World import WorldView
 
@@ -67,14 +68,14 @@ def plan[I: Item](report: Report[I], root: Path, name: str, *, manifest: str, se
     return planned
 
 
-def _fill[I: Item](bundle: Path, report: Report[I], outcomes: Sequence[Outcome[I]], *, manifest: str, seed: int, stages: Stages[I], readme: Readme[I]) -> None:
+def _fill[I: Item](bundle: Path, report: Report[I], outcomes: Sequence[Outcome[I]], *, manifest: str, seed: int, stages: Stages[I], readme: Readme[I], launch: Mapping[str, Scalar]) -> None:
     worlds = by_world(outcomes)
     for key in worlds:
         built = report.built[key]
         save_generated(WorldView(bundle / "worlds" / key), built.world, built.files)
     suite = stages(outcomes)
     split = outcomes[0].split or ""
-    (bundle / "suite.yaml").write_text(_dump({"stages": suite}))
+    (bundle / "suite.yaml").write_text(_dump({**({"launch": dict(launch)} if launch else {}), "stages": suite}))
     (bundle / "README.md").write_text(readme(bundle.name, split, outcomes))
     index = {
         "manifest": manifest,
@@ -88,7 +89,7 @@ def _fill[I: Item](bundle: Path, report: Report[I], outcomes: Sequence[Outcome[I
     (bundle / _index_name(bundle)).write_text(_dump(index))
 
 
-def write[I: Item](report: Report[I], root: Path, name: str, *, manifest: str, seed: int, splits: Sequence[str], stages: Stages[I], readme: Readme[I]) -> dict[Path, list[Outcome[I]]]:
+def write[I: Item](report: Report[I], root: Path, name: str, *, manifest: str, seed: int, splits: Sequence[str], stages: Stages[I], readme: Readme[I], launch: Mapping[str, Scalar] | None = None) -> dict[Path, list[Outcome[I]]]:
     """Build every split's bundle in a staging directory under `root`, then swap each in, replacing or removing only bundles of this manifest and seed."""
     planned = plan(report, root, name, manifest=manifest, seed=seed, splits=splits)
     root.mkdir(parents=True, exist_ok=True)
@@ -96,7 +97,7 @@ def write[I: Item](report: Report[I], root: Path, name: str, *, manifest: str, s
     try:
         for bundle, outcomes in planned.items():
             if outcomes:
-                _fill(staging / "new" / bundle.name, report, outcomes, manifest=manifest, seed=seed, stages=stages, readme=readme)
+                _fill(staging / "new" / bundle.name, report, outcomes, manifest=manifest, seed=seed, stages=stages, readme=readme, launch=launch or {})
         (staging / "old").mkdir()
         for bundle, outcomes in planned.items():
             if bundle.exists() and _own(bundle, manifest, seed):

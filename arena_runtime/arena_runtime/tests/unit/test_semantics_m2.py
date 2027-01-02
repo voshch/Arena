@@ -20,6 +20,7 @@ from arena_runtime.sim._mechanism_shim import (  # noqa: E402
     _ElevatorRuntime,
 )
 from arena_runtime.sim._semantics import (  # noqa: E402
+    CallerSemantics,
     DoorSemantics,
     ElevatorSemantics,
     GateSemantics,
@@ -1039,6 +1040,7 @@ def test_fire_alarm_cascade_through_regime_bus():
         (PressurePlateSemantics, {"gazebo", "isaac", "mujoco", "flatsim"}),
         (OccupancyCapSemantics, {"gazebo", "isaac", "mujoco", "flatsim"}),
         (SoundSemantics, {"gazebo", "isaac", "mujoco", "dummy", "flatsim"}),
+        (CallerSemantics, {"gazebo", "isaac", "mujoco", "dummy", "flatsim"}),
         (LightSemantics, {"gazebo", "isaac", "mujoco", "dummy"}),
     ],
     ids=lambda value: value.__name__ if isinstance(value, type) else "",
@@ -1388,3 +1390,71 @@ def test_regime_negated_consult_cycle_resolves_false():
     mgr.step(0.0)
     assert len(mgr.snapshot()) == 2
     assert mgr._regime_stack == set()
+
+
+def _caller(budget_s=300.0):
+    from arena_simulation_setup.shared.semantics import parse_semantics
+
+    return CallerSemantics.attach(_host(), "ann", parse_semantics([{"preset": "caller", "params": {"budget_s": budget_s}}]))
+
+
+def test_a_caller_nobody_finds_reads_the_whole_budget():
+    caller = _caller()
+    caller.step(100.0)
+    caller.step(399.0)
+    snap = caller.snapshot()
+    assert snap.predicates == {"found": False, "answering": False}
+    assert snap.continuous == {"find_s": 300.0}
+
+
+def test_a_found_caller_keeps_the_time_of_its_first_find():
+    caller = _caller()
+    caller.step(100.0)
+    caller.step(142.5)
+    caller.set_value("found", "true")
+    caller.step(180.0)
+    caller.set_value("found", "true")
+    snap = caller.snapshot()
+    assert snap.predicates["found"] is True
+    assert snap.continuous["find_s"] == 42.5
+
+
+def test_a_caller_found_right_at_the_start_took_no_time():
+    caller = _caller()
+    caller.set_value("found", "true")
+    assert caller.snapshot().continuous["find_s"] == 0.0
+
+
+def test_a_reset_caller_is_unfound_and_counts_from_the_new_start():
+    caller = _caller()
+    caller.step(100.0)
+    caller.set_value("answering", "true")
+    caller.set_value("found", "true")
+    caller.reset()
+    assert caller.snapshot().predicates == {"found": False, "answering": False}
+    assert caller.snapshot().continuous["find_s"] == 300.0
+    caller.step(500.0)
+    caller.step(507.0)
+    caller.set_value("found", "true")
+    assert caller.snapshot().continuous["find_s"] == 7.0
+
+
+def test_the_find_time_of_a_caller_is_not_writable():
+    with pytest.raises(ValueError, match="not writable"):
+        _caller().set_value("find_s", "1.0")
+
+
+def test_a_find_after_the_budget_reads_no_worse_than_a_miss():
+    caller = _caller(budget_s=300.0)
+    caller.step(100.0)
+    caller.step(400.8)
+    caller.set_value("found", "true")
+    assert caller.snapshot().continuous["find_s"] == 300.0
+
+
+def test_a_find_without_a_budget_keeps_its_time():
+    caller = _caller(budget_s=-1.0)
+    caller.step(100.0)
+    caller.step(400.8)
+    caller.set_value("found", "true")
+    assert caller.snapshot().continuous["find_s"] == pytest.approx(300.8)

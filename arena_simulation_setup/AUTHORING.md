@@ -752,6 +752,7 @@ serialize when empty):
 | `occupancy_cap` | a `zones:` entry | `occupancy`, `cap`, `over_cap` | `cap` |
 | `sound` | a `sounds:` entry (level or scenario) | `sounding`, `volume_db` | `sound_on`, `regime`, `sounding`/`volume_db` (initial values) |
 | `light` | every `lights:` entry and every zone ceiling rig, attached from the light's own fields | `lit`, `dim`, `dead_fraction` (rigs only) | `light_on` |
+| `caller` | every person of a scenario's `callers:`, attached by the task layer under the person's name (see [Callers](#callers)) | `found`, `answering`, `find_s` | `budget_s` (initial `find_s`) |
 
 `signal` and `schedule` have no geometry, so they sit at world scope beside
 `levels:`. A `sound` needs a placement: exactly one of `position`, `attach`
@@ -981,7 +982,8 @@ for the reference timeline.
 Two `every:` entries with the same period and different offsets toggle a looped
 sound's `sounding`, which makes an intermittent caller.
 [worlds/hospital_1/scenarios/search_caller/scenario.yaml](worlds/hospital_1/scenarios/search_caller/scenario.yaml)
-calls for 2 s every 8 s from a hidden human for the `search` robots mode.
+calls for 2 s every 8 s from a hidden human for the `search` robots mode. People
+who answer a robot are [callers](#callers) instead.
 
 A `stimulus` drives behavior-tree agents whose agent type declares the need
 and a transition on it, as for [pedestrian stimuli](#pedestrian-stimuli). Here
@@ -1009,6 +1011,36 @@ Every semantic snapshot of the env carries a `timeline` entity (kind
 `timeline`). Its discrete field `stimulus.<agent>.<need>` holds the sim time
 in seconds of the tick on which that stimulus was first taken by the human
 simulator in the episode, and a stimulus that never landed has no field.
+
+### Callers
+
+`scenario.yaml` accepts an optional `callers:` list of people who call on and off
+and may answer a robot's call-out:
+
+```yaml
+callers:
+- {person: caller, sound: call, period_s: 10.0, on_s: 2.0, offset_s: 1.0, answer_delay_s: 2.0}
+- {person: caller_2, sound: call_2, period_s: 10.0, on_s: 2.0, answer_delay_s: random}
+```
+
+| key | meaning |
+| --- | --- |
+| `person` | one of the scenario's `humans`, whose name no object, sound or light of the scenario shares |
+| `sound` | one of the scenario's `sounds` with the `sound` preset, placed where the person is. The caller owns its `sounding`, so no `timeline` entry may set it |
+| `period_s`, `on_s`, `offset_s` | the person's own calls: `on_s` long every `period_s`, the first at `offset_s` (default 0). They go on beside the answers, and an answer that overlaps one is heard as one longer call |
+| `answer_delay_s` | seconds from the end of a call-out the person heard to the answer, one call of `on_s`. `random` draws each delay uniformly from 0 to `period_s`, from a stream of the episode seed, the world, the person and their spot. Without it the person never answers |
+
+A call-out is the sound `callout_<robot>` every robot carries when the scenario
+has callers. Setting its `sounding` to `true` plays one call-out. Who hears it
+is up to the acoustics, so answers need `human:=arena`, `acoustics:=arena` and
+`auditory.pedestrian_listeners.enabled:=true`, and the reset fails without them.
+A person whose answer is pending or sounding ignores further call-outs.
+
+Every caller carries a `caller` semantic entity: `answering` holds while the
+answer sounds, `found` is set by the `search` robots mode and silences the
+person, and `find_s` is the episode second of the find, at most the episode
+timeout. Until then `find_s` is the timeout, so a miss reads as the full budget
+(-1 without a timeout).
 
 ## 3. Generate the map
 

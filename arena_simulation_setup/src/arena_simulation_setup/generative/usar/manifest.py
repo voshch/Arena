@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import enum
+import math
 from collections.abc import Mapping
+from typing import Annotated, Literal
 
 import pydantic
 
@@ -24,6 +26,8 @@ class Hiding(enum.Enum):
     RANDOM = "random"
     ADVERSARIAL = "adversarial"  # the call comes from where the route does not lead first
 
+
+type AnswerDelay = Annotated[float, pydantic.Field(ge=0, allow_inf_nan=False)] | Literal["random"]  # s from the end of a call-out
 
 SHORT_FORM = ("world", "world_variants", "corners", "test_worlds")
 
@@ -83,6 +87,7 @@ class Suite(pydantic.BaseModel):
     episodes: int = pydantic.Field(default=3, ge=1)
     timeout: str = "300s"
     search: Search = pydantic.Field(default_factory=Search)
+    callout_every_s: float = pydantic.Field(default=0.0, ge=0)  # fixed call-outs of the robots, 0 = none
 
 
 class Manifest(StudyManifest):
@@ -92,6 +97,8 @@ class Manifest(StudyManifest):
     spots_per_world: int = pydantic.Field(5, ge=1)
     call_levels: list[CallLevel] = pydantic.Field(default_factory=lambda: [CallLevel.WEAK, CallLevel.LOUD], min_length=1)
     hiding: list[Hiding] = pydantic.Field(default_factory=lambda: [Hiding.RANDOM], min_length=1)
+    callers: list[Annotated[int, pydantic.Field(ge=1)]] = pydantic.Field(default_factory=list)  # people hidden per spot, empty = one on a timer who is no caller of the scenario
+    answer_delays: list[AnswerDelay] = pydantic.Field(default_factory=list)  # empty = nobody answers
     call_db: dict[CallLevel, float] = pydantic.Field(default_factory=lambda: {CallLevel.WEAK: 50.0, CallLevel.LOUD: 70.0})
     call_asset: str = "greeting"
     call_period_s: float = pydantic.Field(8.0, gt=0)
@@ -116,6 +123,13 @@ class Manifest(StudyManifest):
     def _consistent(self) -> Manifest:
         if len(set(self.call_levels)) != len(self.call_levels):
             raise ValueError(f"call_levels repeats a level, got {', '.join(level.value for level in self.call_levels)}")
+        for name, axis in (("callers", self.callers), ("answer_delays", self.answer_delays)):
+            if len(set(axis)) != len(axis):
+                raise ValueError(f"{name} repeats a value, got {', '.join(str(value) for value in axis)}")
+        if self.suite.callout_every_s and not self.caller_counts:
+            raise ValueError("suite.callout_every_s needs callers or answer_delays, nobody hears a call-out otherwise")
+        if self.suite.callout_every_s and math.isclose(math.remainder(self.suite.callout_every_s, self.call_period_s), 0.0, abs_tol=1e-6):
+            raise ValueError(f"suite.callout_every_s {self.suite.callout_every_s:g} is a multiple of call_period_s {self.call_period_s:g}, so every call-out meets a person at the same moment of their own calls")
         missing = sorted(level.value for level in self.call_levels if level not in self.call_db)
         if missing:
             raise ValueError(f"call_db has no level for {', '.join(missing)}")
@@ -134,6 +148,15 @@ class Manifest(StudyManifest):
                 raise ValueError(f"world {repeated[0]} is in two groups")
             seen |= keys
         return self
+
+    @property
+    def caller_counts(self) -> list[int]:
+        """People hidden per spot, empty when the scenarios declare no callers."""
+        return self.callers or ([1] if self.answer_delays else [])
+
+    @property
+    def tasks_per_spot(self) -> int:
+        return len(self.call_levels) * max(1, len(self.caller_counts)) * max(1, len(self.answer_delays))
 
     def keys(self, group: Group) -> list[str]:
         """The world keys of a group, configurations in grid order and each at every variant."""

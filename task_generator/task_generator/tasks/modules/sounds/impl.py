@@ -16,7 +16,6 @@ from arena_runtime_msgs.srv import RemoveSound, SpawnSound
 from arena_simulation_setup.shared import Obstacle, Position, SemanticCfg, Sound
 from arena_simulation_setup.tree.assets.sound_catalog import AgentKind, SoundLibrary, selection_seed
 from arena_simulation_setup.tree.World import World, WorldIdentifier
-from arena_simulation_setup.tree.World.Scenario import Scenario
 from arena_simulation_setup.utils.cattrs import converter
 from geometry_msgs.msg import Point, Vector3
 from geometry_msgs.msg import Pose as PoseMsg
@@ -195,7 +194,7 @@ class Mod_Sounds(TM_Module):
         world_view = WorldIdentifier(world_name).resolve_sync()
         self._library.use_world(world_view.path)
         world = world_view.load(derive=self._ctx.conf.KG_DERIVE.value)
-        scenario = self._active_scenario()
+        scenario = self._task.scenario
         indexed_entities = _index_static_entities(world, scenario.objects if scenario is not None else ())
 
         resolved: dict[str, _ResolvedSound] = {}
@@ -208,7 +207,7 @@ class Mod_Sounds(TM_Module):
                     resolved[realized_name] = built
 
         attached: set[str] = set()
-        episode_sounds = list(scenario.sounds) if scenario is not None else []
+        episode_sounds = [*(scenario.sounds if scenario is not None else ()), *self._task.module_sounds]
         for snd in [*episode_sounds, *self._configured_sounds()]:
             realized_name = self._ctx.realizer.realize(snd).name
             self._warn_if_inert(snd, realized_name)
@@ -221,13 +220,7 @@ class Mod_Sounds(TM_Module):
         self._sounds = resolved
         self._attached = attached
         self._ctx.episode.register_sound_levels({name: sound.level_db for name, sound in resolved.items()})
-        self._logger.info(f"loaded {len(resolved)} sound(s), {len(episode_sounds)} scenario, {len(attached) - len(episode_sounds)} launch")
-
-    def _active_scenario(self) -> Scenario | None:
-        from task_generator.tasks.obstacles.scenario.impl import TM_Scenario
-
-        tm = self._task.tm_obstacles
-        return tm.scenario if isinstance(tm, TM_Scenario) else None
+        self._logger.info(f"loaded {len(resolved)} sound(s), {len(episode_sounds)} episode, {len(attached) - len(episode_sounds)} launch")
 
     def _resolve_and_build(
         self,

@@ -9,7 +9,9 @@ import pytest
 pytest.importorskip("rclpy")
 pytest.importorskip("arena_humansim_msgs")
 
-from humansim_bridge_rig import BridgeRig
+from humansim_bridge_rig import BridgeRig, run_on
+from arena_runtime.acoustics import PedestrianHearing
+from arena_runtime.env.environment_manager import EnvironmentManager
 from arena_runtime.shared import DynamicObstacle, Pose, Position
 from arena_runtime.humans.arena_humansim.arena_humansim import ArenaHumanSimulator
 
@@ -46,3 +48,25 @@ def test_agent_id_reads_a_given_id_table_instead_of_the_spawned_agents(adapter: 
     assert adapter._agent_id("env_0/flow_9", ids) == 2
     assert adapter._agent_id("edge_0", {"env_0/edge_0": 7}) == 7
     assert adapter._agent_id("edge_1", ids) is None
+
+
+def test_agent_name_is_the_authored_name_of_the_engine_id(adapter: ArenaHumanSimulator) -> None:
+    assert adapter.agent_name(1) == adapter.authored_name("env_0/edge_0")
+    assert adapter.agent_name(99) is None
+
+
+def test_people_are_reported_by_name_through_the_environment_manager_until_the_listener_stops(adapter: ArenaHumanSimulator) -> None:
+    environment = EnvironmentManager(node=adapter.node, simulator=adapter._simulator, human_simulator=adapter, realizer=adapter._realizer)
+    heard: list[tuple[str, str, bool]] = []
+    adapter._hearing = PedestrianHearing(adapter)
+    stop = environment.on_person_heard(lambda *report: heard.append(report))
+    assert stop is not None
+    run_on(adapter, adapter._hearing.on_heard(1, "speech", "env_0/callout_rob", True))
+    run_on(adapter, adapter._hearing.on_heard(99, "speech", "env_0/callout_rob", True))
+    stop()
+    run_on(adapter, adapter._hearing.on_heard(1, "speech", "env_0/callout_rob", False))
+    assert heard == [(adapter.authored_name("env_0/edge_0"), "env_0/callout_rob", True)]
+
+
+def test_without_acoustics_nobody_is_reported(adapter: ArenaHumanSimulator) -> None:
+    assert adapter.on_person_heard(lambda person, source, audible: None) is None

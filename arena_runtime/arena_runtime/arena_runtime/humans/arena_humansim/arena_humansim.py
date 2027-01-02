@@ -5,7 +5,7 @@ import asyncio
 import math
 import traceback
 import typing
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 import attrs
 import numpy as np
@@ -1698,6 +1698,19 @@ class ArenaHumanSimulator(BaseHumanSimulator):
         known = self._known_obstacles.get(agent)
         sim_path = known.obstacle.sim_path if known is not None else agent
         return (self._agent_ids() if ids is None else ids).get(sim_path)
+
+    def agent_name(self, agent_id: int) -> str | None:
+        """Authored name of the pedestrian with this engine agent id."""
+        name = self._agent_names.get(agent_id)
+        return None if name is None else self.authored_name(name)
+
+    def on_person_heard(self, heard: Callable[[str, str, bool], None]) -> Callable[[], None] | None:
+        def on_report(agent_id: int, sound: str, audible: bool) -> None:
+            person = self.agent_name(agent_id)
+            if person is not None:
+                heard(person, sound, audible)
+
+        return self._hearing.listen(on_report) if self._hearing is not None else None
 
     async def notify_stimulus(self, agent: int | str, stimulus: str, intensity: float) -> bool:
         if isinstance(agent, str):

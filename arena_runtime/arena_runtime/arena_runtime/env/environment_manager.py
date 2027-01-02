@@ -684,6 +684,10 @@ class EnvironmentManager(NodeInterface):
     async def notify_stimulus(self, agent: int | str, stimulus: str, intensity: float) -> bool:
         return await self._human_simulator.notify_stimulus(agent, stimulus, intensity)
 
+    def on_person_heard(self, heard: Callable[[str, str, bool], None]) -> Callable[[], None] | None:
+        """Call `heard` with (person, sound entity, audible) on every hearing report until the returned function is called, None when nobody reports any."""
+        return self._human_simulator.on_person_heard(heard)
+
     def check_stimuli(self, scenario: str, humans: Sequence[DynamicObstacle], timeline: Sequence[TimelineEntry]) -> None:
         self._human_simulator.check_stimuli(scenario, humans, timeline)
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import abc
 import typing
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import attrs
 import rclpy.node
@@ -50,12 +50,20 @@ class PedestrianHearing:
         self._human = human
         self._heard: dict[tuple[int, str], bool] = {}
         self._sources: dict[tuple[int, str], dict[str, bool]] = {}
+        self._listeners: list[Callable[[int, str, bool], None]] = []
+
+    def listen(self, heard: Callable[[int, str, bool], None]) -> Callable[[], None]:
+        """Call `heard` with (agent id, sound entity, audible) on every report, until the returned function is called."""
+        self._listeners.append(heard)
+        return lambda: self._listeners.remove(heard)
 
     def clear(self) -> None:
         self._heard.clear()
         self._sources.clear()
 
     async def on_heard(self, agent_id: int, kind: str, source_id: str, audible: bool) -> None:
+        for heard_source in self._listeners:
+            heard_source(agent_id, source_id, audible)
         key = (agent_id, kind)
         sources = self._sources.setdefault(key, {})
         sources[source_id] = audible

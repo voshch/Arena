@@ -1,5 +1,6 @@
 import functools
 import itertools
+import math
 import os
 import typing
 import warnings
@@ -149,9 +150,58 @@ class TimelineEntry(Parseable):
         return super().parse(value)
 
 
+CALLER_KEYS = ("person", "sound", "period_s", "on_s", "offset_s", "answer_delay_s")
+RANDOM_DELAY = "random"  # one draw per answer, uniform over the call period
+
+
+@attrs.frozen
+class Caller(Parseable):
+    """A scenario human who calls on and off through one of the scenario's sounds, and answers a call-out if given a delay."""
+
+    person: str
+    sound: str
+    period_s: float
+    on_s: float
+    offset_s: float = 0.0
+    answer_delay_s: float | typing.Literal["random"] | None = None  # from the end of the call-out, None = never answers
+
+    def __attrs_post_init__(self) -> None:
+        for name, value in (("period_s", self.period_s), ("on_s", self.on_s), ("offset_s", self.offset_s), ("answer_delay_s", self.answer_delay_s)):
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError(f"caller {self.person!r}: {name} must be finite, got {value}")
+        if not 0.0 < self.on_s < self.period_s:
+            raise ValueError(f"caller {self.person!r}: on_s must lie between 0 and period_s {self.period_s:g}, got {self.on_s:g}")
+        if self.offset_s < 0.0:
+            raise ValueError(f"caller {self.person!r}: offset_s must be 0 or more, got {self.offset_s:g}")
+        if isinstance(self.answer_delay_s, float) and self.answer_delay_s < 0.0:
+            raise ValueError(f"caller {self.person!r}: answer_delay_s must be 0 or more, got {self.answer_delay_s:g}")
+
+    @classmethod
+    def parse(cls, value: object) -> "Caller":
+        if not isinstance(value, dict):
+            raise ValueError(f"a caller is a mapping, got {value!r}")
+        unknown = sorted(set(value) - set(CALLER_KEYS))
+        if unknown:
+            raise ValueError(f"caller has unknown keys {unknown}, expected some of {sorted(CALLER_KEYS)}")
+        missing = [key for key in CALLER_KEYS[:4] if key not in value]
+        if missing:
+            raise ValueError(f"caller needs {', '.join(missing)}")
+        delay = value.get("answer_delay_s")
+        if isinstance(delay, bool) or (isinstance(delay, str) and delay != RANDOM_DELAY):
+            raise ValueError(f"caller answer_delay_s must be a number of seconds or {RANDOM_DELAY!r}, got {delay!r}")
+        return cls(
+            person=str(value["person"]),
+            sound=str(value["sound"]),
+            period_s=float(value["period_s"]),
+            on_s=float(value["on_s"]),
+            offset_s=float(value.get("offset_s", 0.0)),
+            answer_delay_s=delay if delay is None or delay == RANDOM_DELAY else float(delay),
+        )
+
+
 SCENARIO_FORMAT = "arena-scenario/2"
 LEGACY_SCENARIO_FORMAT = "arena-scenario/1"
-SCENARIO_KEYS = frozenset({"format", "objects", "humans", "sounds", "lights", "robots", "regions", "timeline", "conditions"})
+SCENARIO_KEYS = frozenset({"format", "objects", "humans", "sounds", "lights", "robots", "regions", "callers", "timeline", "conditions"})
 
 
 @attrs.define
@@ -162,6 +212,7 @@ class Scenario:
     lights: list[Light] = attrs.field(factory=list)
     robots: list[RobotGoal] = attrs.field(factory=list)
     regions: dict[str, RegionAssignment] = attrs.field(factory=dict)
+    callers: list[Caller] = attrs.field(factory=list)
     timeline: list[TimelineEntry] = attrs.field(factory=list)
     conditions: list[EpisodeCondition] = attrs.field(factory=list)
 
@@ -184,6 +235,30 @@ class Scenario:
                 for agent in stimulus.agents:
                     if agent not in humans:
                         raise ValueError(f'timeline[{index}]: stimulus {stimulus.need!r} names agent {agent!r}, which is not a scenario human, expected one of {humans}')
+        self._check_callers()
+
+    def _check_callers(self) -> None:
+        for key, listed, known in (
+            ("person", [caller.person for caller in self.callers], sorted(human.name for human in self.humans)),
+            ("sound", [caller.sound for caller in self.callers], sorted(sound.name for sound in self.sounds)),
+        ):
+            for index, name in enumerate(listed):
+                if name not in known:
+                    raise ValueError(f"callers[{index}]: {key} {name!r} is not in the scenario, expected one of {known}")
+                if name in listed[:index]:
+                    raise ValueError(f"callers[{index}]: names the {key} {name!r} twice")
+        entities = {**{item.name: "an object" for item in self.objects}, **{light.name: "a light" for light in self.lights}, **{sound.name: "a sound" for sound in self.sounds}}
+        for index, caller in enumerate(self.callers):
+            if caller.person in entities:
+                raise ValueError(f"callers[{index}]: person {caller.person!r} is also {entities[caller.person]}, one name carries one semantic entity")
+        for sound in self.sounds:
+            if any(caller.sound == sound.name for caller in self.callers) and not any(cfg.name == "sounding" for cfg in sound.semantics):
+                raise ValueError(f"callers: the sound {sound.name!r} has no sounding to switch, give it the sound preset")
+        owned = {caller.sound for caller in self.callers}
+        for index, entry in enumerate(self.timeline):
+            for action in entry.set:
+                if action.get("entity") in owned and action.get("field") == "sounding":
+                    raise ValueError(f"timeline[{index}]: switches the sound {action['entity']!r}, which its caller already does")
 
 
 def _articulations(objects: Iterable[Obstacle]) -> dict[str, Articulation]:
@@ -339,7 +414,7 @@ def parse_scenario(raw: object, c: ArenaConverter = converter) -> Scenario:
     if unknown:
         raise ValueError(f"unknown keys {unknown}, expected some of {sorted(SCENARIO_KEYS)}")
     fields: dict = {}
-    for key, kind in (("objects", Obstacle), ("humans", DynamicObstacle), ("sounds", Sound), ("lights", Light), ("timeline", TimelineEntry), ("conditions", EpisodeCondition)):
+    for key, kind in (("objects", Obstacle), ("humans", DynamicObstacle), ("sounds", Sound), ("lights", Light), ("callers", Caller), ("timeline", TimelineEntry), ("conditions", EpisodeCondition)):
         items = raw.get(key) or []
         parsed = []
         for index, item in enumerate(items):

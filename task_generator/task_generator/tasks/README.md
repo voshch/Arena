@@ -73,11 +73,11 @@ class TaskContext:
 ```
 
 `TaskConfiguration` is the part of the env `Configuration` modes read, under the
-same names: `RNG`, `HUMAN`, `SAFE_DIST`, `GOAL_TOLERANCE_RADIUS`, `TIMEOUT` and
-`KG_DERIVE`.
+same names: `RNG`, `HUMAN`, `SAFE_DIST`, `GOAL_TOLERANCE_RADIUS`, `TIMEOUT`,
+`KG_DERIVE` and `PEDESTRIANS_HEAR`.
 
 `EpisodeContext` is what a mode may tell the running episode: `compromise`,
-`abort_episode`, `force_reset`, `register_timeline`, `register_conditions`,
+`abort_episode`, `force_reset`, `register_timeline`, `add_timeline`, `register_conditions`,
 `register_occluder_height` (the object height that blocks `sees`, set by both
 `scenario` modes from `sees.occluder_height`) and
 `register_sound_levels`. `InteractiveContext` is the env's rviz side: `markers`, the

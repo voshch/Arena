@@ -38,7 +38,7 @@ def test_task_params_parse_the_selected_modes(rclpy_context: object) -> None:
         assert params.TM_OBSTACLES.value is Modes.TM_Obstacles.default()
         assert params.TM_MODULES.value == Modes.TM_Module.default()
         assert params.TM_CONFIG.value == ""
-        assert params.resolve({}) == {"robots": ["explore"], "obstacles": ["random"], "modules": ["clear_forbidden_zones", "rviz_ui"]}
+        assert params.resolve({}) == {"robots": ["explore"], "obstacles": ["random"], "modules": ["callers", "clear_forbidden_zones", "rviz_ui"]}
     finally:
         node.destroy_node()
 
@@ -154,7 +154,7 @@ def test_the_modules_selection_adds_the_always_on_ones_and_leaves_the_param_alon
     try:
         params = layer.declare_task_params(node)
         assert params.TM_MODULES.value == {Modes.TM_Module.ZONE_EDIT}
-        assert params.resolve({})["modules"] == ["clear_forbidden_zones", "rviz_ui", "zone_edit"]
+        assert params.resolve({})["modules"] == ["callers", "clear_forbidden_zones", "rviz_ui", "zone_edit"]
     finally:
         node.destroy_node()
 
@@ -195,9 +195,9 @@ def test_select_writes_only_the_listed_axes_and_only_when_they_differ(rclpy_cont
         assert params.resolve({})["robots"] == ["random"]
         assert params.resolve({})["obstacles"] == ["random"]
         params.select({"obstacles": ["scenario"], "modules": ["zone_edit"]})
-        assert params.resolve({}) == {"robots": ["random"], "obstacles": ["scenario"], "modules": ["clear_forbidden_zones", "rviz_ui", "zone_edit"]}
+        assert params.resolve({}) == {"robots": ["random"], "obstacles": ["scenario"], "modules": ["callers", "clear_forbidden_zones", "rviz_ui", "zone_edit"]}
         params.select({"modules": []})
-        assert params.resolve({})["modules"] == ["clear_forbidden_zones", "rviz_ui"]
+        assert params.resolve({})["modules"] == ["callers", "clear_forbidden_zones", "rviz_ui"]
         params.select(params.resolve({}))
         assert writes == ["task.robots", "task.obstacles", "task.modules", "task.modules"]
     finally:
@@ -208,7 +208,7 @@ def test_resolve_takes_the_given_name_and_keeps_the_live_one_for_a_missing_robot
     node = _node()
     try:
         params = layer.declare_task_params(node)
-        assert params.resolve({}) == {"robots": ["explore"], "obstacles": ["random"], "modules": ["clear_forbidden_zones", "rviz_ui"]}
+        assert params.resolve({}) == {"robots": ["explore"], "obstacles": ["random"], "modules": ["callers", "clear_forbidden_zones", "rviz_ui"]}
         assert params.resolve({"robots": ["random"]})["robots"] == ["random"]
         assert params.resolve({"robots": ["random"]})["obstacles"] == ["random"]
         assert params.resolve({"obstacles": ["scenario"]})["robots"] == ["explore"]
@@ -224,9 +224,9 @@ def test_resolve_adds_the_always_on_modules_to_the_given_ones_and_keeps_the_live
     node = ROSParamServer(f"layer_{uuid.uuid4().hex[:8]}", start_parameter_services=False, parameter_overrides=[Parameter("task.modules", value="zone_edit")])
     try:
         params = layer.declare_task_params(node)
-        assert params.resolve({})["modules"] == ["clear_forbidden_zones", "rviz_ui", "zone_edit"]
-        assert params.resolve({"modules": []})["modules"] == ["clear_forbidden_zones", "rviz_ui"]
-        assert params.resolve({"modules": ["sounds"]})["modules"] == ["clear_forbidden_zones", "rviz_ui", "sounds"]
+        assert params.resolve({})["modules"] == ["callers", "clear_forbidden_zones", "rviz_ui", "zone_edit"]
+        assert params.resolve({"modules": []})["modules"] == ["callers", "clear_forbidden_zones", "rviz_ui"]
+        assert params.resolve({"modules": ["sounds"]})["modules"] == ["callers", "clear_forbidden_zones", "rviz_ui", "sounds"]
     finally:
         node.destroy_node()
 
@@ -235,7 +235,7 @@ def test_resolve_adds_sounds_to_the_given_modules_when_the_env_has_acoustics(rcl
     node = _node(acoustics="arena", auditory__static_sounds="[]")
     try:
         params = layer.declare_task_params(node)
-        assert params.resolve({"modules": []})["modules"] == ["clear_forbidden_zones", "rviz_ui", "sounds"]
+        assert params.resolve({"modules": []})["modules"] == ["callers", "clear_forbidden_zones", "rviz_ui", "sounds"]
     finally:
         node.destroy_node()
 

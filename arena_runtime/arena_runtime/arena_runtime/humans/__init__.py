@@ -8,7 +8,7 @@ import functools
 import itertools
 import math
 import typing
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 
 import attrs
@@ -1600,6 +1600,11 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
         for task in running:
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
+
+    def on_person_heard(self, heard: Callable[[str, str, bool], None]) -> Callable[[], None] | None:
+        """Call `heard` with (authored name, sound entity, audible) on every hearing report until the returned function is called, None from a backend that cannot name its pedestrians."""
+        del heard
+        return None
 
     async def notify_stimulus(self, agent: int | str, stimulus: str, intensity: float) -> bool:
         """True when the engine took the stimulus for `agent`, an engine agent id or a spawned agent's name or ``sim_path``."""

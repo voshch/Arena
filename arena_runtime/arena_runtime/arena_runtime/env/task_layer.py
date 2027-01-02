@@ -85,6 +85,7 @@ class EpisodeContext:
     abort_episode: Callable[[str], None]
     force_reset: Callable[[], None]
     register_timeline: Callable[[Sequence[TimelineEntry], int], None]
+    add_timeline: Callable[[Sequence[TimelineEntry]], None]
     register_conditions: Callable[[Sequence[EpisodeCondition]], None]
     register_occluder_height: Callable[[float | None], None]
     register_sound_levels: Callable[[dict[str, float]], None]
@@ -110,6 +111,7 @@ class TaskConfiguration:
     GOAL_TOLERANCE_RADIUS: ParamHandle[float]
     TIMEOUT: ParamHandle[float]
     KG_DERIVE: ParamHandle[str]
+    PEDESTRIANS_HEAR: ParamHandle[bool]
 
     @classmethod
     def of(cls, conf: Config) -> TaskConfiguration:
@@ -120,6 +122,7 @@ class TaskConfiguration:
             GOAL_TOLERANCE_RADIUS=conf.Robot.GOAL_TOLERANCE_RADIUS,
             TIMEOUT=conf.Robot.TIMEOUT,
             KG_DERIVE=conf.Arena.KG_DERIVE,
+            PEDESTRIANS_HEAR=conf.Arena.PEDESTRIANS_HEAR,
         )
 
 

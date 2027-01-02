@@ -35,6 +35,7 @@ class Modes:
     class TM_Module(enum.Enum):
         STAGED = "staged"
         DYNAMIC_MAP = "dynamic_map"
+        CALLERS = "callers"
         CLEAR_FORBIDDEN_ZONES = "clear_forbidden_zones"
         RVIZ_UI = "rviz_ui"
         SOUNDS = "sounds"
