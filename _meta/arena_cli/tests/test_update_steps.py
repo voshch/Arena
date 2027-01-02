@@ -1,6 +1,8 @@
 """Tests for the order in which `arena update` fetches and builds the features, around one build of the workspace."""
 
+import importlib
 import os
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -66,3 +68,19 @@ def test_a_feature_another_one_requires_is_updated_with_it_and_registered(log: P
     assert os.path.getsize(log.parent / "installed") and not common._reg_done("mujoco")
     pull.build_features({"mujoco": Steps(_says(log, "fetch"))})
     assert common._reg_done("mujoco")
+
+
+def test_what_the_python_sync_installs_is_importable_in_the_same_update(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source, tools, bin_dir = tmp_path / "planners", tmp_path / "_meta" / "tools", tmp_path / "bin"
+    packages = tmp_path / "venv" / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    for folder in (source, tools, bin_dir, packages):
+        folder.mkdir(parents=True)
+    (source / "fresh_planners.py").touch()
+    (tools / "uv_workspace.py").touch()
+    (bin_dir / "uv").write_text(f"#!/bin/sh\necho {source} > {packages}/fresh_planners.pth\n")
+    (bin_dir / "uv").chmod(0o755)
+    monkeypatch.setenv("ARENA_VENV_DIR", str(tmp_path / "venv"))
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    monkeypatch.setattr(sys, "path", [*sys.path])
+    assert pull.sync_python(str(tmp_path), os.environ.copy()) == 0
+    assert importlib.import_module("fresh_planners").__file__ == str(source / "fresh_planners.py")

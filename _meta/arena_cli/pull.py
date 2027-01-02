@@ -1,10 +1,13 @@
 """Workspace updater: pull repos/submodules/features, apply patches, refresh rosdep and python deps."""
 
+import importlib
 import os
 import re
 import shutil
+import site
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -537,10 +540,13 @@ def build_features(steps: dict[str, features.Steps]) -> tuple[list[str], bool]:
 
 
 def sync_python(arena_dir: str, env: dict[str, str]) -> int:
-    """Compose the uv workspace of the checked-out packages and install it into the active venv."""
+    """Compose the uv workspace of the checked-out packages and install it into the active venv, importable in this process too."""
     print("updating python deps...", flush=True)
     rc = subprocess.run([sys.executable, os.path.join(arena_dir, "_meta", "tools", "uv_workspace.py"), "compose"], env=env, check=False).returncode
-    return rc or subprocess.run(depcheck.uv_sync_argv(Path(arena_dir)), env=env, check=False).returncode
+    rc = rc or subprocess.run(depcheck.uv_sync_argv(Path(arena_dir)), env=env, check=False).returncode
+    site.addsitedir(sysconfig.get_path("purelib", "venv", {"base": _env("ARENA_VENV_DIR")}))
+    importlib.invalidate_caches()
+    return rc
 
 
 def install_system_deps(ws_dir: Path, env: dict[str, str]) -> str:
