@@ -723,6 +723,8 @@ facts:
   `kg.derive:=all` ignores the stated memberships and connections of
   things in `world.yaml` and derives them all, the rest of the KG stays.
   `kg.derive:=off` keeps the stated facts only, `auto` is the default.
+- `world:=<name>[<level id>]` runs without the KG of the levels left out. A name
+  that is on no level of the world is an error there too.
 - A linked level brings the KG of its source world along: its
   entities, stated facts and constraints join this world's wherever what they
   name is part of this world, `floor:<id>` follows the level's new id, and

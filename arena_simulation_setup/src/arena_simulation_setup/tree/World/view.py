@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import logging
 import os
 import re
@@ -269,16 +270,18 @@ class WorldView(PathView):
         world.sources = sources
         _drop_foreign_destinations(world)
         _ring_free_cabins(world)
-        all_ids = set(world.levels)
+        whole = copy.copy(world)
         if level_filter is not None:
             world.levels = {level_id: level for level_id, level in world.levels.items() if level_id in level_filter}
         world.apply_elevator_door_sides()
         if validate:
-            warned = world.validate(loaded_level_ids=set(world.levels) if world.levels.keys() != all_ids else None)
+            warned = world.validate(loaded_level_ids=set(world.levels) if world.levels.keys() != whole.levels.keys() else None)
             if notes is not None:
                 notes.extend(warned)
             if world.kg is not None:
-                check_kg(world, world.kg)
+                check_kg(whole, world.kg)
+        if world.kg is not None:
+            _drop_left_out(world.kg, whole, world)
         world.kg = derive_kg(world, derive)
         return world
 
@@ -522,25 +525,41 @@ def _ring_free_cabins(world: World) -> None:
     logger.info('linked levels %s ride their free elevators %s in a ring', [level_id for level_id, _ in ring], [name for _, name in ring])
 
 
+def _kg_names(world: World) -> dict[str, list[str]]:
+    """The names a KG may refer to in this world, by entity kind."""
+    names = world.names()
+    return {
+        'room': names['zone'],
+        'door': names['door'],
+        'floor': world.level_ids,
+        'elevator': names['elevator'],
+        'stair': names['stair'],
+        'obj': names['obj'],
+        'light': names['light'],
+        'sound': names['sound'],
+        'microphone': [],
+    }
+
+
+def _drop_left_out(scene: 'Scene', whole: World, loaded: World) -> None:
+    """Remove from the KG what stands on a level of the whole world that is not loaded, with every fact and constraint naming it."""
+    kept = _kg_names(loaded)
+    left_out = {f'{kind}:{name}' for kind, names in _kg_names(whole).items() for name in set(names).difference(kept[kind])}
+    for ref in left_out:
+        scene.remove_entity(ref)
+    for fact in scene.facts:
+        if left_out.intersection(map(str, fact.params.values())):
+            scene.remove_fact(fact.subject, fact.verb, fact.object, fact.params)
+    for constraint in list(scene.constraints.values()):
+        if left_out.intersection(map(str, constraint.params.values())):
+            scene.remove_constraint(constraint.id)
+
+
 def check_kg(world: World, scene: 'Scene') -> None:
     """Raise when the KG names something the world does not have or carries geometry the world owns."""
     from arena_simulation_setup.kg import check_against_world
 
-    names = world.names()
-    problems = check_against_world(
-        scene,
-        {
-            'room': names['zone'],
-            'door': names['door'],
-            'floor': world.level_ids,
-            'elevator': names['elevator'],
-            'stair': names['stair'],
-            'obj': names['obj'],
-            'light': names['light'],
-            'sound': names['sound'],
-            'microphone': [],
-        },
-    )
+    problems = check_against_world(scene, _kg_names(world))
     problems.extend(scene.validate())
     if problems:
         raise ValueError(f'{KG_FILE}: ' + '; '.join(problems))

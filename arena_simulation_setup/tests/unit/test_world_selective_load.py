@@ -96,6 +96,23 @@ def test_level_filter_loads_only_the_requested_levels(tmp_path: Path, layout: st
     assert set(WorldView(world_dir).load(validate=False, level_filter=levels).levels) == levels
 
 
+def test_one_level_leaves_out_what_the_kg_says_about_the_others(tmp_path: Path):
+    world_dir = tmp_path / "house"
+    _write_world_yaml(world_dir, ["0", "1"])
+    rooms = [{"id": "room:room_0"}, {"id": "room:room_1"}, {"id": "obj:lamp", "props": {"placed": False}}]
+    facts = [{"subject": room, "verb": "connects", "object": "room:room_0"} for room in ("room:room_0", "room:room_1")]
+    kg = {"format": "arena-kg/1", "uses": ["core@2"], "entities": rooms, "facts": facts, "constraints": []}
+    (world_dir / "kg.yaml").write_text(yaml.safe_dump(kg))
+    scene = WorldView(world_dir).load(level_filter={"0"}, derive="off").kg
+    assert scene is not None
+    assert set(scene.entities) == {"room:room_0", "obj:lamp"}
+    assert [fact.subject for fact in scene.facts] == ["room:room_0"]
+    rooms.append({"id": "room:ghost"})
+    (world_dir / "kg.yaml").write_text(yaml.safe_dump(kg))
+    with pytest.raises(ValueError, match="no room named 'ghost'"):
+        WorldView(world_dir).load(level_filter={"0"})
+
+
 def _write_levels(world_dir: Path, level_ids: list[str], layout: str) -> None:
     if layout == "format2":
         _write_world_yaml(world_dir, level_ids)
