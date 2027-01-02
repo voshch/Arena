@@ -8,24 +8,28 @@ import math
 import time
 import traceback
 import typing
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 import arena_robots.Robot
 import attrs
 import rclpy.clock
 import rclpy.publisher
 import rclpy.qos
+import rclpy.subscription
 import rclpy.time
 import rclpy.timer
 import tf2_ros
 from arena_bringup.constants import SimSimulator
 from arena_people_msgs.msg import PedestrianFrame
+from arena_rclpy_mixins import ArenaMixinNode
 from arena_rclpy_mixins.params import declare
+from arena_rclpy_mixins.Time import Time
 from arena_runtime_msgs.msg import LockstepChannel
 from builtin_interfaces.msg import Time as TimeMsg
 from geometry_msgs.msg import Transform, TransformStamped
 from rosgraph_msgs.msg import Clock
-from std_msgs.msg import String
+from rosidl_runtime_py.utilities import get_message
+from std_msgs.msg import Header, String
 from tf2_msgs.msg import TFMessage
 
 from arena_runtime.lockstep import register_channels
@@ -48,6 +52,9 @@ else:
 WORLD = 'world'
 _TF_WAIT_S = 0.25
 _REST_S = 0.05
+_PICTURE_TIMEOUT_S = 600.0
+_PICTURE_WARN_S = 30.0
+_PICTURE_STEP_S = 5.0
 _CAPTURE = '/arena/viewport/capture'
 _LATCHED = rclpy.qos.QoSProfile(depth=1, durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL)
 _RELIABLE = rclpy.qos.QoSProfile(depth=100, reliability=rclpy.qos.ReliabilityPolicy.RELIABLE)
@@ -138,6 +145,56 @@ def camera_channel(camera: Mapping[str, typing.Any], render_period: float) -> Lo
     return LockstepChannel(name=f'render{camera["topic"]}', topic=str(camera['topic']), type=str(camera.get('type', 'sensor_msgs/msg/Image')), period_s=max(float(camera['period']), render_period) * int(camera['depth']), hard=True)
 
 
+class _Stamped(typing.Protocol):
+    header: Header
+
+
+async def first_pictures(node: ArenaMixinNode, channels: Sequence[LockstepChannel], step: Callable[[float], Awaitable[bool]], limit: float) -> set[str]:
+    """`step` the held sim on by the longest period of `channels` until each sent a picture from after the call, the topics still silent after `limit` seconds."""
+    arrived = asyncio.Event()
+    begin = node.sim_time
+    end = begin + Time.from_float(max(channel.period_s for channel in channels))
+    missing = {channel.topic for channel in channels}
+
+    def heard(topic: str, msg: _Stamped) -> None:
+        if Time.from_msg(msg.header.stamp) > begin:
+            missing.discard(topic)
+            arrived.set()
+
+    def listen(channel: LockstepChannel) -> rclpy.subscription.Subscription:
+        def _cb(msg: _Stamped) -> None:
+            node.event_loop.call_soon_threadsafe(heard, channel.topic, msg)
+
+        return node.create_subscription(get_message(channel.type), channel.topic, _cb, 10)
+
+    async def warn() -> None:
+        waited = 0.0
+        while True:
+            await asyncio.sleep(_PICTURE_WARN_S)
+            waited += _PICTURE_WARN_S
+            node.get_logger().warning(f'waiting for the first picture of {", ".join(sorted(missing))} ({waited:g} s)')
+
+    subscriptions = [listen(channel) for channel in channels]
+    warning = asyncio.ensure_future(warn())
+    try:
+        async with asyncio.timeout(limit):
+            while not all(subscription.get_publisher_count() for subscription in subscriptions):
+                await asyncio.sleep(_REST_S)
+            while missing and node.sim_time < end:
+                if not await step(_PICTURE_STEP_S):
+                    await asyncio.sleep(_REST_S)
+            while missing:
+                arrived.clear()
+                await arrived.wait()
+    except TimeoutError:
+        node.get_logger().warning(f'no picture of {", ".join(sorted(missing))} within {limit:g} s, the episode starts without it')
+    finally:
+        warning.cancel()
+        for subscription in subscriptions:
+            node.destroy_subscription(subscription)
+    return missing
+
+
 class Rendered(_Physics):
     """Physics simulator mixin whose visual side a renderer takes over from mirrored visual-only spawns."""
 
@@ -159,6 +216,8 @@ class Rendered(_Physics):
     _render_register: asyncio.Lock
     _render_tasks: set[asyncio.Task[None]]
     _render_manifest: list[Mapping[str, typing.Any]]
+    _render_undrawn: bool
+    _render_silent: frozenset[str]
     _render_pub: rclpy.publisher.Publisher
     _render_timer: rclpy.timer.Timer | None
 
@@ -179,6 +238,8 @@ class Rendered(_Physics):
         self._render_register = asyncio.Lock()
         self._render_tasks = set()
         self._render_manifest = []
+        self._render_undrawn = False
+        self._render_silent = frozenset()
         self._render_pub = self.node.create_publisher(TFMessage, f'/{self._render.SIM_NAME}/render/poses', _RELIABLE)
         self._render_timer = None
 
@@ -314,6 +375,14 @@ class Rendered(_Physics):
         if self._render_timer is not None:
             self._render_timer.cancel()
 
+    async def await_picture(self, step: Callable[[float], Awaitable[bool]]) -> None:
+        """`step` the held sim until the drawn cameras and lidars show what was spawned since the last picture, at most _PICTURE_TIMEOUT_S."""
+        channels = [channel for channel in self._render_channels if channel.topic not in self._render_silent]
+        if not self._render_undrawn or not channels:
+            return
+        self._render_undrawn = False
+        self._render_silent |= await first_pictures(self.node, channels, step, _PICTURE_TIMEOUT_S)
+
     async def _render_spawn(self, robot: Robot) -> None:
         try:
             robot_config = await arena_robots.Robot.RobotIdentifier(robot.model.name).resolve()
@@ -323,6 +392,8 @@ class Rendered(_Physics):
                 return
             base_frame, frames = self._render.robot_frames(served.description, robot.body_of(robot_config).base_frame)
             links = tuple((robot.frame.tf(parent), robot.frame.tf(child), self._render.link_entity(child)) for parent, child in frames)
+            self._render_undrawn = True
+            self._render_silent = frozenset()
             self._rendered_robots[robot.sim_path] = RenderedRobot(self._render.robot_entity(robot), str(self.node.service_namespace(robot.name)), robot.frame.tf(base_frame), links)
             self._claim_cameras()
         except Exception as e:
@@ -373,14 +444,17 @@ class Rendered(_Physics):
         return ok
 
     async def spawn_walls(self, walls: Sequence[Wall], clear_existing: bool = True) -> bool:
+        self._render_undrawn |= bool(walls)
         ok, _ = await asyncio.gather(super().spawn_walls(walls, clear_existing), self._render.spawn_walls(walls, clear_existing))
         return ok
 
     async def spawn_floors(self, floors: Sequence[Floor]) -> bool:
+        self._render_undrawn |= bool(floors)
         ok, _ = await asyncio.gather(super().spawn_floors(floors), self._render.spawn_floors(floors))
         return ok
 
     async def spawn_ceilings(self, ceilings: Sequence[Ceiling]) -> bool:
+        self._render_undrawn |= bool(ceilings)
         return await self._render.spawn_ceilings(ceilings)
 
     async def _spawn_lights(self, lights: Sequence[Light]) -> bool:
@@ -415,6 +489,7 @@ class Rendered(_Physics):
         return ok
 
     async def obstacle_spawn(self, obstacles: Sequence[Obstacle]) -> Sequence[bool]:
+        self._render_undrawn |= bool(obstacles)
         ok, _ = await asyncio.gather(super().obstacle_spawn(obstacles), self._render.obstacle_spawn(obstacles))
         return ok
 
@@ -428,6 +503,7 @@ class Rendered(_Physics):
         return ok
 
     async def pedestrian_spawn(self, pedestrians: Sequence[DynamicObstacle]) -> Sequence[bool]:
+        self._render_undrawn |= bool(pedestrians)
         ok, _ = await asyncio.gather(super().pedestrian_spawn(pedestrians), self._render.pedestrian_spawn(pedestrians))
         return ok
 

@@ -838,6 +838,9 @@ class EnvironmentManager(NodeInterface):
         self.node.reset_timeline()
         return result
 
+    async def await_picture(self) -> None:
+        await self._simulator.await_picture(self.node.step_seen)
+
     async def after_reset_episode(self) -> bool:
         try:
             return await self._simulator.after_reset_episode()

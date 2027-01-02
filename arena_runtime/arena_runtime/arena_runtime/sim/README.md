@@ -725,6 +725,9 @@ of the visible simulator, shared by every env, shows its world:
   `render<topic>` with period `max(period, render period) x depth`, so
   lockstep waits for the frame or scan of a packet before it runs `depth`
   sensor periods ahead.
+- A renderer loads what it draws with the first picture, which can take minutes. A
+  reset that spawned something waits for that picture before its episode starts
+  (`await_picture`).
 
 The visible simulator writes no `/clock`: the physics simulator's host owns
 pause, step and time. Of the visible simulator's `SimLifecycle` the runtime

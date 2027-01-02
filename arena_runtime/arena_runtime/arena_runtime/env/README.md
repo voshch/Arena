@@ -193,12 +193,17 @@ this package goes through [`arena_rclpy_mixins`](../../../../utils/arena_rclpy_m
    that runs its own episodes gives itself up on `EnvUnusable` (a
    `ShutdownRequest` with reason `gave_up: <why>`, then it shuts down), any other
    failed reset leaves it up for the next queued episode.
-8. `Task.after_reset()` calls `module.after_reset()` for every active module.
-9. The sim time is committed as the episode's `record.start_time`, then
-   `environment_manager.after_reset_episode()` unpauses the simulator (Gazebo first
-   steps the held world one robot laser period) and starts the arena pedestrian
-   engine's clock, held since the reset, and `reset_end` is published. The episode
-   ends FATAL when that clock does not start in two tries.
+8. `environment_manager.await_picture()` steps the held sim until every camera and lidar
+   that another simulator draws has shown what was spawned since its last picture, a new
+   world, robot, object or pedestrian. It costs the longest sensor period of sim time times
+   the renderer's frame depth, nothing when nothing was spawned, and ends after 600 s with a
+   warning that names the sensor, which is then not waited for until a robot is spawned.
+9. `Task.after_reset()` calls `module.after_reset()` for every active module.
+10. The sim time is committed as the episode's `record.start_time`, then
+    `environment_manager.after_reset_episode()` unpauses the simulator (Gazebo first
+    steps the held world one robot laser period) and starts the arena pedestrian
+    engine's clock, held since the reset, and `reset_end` is published. The episode
+    ends FATAL when that clock does not start in two tries.
 
 Each reset logs one info line, `reset took <s> (<step> <s>, ...)`, with the wall-clock
 seconds of the hold, the world swap and each step above. `setup()` logs `setup took`

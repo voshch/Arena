@@ -1124,6 +1124,8 @@ class EpisodeNode(EnvNode):
                 else:
                     self._consecutive_reset_failures = 0
 
+                await environment.await_picture()
+                clock.lap("picture")
                 self._task.after_reset()
                 for manager in self._robots_manager.managers.values():
                     await manager.before_start()

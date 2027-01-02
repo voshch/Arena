@@ -4,7 +4,7 @@ import abc
 import asyncio
 import traceback
 import typing
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 
 import launch
 from arena_bringup.constants import SimSimulator
@@ -88,6 +88,9 @@ class BaseSim(NodeInterface[ArenaMixinNode], ObstacleITF, PedestrianITF, RobotIT
         self._phase_objects.clear()
         await release_all(self)
         return True
+
+    async def await_picture(self, step: Callable[[float], Awaitable[bool]]) -> None:
+        """Wait, the sim held and moved by `step` alone, until the drawn sensors show what was spawned. Default no-op."""
 
     async def after_reset_episode(self) -> bool:
         """Episode-boundary hook after the task resets. Default no-op."""
