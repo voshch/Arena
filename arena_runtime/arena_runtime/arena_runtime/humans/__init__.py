@@ -763,6 +763,8 @@ class BaseHumanSimulator(NodeInterface, abc.ABC):
             playing.setdefault(row, set()).add(clip)
         self._ped_clips = {name: frozenset(playing[row]) if row in playing else _NO_CLIPS for row, name in enumerate(names)}
         stamp_ns = frame.header.stamp.sec * 1_000_000_000 + frame.header.stamp.nanosec
+        if self._ped_frames and stamp_ns == self._ped_frames[-1][0]:
+            self._ped_frames.pop()
         if stamp_ns and (not self._ped_frames or stamp_ns > self._ped_frames[-1][0]):
             self._ped_frames.append((stamp_ns, self._ped_positions_xy, self._ped_clips))
             while len(self._ped_frames) > 1 and self._ped_frames[1][0] <= stamp_ns - _PED_HISTORY_NS:

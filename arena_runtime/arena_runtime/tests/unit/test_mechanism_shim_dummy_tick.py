@@ -390,6 +390,29 @@ def test_pedestrians_at_a_tick_come_from_the_newest_frame_stamped_up_to_it(shim,
     on_dummy_sim(body)
 
 
+def test_a_later_frame_of_the_same_stamp_replaces_the_one_before(shim, on_dummy_sim):
+    from arena_people_msgs.msg import Pedestrian, Pedestrians
+    from builtin_interfaces.msg import Time
+    from arena_runtime.env.constants import Constants
+    from arena_runtime.acoustics import AcousticsSimulatorRegistry
+    from arena_runtime.humans.noop import NoopHumanSimulator
+
+    async def body(sim):
+        acoustics = await AcousticsSimulatorRegistry.get(Constants.AcousticsSimulator.NONE, node=sim.node, namespace=sim._namespace)
+        human = NoopHumanSimulator(node=sim.node, namespace=sim._namespace, simulator=sim, realizer=sim._realizer, acoustics=acoustics)
+        walker = Pedestrian(name="walker")
+        walker.pose.position.x = 1.0
+        walker.pose.orientation.w = 1.0
+        for pedestrians in ([], [walker]):
+            frame = Pedestrians(pedestrians=pedestrians)
+            frame.header.stamp = Time(sec=1)
+            _take(human, frame)
+        discs, _ = human.pedestrians_at(1_000_000_000)
+        assert [(name, xy) for name, xy, _ in discs] == [("walker", (1.0, 0.0))]
+
+    on_dummy_sim(body)
+
+
 def test_cabin_door_reports_to_the_human_simulator_only_when_it_turns_open_or_stops_being_open(shim, on_dummy_sim):
     from arena_people_msgs.msg import Pedestrian, Pedestrians
     from arena_runtime.env.constants import Constants
