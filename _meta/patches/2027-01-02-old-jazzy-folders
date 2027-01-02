@@ -1,0 +1,13 @@
+#!/bin/sh
+pinned=$(git -C "$ARENA_DIR/arena_robots" ls-files --stage deps/clearpath_common) || exit 1
+for old in src/deps/slam_toolbox src/deps/vision_msgs src/Arena/arena_robots/deps/clearpath_common; do
+    stale="$ARENA_WS_DIR/$old"
+    [ -d "$stale" ] || continue
+    [ "${old##*/}" = clearpath_common ] && [ -n "$pinned" ] && continue
+    for manifest in $(cd "$stale" && find . -name package.xml); do
+        package=$(sed -n 's/.*<name>[[:space:]]*\([A-Za-z0-9_-]*\)[[:space:]]*<\/name>.*/\1/p' "$stale/$manifest" | head -n1)
+        [ -z "$package" ] || rm -rf "$ARENA_WS_DIR/build/$package" "$ARENA_WS_DIR/install/$package" || exit 1
+    done
+    touch "$stale/COLCON_IGNORE" || exit 1
+    echo "took $old out of the build, delete it when you no longer need it"
+done
