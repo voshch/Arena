@@ -57,6 +57,7 @@ if typing.TYPE_CHECKING:
 SERVER = '/flatsim'
 _DEFAULT_DT = 0.0333
 SERVICE_QOS = rclpy.qos.QoSProfile(depth=100)
+_BOX_CALLS = 10
 
 _EPS = 1e-6
 _PED_HEIGHT = 1.8
@@ -248,6 +249,7 @@ class FlatsimSimulator(BaseSim):
         self._add_floors = self._client(AddFloors, 'add_floors')
         self._add_outlines = self._client(AddOutlines, 'add_outlines')
         self._spawn_boxes = self._client(SpawnBoxes, 'spawn_boxes')
+        self._box_calls = asyncio.Semaphore(_BOX_CALLS)
         self._delete_entities = self._client(DeleteEntities, 'delete_entities')
         self._delete_prefix = self._client(DeletePrefix, 'delete_prefix')
         self._spawn_robot_client = self._client(SpawnRobot, 'spawn_robot')
@@ -570,7 +572,8 @@ class FlatsimSimulator(BaseSim):
         del material, velocity, comb, in_wall
         z_min, z_max = _box_extent(pose, size[2])
         box = Box(name=self._name(name), size_x=size[0], size_y=size[1], x=pose.position.x, y=pose.position.y, yaw=pose.orientation.to_yaw(), z_min=z_min, z_max=z_max)
-        response = _answer(await self._spawn_boxes.call_timeout(SpawnBoxes.Request(boxes=[box])))
+        async with self._box_calls:
+            response = _answer(await self._spawn_boxes.call_timeout(SpawnBoxes.Request(boxes=[box])))
         if response.success:
             self._box_sizes[name] = size
         return response.success

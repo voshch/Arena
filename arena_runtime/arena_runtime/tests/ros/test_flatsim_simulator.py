@@ -270,6 +270,14 @@ async def _two_envs_share_the_world(bench: typing.Any, sim: typing.Any, robot: t
         await other.shutdown()
 
 
+async def _takes_more_boxes_at_once_than_a_service_queue_holds(bench: typing.Any, sim: typing.Any, robot: typing.Any, cmd_vel: typing.Any) -> None:
+    from arena_runtime.shared import Pose
+    from arena_runtime.sim.flatsim_simulator.flatsim_simulator import SERVICE_QOS
+
+    spawned = await asyncio.gather(*(sim.spawn_box(f"step_{i}", (0.1, 0.1, 0.1), Pose.parse({"x": 20.0 + i, "y": 20.0, "z": 0.05})) for i in range(2 * SERVICE_QOS.depth)))
+    assert all(spawned)
+
+
 async def _stops_at_wall(bench: typing.Any, sim: typing.Any, robot: typing.Any, cmd_vel: typing.Any) -> None:
     import geometry_msgs.msg
 
@@ -407,6 +415,10 @@ def test_host_removes_the_entities_of_an_env_and_pauses_the_clock() -> None:
 
 def test_two_envs_share_the_world_and_leave_it_by_prefix() -> None:
     asyncio.run(asyncio.wait_for(_run("rigid", _two_envs_share_the_world), timeout=120.0))
+
+
+def test_more_boxes_at_once_than_a_service_queue_holds_all_spawn() -> None:
+    asyncio.run(asyncio.wait_for(_run("rigid", _takes_more_boxes_at_once_than_a_service_queue_holds), timeout=120.0))
 
 
 def test_overrides_take_the_parameters_of_the_simulator_interface() -> None:
