@@ -242,12 +242,14 @@ def rmw_env_args(environ: Mapping[str, str]) -> list[str]:
 
 
 def _lost_network() -> bool:
-    """Whether the isaac container joined the network of an arena container that is gone, so the engine cannot start it."""
+    """Whether the isaac container is on another network than the arena container, podman records `host` for one that joined a container on the host's network."""
     owner, own = features.containers("arena"), features.containers("isaac", all_states=True)
     if not owner or not own:
         return False
-    joined = (features.engine_output(["inspect", "--format", "{{.HostConfig.NetworkMode}}", own[0]]) or "").strip()
-    return joined.startswith("container:") and not joined.removeprefix("container:").startswith(owner[0])
+    network, joined = ((features.engine_output(["inspect", "--format", "{{.HostConfig.NetworkMode}}", id_]) or "").strip() for id_ in (owner[0], own[0]))
+    if joined.startswith("container:"):
+        return not joined.removeprefix("container:").startswith(owner[0])
+    return joined == "host" != network
 
 
 def launch_container(argv: list[str]) -> None:
