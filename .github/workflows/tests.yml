@@ -148,7 +148,7 @@ jobs:
           GATED: ${{ steps.diff.outputs.gated == 'true' && env.GATED || '' }}
         run: |
           source install/setup.bash
-          export PATH=/opt/venv/bin:$PATH
+          export PATH=/opt/venv/bin:$PATH FASTDDS_DEFAULT_PROFILES_FILE=$PWD/_meta/docker/fastdds.local.xml
           .github/ci/run-suites.sh tested.txt
       - uses: actions/upload-artifact@v4
         if: always() && steps.diff.outputs.gated == 'true'
