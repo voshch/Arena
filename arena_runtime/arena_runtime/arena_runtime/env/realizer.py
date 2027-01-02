@@ -12,6 +12,7 @@ from arena_runtime.shared import (
     Orientation,
     Pose,
     Position,
+    Robot,
     Wall,
 )
 
@@ -117,6 +118,18 @@ class Realizer:
         if zone:
             return ""
         return level or listing or (self._levels[0] if len(self._levels) == 1 else "")
+
+    def from_map(self, entity: EntityPropsT) -> EntityPropsT:
+        """An entity whose pose and waypoints were drawn on the map, moved into the level `realize` places them on."""
+
+        def local(position: Position, zone: str, level: str) -> Position:
+            x, y = self.get_level_origin(self.placement_level(zone, level, entity.level))
+            return attrs.evolve(position, x=position.x - x, y=position.y - y)
+
+        moved = attrs.evolve(entity, pose=Pose(local(entity.pose.position, entity.placement_zone, entity.level), entity.pose.orientation))
+        if isinstance(moved, DynamicObstacle):
+            moved.waypoints = [local(w, w.zone, w.level) for w in moved.waypoints]
+        return moved
 
     def get_config(self) -> "Realizer._Configuration":
         return self._config
@@ -336,6 +349,9 @@ class Realizer:
 
         if isinstance(target, DynamicObstacle):
             res = self._realize_dynamic_obstacle(target, level_id)
+
+        elif isinstance(target, Robot):
+            res = attrs.evolve(target, pose=self._realize_pose(target.pose))
 
         elif isinstance(target, Entity):
             res = self._realize_entity(target, level_id)

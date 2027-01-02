@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import shapely
 from arena_runtime.env.constants.rng import EpisodeRng
+from arena_runtime.env.task_api import Realizer
 from arena_runtime.env.task_layer import TaskConfiguration
 from arena_runtime.shared import Position
 
@@ -80,7 +81,7 @@ def ctx(world: World, names: list[str], rng: EpisodeRng) -> SimpleNamespace:
     value = SimpleNamespace(value=0.5)
     conf = TaskConfiguration(RNG=rng, HUMAN=value, SAFE_DIST=value, GOAL_TOLERANCE_RADIUS=SimpleNamespace(value=GOAL_TOLERANCE), TIMEOUT=value, KG_DERIVE=value)
     robots = {name: SimpleNamespace(name=name, safe_distance=0.3) for name in names}
-    return SimpleNamespace(robots=robots, world_manager=world, conf=conf)
+    return SimpleNamespace(robots=robots, world_manager=world, conf=conf, realizer=Realizer())
 
 
 def node(**values: object) -> object:

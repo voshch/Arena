@@ -1337,7 +1337,7 @@ class EpisodeNode(EnvNode):
         try:
             await arena_simulation_setup.tree.assets.Object.ObjectIdentifier.parse(request.model).resolve_path()
             pose = self._pose_from_request(request.pose) if request.use_pose else None
-            obstacle = Obstacle(name=_extension_name(request.model), model=request.model, pose=pose if pose is not None else random_obstacle_pose(self._world_manager), level="")
+            obstacle = self._realizer.from_map(Obstacle(name=_extension_name(request.model), model=request.model, pose=pose if pose is not None else random_obstacle_pose(self._world_manager), level=""))
             await self._environment_manager.spawn_obstacles([obstacle])
             self._entities.add(obstacle)
             self._compromise(f"static {request.model} spawned by hand")
@@ -1362,7 +1362,7 @@ class EpisodeNode(EnvNode):
             pose = self._pose_from_request(request.pose) if request.use_pose else None
             resolved_pose = pose if pose is not None else random_obstacle_pose(self._world_manager)
             waypoints = self._world_manager.get_positions_on_map(n=2, safe_dist=0, forbid=False, level_id="")
-            obstacle = DynamicObstacle(name=_extension_name(request.model), model=request.model, waypoints=waypoints, pose=resolved_pose, level="")
+            obstacle = self._realizer.from_map(DynamicObstacle(name=_extension_name(request.model), model=request.model, waypoints=waypoints, pose=resolved_pose, level=""))
             await self._environment_manager.spawn_dynamic_obstacles([obstacle])
             self._compromise(f"dynamic {request.model} spawned by hand")
             response.id = obstacle.sim_path

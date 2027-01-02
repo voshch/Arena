@@ -327,6 +327,22 @@ def test_placement_level_is_none_for_a_zone_else_its_own_the_listing_then_the_so
     assert realizer.placement_level("", "", "") == "1"
 
 
+@pytest.mark.parametrize("levels", [["0"], ["1"], ["0", "1"]])
+def test_people_and_robots_placed_on_the_map_keep_their_place(levels: list[str]):
+    from arena_robots.Robot import RobotIdentifier
+
+    from arena_runtime.env.realizer import Realizer
+    from arena_runtime.shared import DynamicObstacle, Orientation, Pose, Position, Robot
+
+    realizer = Realizer(level_origins={"0": (0.0, 0.0), "1": (30.0, -4.0)})
+    realizer.reset_levels(levels)
+    drawn = DynamicObstacle(name="p", model="m", pose=Pose(Position(32.0, 3.0), Orientation.identity()), waypoints=[Position(35.0, 1.0)])
+    placed = realizer.realize(realizer.from_map(drawn), drawn.level)
+    assert [(p.x, p.y) for p in (placed.pose.position, *placed.waypoints)] == [(32.0, 3.0), (35.0, 1.0)]
+    robot = realizer.realize(Robot(name="r", pose=drawn.pose, model=RobotIdentifier.parse("jackal")))
+    assert (robot.pose.position.x, robot.pose.position.y) == (32.0, 3.0)
+
+
 def test_realize_light_stands_on_its_own_level_or_at_its_zone():
     import numpy as np
     from arena_simulation_setup.shared import Light

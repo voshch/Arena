@@ -82,7 +82,7 @@ class TM_Parametrized(TM_Obstacles):
                 )
                 dynamic_obstacles.append(obstacle)
 
-        return obstacles, dynamic_obstacles
+        return [self._ctx.realizer.from_map(obstacle) for obstacle in obstacles], [self._ctx.realizer.from_map(obstacle) for obstacle in dynamic_obstacles]
 
     def __init__(self, **kwargs: typing.Unpack[TaskModeKwargs]) -> None:
         TM_Obstacles.__init__(self, **kwargs)

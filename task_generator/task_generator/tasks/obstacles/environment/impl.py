@@ -239,7 +239,8 @@ class TM_Environment(TM_Obstacles):
                             n_groups += 1
                     x += step_x
                 y += step_y
-        return _ParsedConfig(static=static_obstacles, dynamic=dynamic_obstacles)
+        from_map = self._ctx.realizer.from_map
+        return _ParsedConfig(static=[from_map(obstacle) for obstacle in static_obstacles], dynamic=[from_map(obstacle) for obstacle in dynamic_obstacles])
 
     async def reset(self, *, seed: int, robots: RobotStarts | None = None) -> Obstacles:
         config = self._environment()

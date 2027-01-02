@@ -152,7 +152,7 @@ class TM_Random(TM_Obstacles):
                 )
             ]
 
-        return obstacles, dynamic_obstacles
+        return [self._ctx.realizer.from_map(obstacle) for obstacle in obstacles], [self._ctx.realizer.from_map(obstacle) for obstacle in dynamic_obstacles]
 
     def __init__(self, **kwargs: typing.Unpack[TaskModeKwargs]) -> None:
         TM_Obstacles.__init__(self, **kwargs)
