@@ -297,6 +297,18 @@ def test_an_upgrade_that_stopped_halfway_is_resumed_with_its_original_state(work
     assert (workspace / "handover.argv").read_text().splitlines() == ["upgrade", upgrade.ARRIVE, str(path)]
 
 
+def test_a_resume_typed_in_the_dev_container_finds_the_state_only_the_host_sees(store: Path, workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _git(workspace / "src" / "Arena", "switch", "-q", "-c", "new", "--track", "origin/new")
+    monkeypatch.setenv("ARENA_ROS_DISTRO", "new")
+    monkeypatch.setenv("ARENA_CONTAINER", "1")
+    monkeypatch.setenv("HOST_ARENA_WS_DIR", str(tmp_path / "host"))
+    (tmp_path / "host").mkdir()
+    _seed_state(tmp_path / "host", stage="failed", failed=["arena build"])
+    monkeypatch.setattr(sys, "stdin", open(os.devnull))
+    assert upgrade.run(["new"]) == 1
+    assert "resuming the upgrade from old to new" in capsys.readouterr().out
+
+
 def test_a_finished_upgrade_is_not_started_again_over_what_it_kept(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     arena = workspace / "src" / "Arena"
     _git(arena, "switch", "-q", "-c", "new", "--track", "origin/new")
@@ -399,6 +411,7 @@ case "$1 $2" in
     "tag "*) echo "$3" >> "$images" ;;
     "commit "*) for last; do :; done; echo "$last" >> "$images"; echo "$last from a container" >> "$ENGINE_DIR/commits" ;;
     "inspect --format") echo "$NETWORK" ;;
+    "run --rm") for last; do :; done; cat "$last" ;;
     "exec -e") tree="$ARENA_WS_DIR/src/${5#/opt/arena_ws/src/}"; shift 6; cd "$tree" && exec "$@" ;;
 esac
 """

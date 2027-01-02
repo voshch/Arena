@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from xml.etree import ElementTree
 
@@ -173,6 +174,18 @@ def read_state(path: str) -> dict:
     return state
 
 
+def readable(path: str) -> str:
+    """The state file, or in the dev container, which does not mount its folder, a copy read through the engine."""
+    ws = host.workspace()
+    text = features.engine_output(["run", "--rm", "-v", f"{ws}:{ws}:ro", "--entrypoint", "cat", _env("ARENA_IMAGE"), f"{ws}/{host.STATE_DIR}/{STATE_FILE}"]) if features.in_container() else None
+    if not text:
+        return path
+    copy = os.path.join(tempfile.gettempdir(), STATE_FILE)
+    with open(copy, "w") as f:
+        f.write(text)
+    return copy
+
+
 def prior_state(path: str, old: str, branch: str) -> dict | None:
     """The unfinished upgrade to branch that this run resumes, None for a new one."""
     if not os.path.exists(path):
@@ -249,7 +262,7 @@ def depart(argv: list[str]) -> int:
     fetched = _git("Arena", "fetch", "--recurse-submodules=no", "origin", branch).returncode == 0 and bool(_lines("Arena", "rev-parse", "--verify", "--quiet", f"{REMOTE}{branch}"))
     reachable = targets()
     path = os.path.join(_env("ARENA_WS_DIR"), host.STATE_DIR, STATE_FILE)
-    resumed = prior_state(path, old, branch) if fetched and branch in reachable else None
+    resumed = prior_state(readable(path), old, branch) if fetched and branch in reachable else None
     refusal = unreachable(branch, old, reachable, resumed is not None, fetched)
     if refusal:
         raise CLIError(refusal)
