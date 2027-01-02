@@ -6,9 +6,9 @@ from arena_runtime.env.task_api import GoToPhase
 from arena_simulation_setup.tree.World.Scenario import RobotGoal
 
 from task_generator.tasks.mode import TaskModeKwargs
-from task_generator.tasks.obstacles.scenario import ScenarioParams
 from task_generator.tasks.registry import _REGISTRY_NAMESPACE
 from task_generator.tasks.robots import TM_Robots
+from task_generator.tasks.robots.scenario import ScenarioRobotParams
 from task_generator.tasks.robots.scenario.impl import TM_Scenario
 from task_generator.tasks.robots.search import SearchParams
 
@@ -53,8 +53,13 @@ class TM_Search(TM_Scenario):
 
     def __init__(self, **kwargs: typing.Unpack[TaskModeKwargs]) -> None:
         TM_Robots.__init__(self, **kwargs)
+        self._starts_checked = set()
 
         self._params = SearchParams(self.node, namespace=self.namespace())
-        self._config = ScenarioParams(self.node, namespace=SCENARIO_NS).FILE
+        scenario = ScenarioRobotParams(self.node, namespace=SCENARIO_NS)
+        self._config = scenario.FILE
+        self._follow_noise = scenario.FOLLOW_NOISE
+        self._follow_delay = scenario.FOLLOW_DELAY
+        self._occluder_height = scenario.SEES_OCCLUDER_HEIGHT
         self._linger_after_completion = self._params.LINGER_AFTER_COMPLETION
         self._mechanism_map = self._params.MECHANISM_MAP

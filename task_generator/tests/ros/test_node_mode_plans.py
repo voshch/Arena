@@ -1,4 +1,4 @@
-"""Plans of the robot modes that need a real parameter server: demo and scenario."""
+"""Plans of the robot modes that need a real parameter server: demo, scenario and search."""
 
 from __future__ import annotations
 
@@ -20,6 +20,11 @@ SCENARIO = {
         {"start": [5.0, 6.0, 0.0], "level": "0", "phases": []},
     ],
 }
+SEARCH_SCENARIO = {
+    "format": "arena-scenario/2",
+    "humans": [{"name": "ann", "model": "Common/adult_male_casual", "pose": [8.0, 8.0, 0.0]}],
+    "robots": [{"start": [1.0, 2.0, 0.0], "level": "0"}, {"start": [5.0, 6.0, 0.0], "level": "0"}],
+}
 
 
 class _World:
@@ -27,6 +32,15 @@ class _World:
 
     def __init__(self) -> None:
         self.mechanism_map: tuple[bool, list[str]] | None = None
+        self.occluder_heights: list[float | None] = []
+
+    def write_scenario(self, doc: dict[str, object]) -> None:
+        from arena_simulation_setup.tree import local_root
+
+        self.loaded_world = f"plans_{uuid.uuid4().hex[:8]}"
+        directory = local_root() / "worlds" / self.loaded_world / "scenarios" / "default"
+        directory.mkdir(parents=True)
+        (directory / "scenario.yaml").write_text(yaml.safe_dump(doc))
 
     def get_positions_on_map(self, n: int, safe_dist: float, **kwargs: object) -> list[object]:
         from arena_runtime.shared import Position
@@ -67,7 +81,7 @@ def _reset(key: object, registry: object, world: _World, names: tuple[str, ...])
                 world_manager=world,
                 realizer=Realizer(level_origins={"0": (100.0, 0.0)}),
                 conf=SimpleNamespace(RNG=rng),
-                episode=SimpleNamespace(register_occluder_height=lambda height: None),
+                episode=SimpleNamespace(register_occluder_height=world.occluder_heights.append),
             )
             mode = registry.get(key)(ctx=ctx, namespace=registry.meta(key).namespace, node=node)
             return await mode.reset()
@@ -96,16 +110,11 @@ def test_demo_plan_drives_the_polygon_from_its_center_and_forbids_every_corner(r
 
 
 def test_scenario_plan_keeps_the_declared_starts_and_gives_an_idle_robot_no_task(rclpy_context: object) -> None:
-    from arena_simulation_setup.tree import local_root
-
     from task_generator.modes import Modes
     from task_generator.tasks.registry import ROBOTS_MODES
 
     world = _World()
-    world.loaded_world = f"plans_{uuid.uuid4().hex[:8]}"
-    directory = local_root() / "worlds" / world.loaded_world / "scenarios" / "default"
-    directory.mkdir(parents=True)
-    (directory / "scenario.yaml").write_text(yaml.safe_dump(SCENARIO))
+    world.write_scenario(SCENARIO)
 
     plan = _reset(Modes.TM_Robots.SCENARIO, ROBOTS_MODES, world, ("r0", "r1", "r2"))
 
@@ -117,3 +126,17 @@ def test_scenario_plan_keeps_the_declared_starts_and_gives_an_idle_robot_no_task
     assert np.allclose([zone.radius for zone in plan.forbidden_zones], 0.5)
     assert [(zone.x, zone.y) for zone in plan.forbidden_zones] == [(101.0, 2.0), (103.0, 4.0), (105.0, 6.0)]
     assert world.mechanism_map == (False, ["r0", "sim/r0", "r1", "sim/r1"])
+
+
+def test_search_plan_judges_each_robot_on_the_only_person_without_sending_a_goal(rclpy_context: object) -> None:
+    from task_generator.modes import Modes
+    from task_generator.tasks.registry import ROBOTS_MODES
+
+    world = _World()
+    world.write_scenario(SEARCH_SCENARIO)
+
+    plan = _reset(Modes.TM_Robots.SEARCH, ROBOTS_MODES, world, ("r0", "r1"))
+
+    goals = [phase for entry in plan.robots.values() for phase in entry.task.phases]
+    assert [(goal.target, goal.dispatch) for goal in goals] == [("ann", False)] * 2
+    assert world.occluder_heights == [None]
