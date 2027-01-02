@@ -165,7 +165,9 @@ def prune_dangling_links(ws: Workspace) -> dict[str, int]:
 
 def _built(ws: Workspace, package: str) -> bool:
     """Whether the package's last build succeeded and is installed."""
-    if not os.path.isfile(os.path.join(ws.install_base, package, "share", package, "package.xml")):
+    share = os.path.join(ws.install_base, package, "share")
+    plain = os.path.isfile(os.path.join(share, "colcon-core", "packages", package)) and not os.path.lexists(os.path.join(share, "ament_index", "resource_index", "packages", package))
+    if not plain and not os.path.isfile(os.path.join(share, package, "package.xml")):
         return False
     try:
         with open(os.path.join(ws.build_base, package, "colcon_build.rc")) as f:

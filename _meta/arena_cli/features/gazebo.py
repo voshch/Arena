@@ -66,10 +66,11 @@ def _build_gz_sim() -> int:
     if not os.path.isdir(os.path.join(common._env("ARENA_WS_DIR"), _GZ_SIM_SOURCE)):
         print(f"gz-sim source missing at {_GZ_SIM_SOURCE}, `arena feature gazebo install` pulls it", file=sys.stderr)
         return 1
-    rc = common._resourced(f"BASE_PATHS={_GZ_SIM_SOURCE} arena build --cmake-args -DBUILD_TESTING=OFF -DSKIP_PYBIND11=ON")
+    rc = common._resourced(f"SKIP_OLD=$([ build/gz-sim/colcon_build.rc -nt build/gz-rendering/colcon_build.rc ] && echo 1 || echo 0) BASE_PATHS={_GZ_SIM_SOURCE} arena build --cmake-args -DBUILD_TESTING=OFF -DSKIP_PYBIND11=ON")
     if rc:
         return rc
-    return common._resourced("arena rebuild arena_gz_plugins")
+    configured = "find build/arena_gz_plugins/CMakeFiles -name CMakeCXXCompiler.cmake -newer build/gz-sim/colcon_build.rc -newer build/gz-rendering/colcon_build.rc 2>/dev/null"
+    return common._resourced(f'if [ -n "$({configured})" ]; then BASE_PATHS=src/gazebo arena build; else arena rebuild arena_gz_plugins; fi')
 
 
 def _install_system_packages() -> int:
