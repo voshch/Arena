@@ -97,6 +97,24 @@ def test_a_shell_left_by_its_user_follows_nothing(terminal) -> None:
     assert (code, entered) == (3, 1)
 
 
+@pytest.mark.parametrize("verb", ["none", "running"])
+def test_a_script_that_stops_on_errors_gets_into_the_container(tmp_path: Path, verb: str) -> None:
+    workspace, engine = tmp_path / "ws", tmp_path / "engine"
+    arena = workspace / "src" / "Arena"
+    shutil.copytree(ARENA / "_meta", arena / "_meta", ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    (arena / ".ros-distro").write_text("lyrical\n")
+    (workspace / ".arena-host").mkdir()
+    engine.mkdir()
+    (engine / "docker").write_text(ENGINE.replace("exit 3", "exit 0"))
+    (engine / "docker").chmod(0o755)
+    if verb == "running":
+        (engine / "running").touch()
+    env = {"PATH": f"{engine}:{os.environ['PATH']}", "HOME": str(tmp_path), "ENGINE_DIR": str(engine), "ARENA_WS_DIR": str(workspace), "VERB": "none"}
+    script = f"set -eo pipefail; echo 'echo hi' | source {arena}/_meta/docker/source; echo installed"
+    done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60, check=False)
+    assert (done.returncode, done.stdout.splitlines()[-2:]) == (0, ["in the container", "installed"]), done.stderr
+
+
 def test_the_shell_knows_whether_its_host_side_is_the_checkouts(terminal, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     terminal("none")
     arena = tmp_path / "ws" / "src" / "Arena"
