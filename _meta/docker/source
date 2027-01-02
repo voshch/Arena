@@ -295,6 +295,10 @@ _greeted(){
 do_run(){
     local waited=0
     _foreign_workspace && return 1
+    if [ -n "$(arena_docker ps -q --filter "name=^$ARENA_PROJECT_NAME-host\$" 2>/dev/null)" ]; then
+        echo "arena: a host verb is running in $ARENA_PROJECT_NAME-host, following it..."
+        arena_docker logs -f --tail 5 "$ARENA_PROJECT_NAME-host" 2>&1 && arena_docker wait "$ARENA_PROJECT_NAME-host" > /dev/null || return 130
+    fi
     if _teardown_in_flight; then
         echo "waiting for teardown to finish..."
         while _teardown_in_flight; do

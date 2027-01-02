@@ -92,10 +92,10 @@ def test_a_host_verb_runs_in_place_outside_the_dev_container(monkeypatch: pytest
 def test_the_helper_sees_the_workspace_and_the_engine_as_the_host_does(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOST_ARENA_WS_DIR", "/home/u/arena_ws")
     origin = {"HOST_UID": "1000", "HOST_GID": "100", "HOST_ARENA_DATA_DIR": "/data/arena", "ARENA_DOCKER_SOCK": "/run/user/1000/podman/podman.sock", "ARENA_CONTAINER_USER": "0", "ROS_DOMAIN_ID": "7", "DISPLAY": ""}
-    command = host.helper_command(["settings", "gpu", "on"], origin, "sha256:abc", False, True, {"HOST_VIDEO_GID": "44", "HOST_RENDER_GID": "990"})
+    command = host.helper_command(["settings", "gpu", "on"], origin, "sha256:abc", False, ["/dev/dri", "/dev/snd"], {"HOST_VIDEO_GID": "44", "HOST_RENDER_GID": "990"})
     mounts = [command[i + 1] for i, arg in enumerate(command) if arg == "-v"]
     env = dict(command[i + 1].split("=", 1) for i, arg in enumerate(command) if arg == "-e")
-    assert mounts == ["/run/user/1000/podman/podman.sock:/var/run/docker.sock", "/home/u/arena_ws:/home/u/arena_ws", "/data/arena:/data/arena", "/dev/dri:/dev/dri:ro"]
+    assert mounts == ["/run/user/1000/podman/podman.sock:/var/run/docker.sock", "/home/u/arena_ws:/home/u/arena_ws", "/data/arena:/data/arena", "/dev/dri:/dev/dri:ro", "/dev/snd:/dev/snd:ro"]
     assert env == {
         "ARENA_HOST_HELPER": "1",
         "ARENA_WS_DIR": "/home/u/arena_ws",

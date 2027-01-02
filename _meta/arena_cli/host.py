@@ -88,7 +88,7 @@ def _device_gids(host_config: dict | None, gid: str) -> dict[str, str]:
     return {"HOST_VIDEO_GID": video, "HOST_RENDER_GID": render}
 
 
-def helper_command(argv: list[str], origin: dict[str, str], image: str, gpu: bool | None, dri: bool, gids: dict[str, str]) -> list[str]:
+def helper_command(argv: list[str], origin: dict[str, str], image: str, gpu: bool | None, devices: list[str], gids: dict[str, str]) -> list[str]:
     """The engine arguments that start the helper: the host's view of the workspace, the engine socket and the environment `source arena` computes on the host."""
     ws = workspace()
     data = origin.get("HOST_ARENA_DATA_DIR") or os.path.join(ws, "data")
@@ -109,8 +109,7 @@ def helper_command(argv: list[str], origin: dict[str, str], image: str, gpu: boo
     mounts = [f"{origin.get('ARENA_DOCKER_SOCK') or '/var/run/docker.sock'}:/var/run/docker.sock", f"{ws}:{ws}"]
     if os.path.commonpath([ws, data]) != ws:
         mounts.append(f"{data}:{data}")
-    if dri:
-        mounts.append("/dev/dri:/dev/dri:ro")
+    mounts += [f"{device}:{device}:ro" for device in devices]
     return [
         "run",
         "-d",
@@ -161,7 +160,7 @@ def escape(argv: list[str]) -> int:
     gids = _device_gids(host_config if inner else None, origin.get("HOST_GID") or str(os.getgid()))
     if not image or features.engine_output(["image", "inspect", "--format", "{{.Id}}", image]) is None:
         raise CLIError("no arena image to run the host verb from, run 'source arena' once first")
-    if features.engine_output(helper_command(argv, origin, image, gpu, os.path.isdir("/dev/dri"), gids)) is None:
+    if features.engine_output(helper_command(argv, origin, image, gpu, [path for path in ("/dev/dri", "/dev/snd") if os.path.isdir(path)], gids)) is None:
         raise CLIError(f"could not start the helper container {name}")
     log = os.path.join(workspace(), STATE_DIR, LOG)
     print(f"arena: running outside the container in {name}, log {log}", flush=True)
