@@ -24,6 +24,7 @@ from arena_cli import robot as _robot_mod
 from arena_cli import semantics as _semantics_mod
 from arena_cli import settings as _settings_mod
 from arena_cli import upgrade as _upgrade_mod
+from arena_cli import version as _version_mod
 from arena_cli import viz as _viz_mod
 from arena_cli.build import require_built_interfaces
 from arena_cli.common import (
@@ -51,7 +52,7 @@ the underlying launch file or tool."""
 SECTIONS = {
     "Simulation": ["runtime", "env", "viz", "cleanup", "launch", "train", "demo", "lockstep"],
     "Attach": ["human", "robot", "cam", "web", "mcp"],
-    "Workspace": ["healthcheck", "build", "rebuild", "test", "deps", "update", "upgrade", "preload", "uninstall", "settings", "fork"],
+    "Workspace": ["healthcheck", "build", "rebuild", "test", "deps", "update", "upgrade", "preload", "uninstall", "settings", "fork", "version"],
     "Data": ["asset", "evaluation"],
     "Features": ["feature", "registry"],
     "Shell": ["deactivate", "resource", "repair"],
@@ -115,6 +116,7 @@ def _root_help() -> str:
         "",
         "Options:",
         "  -h, --help  Show this message and exit.",
+        "  --version   Show Arena's version and exit.",
     ]
     listed: set[str] = set()
     sections = dict(SECTIONS)
@@ -152,7 +154,7 @@ def main(prog_name: str = "arena") -> None:
         escaped = _host.intercept(argv)
         if escaped is not None:
             sys.exit(escaped)
-        name, rest = argv[0], argv[1:]
+        name, rest = argv[0].replace("--version", "version"), argv[1:]
         v = _VERBS.get(name)
         if v is None:
             print(f"Error: No such command '{name}'. Run 'arena --help' for the command list.", file=sys.stderr)
@@ -389,6 +391,7 @@ _register(_viz_mod.VERB)
 _register(_healthcheck_mod.VERB)
 _register(_human_mod.VERB)
 _register(_robot_mod.VERB)
+_register(_version_mod.VERB)
 
 
 CAM_SPEC = Union(
